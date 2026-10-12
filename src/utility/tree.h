@@ -392,13 +392,6 @@ struct hash_lcrs_tref {
 	size_t operator()(tref r) const;
 };
 
-// Hash of a (subtree, slot) key that agrees with subtree_pair_equal:
-// the subtree part ignores the sibling, the slot is combined on top.
-template <typename T, typename PT>
-struct hash_lcrs_tref_pair {
-	size_t operator()(const std::pair<tref, PT>& p) const;
-};
-
 template <typename T>
 struct hash_htree {
 	size_t operator()(const htree& h) const;
@@ -424,6 +417,15 @@ template <typename T, typename PT>
 struct subtree_pair_equal {
 	bool operator()(const std::pair<tref, PT>& a,
 			const std::pair<tref, PT>& b) const;
+};
+
+// Hashes a pair by subtree identity, ignoring the right sibling, to match how
+// subtree_pair_equal compares one. An unordered container requires that equal
+// keys hash alike, and the same subtree in another position is a different
+// pointer with the same identity.
+template <typename T, typename PT>
+struct subtree_pair_hash {
+	size_t operator()(const std::pair<tref, PT>& p) const;
 };
 
 template <typename T, typename PT>
@@ -683,15 +685,10 @@ struct lcrs_tree : public bintree<T> {
 	/**
 	 * @brief Trim the right sibling of the node
 	 * @param n The node to trim
-	 * @return The new tree node's tref id
+	 * @return The node without its right sibling, which is @p n itself
+	 * when it has none
 	 */
 	static tref trim_right_sibling(tref n);
-
-	/**
-	 * @brief Trim the right sibling
-	 * @return The new tree node's tref id
-	 */
-	tref trim_right_sibling() const;
 
 	/**
 	 * @brief Check if the node has a right sibling
@@ -1069,6 +1066,11 @@ bool is_cached_subtree(tref n, const std::unordered_set<tref>& cache);
 
 /**
  * @brief Struct for tree traversals in post order
+ *
+ * A callback taking two arguments -- f or visit_subtree -- is given the node
+ * and the node whose child list the traversal is walking, null at the root.
+ * One taking a single argument is given the node alone.
+ *
  * @tparam node Tree node type
  *
  * A callback takes `(tref)` or `(tref, tref parent)`. The parent is the
@@ -1083,10 +1085,11 @@ struct post_order {
 
 	/**
 	 * @brief Apply f in post order to root according to visit_subtree.
-	 * If f is applied to a node, its children are already transformed by f
+	 * If f is applied to a node, its children are already transformed by f.
+	 * f and visit_subtree cannot share information: a subtree the memo already holds is not entered again and f is not called on it, while visit_subtree is called at every occurrence
 	 * @tparam slot Memory slot to use for memorization, disabled by default
 	 * @param f Function to apply on each node. Must not have side effects due to memorization
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @return The tree obtained after applying f to root
 	 */
 	template <size_t slot = 0>
@@ -1106,7 +1109,7 @@ struct post_order {
 	 * @brief Call visit in post order on the nodes of root according to visit_subtree.
 	 * If visit returns false on a node, the traversal is terminated
 	 * @param visit Function to call on each node
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 */
 	void search(auto& visit, auto& visit_subtree);
 
@@ -1122,7 +1125,7 @@ struct post_order {
 	 * Equal nodes are not visited twice.
 	 * If visit returns false on a node, the traversal is terminated
 	 * @param visit Function to call on each node
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 */
 	void search_unique(auto& visit, auto& visit_subtree);
 
@@ -1137,7 +1140,7 @@ struct post_order {
 private:
 	tref root;
 	using cache_t = std::unordered_map<std::pair<tref, size_t>, tref,
-		hash_lcrs_tref_pair<node, size_t>, subtree_pair_equal<node,
+		subtree_pair_hash<node, size_t>, subtree_pair_equal<node,
 			size_t>>;
 	inline static cache_t& m = bintree<node>::template create_cache<cache_t>();
 
@@ -1148,6 +1151,11 @@ private:
 	void const_traverse(tref n, auto& visit, auto& visit_subtree);
 };
 
+// Post order walk in constant space, done by temporarily rewriting the right
+// pointers of the tree it walks. That is unsafe here: nodes are interned, so
+// the rewrite is seen by every holder of the same subtree, and it invalidates
+// the hash each node is stored under. Use post_order, which walks iteratively
+// in space proportional to depth.
 template <typename node>
 struct morris_post_order
 {
@@ -1163,6 +1171,11 @@ private:
 
 /**
  * @brief Struct for tree traversals in pre order
+ *
+ * A callback taking two arguments -- f, up or visit_subtree -- is given the
+ * node and the node whose child list the traversal is walking, null at the
+ * root. One taking a single argument is given the node alone.
+ *
  * @tparam node Tree node type
  */
 template<typename node>
@@ -1177,7 +1190,7 @@ struct pre_order {
 	 * If f is applied to a node, the traversal will continue with the children of the transformed node
 	 * @tparam slot Memory slot to use for memorization, disabled by default
 	 * @param f Function to apply on each node. The function can have side effects
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function to apply to processed node in post order
 	 * @return The tree obtained after applying f to root
 	 */
@@ -1199,7 +1212,7 @@ struct pre_order {
 	 * If f is applied to a node resulting in a change, its children are not traversed
 	 * @tparam slot Memory slot to use for memorization, disabled by default
 	 * @param f Function to apply on each node. The function can have side effects
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function to apply to processed node in post order
 	 * @return The tree obtained after applying f to root
 	 */
@@ -1218,11 +1231,12 @@ struct pre_order {
 
 	/**
 	 * @brief Apply f in pre order to root according to visit_subtree.
-	 * If f is applied to a node, the traversal will continue with the children of the transformed node
+	 * If f is applied to a node, the traversal will continue with the children of the transformed node.
+	 * up is called on every node f was applied to, also on a node whose subtree the memo already holds and is not entered again
 	 * @tparam slot Memory slot to use for memorization, disabled by default
-	 * @param f Function to apply on each node. Must not have side effects due to memorization
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
-	 * @param up Function to apply to processed node in post order
+	 * @param f Function to apply on each node. Its result must depend on the node alone, due to memorization
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
+	 * @param up Function to apply to processed node in post order. Its result must depend on the node alone, due to memorization
 	 * @return The tree obtained after applying f to root
 	 */
 	template<size_t slot = 0>
@@ -1233,7 +1247,7 @@ struct pre_order {
 	 * If f is applied to a node, the traversal will continue with the children of the transformed node
 	 * @tparam slot Memory slot to use for memorization, disabled by default
 	 * @param f Function to apply on each node. Must not have side effects due to memorization
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function to apply to processed node in post order
 	 * @param cache_ok Decides whether a node's transformed result may enter the cache
 	 * @return The tree obtained after applying f to root
@@ -1246,7 +1260,7 @@ struct pre_order {
 	 * If f is applied to a node, the traversal will continue with the children of the transformed node
 	 * @tparam slot Memory slot to use for memorization, disabled by default
 	 * @param f Function to apply on each node. Must not have side effects due to memorization
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @return The tree obtained after applying f to root
 	 */
 	template<size_t slot = 0>
@@ -1273,11 +1287,23 @@ struct pre_order {
 	tref apply_unique(auto& f);
 
 	/**
+	 * @brief Like apply_unique, for an f and an up that cannot share information.
+	 * A subtree the memo already holds is not entered again and up is not called on it: the memo stores the result of up
+	 * @tparam slot Memory slot to use for memorization, disabled by default
+	 * @param f Function to apply on each node. Must not have side effects due to memorization
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
+	 * @param up Function to apply to processed node in post order. Must not have side effects due to memorization
+	 * @return The tree obtained after applying f to root
+	 */
+	template<size_t slot = 0>
+	tref apply_unique_pure(auto& f, auto& visit_subtree, auto& up);
+
+	/**
 	 * @brief Apply f in pre order to root according to visit_subtree.
 	 * If f is applied to a node resulting in a change, its children are not traversed
 	 * @tparam slot Memory slot to use for memorization, disabled by default
 	 * @param f Function to apply on each node. Must not have side effects due to memorization
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function to apply to processed node in post order
 	 * @return The tree obtained after applying f to root
 	 */
@@ -1289,7 +1315,7 @@ struct pre_order {
 	 * If f is applied to a node resulting in a change, its children are not traversed
 	 * @tparam slot Memory slot to use for memorization, disabled by default
 	 * @param f Function to apply on each node. Must not have side effects due to memorization
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @return The tree obtained after applying f to root
 	 */
 	template<size_t slot = 0>
@@ -1309,7 +1335,7 @@ struct pre_order {
 	 * @brief Call visit in pre order on the nodes of root according to visit_subtree.
 	 * If visit returns false on a node, the traversal terminates
 	 * @param visit The function called on nodes
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function called on visited nodes in post order
 	 * @param between Function called between children of a node
 	 */
@@ -1319,7 +1345,7 @@ struct pre_order {
 	 * @brief Call visit in pre order on the nodes of root according to visit_subtree.
 	 * If visit returns false on a node, the traversal terminates
 	 * @param visit The function called on nodes
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function called on visited nodes in post order
 	 */
 	void search(auto& visit, auto& visit_subtree, auto& up);
@@ -1336,7 +1362,7 @@ struct pre_order {
 	 * Equal nodes are not visited twice.
 	 * If visit returns false on a node, the traversal terminates
 	 * @param visit The function called on nodes
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function called on visited nodes in post order
 	 */
 	void search_unique(auto& visit, auto& visit_subtree, auto& up);
@@ -1353,7 +1379,7 @@ struct pre_order {
 	 * @brief Call visit in pre order on the nodes of root according to visit_subtree.
 	 * If visit returns false on a node, its children are not visited
 	 * @param visit The function called on nodes
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function called on visited nodes in post order
 	 * @param between Function called between children of a node
 	 */
@@ -1363,7 +1389,7 @@ struct pre_order {
 	 * @brief Call visit in pre order on the nodes of root according to visit_subtree.
 	 * If visit returns false on a node, its children are not visited
 	 * @param visit The function called on nodes
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function called on visited nodes in post order
 	 */
 	void visit(auto& visit, auto& visit_subtree, auto& up);
@@ -1380,7 +1406,7 @@ struct pre_order {
 	 * Equal nodes are not visited twice.
 	 * If visit returns false on a node, its children are not visited
 	 * @param visit The function called on nodes
-	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited
+	 * @param visit_subtree If a node does not satisfy visit_subtree, children are not visited. Taking two arguments, it is called with the node and its parent, null at the root
 	 * @param up Function called on visited nodes in post order
 	 */
 	void visit_unique(auto& visit, auto& visit_subtree, auto& up);
@@ -1400,7 +1426,7 @@ struct pre_order {
 private:
 	tref root;
 	using cache_t = std::unordered_map<std::pair<tref, size_t>, tref,
-		hash_lcrs_tref_pair<node, size_t>, subtree_pair_equal<node,
+		subtree_pair_hash<node, size_t>, subtree_pair_equal<node,
 			size_t>>;
 	inline static cache_t& m = bintree<node>::template create_cache<cache_t>();
 
@@ -1408,7 +1434,10 @@ private:
 	// it as their cache_ok.
 	static bool cache_all(tref, tref) { return true; }
 
-	template<bool break_on_change, size_t slot, bool unique>
+	// `pure` says what a unique traversal's memo stores: the result of
+	// `up`, so that a memo hit skips `up`, or the node `up` was given, so
+	// that `up` runs on every hit
+	template<bool break_on_change, size_t slot, bool unique, bool pure>
 	tref traverse(tref n, auto& f, auto& visit_subtree, auto& up,
 						[[maybe_unused]] auto& cache_ok);
 

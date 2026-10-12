@@ -513,14 +513,6 @@ size_t hash_lcrs_tref<T>::operator()(tref r) const {
 	return static_cast<size_t>(seed);
 }
 
-template <typename T, typename PT>
-size_t hash_lcrs_tref_pair<T, PT>::operator()(
-				const std::pair<tref, PT>& p) const {
-	std::uint64_t seed = 0;
-	hash_combine(seed, hash_lcrs_tref<T>{}(p.first), p.second);
-	return static_cast<size_t>(seed);
-}
-
 template <typename T>
 size_t hash_htree<T>::operator()(const htree& h) const {
 	return hash_tref<T>{}(h.get());
@@ -550,6 +542,17 @@ bool subtree_pair_equal<T, PT>::operator()(const std::pair<tref, PT>& a,
 		r = r && lcrs_tree<T>::subtree_equals(a.second, b.second);
 	else r = r && a.second == b.second;
 	return r;
+}
+
+template <typename T, typename PT>
+size_t subtree_pair_hash<T, PT>::operator()(const std::pair<tref, PT>& p) const
+{
+	std::uint64_t seed = 0;
+	if constexpr (std::is_same_v<PT, tref>)
+		hash_combine(seed, hash_lcrs_tref<T>{}(p.first),
+					hash_lcrs_tref<T>{}(p.second));
+	else hash_combine(seed, hash_lcrs_tref<T>{}(p.first), p.second);
+	return static_cast<size_t>(seed);
 }
 
 template <typename T, typename PT>
@@ -657,8 +660,17 @@ const htref lcrs_tree<T>::geth(tref h) { return bintree<T>::geth(h); }
 
 template <typename T>
 tref lcrs_tree<T>::get_raw(const T& v, const tref* ch, size_t len, tref r) {
+	// Children arrive as separate subtrees; the sibling chain linking them
+	// is what gets interned. A tail of the list that is already chained as
+	// needed is taken as it stands, since interning is canonical and
+	// building it again yields the same nodes.
+	size_t i = len;
 	tref pr = nullptr;
-	for (size_t i = len; i > 0; ) --i,
+	if (len > 0 && get(ch[len - 1]).r == nullptr) {
+		pr = ch[--i];
+		while (i > 0 && get(ch[i - 1]).r == pr) pr = ch[--i];
+	}
+	while (i > 0) --i,
 		pr = bintree<T>::get(get(ch[i]).value, get(ch[i]).l, pr);
 	return bintree<T>::get(v, pr, r);
 }
@@ -824,12 +836,11 @@ tref lcrs_tree<T>::remove_child(tref n, int_t pos) {
 
 template <typename T>
 tref lcrs_tree<T>::trim_right_sibling(tref n) {
-	return get(n).trim_right_sibling();
-}
-
-template <typename T>
-tref lcrs_tree<T>::trim_right_sibling() const {
-	return bintree<T>::get(this->value, this->l, nullptr);
+	const lcrs_tree<T>& t = get(n);
+	// A node with no right sibling is already its own trimmed form, and
+	// interning would only find it again under the intern map's lock.
+	if (t.r == nullptr) return n;
+	return bintree<T>::get(t.value, t.l, nullptr);
 }
 
 template <typename T>

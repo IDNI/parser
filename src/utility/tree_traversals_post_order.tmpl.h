@@ -14,47 +14,33 @@ post_order<node>::post_order(const htref& h) : root(h->get()) {}
 template <typename node>
 template <size_t slot>
 tref post_order<node>::apply_unique(auto& f, auto& visit_subtree) {
-	if (visit_subtree(root)) {
-		typename bintree<node>::gc_pause pause_gc;
-		tref res = traverse<slot>(root, f, visit_subtree);
-		return res;
-	}
-	else return root;
+	return traverse<slot>(root, f, visit_subtree);
 }
 
 template <typename node>
 template <size_t slot>
 tref post_order<node>::apply_unique(auto& f) {
-	typename bintree<node>::gc_pause pause_gc;
 	tref res = traverse<slot>(root, f, all);
 	return res;
 }
 
 template <typename node>
 void post_order<node>::search(auto& visit, auto& visit_subtree) {
-	if (visit_subtree(root)) {
-		typename bintree<node>::gc_pause pause_gc;
-		const_traverse<false>(root, visit, visit_subtree);
-	}
+	const_traverse<false>(root, visit, visit_subtree);
 }
 
 template <typename node>
 void post_order<node>::search(auto& visit) {
-	typename bintree<node>::gc_pause pause_gc;
 	const_traverse<false>(root, visit, all);
 }
 
 template <typename node>
 void post_order<node>::search_unique(auto& visit, auto& visit_subtree) {
-	if (visit_subtree(root)) {
-		typename bintree<node>::gc_pause pause_gc;
-		const_traverse<true>(root, visit, visit_subtree);
-	}
+	const_traverse<true>(root, visit, visit_subtree);
 }
 
 template <typename node>
 void post_order<node>::search_unique(auto& visit) {
-	typename bintree<node>::gc_pause pause_gc;
 	const_traverse<true>(root, visit, all);
 }
 
@@ -62,150 +48,132 @@ template <typename node>
 template <size_t slot>
 tref post_order<node>::traverse(tref n, auto& f, auto& visit_subtree) {
 	if (n == nullptr) return nullptr;
+	// The root is the one node with no parent, and the one the caller gets
+	// back untouched when the predicate turns it away.
+	if (!enters(visit_subtree, n, nullptr)) return n;
 	// Check cache first
 	if constexpr (slot != 0) {
 		const auto it = m.find(std::make_pair(n, slot));
-		if (it != m.end()) return it->second;
+		if (it != m.end())
+			return tree::get(it->second,
+					tree::get(n).right_sibling());
 	}
-	subtree_unordered_map<node, tref> cache;
-	std::vector<tref> stack;
-	// original right sibling of each stack entry
-	std::vector<tref> nxt;
-	std::vector<size_t> upos;
-	stack.push_back(n);
-	nxt.push_back(nullptr);
-	upos.push_back(0);
-#ifdef MEASURE_TRAVERSER_DEPTH
-	inc_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
+	scratch<node, traversal_buffers<subtree_memo<node>, build_frame>> s;
+	auto& cache = s.buffers->cache;
+	auto& stack = s.buffers->stack;
+	auto& frames = s.buffers->positions;
+	frames.push_back({ n, tree::get(n).left_child(), nullptr, 0, false });
+	TD(inc_depth();)
 
-	auto get_parent = [&upos, &stack]() -> tref {
-		return upos.size() < 2 ? nullptr : stack[upos[upos.size() - 2]];
+	// Records what a child finished as. Nothing is buffered until a child
+	// changes; that first change buffers the children before it, and
+	// every child after it.
+	auto child_done = [&stack, &frames](tref original, tref res) {
+		build_frame& fr = frames.back();
+		if (!fr.dirty) {
+			if (res == original) return;
+			fr.dirty = true;
+			for (tref c = tree::get(fr.node).left_child();
+					c != original;
+					c = tree::get(c).right_sibling())
+				stack.push_back(c);
+		}
+		stack.push_back(res);
 	};
-	// Call callback with parent if it is invocable with tref, tref
-	// Otherwise, call it just with tref
-	auto call = [](auto& cb, tref n, tref parent) -> tref {
+
+	// What the memo holds for `n`, or null. The only place either memo is
+	// read.
+	auto memoized = [&cache](tref n) -> tref {
+		TS(++tstats().cache_probes;)
+		// Memo keys are subtree identities, which ignore the right
+		// sibling, so the stored node may carry a different one.
+		// Re-attach `n`'s sibling; a compare when it already matches.
+		if constexpr (slot != 0) {
+			const auto it = m.find(std::make_pair(n, slot));
+			if (it == m.end()) return nullptr;
+			TS(++tstats().cache_hits;)
+			return tree::get(it->second,
+					tree::get(n).right_sibling());
+		} else {
+			const tref found = cache.find(n);
+			if (found == nullptr) return nullptr;
+			TS(++tstats().cache_hits;)
+			return tree::get(found, tree::get(n).right_sibling());
+		}
+	};
+
+	auto call = [&frames](auto& cb, tref n) -> tref {
 		tref nn;
 		if constexpr (accepts_tref_tref<decltype(cb)>::value)
-			nn = cb(n, parent);
+			nn = cb(n, frames.empty() ? nullptr
+						: frames.back().node);
 		else nn = cb(n);
 		if (nn == n) return n;
 		if (nn == nullptr) return nullptr;
-		const auto& c_tree = tree::get(nn);
-		return bintree<node>::get(c_tree.value,
-						c_tree.left_child(),
-						tree::get(n).right_sibling());
-	};
-
-	// Call predicate with parent if it is invocable with tref, tref
-	auto call_pred = [](auto& cb, tref x, tref parent) -> bool {
-		if constexpr (accepts_tref_tref<decltype(cb)>::value)
-			return cb(x, parent);
-		else return cb(x);
+		// give the result the sibling `n` had
+		return tree::get(nn, tree::get(n).right_sibling());
 	};
 
 	while (true) {
-		// If no unprocessed position exists, we are done
-		if (upos.empty()) return stack[0];
-		tref& c_node = stack[upos.back()];
+		build_frame& fr = frames.back();
+		const tref c = fr.next_child;
 		DBGT(std::cout << "\nnon-const loop begin: "
-			<< tree::get(c_node).dump_to_str() << "\n";)
-		DBGT(print_stack<node>(stack, c_node);)
-		// Check cache first
-		if constexpr (slot != 0) {
-			const auto it = m.find(std::make_pair(c_node, slot));
-			if (it != m.end()) {
-				c_node = it->second;
-				upos.pop_back();
-#ifdef MEASURE_TRAVERSER_DEPTH
-				dec_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
-				continue;
+			<< tree::get(fr.node).dump_to_str() << "\n";)
+		// All children done; a leaf reaches this on its first turn
+		if (c == nullptr) {
+			const tref finished = fr.node;
+			const tref origin = fr.origin;
+			const size_t start = fr.buffer_start;
+			const bool dirty = fr.dirty;
+			const bool has_children =
+				tree::get(finished).left_child() != nullptr;
+			// `f` runs with the frame popped, so that it sees the
+			// parent
+			frames.pop_back();
+			TD(dec_depth();)
+			tref res = finished;
+			if (dirty) {
+				// Rebuild from the buffered children
+				TS(++tstats().rebuilds;)
+				res = tree::get(tree::get(finished).value,
+					&stack[start], stack.size() - start,
+					tree::get(finished).right_sibling());
+				stack.resize(start);
+				if (res == nullptr) return nullptr;
 			}
-		} else {
-			const auto it = cache.find(c_node);
-			if (it != cache.end()) {
-				c_node = it->second;
-				upos.pop_back();
-#ifdef MEASURE_TRAVERSER_DEPTH
-				dec_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
-				continue;
+			res = call(f, res);
+			if (res == nullptr) return nullptr;
+			// Leaves are kept out of the memo, so that looking
+			// one up can be skipped as a certain miss
+			if (has_children) {
+				if constexpr (slot != 0) m.emplace(
+					std::make_pair(finished, slot), res);
+				else cache.insert(finished, res);
 			}
-		}
-		// Check if node has children
-		if (!tree::get(c_node).has_child()) {
-			// Process node and move to next
-			c_node = call(f, c_node, get_parent());
-			if (c_node == nullptr) return nullptr;
-			upos.pop_back();
-#ifdef MEASURE_TRAVERSER_DEPTH
-			dec_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
+			if (frames.empty()) return res;
+			child_done(origin, res);
 			continue;
 		}
-		// Get next child position
-		size_t c_pos = (stack.size() - 1) - upos.back();
-		tref c = c_pos == 0 ? tree::get(c_node).left_child()
-				: nxt.back();
-		DBGT(std::cout << "\tmove to a child: " << c << " \t"
-			<< (stack.back() == c_node ? "LC" : "RS") << "\n";)
-		// Are all children visited?
-		if (c == nullptr) {
-			// Check if children actually changed
-			auto ch_range = tree::get(c_node).children();
-			if (std::equal(stack.data() + (upos.back() + 1),
-				stack.data() + stack.size(),
-				ch_range.begin(), ch_range.end()))
-			{
-				tref res = call(f, c_node, get_parent());
-				if (res == nullptr) return nullptr;
-				if constexpr (slot != 0) m.emplace(
-					std::make_pair(c_node, slot), res);
-				else cache.emplace(c_node, res);
-				c_node = res;
-				// Pop children from stacks
-				stack.resize(stack.size() - c_pos);
-				nxt.resize(nxt.size() - c_pos);
-				upos.pop_back();
-#ifdef MEASURE_TRAVERSER_DEPTH
-				dec_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
-				continue;
-			}
-			// Make new node if children are different
-			tref res = tree::get(tree::get(c_node).value,
-				&stack[upos.back() + 1],
-				c_pos,
-				tree::get(c_node).right_sibling());
-			DBGT(std::cout << "\tnew node: " << tree::get(res).dump_to_str() << "\n";)
-			if (res == nullptr) return nullptr;
-			// Pop children from stacks
-			stack.resize(stack.size() - c_pos);
-			nxt.resize(nxt.size() - c_pos);
-			res = call(f, res, get_parent());
-			if (res == nullptr) return nullptr;
-			if constexpr (slot != 0)
-				m.emplace(std::make_pair(c_node, slot), res);
-			else cache.emplace(c_node, res);
-			c_node = res;
-			upos.pop_back();
-#ifdef MEASURE_TRAVERSER_DEPTH
-			dec_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
-		} else {
-			// Read the parent before push_back invalidates c_node
-			tref parent = c_node;
-			// Add next child
-			stack.push_back(c);
-			nxt.push_back(tree::get(c).right_sibling());
-			if (call_pred(visit_subtree, c, parent)) {
-#ifdef MEASURE_TRAVERSER_DEPTH
-				inc_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
-				upos.push_back(stack.size() - 1);
-			}
+		// advance before descending: opening a frame can move
+		// `frames`, which would leave `fr` dangling
+		TS(++tstats().sibling_steps;)
+		fr.next_child = tree::get(c).right_sibling();
+		if (!enters(visit_subtree, c, fr.node)) {
+			child_done(c, c);
+			continue;
 		}
+		// The memo is read once per node: while a frame is open only
+		// its descendants are added, and none of those matches the
+		// node above them.
+		const tref first = tree::get(c).left_child();
+		const tref hit = first == nullptr ? nullptr : memoized(c);
+		if (hit != nullptr) {
+			child_done(c, hit);
+			continue;
+		}
+		TD(inc_depth();)
+		TS(++tstats().frames_opened;)
+		frames.push_back({ c, first, c, stack.size(), false });
 	}
 }
 
@@ -215,12 +183,16 @@ void post_order<node>::const_traverse(tref n, auto& visitor,
 	auto& visit_subtree)
 {
 	if (n == nullptr) return;
-	subtree_unordered_set<node> cache;
-	trefs stack;
-	std::vector<size_t> upos;
-	auto get_parent = [&upos, &stack]() -> tref {
-		return upos.size() < 2 ? nullptr : stack[upos[upos.size() - 2]];
-	};
+	// The root is entered only if the predicate admits it; it has no parent
+	if (!enters(visit_subtree, n, nullptr)) return;
+	scratch<node, walk_buffers<subtree_seen<node>>> s;
+	auto& cache = s.buffers->cache;
+	auto& frames = s.buffers->frames;
+	// The current node and its cursor are kept in locals; `frames` is
+	// touched only on a descent or a return.
+	tref current = n;
+	tref cursor = tree::get(n).left_child();
+
 	// Call callback with parent if it is invocable with tref, tref
 	// Otherwise, call it just with tref
 	auto call = [](auto& cb, tref x, tref parent) -> bool {
@@ -239,55 +211,47 @@ void post_order<node>::const_traverse(tref n, auto& visitor,
 			return true;
 		}
 	};
-	stack.push_back(n);
-	upos.push_back(0);
-	if constexpr (unique) cache.emplace(n);
-#ifdef MEASURE_TRAVERSER_DEPTH
-	inc_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
+	if constexpr (unique) cache.insert(n);
+	TD(inc_depth();)
 	while (true) {
-		// If no unprocessed position exists, we are done
-		if (upos.empty()) return;
-		// Find first unprocessed position
-		tref c_node = stack[upos.back()];
-		const auto& c_tree = tree::get(c_node);
-		// Check if node has children
-		if (!c_tree.has_child()) {
-			// Process node and move to next
-			if (!call(visitor, c_node, get_parent())) return;
-			upos.pop_back();
-#ifdef MEASURE_TRAVERSER_DEPTH
-			dec_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
+		// All children done; a leaf reaches this on its first turn
+		if (cursor == nullptr) {
+			if (frames.empty()) {
+				// the root: nothing above it to return to
+				call(visitor, current, nullptr);
+				return;
+			}
+			// the frame below gives both this node's parent and
+			// where to carry on
+			const walk_frame below = frames.back();
+			frames.pop_back();
+			if (!call(visitor, current, below.node)) return;
+			current = below.node;
+			cursor = below.next_child;
+			TD(dec_depth();)
 			continue;
 		}
-		// Get next child
-		tref c = (stack.back() == c_node) ? c_tree.left_child()
-				: tree::get(stack.back()).right_sibling();
-		// Are all children visited?
-		if (c == nullptr) {
-			if (!call(visitor, c_node, get_parent())) return;
-			// Get child position
-			size_t c_pos = (stack.size() - 1) - upos.back();
-			// Pop children from stacks
-			stack.resize(stack.size() - c_pos);
-			upos.pop_back();
-#ifdef MEASURE_TRAVERSER_DEPTH
-			dec_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
-		} else {
-			// Add next child
-			stack.push_back(c);
-			// if unique, skip already visited nodes
-			if constexpr (unique) if (cache.contains(c)) continue;
-			// c_node can become invalid due to push_back
-			if (call(visit_subtree, c, c_node)) {
-#ifdef MEASURE_TRAVERSER_DEPTH
-				inc_depth();
-#endif //MEASURE_TRAVERSER_DEPTH
-				upos.push_back(stack.size() - 1);
+		const tref c = cursor;
+		TS(++tstats().sibling_steps;)
+		cursor = tree::get(c).right_sibling();
+		// if unique, skip already visited nodes
+		if constexpr (unique) {
+			TS(++tstats().cache_probes;)
+			if (cache.contains(c)) {
+				TS(++tstats().cache_hits;)
+				continue;
 			}
-			if constexpr (unique) cache.emplace(c);
+		}
+		if (call(visit_subtree, c, current)) {
+			TD(inc_depth();)
+			TS(++tstats().frames_opened;)
+			frames.push_back({ current, cursor });
+			current = c;
+			cursor = tree::get(c).left_child();
+			// Seen only once admitted: a node this predicate turns
+			// away here may be admitted elsewhere, and has to stay
+			// reachable there.
+			if constexpr (unique) cache.insert(c);
 		}
 	}
 }
