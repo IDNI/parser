@@ -232,6 +232,8 @@ _DEP_FTXUI_CONFIGURE_ARGS=(
 	-DFTXUI_BUILD_TESTS=OFF
 	-DFTXUI_BUILD_TESTS_FUZZER=OFF
 	-DFTXUI_ENABLE_INSTALL=ON
+	# The recipe reads lib, which GNUInstallDirs names lib64 on some hosts.
+	-DCMAKE_INSTALL_LIBDIR=lib
 )
 
 block="$(_dep_ftxui_field_block)" || {
