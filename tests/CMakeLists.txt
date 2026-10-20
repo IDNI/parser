@@ -584,5 +584,9 @@ if(TAU_TEST_BASH)
 			ci-runs)
 endif()
 
+if(TAU_PARSER_BUILD_FUZZ)
+	add_subdirectory(fuzz)
+endif()
+
 include(ctest-test-defaults)
 tau_set_test_defaults()
