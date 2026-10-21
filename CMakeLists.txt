@@ -68,6 +68,7 @@ option(TAU_PARSER_BUILD_TGF            "Build tgf tool"                     OFF)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/serve-option.cmake")
 tau_parser_serve_note_user_choice()
 option(TAU_PARSER_BUILD_SERVE          "Build tgf serve and tgf connect (needs the Boost headers)" OFF)
+option(TAU_PARSER_BUILD_NET            "Build the line server and client library (needs the Boost headers)" OFF)
 set(TAU_BOOST_INCLUDE_DIR "" CACHE PATH
 	"Boost headers for TAU_PARSER_BUILD_SERVE (empty tries the store, then the system)")
 option(TAU_PARSER_BUILD_FUZZ           "Build the libFuzzer targets (clang only)" OFF)
@@ -121,6 +122,7 @@ set_property(CACHE TAU_PARSER_BUILD_TESTS           PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_EXAMPLES        PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_TGF             PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_SERVE           PROPERTY STRINGS "OFF" "ON")
+set_property(CACHE TAU_PARSER_BUILD_NET             PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_FUZZ            PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_RUN_GRAMMAR_TESTS            PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_TEST_PYTHON_REQUIRED  PROPERTY STRINGS "OFF" "ON")
@@ -190,6 +192,12 @@ endif()
 # runs after the final TAU_PARSER_BUILD_TGF value and before parser-deps.
 tau_parser_decide_serve()
 message(STATUS "TAU_PARSER_BUILD_SERVE: ${TAU_PARSER_BUILD_SERVE}")
+# Emscripten has no sockets.
+if(TAU_PARSER_BUILD_EMSCRIPTEN)
+	set(TAU_PARSER_BUILD_NET OFF
+		CACHE BOOL "Build the line server and client library (needs the Boost headers)" FORCE)
+endif()
+message(STATUS "TAU_PARSER_BUILD_NET: ${TAU_PARSER_BUILD_NET}")
 message(STATUS "TAU_PARSER_BUILD_FUZZ: ${TAU_PARSER_BUILD_FUZZ}")
 
 if(TAU_PARSER_BUILD_HEADER_ONLY AND (TAU_PARSER_BUILD_STATIC_LIBRARY OR TAU_PARSER_BUILD_SHARED_LIBRARY))
