@@ -66,7 +66,7 @@ foreach(X IN LISTS NET_DOCTESTS)
 	if(TAU_PARSER_IS_GNU_OR_CLANG)
 		target_compile_options(${N} PUBLIC "-Wno-parentheses")
 	endif()
-	target_link_libraries(${N} PRIVATE tauparser_net doctest)
+	target_link_libraries(${N} PRIVATE doctest)
 	if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
 		CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 		target_link_libraries(${N} PRIVATE -static-libgcc -static-libstdc++)
