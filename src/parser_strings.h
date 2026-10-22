@@ -104,6 +104,7 @@ using id_t = idni::int_t;
 	X(depth,              "depth") \
 	X(digits,             "digits") \
 	X(index,              "index") \
+	X(generated_name,     "generated name") \
 	X(reason,             "reason") \
 	X(rule,               "rule")
 
@@ -193,6 +194,11 @@ struct messages {
 	static constexpr sv loading_grammars_unavailable =
 		"Loading grammars is not available in a specialized REPL";
 	static constexpr sv unproductive_nonterminal = "Unproductive nonterminal";
+	static constexpr sv nonterminal_cpp_keyword =
+		"A nonterminal is a C++ keyword, so the generated code renames it";
+	static constexpr sv nonterminal_generator_name =
+		"A nonterminal name is used by the generated code, so the "
+		"generated code renames it";
 	static constexpr sv empty_grammar = "The grammar has no production";
 	// character class load errors
 	static constexpr sv unknown_char_class     = "unknown character class";
