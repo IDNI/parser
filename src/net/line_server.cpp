@@ -85,6 +85,7 @@ using ws_stream = beast::websocket::stream<tcp::socket>;
 // its writes and drops input up to a limit.
 constexpr auto linger_time = std::chrono::seconds(1);
 constexpr size_t linger_bytes = 64 * 1024;
+constexpr size_t answer_write_step = 64 * 1024;
 // A lingering connection or upgrade counts toward no other limit, so this
 // bound keeps a flood of silent refused clients from holding a socket each.
 constexpr size_t max_lingering = 64;
@@ -286,12 +287,14 @@ struct ws_upgrade : std::enable_shared_from_this<ws_upgrade> {
 	beast::flat_buffer buf;
 	http::request<http::empty_body> req;
 	http::response<http::string_body> res;
+	std::optional<http::response_serializer<http::string_body>> res_writer;
 	std::optional<ws_stream> ws;
 	// true while the upgrade counts toward max_pending
 	bool counted = true;
 	// the origin is refused, and the refusal goes after the upgrade
 	bool refused_origin = false;
-	// true after an HTTP answer, while the server drops what still comes
+	// true after an HTTP answer, while the server drops what still comes,
+	// and during the refusal of an origin
 	bool lingering = false;
 	size_t drained = 0;
 	std::array<char, 4096> drain_buf{};
@@ -300,6 +303,8 @@ struct ws_upgrade : std::enable_shared_from_this<ws_upgrade> {
 	void start();
 	void on_read(error_code ec);
 	void answer(http::status status, std::string_view text);
+	void write_answer();
+	void on_answer_written(error_code ec);
 	void drain();
 	void end_linger();
 	void upgrade();
@@ -1210,26 +1215,64 @@ void ws_upgrade::answer(http::status status, std::string_view text) {
 	res.keep_alive(false);
 	res.body() = std::string(text) + "\n";
 	res.prepare_payload();
+	// A refused client holds no pending slot, so the time limit of the
+	// drain also bounds a write that the client does not read.
+	uncount();
 	auto self = shared_from_this();
-	http::async_write(sock, res, [self](error_code ec, size_t) {
-		self->timer.cancel();
+	timer.expires_after(linger_time);
+	timer.async_wait([self](error_code ec) {
+		if (ec) return;
 		error_code e;
-		if (!ec && !self->srv->stopping && self->srv->linger_room()) {
-			self->sock.shutdown(tcp::socket::shutdown_send, e);
-			if (!e) {
-				self->uncount();
-				self->lingering = true;
-				self->srv->lingering_upgrades.insert(self);
-				self->timer.expires_after(linger_time);
-				self->timer.async_wait([self](error_code t) {
-					if (!t) self->end_linger();
-				});
-				return self->drain();
-			}
-		}
-		self->sock.shutdown(tcp::socket::shutdown_both, e);
 		self->sock.close(e);
 	});
+	// One write of the whole answer gives it all to the Windows kernel, which
+	// then sends it after the close. Small steps let the close cut it.
+	res_writer.emplace(res);
+	res_writer->limit(answer_write_step);
+	error_code e;
+	sock.non_blocking(true, e);
+	if (e) return on_answer_written(e);
+	write_answer();
+}
+
+// A pending overlapped send that the close cancels resets the connection on
+// Windows, and the client loses the part that it did not read. So the steps
+// go to the socket buffer, and the loop waits for room with no send pending.
+void ws_upgrade::write_answer() {
+	error_code ec;
+	while (!res_writer->is_done()) {
+		http::write_some(sock, *res_writer, ec);
+		if (ec == ba::error::would_block || ec == ba::error::try_again) {
+			auto self = shared_from_this();
+			sock.async_wait(tcp::socket::wait_write, [self](error_code w) {
+				if (w) return self->on_answer_written(w);
+				self->write_answer();
+			});
+			return;
+		}
+		if (ec) break;
+	}
+	on_answer_written(ec);
+}
+
+void ws_upgrade::on_answer_written(error_code ec) {
+	timer.cancel();
+	error_code e;
+	if (!ec && !srv->stopping && srv->linger_room()) {
+		sock.shutdown(tcp::socket::shutdown_send, e);
+		if (!e) {
+			lingering = true;
+			srv->lingering_upgrades.insert(shared_from_this());
+			auto self = shared_from_this();
+			timer.expires_after(linger_time);
+			timer.async_wait([self](error_code t) {
+				if (!t) self->end_linger();
+			});
+			return drain();
+		}
+	}
+	sock.shutdown(tcp::socket::shutdown_both, e);
+	sock.close(e);
 }
 
 void ws_upgrade::drain() {
@@ -1249,7 +1292,8 @@ void ws_upgrade::end_linger() {
 	lingering = false;
 	timer.cancel();
 	error_code e;
-	sock.close(e);
+	if (ws) beast::get_lowest_layer(*ws).close(e);
+	else sock.close(e);
 	srv->lingering_upgrades.erase(shared_from_this());
 }
 
@@ -1285,18 +1329,28 @@ void ws_upgrade::upgrade() {
 	});
 }
 
-// The refusal holds the stream until the close handshake ends.
+// The refusal holds no pending slot. It takes a place of the lingering
+// upgrades, and the time limit of the drain bounds its write and its close.
 void ws_upgrade::send_refusal() {
+	uncount();
 	auto self = shared_from_this();
+	if (!srv->linger_room()) {
+		error_code e;
+		beast::get_lowest_layer(*ws).close(e);
+		return;
+	}
+	lingering = true;
+	srv->lingering_upgrades.insert(self);
+	timer.expires_after(linger_time);
+	timer.async_wait([self](error_code ec) {
+		if (!ec) self->end_linger();
+	});
 	ws->async_write(ba::buffer(*srv->opt.origin_refusal_message),
 		[self](error_code ec, size_t) {
-			if (ec || self->srv->stopping) return;
+			if (ec || self->srv->stopping) return self->end_linger();
 			self->ws->async_close(
 				beast::websocket::close_code::policy_error,
-				[self](error_code) {
-					error_code e;
-					beast::get_lowest_layer(*self->ws).close(e);
-				});
+				[self](error_code) { self->end_linger(); });
 		});
 }
 

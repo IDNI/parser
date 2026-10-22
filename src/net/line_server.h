@@ -185,7 +185,8 @@ struct line_server_options {
 	std::function<bool(std::string_view origin)> accept_origin{};
 	/// websocket: with a value, a refused origin gets the upgrade, this
 	/// one text message and the close, and no session. No value answers
-	/// a refused origin with the HTTP answer 403.
+	/// a refused origin with the HTTP answer 403. docs/line_server.md
+	/// gives the limits of a refusal.
 	std::optional<std::string> origin_refusal_message{};
 	/// At this count the server refuses a new connection with busy_message.
 	size_t max_sessions = 16;
