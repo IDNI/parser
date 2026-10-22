@@ -26,6 +26,10 @@ struct test_evaluator : base_t {
 	using base_t::trv;
 	vector<string> seen;
 	size_t answers = 0;
+	/// The statement with this command name fails with an error report.
+	string failing;
+	/// The failed statement prints its report itself and keeps none.
+	bool prints_failure = false;
 
 	explicit test_evaluator(repl_base_options o = { .colors = false })
 		: base_t(o, repl_history_policy{ ".test_history" }) {}
@@ -36,6 +40,11 @@ struct test_evaluator : base_t {
 		r.cmd = string(tgf_repl_parser::instance().name(nt));
 		seen.push_back(r.cmd);
 		if (nt == tgf_repl_parser::quit_cmd) r.status = cmd_status::quit;
+		if (r.cmd == failing) {
+			r.status = cmd_status::error;
+			if (!prints_failure) r.report.error(
+				diagnostics::code::invalid_argument, "the command failed");
+		}
 		return r;
 	}
 	void end_answer() override { ++answers; }
@@ -163,6 +172,64 @@ TEST_SUITE("repl_evaluator_base") {
 		CHECK(r.value() == 1);
 		CHECK(e.seen == vector<string>{ "quit_cmd" });
 		CHECK(e.answers == 0u);
+	}
+
+	TEST_CASE("without stop_on_error a failed statement prints and goes on") {
+		test_evaluator e;
+		e.failing = "version_cmd";
+		string err;
+		auto r = eval_quiet(e, "version . license", err);
+		REQUIRE(r.has_value());
+		CHECK(r.value() == 0);
+		CHECK_FALSE(r.report().has_error());
+		CHECK(err.find("the command failed") != string::npos);
+		CHECK(e.seen == vector<string>{ "version_cmd", "license_cmd" });
+	}
+
+	TEST_CASE("stop_on_error gives the report of the failed statement") {
+		test_evaluator e({ .colors = false, .stop_on_error = true });
+		e.failing = "version_cmd";
+		string err;
+		auto r = eval_quiet(e, "version . license", err);
+		CHECK_FALSE(r.has_value());
+		REQUIRE(r.report().has_error());
+		CHECK(r.report().first_error_code()
+			== diagnostics::code::invalid_argument);
+		CHECK(r.report().first_error_message() == "the command failed");
+		// the caller prints the report, so eval() does not
+		CHECK(err.empty());
+		CHECK(e.seen == vector<string>{ "version_cmd" });
+		CHECK(e.answers == 1u);
+	}
+
+	TEST_CASE("stop_on_error gives the report of a parse error") {
+		test_evaluator e({ .colors = false, .stop_on_error = true });
+		string err;
+		auto r = eval_quiet(e, "no such command", err);
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().has_error());
+		CHECK(err.empty());
+		CHECK(e.seen.empty());
+	}
+
+	TEST_CASE("stop_on_error names a failure whose report was printed") {
+		test_evaluator e({ .colors = false, .stop_on_error = true });
+		e.failing = "version_cmd";
+		e.prints_failure = true;
+		auto r = e.eval("version . license");
+		CHECK_FALSE(r.has_value());
+		REQUIRE(r.report().has_error());
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::statement_failed);
+		CHECK(e.seen == vector<string>{ "version_cmd" });
+	}
+
+	TEST_CASE("stop_on_error keeps the value of a text without a failure") {
+		test_evaluator e({ .colors = false, .stop_on_error = true });
+		auto r = e.eval("version . license");
+		REQUIRE(r.has_value());
+		CHECK(r.value() == 0);
+		CHECK(e.seen == vector<string>{ "version_cmd", "license_cmd" });
 	}
 
 	TEST_CASE("reprompt sets the prompt of the front end") {

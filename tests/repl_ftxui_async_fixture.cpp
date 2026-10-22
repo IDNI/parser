@@ -29,6 +29,10 @@ struct slow_evaluator {
 
 	const char* stop_text() { return front->stop_requested() ? "yes" : "no"; }
 
+	void print_report(const idni::diagnostics::report& rep) const {
+		rep.print(std::cerr, idni::term::colors(false));
+	}
+
 	// Asks for a secret that gets no block of @p pages pages.
 	void ask_with_no_pages([[maybe_unused]] size_t pages) {
 #ifdef SECRET_PAGES_CAN_FAIL
@@ -85,6 +89,11 @@ struct slow_evaluator {
 		} else if (text == "check") {
 			std::cout << "stop: " << stop_text() << "\n";
 			result = 0;
+		} else if (text == "fail") {
+			// a failed statement of an evaluator with stop_on_error
+			std::cout << "failed: " << text << "\n";
+			result.error(idni::diagnostics::code::runtime_error,
+				"the statement fail failed");
 		} else if (text == "incomplete") result = 2;
 		else if (text == "quit") {
 			std::cout << "Quit.\n";
@@ -123,6 +132,8 @@ int main(int argc, char** argv) {
 		idni::repl<slow_evaluator> repl(evaluator, "test> ", {});
 		evaluator.reprompt();
 		auto run = repl.run();
+		if (run.report().has_error())
+			run.report().print(std::cerr, idni::term::colors(false));
 		return run.has_value() ? run.value() : 1;
 	}
 	idni::repl_ftxui repl(evaluator, "test> ", {});
