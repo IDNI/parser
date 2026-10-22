@@ -128,8 +128,9 @@ struct stream_line_transport final : line_transport {
 		return !ec;
 	}
 
-	bool send_line(const std::string& line) override {
-		return write({ ba::buffer(line), ba::buffer("\n", 1) });
+	bool send_line(std::string_view line) override {
+		return write({ ba::buffer(line.data(), line.size()),
+			ba::buffer("\n", 1) });
 	}
 
 	read_status read_line(std::string& line) override {
@@ -237,8 +238,8 @@ struct websocket_line_transport final : line_transport {
 		return !ec;
 	}
 
-	bool send_line(const std::string& line) override {
-		return write(ba::buffer(line));
+	bool send_line(std::string_view line) override {
+		return write(ba::buffer(line.data(), line.size()));
 	}
 
 	read_status read_line(std::string& line) override {
