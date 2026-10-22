@@ -1,0 +1,33 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+#ifndef __IDNI__PARSER__UTILITY__SECRET_PROMPT_H__
+#define __IDNI__PARSER__UTILITY__SECRET_PROMPT_H__
+
+#include <string_view>
+
+#include "diagnostics.h"
+#include "secret_bytes.h"
+
+namespace idni {
+
+/// Read one line of a secret from the terminal into secret_bytes: no
+/// echo, no history, the line end is dropped. A stdin that is no
+/// terminal reads one line as it is. The value is empty at the end of
+/// the input. The prompt goes to stderr, then one line end after the
+/// input. A Windows console gives the secret as UTF-8.
+///
+/// SIGINT, SIGTERM, SIGHUP or SIGQUIT during the read gives the echo
+/// back and the error answer_cancelled. Then the signal acts as the
+/// program set it, so a default action ends the process.
+///
+/// A stdin that is no terminal is read through the stdio buffer, so the
+/// order with earlier reads stays. That buffer is not wiped, so give a
+/// secret through a terminal where the memory matters.
+diagnostics::result<secret_bytes> read_secret(std::string_view prompt);
+
+} // namespace idni
+
+#include "secret_prompt.tmpl.h"
+
+#endif // __IDNI__PARSER__UTILITY__SECRET_PROMPT_H__

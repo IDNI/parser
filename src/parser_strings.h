@@ -253,6 +253,8 @@ struct messages {
 		"The input ended before an answer";
 	static constexpr sv answer_cancelled       =
 		"The question was closed without an answer";
+	static constexpr sv secret_read_failed     =
+		"Cannot read the secret from stdin";
 	static constexpr sv json_int_too_long       =
 		"A JSON integer has more digits than the limit";
 	static constexpr sv json_too_deep           =
@@ -263,6 +265,8 @@ struct messages {
 		"A JSON number is NaN or an infinity";
 	static constexpr sv json_integer_text       =
 		"The text is no canonical decimal integer";
+	static constexpr sv secret_signals_unwatched =
+		"Cannot watch the signals of the terminal";
 	// a REPL text that goes on in the next line
 	static constexpr sv incomplete_input       = "incomplete input";
 	static constexpr sv no_grammar_loaded      =
