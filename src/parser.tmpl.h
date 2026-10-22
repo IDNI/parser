@@ -301,7 +301,10 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  revisit_(std::move(other.revisit_)),
 	  reprocess_epoch_(other.reprocess_epoch_),
 	  fromS(std::move(other.fromS)), need_fromS(other.need_fromS),
-	  cache(std::move(other.cache)), refi(std::move(other.refi)),
+	  cache(std::move(other.cache)),
+	  live_count(std::move(other.live_count)),
+	  live_items(std::move(other.live_items)),
+	  dead_rules(std::move(other.dead_rules)),
 	  gcready(std::move(other.gcready)),
 	  sorted_citem(std::move(other.sorted_citem)),
 	  rsorted_citem(std::move(other.rsorted_citem)),
@@ -428,29 +431,37 @@ bool parser<C, T>::nullable(const item& i) const {
 	return i.dot < n_literals(i) && g.nullable(get_lit(i));
 }
 template <typename C, typename T>
-void parser<C, T>::remove_item(const item& i){
-	MC(count(cnt.remove_item_calls);)
-	if(i.set == 0) return;
-	bool inserted = gcready.insert(i).second;
-	if (!inserted) return; // return if already in gc_ready
-	const container_t& cont = S[i.from];
-	MC(count(cnt.remove_item_scan_total, cont.size());)
-	for (auto it = cont.begin(); it != cont.end(); ++it){
-		if (it->set == 0) continue;
-		if (!completed(*it) && get_lit(*it) == get_nt(i)) {
-			auto rit = refi.find(*it);
-			if (rit == refi.end()){
-				continue;
-			}
-			MC(count(cnt.refi_decrements);)
-			if (--rit->second == 0) {
-				MC(count(cnt.refi_zero_hits);)
-				refi.erase(rit);
-				if (po.enable_gc) remove_item(*it);
-			}
+void parser<C, T>::gc_count(const item& i) {
+	if (!po.enable_gc || !live_items.insert(i).second) return;
+	MC(count(cnt.gc_live_counts);)
+	++live_count[{ get_nt(i).n(), i.from }];
+	MC(maks(cnt.gc_live_size_peak, live_items.size());)
+}
+template <typename C, typename T>
+void parser<C, T>::gc_uncount(const item& i) {
+	if (!po.enable_gc || !live_items.erase(i)) return;
+	MC(count(cnt.gc_live_uncounts);)
+	rule_key key{ get_nt(i).n(), i.from };
+	auto it = live_count.find(key);
+	if (--it->second == 0) live_count.erase(it), dead_rules.push_back(key);
+}
+// A count can fall to zero and rise again inside a position, so a rule is
+// dead only when its count is still zero at the end of the position.
+template <typename C, typename T>
+void parser<C, T>::gc_free_dead_rules() {
+	while (!dead_rules.empty()) {
+		auto [nt, from] = dead_rules.back();
+		dead_rules.pop_back();
+		if (live_count.contains({ nt, from }) || from >= cache.size())
+			continue;
+		MC(count(cnt.gc_dead_rules);)
+		for (const wait_entry& e : cache[from]) {
+			if (e.nt != nt) continue;
+			MC(count(cnt.gc_dead_waiters);)
+			gcready.insert(e.it);
+			gc_uncount(e.it);
 		}
 	}
-	return;
 }
 template <typename C, typename T>
 std::pair<typename parser<C, T>::container_iter, bool>
@@ -668,11 +679,6 @@ void parser<C, T>::complete(const item& i, container_t& t, container_t& c,
 				" +  adding to t1 \t\t\t", i) << TC.CLEAR() <<
 				"\n";)
 		}
-		// whence the item is completed, then
-		// decrement the refcount for the one
-		// that predicted and inserted it
-		//if (refi.count(i) && refi[i] > 0) --refi[i];
-		//return;
 	}
 	// i is genuinely completed here; the parked return above never
 	// reaches this point.
@@ -711,6 +717,9 @@ void parser<C, T>::complete(const item& i, container_t& t, container_t& c,
 		if (!in_S && !in_U) continue;
 		DBGP(print(std::cout << " ?  checking \t\t\t\t", *it) << "\n";)
 		item j(*it); ++j.dot, j.set = i.set;
+		// a character class completes once, so its waiter is spent
+		if (po.enable_gc && g.is_cc_fn(smbl.n()))
+			gcready.insert(*it), gc_uncount(*it);
 		if (!o.dynamic_grow_nts.empty()) {
 			auto ann = dyn_child_span.find(*it);
 			bool inherits = ann != dyn_child_span.end();
@@ -770,26 +779,8 @@ void parser<C, T>::complete(const item& i, container_t& t, container_t& c,
 				MC(maks(cnt.completion_deps_size_peak,
 					completion_deps[ckey].size());)
 			}
-			if (po.enable_gc) {
-			// — record the new GC‐edge for parent → j
-			DBGP(print(std::cout << "Add Edge: ", *it) << " --> ";)
-			DBGP(print(std::cout, j) << std::endl;)
-			++refi[*it];
-
-			// — your existing “added to t2” debug line
 			DBGP(print(std::cout << TC.MAGENTA() <<
 				" +  adding to t2 \t\t\t", j) << TC.CLEAR() << "\n";)
-
-			// — now remove the old GC‐edge for parent → i
-			DBGP(print(std::cout << "Remove Edge: ", *it) << " --> ";)
-			DBGP(print(std::cout, i) << std::endl;)
-			auto rit = refi.find(*it);
-			DBG(assert(rit != refi.end() && rit->second>0);)
-			if (--rit->second == 0) {
-				refi.erase(rit);
-				remove_item(*it);
-			}
-			}
 		}
 	}
 	//gcready.insert(i);
@@ -836,17 +827,8 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch,
 			has_inherited = true;
 		}
 	}
+	bool predicted = false;
 	for (size_t p : g.prod_ids_of_literal(get_lit(i))) {
-		// predicting item should have ref count increased
-		// since predicting item, for its advancement over
-		// non-terminal, depends on the completion of
-		// predicted item.
-		// same item can predict one or more predicted
-		// items, if added, must increment predicting
-		// item accordingly.
-		// if different items predict the same predicted
-		// item, just use one
-		// Should we use S[n] to see if new item is insertable
 		for (size_t c = 0; c != g.n_conjs(p); ++c) {
 			//just once
 			if (c==0 && parl.nt()) cache_insert(parl.n(), i.set, i);
@@ -872,13 +854,12 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch,
 				//}
 			}
 			if (has_inherited) merge_dyn_child_span(j, inherited);
-			if (po.enable_gc) {
-				MC(count(cnt.refi_increments);)
-				++refi[i];
-				MC(maks(cnt.refi_size_peak, refi.size());)
-			}
+			predicted = true;
 		}
 	}
+	// no item of the rule to count, so no count falls to zero
+	if (po.enable_gc && !predicted)
+		dead_rules.push_back({ parl.n(), i.set });
 }
 template <typename C, typename T>
 void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
@@ -892,20 +873,7 @@ void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
 		: !at_end && ch == get_lit(i).t();
 	DBGP(std::cout << (ok ? "SUCCESS" : "FAIL") << "\n";)
 	if (!ok) {
-		if(po.enable_gc) {
-			//when the item fails, decrement refcount of items that
-			//predicted it i.e predicting items ( only the one) for
-			// which refc was incremented when this item was predicted
-			auto rit = refi.find(i);
-			if (rit != refi.end()) {
-				MC(count(cnt.refi_decrements);)
-				if (--rit->second == 0) {
-					MC(count(cnt.refi_zero_hits);)
-					refi.erase(rit);
-				}
-			}
-			remove_item(i);
-		}
+		if (po.enable_gc) gcready.insert(i), gc_uncount(i);
 		return;
 	}
 	// a terminal literal carries no head of its own to register against,
@@ -939,15 +907,16 @@ void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
 		"]: \t", j) << std::endl;)
 	if (S[j.set].find(j) == S[j.set].end()) {
 		S[j.set].insert(j);
+		gc_count(j);
 		if (any_conj) forward_deps[i].push_back(j);
 	}
+	gc_uncount(i);
 	if (need_fromS) {
 		MC(count(cnt.fromS_writes);)
 		fromS[j.from].insert(j.set);
 	}
 	DBGP(print(std::cout << "Add Edge: ", i) << " --> ";)
 	DBGP(print(std::cout, j) << std::endl;)
-	//++refi[i];
 }
 template <typename C, typename T>
 void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
@@ -962,16 +931,17 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 	bool eof = at_end;
 	//DBG(std::cout << "\tEOF: " << (eof ? "true" : "false") << "\n";)
 	bool eof_fn = g.is_eof_fn(l.n());
+	auto dead = [&] { if (po.enable_gc) gcready.insert(i), gc_uncount(i); };
 	if (eof_fn) {
-		if (!eof) return;
+		if (!eof) return dead();
 		auto eofprods = g.prod_ids_of_literal(l);
 		p = eofprods.size() == 1 ? *eofprods.begin()
 			: g.add_char_class_production(l, ch);
 	} else {
 		// only the eof class matches at the end of the input
-		if (eof) return;
+		if (eof) return dead();
 		p = g.get_char_class_production(l, ch);
-		if (p == static_cast<size_t>(-1)) return;
+		if (p == static_cast<size_t>(-1)) return dead();
 	}
 	if (!eof) n++;
 	if( l.nt()) cache_insert(l.n(), i.set, i);
@@ -986,10 +956,7 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 	}
 	DBGP(print(std::cout << "Add Edge: ", i) << " --> ";)
 	DBGP(print(std::cout, k) << "\n";)
-	//++refi[i];
-	// i is scanned over and item k is completed so collectible.
-	if (po.enable_gc) gcready.insert(i);
-	//gcready.insert(k);
+	// i is collectible only after k completes it, in complete()
 	if (eof_fn) c.insert(k); // add current item for completion if eof_fn
 }
 
@@ -1144,7 +1111,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// Skip every write for non-conjunctive grammars with GC off.
 	need_fromS = po.enable_gc || any_conj;
 	S.clear(), U.clear(), snapshot_.clear(), fromS.clear(),
-		bin_tnt.clear(), refi.clear(),
+		bin_tnt.clear(), live_count.clear(), live_items.clear(),
+		dead_rules.clear(),
 		cache.clear(), gcready.clear(), sorted_citem.clear(),
 		rsorted_citem.clear(), completion_deps.clear(),
 		completion_count.clear(), complete_memo.clear(),
@@ -1164,10 +1132,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 						: g.start_literal();
 	container_t t, c;
 	for (size_t p : g.prod_ids_of_literal(start_lit))
-		for (size_t cj = 0; cj != g.n_conjs(p); ++cj) {
-			auto [it, _] = add(t, { 0, p, cj, 0, 0 });
-			if (po.enable_gc) ++refi[*it];
-		}
+		for (size_t cj = 0; cj != g.n_conjs(p); ++cj)
+			add(t, { 0, p, cj, 0, 0 });
 	size_t r = 1, cb = 0; // row and cel beginning
 	size_t proc = 0;
 	T ch = 0;
@@ -1201,7 +1167,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 			size_t lproc = 0;
 			//DBGP(print(std::cout << "t:\n", t);)
 			for (const item& x : t) {
-				S[x.set].insert(x);
+				if (S[x.set].insert(x).second) gc_count(x);
 				if (need_fromS) {
 					MC(count(cnt.fromS_writes);)
 					fromS[x.from].insert(x.set);
@@ -1216,11 +1182,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 			// which must be parked in c every round so that
 			// resolve_conjunctions() sees its whole group. Retraction,
 			// GC erase, dynamic grammar growth and span merges bump
-			// reprocess_epoch_ and force a full pass. GC forces it
-			// always: its reference counts rely on predict() running
-			// on every revisit.
+			// reprocess_epoch_ and force a full pass.
 			const auto& cur = S[n].values();
-			if (po.enable_gc || reprocess_epoch_ != epoch
+			if (reprocess_epoch_ != epoch
 				|| done > cur.size())
 				epoch = reprocess_epoch_, done = 0,
 				revisit_.clear();
@@ -1294,18 +1258,18 @@ parser<C, T>::result parser<C, T>::_parse() {
 					build_forest(*f, curroot);
 				}
 		}
-		if (po.enable_gc) {
+		// a parse that cannot go on keeps its chart for the error report
+		if (po.enable_gc && S.size() > n + 1 && !S[n + 1].empty()) {
+			// a completed item completes its waiters only at its own
+			// position, so it keeps its rule alive until the end of it
+			for (const item& x : S[n]) if (completed(x)) gc_uncount(x);
+			if (U.size() > n)
+				for (const item& x : U[n])
+					if (completed(x)) gc_uncount(x);
+			gc_free_dead_rules();
 			for (auto it = gcready.begin(); it != gcready.end();) {
 				auto rm = *it;
 				if ((rm.set + po.gc_lag) <= n) {
-					bool can_remove = true;
-					if (auto rit = refi.find(rm); rit != refi.end()) {
-						if (rit->second > 0) {
-							can_remove = false;
-							MC(count(cnt.gcready_skipped_refcounted);)
-						} else refi.erase(rit);
-					}
-					if (!can_remove) { ++it; continue; }
 					// the binarized tree reads a partial rhs of 2+ symbols
 					if (o.binarize && !completed(rm) && rm.dot >= 2) {
 						it = gcready.erase(it);
@@ -1365,7 +1329,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		for (size_t i = 0; i < S.size(); i++) s_remaining += S[i].size();
 		count(cnt.s_total_remaining, s_remaining);
 		count(cnt.gcready_size_final, gcready.size());
-		count(cnt.refi_size_final, refi.size());
+		count(cnt.gc_live_size_final, live_items.size());
 	})
 
 	if (debug) debug = false;
@@ -1455,8 +1419,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 template <typename C, typename T>
 void parser<C, T>::release_recognition() {
 	auto drop = [](auto& c) { std::decay_t<decltype(c)> e; std::swap(c, e); };
-	drop(U), drop(snapshot_), drop(revisit_), drop(fromS), drop(cache),
-	drop(refi), drop(gcready), drop(completion_deps),
+	drop(U), drop(snapshot_), drop(revisit_), drop(fromS),
+	drop(cache), drop(live_count), drop(live_items), drop(dead_rules),
+	drop(gcready), drop(completion_deps),
 	drop(completion_count), drop(counted_completions), drop(forward_deps),
 	drop(complete_memo), drop(dyn_child_span);
 }

@@ -28,13 +28,11 @@ using id_t = idni::int_t;
 	X(t_size_peak,                "t size peak") \
 	X(c_size_peak,                "c size peak") \
 	X(completion_deps_size_peak,  "completion deps size peak") \
-	X(refi_increments,            "refi increments") \
-	X(refi_decrements,            "refi decrements") \
-	X(refi_zero_hits,             "refi zero hits") \
-	X(refi_size_peak,             "refi size peak") \
-	X(gcready_skipped_refcounted, "gcready skipped refcounted") \
-	X(remove_item_calls,          "remove item calls") \
-	X(remove_item_scan_total,     "remove item scan total") \
+	X(gc_live_counts,             "gc live counts") \
+	X(gc_live_uncounts,           "gc live uncounts") \
+	X(gc_dead_rules,              "gc dead rules") \
+	X(gc_dead_waiters,            "gc dead waiters") \
+	X(gc_live_size_peak,          "gc live size peak") \
 	X(conjunction_attempts,       "conjunction attempts") \
 	X(conjunction_failures,       "conjunction failures") \
 	X(cascade_uncomplete_calls,   "cascade uncomplete calls") \
@@ -44,7 +42,7 @@ using id_t = idni::int_t;
 	X(s_total_remaining,          "S total remaining") \
 	X(gc_collected,               "gc collected") \
 	X(gcready_size_final,         "gcready size final") \
-	X(refi_size_final,            "refi size final") \
+	X(gc_live_size_final,         "gc live size final") \
 	X(bintree_get_hits,           "bintree get() hits") \
 	X(bintree_get_misses,         "bintree get() misses") \
 	X(bintree_geth_calls,         "bintree geth() calls") \
