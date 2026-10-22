@@ -967,6 +967,20 @@ add_test(NAME serve_option
 		"${CMAKE_CURRENT_BINARY_DIR}"
 		"${CMAKE_GENERATOR}")
 
+# An installed SDK without net builds a consumer of its net declarations.
+if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	add_test(NAME sdk_consumer_no_net
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/sdk-consumer-no-net"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
+endif()
+
 # dep_ensure shell bridge: hermetic, fake producer, build-local scratch prefix.
 # Skipped only when bash is unavailable.
 find_program(TAU_TEST_BASH bash NO_CACHE)
