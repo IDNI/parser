@@ -376,6 +376,14 @@ TEST_CASE("empty source produces no tokens") {
 	CHECK(data.empty());
 }
 
+TEST_CASE("diagnostics include the loaded grammar's negation cycles") {
+	syntax_highlighting hl(
+		"start => a | 'q'. a => d & ~b. b => d & ~a. d => \"x\".");
+	REQUIRE(hl.good());
+	CHECK(hl.diagnostics().find("Negations can form a cycle")
+		!= string::npos);
+}
+
 // --- Bad grammar ---
 
 TEST_CASE("bad grammar gives good() == false, diagnostics, no exception") {

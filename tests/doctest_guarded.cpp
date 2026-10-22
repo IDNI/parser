@@ -97,6 +97,7 @@ TEST_CASE("the report of fn passes through unchanged") {
 	CHECK(r.report().first_error_code() == code::not_found);
 	CHECK(r.report().first_error_message() == "no such key");
 	CHECK(r.report().error_text_attr(label::name) == "k");
+	CHECK(r.report().has_warning());
 	CHECK_FALSE(r.report().out_of_memory());
 }
 
@@ -241,6 +242,7 @@ TEST_CASE("the fixed field of out_of_memory") {
 		rep.demote_errors_to_warnings();
 		CHECK_FALSE(rep.has_error());
 		CHECK_FALSE(rep.out_of_memory());
+		CHECK(rep.has_warning());
 		std::ostringstream os;
 		rep.print(os, term::colors(false));
 		CHECK(os.str() == "Out of memory.\n");

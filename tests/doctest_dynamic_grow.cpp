@@ -1116,6 +1116,48 @@ TEST_SUITE("dynamic grow: conjunctive parent rejected by resolution") {
 		probe.start = type_name_l.n();
 		CHECK_FALSE(p.parse("Point", 5, probe).found);
 	}
+
+	TEST_CASE("a conjunctive child grows only over the spans its group "
+		"accepts")
+	{
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start")), def(nts("def")),
+			alt(nts("alt")), name(nts("name")), kw(nts("kw")),
+			chars(nts("chars")), alpha(nts("alpha"));
+		char_class_fns<char> cc = predefined_char_classes<char>(
+			{ "alpha" }, nts);
+		ps(start, def | alt);
+		ps(def, prods<char>("t ") + name + "=" + "X");
+		ps(name, chars & ~kw);
+		ps(kw, prods<char>("Bad"));
+		ps(alt, prods<char>("t Bad=X"));
+		ps(chars, alpha);
+		ps(chars, chars + alpha);
+		grammar<char> g(nts, ps, start, cc);
+
+		lit<char> type_name_l = g.nt("type_name");
+		size_t def_id = g.nt("def").n(), name_id = g.nt("name").n();
+
+		parser<char>::options popt;
+		popt.dynamic_grow_nts = { { def_id, name_id } };
+		popt.on_dynamic_grow = [&](parser<char>::input& in, size_t,
+			size_t from, size_t to)
+		{
+			g.add_dynamic_production_from(type_name_l,
+				in.get_terminals(from, to));
+		};
+		parser<char> p(g, popt);
+		parser<char>::parse_options probe;
+		probe.start = type_name_l.n();
+
+		string bad = "t Bad=X";
+		REQUIRE(p.parse(bad.c_str(), bad.size()).found);
+		CHECK_FALSE(p.parse("Bad", 3, probe).found);
+
+		string good = "t Point=X";
+		REQUIRE(p.parse(good.c_str(), good.size()).found);
+		CHECK(p.parse("Point", 5, probe).found);
+	}
 }
 
 TEST_SUITE("dynamic grow: confirmation is tagged by parent, not just "

@@ -297,9 +297,15 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  owned_grammar_(std::move(other.owned_grammar_)), g(other.g),
 	  o(std::move(other.o)), po(std::move(other.po)),
 	  in_(std::move(other.in_)), S(std::move(other.S)),
-	  U(std::move(other.U)), snapshot_(std::move(other.snapshot_)),
+	  snapshot_(std::move(other.snapshot_)),
 	  revisit_(std::move(other.revisit_)),
 	  reprocess_epoch_(other.reprocess_epoch_),
+	  groups_(std::move(other.groups_)),
+	  done_nts_(std::move(other.done_nts_)),
+	  possible_nt_(std::move(other.possible_nt_)),
+	  possible_conj_(std::move(other.possible_conj_)),
+	  parked_next_(std::move(other.parked_next_)), pos_(other.pos_),
+	  cycle_(std::move(other.cycle_)),
 	  fromS(std::move(other.fromS)), need_fromS(other.need_fromS),
 	  cache(std::move(other.cache)),
 	  live_count(std::move(other.live_count)),
@@ -308,11 +314,7 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  gcready(std::move(other.gcready)),
 	  sorted_citem(std::move(other.sorted_citem)),
 	  rsorted_citem(std::move(other.rsorted_citem)),
-	  completion_deps(std::move(other.completion_deps)),
 	  use_citem_index(other.use_citem_index),
-	  completion_count(std::move(other.completion_count)),
-	  counted_completions(std::move(other.counted_completions)),
-	  forward_deps(std::move(other.forward_deps)),
 	  any_conj(other.any_conj),
 	  complete_memo(std::move(other.complete_memo)),
 	  dyn_child_span(std::move(other.dyn_child_span)),
@@ -468,15 +470,6 @@ std::pair<typename parser<C, T>::container_iter, bool>
 	parser<C, T>::add(container_t& t, const item& i)
 {
 	//DBGP(print(std::cout <<" +  trying to add\t\t\t", i) <<"\n";)
-	// do not add if uncompleted
-	// U is empty for non-conjunctive grammars (cascade never fires);
-	// avoid the find on the per-set bucket entirely in that case.
-	if (any_conj) {
-		if (U.size() < S.size()) U.resize(S.size());
-		auto& ucont = U[i.set];
-		if (auto uit = ucont.find(i); uit != ucont.end())
-			return { uit, false };
-	}
 	auto& cont = S[i.set];
 	if (auto sit = cont.find(i); sit != cont.end())
 		return { sit, false };
@@ -497,8 +490,6 @@ std::pair<typename parser<C, T>::container_iter, bool>
 		if (add(t, j).second) {
 			DBGP(print(std::cout <<
 				" +  adding to t from nullable\t\t", j) <<"\n";)
-			if (any_conj) forward_deps[*std::next(t.begin(), pos)]
-								.push_back(j);
 		}
 	}
 	return { std::next(t.begin(), pos), true };
@@ -547,14 +538,6 @@ bool parser<C, T>::gives_children(const std::map<size_t, size_t>& leads,
 	auto it = leads.find(i.prod);
 	return it == leads.end() || it->second == i.con;
 }
-template <typename C, typename T>
-bool parser<C, T>::nt_still_completed(size_t nt_id, size_t from, size_t set)
-	const
-{
-	completion_key ckey{ nt_id, from, set };
-	auto it = completion_count.find(ckey);
-	return it != completion_count.end() && it->second > 0;
-}
 
 // waiting items of one position; the nt id groups them by symbol
 template <typename C, typename T>
@@ -574,97 +557,173 @@ void parser<C, T>::cache_erase(size_t nt, size_t pos, const item& i) {
 }
 
 template <typename C, typename T>
-void parser<C, T>::retract_item(const item& x, container_t& c) {
-	++reprocess_epoch_;
-	if (U.size() < S.size()) U.resize(S.size());
-	c.erase(x);
-	if (x.set >= S.size()) return;
-	auto sit = S[x.set].find(x);
-	U[x.set].insert(x);
-	if (sit == S[x.set].end()) return;
-	S[x.set].erase(sit);
-	if (!completed(x) && get_lit(x).nt())
-		cache_erase(get_lit(x).n(), x.set, x);
-	if (auto fit = fromS.find(x.from); fit != fromS.end()) {
-		MC(count(cnt.fromS_reads);)
-		fit->second.erase(x.set);
-		if (fit->second.empty()) fromS.erase(fit);
+bool parser<C, T>::divert(const item& x) {
+	// a scanned conjunct ends at the next position, where its group is
+	if (x.set != pos_) return parked_next_.insert(x), true;
+	auto [it, fresh] = groups_.try_emplace({ x.prod, x.from });
+	conj_group& grp = it->second;
+	// the empty span does not depend on the input
+	if (fresh && x.from == pos_) grp.value = g.all_conjuncts_null(
+		g[x.prod]) ? conj_value::yes : conj_value::no;
+	if (grp.value == conj_value::yes) {
+		DBG(assert(!negative(x));)
+		return false;
 	}
-	if (auto fwit = forward_deps.find(x); fwit != forward_deps.end()) {
-		auto fwd = std::move(fwit->second);
-		forward_deps.erase(fwit);
-		for (const item& d : fwd) retract_item(d, c);
-	}
-	if (completed(x) && get_nt(x).nt()) {
-		if (counted_completions.erase(x)) {
-			completion_key dkey{ get_nt(x).n(), x.from, x.set };
-			auto dcit = completion_count.find(dkey);
-			if (dcit != completion_count.end()
-				&& dcit->second > 0) --dcit->second;
-			cascade_uncomplete(get_nt(x).n(), x.from, x.set, c);
-		}
-	}
+	if (grp.value == conj_value::no) return gc_uncount(x), true;
+	// a parked conjunct keeps its rule alive, so gc keeps the waiters
+	// the solver reads
+	gc_count(x);
+	if (std::find(grp.items.begin(), grp.items.end(), x)
+		== grp.items.end()) grp.items.push_back(x);
+	return true;
 }
-
 template <typename C, typename T>
-void parser<C, T>::cascade_uncomplete(size_t nt_id, size_t from, size_t set,
-	container_t& c)
+bool parser<C, T>::possible(size_t nt) const {
+	return nt < possible_nt_.size() && possible_nt_[nt];
+}
+template <typename C, typename T>
+typename parser<C, T>::conj_value parser<C, T>::group_value(size_t p,
+	size_t from, const conj_group* grp) const
 {
-	MC(count(cnt.cascade_uncomplete_calls);)
-	if (nt_still_completed(nt_id, from, set)) return;
-	completion_key ckey{ nt_id, from, set };
-	auto dit = completion_deps.find(ckey);
-	if (dit == completion_deps.end()) return;
-	auto deps = std::move(dit->second);
-	completion_deps.erase(dit);
-	MC(count(cnt.cascade_dep_total, deps.size());)
-	for (const item& dep : deps) retract_item(dep, c);
+	conj_value v = conj_value::yes;
+	for (size_t c = 0; c != g.n_conjs(p); ++c) {
+		const auto& conj = g[p][c];
+		const bool one_nt = conj.size() == 1 && conj[0].nt();
+		conj_value s = conj_value::no;
+		if ((grp && std::any_of(grp->items.begin(), grp->items.end(),
+				[c](const item& x) { return x.con == c; }))
+			|| (one_nt && done_nts_.contains({ conj[0].n(), from })))
+			s = conj_value::yes;
+		else if (possible_conj_.contains({ p, c })
+			|| (one_nt && possible(conj[0].n())))
+			s = conj_value::unknown;
+		if (conj.neg && s != conj_value::unknown)
+			s = s == conj_value::yes ? conj_value::no : conj_value::yes;
+		if (s == conj_value::no) return s;
+		if (s == conj_value::unknown) v = s;
+	}
+	return v;
 }
-
+// Every span inside [from, pos_] is decided, so only an item that waits at
+// from, with its other literals empty, can still complete over the span.
 template <typename C, typename T>
-void parser<C, T>::resolve_conjunctions(container_t& c) {
-	if (c.size() == 0) return;
-	MC(count(cnt.conjunction_attempts);)
-	MC(maks(cnt.c_size_peak, c.size());)
-	DBGP(std::cout << TC.BLUE() << "resolve conjunctions...\n"
-		<< TC.CLEAR();)
-	std::map<std::pair<size_t, size_t>, std::set<item>> ps;
-	// reorder by prod/from
-	for (const item& x : c) ps[{ x.prod, x.from }].insert(x);
-	for (const auto& pr : ps) {
-		bool conj_failed = false;
-		auto p = pr.first.first;
-		for (size_t con = 0; con != g[p].size(); ++con) {
-			DBGP(std::cout << "`" << g[p][con] << "`" << std::endl;)
-			bool neg = g[p][con].neg;
-			bool found = false;
-			for (const auto& x : pr.second) {
-				DBGP(print(std::cout << "\tcheck p: " << p
-					<< " c: " << con << " x.con: " << x.con
-					<< " ", x) << std::endl;)
-				if (x.con == con) { found = true; break; }
-				if (!neg) continue;
-				if (g[p][con].size() == 1
-					&& g[p][con][0].nt()
-					&& nt_still_completed(g[p][con][0].n(),
-						x.from, x.set))
-				{
-					found = true; break;
-				}
+void parser<C, T>::possible_sets(size_t from) {
+	possible_nt_.clear(), possible_conj_.clear();
+	auto mark = [this](size_t nt) {
+		if (possible(nt)) return false;
+		if (possible_nt_.size() <= nt) possible_nt_.resize(nt + 1);
+		possible_nt_[nt] = true;
+		return true;
+	};
+	auto rest_empty = [this](const item& w) {
+		const auto& conj = g[w.prod][w.con];
+		for (size_t k = w.dot + 1; k < conj.size(); ++k)
+			if (!g.nullable(conj[k])) return false;
+		return true;
+	};
+	for (bool changed = true; changed; ) {
+		changed = false;
+		for (const auto& [key, grp] : groups_)
+			if (key.second == from && grp.value == conj_value::unknown
+				&& group_value(key.first, from, &grp)
+					!= conj_value::no)
+				changed |= mark(g(key.first).n());
+		if (from >= cache.size()) continue;
+		for (const wait_entry& e : cache[from]) {
+			const item& w = e.it;
+			if (e.nt == dead_wait || w.from != from || !possible(e.nt)
+				|| !rest_empty(w)) continue;
+			if (!g.conjunctive(w.prod)) {
+				changed |= mark(g(w.prod).n());
+				continue;
 			}
-			DBGP(std::cout << "found: " << found
-					<< " neg: " << neg << "\n";)
-			if ((conj_failed = neg == found)) break;
-		}
-		if (conj_failed) {
-			MC(count(cnt.conjunction_failures);)
-			for (const auto& x : pr.second) {
-				DBGP(print(std::cout << "UNCOMPLETING: ", x) << std::endl;)
-				retract_item(x, c);
-			}
+			changed |= possible_conj_.insert({ w.prod, w.con }).second;
+			auto it = groups_.find({ w.prod, from });
+			const conj_group* grp = it == groups_.end() ? nullptr
+				: &it->second;
+			if (grp && grp->value == conj_value::no) continue;
+			if (group_value(w.prod, from, grp) != conj_value::no)
+				changed |= mark(g(w.prod).n());
 		}
 	}
-	//DBG(std::cout << "... conjunctions resolved\n";)
+}
+// Each span is decided once. A span of a higher start is shorter, so it is
+// decided first, and a group never changes its value after it.
+template <typename C, typename T>
+void parser<C, T>::decide_spans(container_t& t) {
+	for (;;) {
+		size_t from = SIZE_MAX;
+		for (const auto& [key, grp] : groups_)
+			if (grp.value == conj_value::unknown
+				&& (from == SIZE_MAX || key.second > from))
+				from = key.second;
+		if (from == SIZE_MAX) return;
+		MC(count(cnt.conjunction_attempts);)
+		possible_sets(from);
+		bool changed = false, accepted = false;
+		for (auto& [key, grp] : groups_) {
+			if (key.second != from || grp.value != conj_value::unknown)
+				continue;
+			conj_value v = group_value(key.first, from, &grp);
+			if (v == conj_value::unknown) continue;
+			grp.value = v, changed = true;
+			if (v == conj_value::yes) {
+				for (const item& x : grp.items) t.insert(x);
+				accepted = true;
+			} else {
+				MC(count(cnt.conjunction_failures);)
+				for (const item& x : grp.items) gc_uncount(x);
+			}
+			grp.items.clear();
+		}
+		if (accepted) return;
+		if (changed) continue;
+		cycle_ = { true, from, pos_, cycle_members(from) };
+		return;
+	}
+}
+template <typename C, typename T>
+std::string parser<C, T>::cycle_members(size_t from) const {
+	// a step from a head to a literal that can match the whole span
+	std::vector<size_t> dense_to_nt;
+	dense_to_nt.reserve(possible_nt_.size());
+	std::vector<size_t> nt_to_dense(possible_nt_.size(), SIZE_MAX);
+	for (size_t h = 0; h != possible_nt_.size(); ++h) {
+		if (!possible_nt_[h]) continue;
+		nt_to_dense[h] = dense_to_nt.size();
+		dense_to_nt.push_back(h);
+	}
+	std::vector<std::vector<graph_edge>> out(dense_to_nt.size());
+	for (size_t u = 0; u != dense_to_nt.size(); ++u) {
+		const size_t h = dense_to_nt[u];
+		auto& es = out[u];
+		for (size_t p : g.prod_ids_of_literal(g.nt(h)))
+			for (const auto& conj : g[p])
+				for (size_t k = 0; k != conj.size(); ++k)
+					if (conj[k].nt() && possible(conj[k].n())
+						&& g.nullable_except(conj, k))
+						es.push_back(
+							{ nt_to_dense[conj[k].n()], conj.neg });
+	}
+	const std::vector<size_t> comp = components(out);
+	const std::vector<bool> cyclic = negated_cycles(out, comp);
+	std::set<size_t> members;
+	std::set<std::string> heads;
+	for (const auto& [key, grp] : groups_) {
+		if (key.second != from || grp.value != conj_value::unknown)
+			continue;
+		const size_t h = g(key.first).n();
+		heads.insert(g(key.first).to_std_string());
+		if (h >= nt_to_dense.size()) continue;
+		const size_t u = nt_to_dense[h];
+		if (u == SIZE_MAX || u >= comp.size()) continue;
+		if (comp[u] < cyclic.size() && cyclic[comp[u]]) members.insert(h);
+	}
+	std::string members_list = g.nonterminal_name_list(members);
+	if (!members_list.empty()) return members_list;
+	std::string r;
+	for (const auto& name : heads) r += (r.empty() ? "" : ", ") + name;
+	return r;
 }
 template <typename C, typename T>
 void parser<C, T>::confirm_dynamic_parent(const item& x) {
@@ -685,34 +744,22 @@ void parser<C, T>::confirm_dynamic_parent(const item& x) {
 	}
 }
 template <typename C, typename T>
-void parser<C, T>::complete(const item& i, container_t& t, container_t& c,
-	bool conj_resolved)
-{
+void parser<C, T>::complete(const item& i, container_t& t) {
 	MC(count(cnt.complete_calls);)
 	DBGP(std::cout << "    completing\n";)
-	if (!conj_resolved && g.conjunctive(i.prod)) {
-		DBGP(print(std::cout <<	TC.YELLOW() <<
-		 	" +  adding to c1 \t\t\t", i) << TC.CLEAR() << "\n";)
-		c.insert(i);
-		return;
-	} else {
-		if (add(t, i).second) {
-			DBGP(print(std::cout << TC.MAGENTA() <<
-				" +  adding to t1 \t\t\t", i) << TC.CLEAR() <<
-				"\n";)
-		}
+	if (add(t, i).second) {
+		DBGP(print(std::cout << TC.MAGENTA() <<
+			" +  adding to t1 \t\t\t", i) << TC.CLEAR() <<
+			"\n";)
 	}
-	// i is genuinely completed here; the parked return above never
-	// reaches this point.
+	// a conjunct reaches this point only when its group is accepted
 	if (!negative(i)) confirm_dynamic_parent(i);
 	//const container_t& cont = S[i.from];
 	auto smbl = get_nt(i);
+	if (any_conj && smbl.nt()) done_nts_.insert({ smbl.n(), i.from });
 	static const std::vector<wait_entry> no_waiters;
 	const std::vector<wait_entry>& vec = i.from < cache.size()
 		? cache[i.from] : no_waiters;
-	completion_key ckey{ smbl.n(), i.from, i.set };
-	if (any_conj && counted_completions.insert(i).second)
-		++completion_count[ckey];
 	// per-item memoization: only iterate wait entries new since last call
 	const size_t cur_size = vec.size();
 	size_t& last_idx = complete_memo[i];
@@ -731,12 +778,8 @@ void parser<C, T>::complete(const item& i, container_t& t, container_t& c,
 		if (we.nt == dead_wait || we.nt != smbl.n()) continue;
 		const auto* it = &we.it;
 		if (n_literals(*it) <= it->dot) continue;
-		// Predictor may have been evicted from S; it can still drive
-		// completion only if conjunction-cascade machinery kept it in U.
-		bool in_S = S[it->set].find(*it) != S[it->set].end();
-		bool in_U = any_conj && U.size() > it->set
-			&& U[it->set].find(*it) != U[it->set].end();
-		if (!in_S && !in_U) continue;
+		// gc may have evicted the predictor from S
+		if (S[it->set].find(*it) == S[it->set].end()) continue;
 		DBGP(print(std::cout << " ?  checking \t\t\t\t", *it) << "\n";)
 		item j(*it); ++j.dot, j.set = i.set;
 		// a character class completes once, so its waiter is spent
@@ -773,34 +816,9 @@ void parser<C, T>::complete(const item& i, container_t& t, container_t& c,
 				merge_dyn_child_span(j, entries);
 			}
 		}
-		if (!negative(j) && completed(j) && g.conjunctive(j.prod)) {
-			DBGP(print(std::cout << TC.YELLOW() <<
-				" +  adding to c2 \t\t\t", j) << TC.CLEAR() <<
-				"\n";)
-			c.insert(j);
-			if (any_conj) {
-				completion_deps[ckey].push_back(j);
-				// a predictor from an earlier set is never
-				// retracted (see the end of the position loop)
-				if (it->set == i.set)
-					forward_deps[*it].push_back(j);
-				MC(maks(cnt.completion_deps_size_peak,
-					completion_deps[ckey].size());)
-			}
-			continue;
-		}
 		//DBGP(std::cout << "neg: " << g[it->prod][it->con].neg << "\n";)
 		// j is parent of i, but with next non-terminal advanced
 		if (add(t, j).second) {
-			if (any_conj) {
-				completion_deps[ckey].push_back(j);
-				// a predictor from an earlier set is never
-				// retracted (see the end of the position loop)
-				if (it->set == i.set)
-					forward_deps[*it].push_back(j);
-				MC(maks(cnt.completion_deps_size_peak,
-					completion_deps[ckey].size());)
-			}
 			DBGP(print(std::cout << TC.MAGENTA() <<
 				" +  adding to t2 \t\t\t", j) << TC.CLEAR() << "\n";)
 		}
@@ -927,10 +945,13 @@ void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
 	if (j.set >= S.size()) S.resize(j.set + 1);
 	DBGP(print(std::cout << " +  adding from scan into S[" << j.set <<
 		"]: \t", j) << std::endl;)
-	if (S[j.set].find(j) == S[j.set].end()) {
+	// a completed conjunct waits for its group, and its count keeps its
+	// rule alive past the end of this position
+	const bool parked = any_conj && completed(j)
+		&& g.conjunctive(j.prod) && (gc_count(j), divert(j));
+	if (!parked && S[j.set].find(j) == S[j.set].end()) {
 		S[j.set].insert(j);
 		gc_count(j);
-		if (any_conj) forward_deps[i].push_back(j);
 	}
 	gc_uncount(i);
 	if (need_fromS) {
@@ -1059,18 +1080,28 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// A chart position and span field is 32-bit, so a longer input cannot
 	// be represented and is stopped before the first item is built.
 	const size_t max_item_pos = static_cast<size_t>(UINT32_MAX) - 1;
-	auto item_limit_result = [&]() -> result {
-		report_.error(idni::diagnostics::code::out_of_range,
-			messages::input_too_long,
-			{{ label::limit, max_item_pos }});
-		error err;
+	auto failed_result = [&](error err = {}) -> result {
 		if (po.tree_path == parse_tree_path::bintree_path)
 			return result(*this, std::move(in_), tref(0), false, err);
 		return result(*this, std::move(in_), std::unique_ptr<pforest>(),
 			false, err);
 	};
+	auto item_limit_result = [&]() -> result {
+		report_.error(idni::diagnostics::code::out_of_range,
+			messages::input_too_long,
+			{{ label::limit, max_item_pos }});
+		return failed_result();
+	};
 	if (in_->known_length() > max_item_pos) {
 		result r = item_limit_result();
+		po = o.parse_opts;
+		return r;
+	}
+	// a negation cycle on the empty string has no single answer at any
+	// position, so the grammar gives none
+	if (g.negation_cycles().has_error()) {
+		report_.append(g.negation_cycles());
+		result r = failed_result();
 		po = o.parse_opts;
 		return r;
 	}
@@ -1129,18 +1160,17 @@ parser<C, T>::result parser<C, T>::_parse() {
 	bool too_long = false;
 	auto run_earley = [&]() {
 	size_t n = 0;
-	// fromS is only read by GC drain and conjunctive cascade machinery.
-	// Skip every write for non-conjunctive grammars with GC off.
-	need_fromS = po.enable_gc || any_conj;
-	S.clear(), U.clear(), snapshot_.clear(), fromS.clear(),
+	// fromS is only read by GC drain, so GC off skips every write.
+	need_fromS = po.enable_gc;
+	S.clear(), snapshot_.clear(), fromS.clear(),
 		bin_tnt.clear(), live_count.clear(), live_items.clear(),
 		dead_rules.clear(),
 		cache.clear(), gcready.clear(), sorted_citem.clear(),
-		rsorted_citem.clear(), completion_deps.clear(),
-		completion_count.clear(), complete_memo.clear(),
-		forward_deps.clear(), counted_completions.clear(),
-		dyn_child_span.clear();
+		rsorted_citem.clear(), complete_memo.clear(),
+		dyn_child_span.clear(), groups_.clear(), done_nts_.clear(),
+		parked_next_.clear();
 	dyn_child_ids.clear();
+	cycle_ = {};
 	// no callback to grow anything means no annotation work is needed
 	// either, so a registered pair alone never calls an empty
 	// std::function
@@ -1182,6 +1212,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 		MC(size_t pos_iters = 0;)
 		size_t done = 0, epoch = reprocess_epoch_;
 		revisit_.clear();
+		pos_ = n, groups_.clear(), done_nts_.clear();
+		for (const item& x : parked_next_) t.insert(x);
+		parked_next_.clear();
 		do {
 			MC(count(cnt.inner_loop_iterations);)
 			MC(count(pos_iters);)
@@ -1189,6 +1222,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 			size_t lproc = 0;
 			//DBGP(print(std::cout << "t:\n", t);)
 			for (const item& x : t) {
+				if (any_conj && completed(x) && g.conjunctive(x.prod)
+					&& divert(x)) continue;
 				if (S[x.set].insert(x).second) gc_count(x);
 				if (need_fromS) {
 					MC(count(cnt.fromS_writes);)
@@ -1196,15 +1231,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 				}
 			}
 			t.clear();
-			// A round processes the items added to S[n] since the
-			// previous round plus revisit_; revisiting any other item
-			// is a no-op. revisit_ holds the completed items whose
-			// revisit still matters: an empty-span item, which
-			// predictions made at n since may wait on, and a conjunct,
-			// which must be parked in c every round so that
-			// resolve_conjunctions() sees its whole group. Retraction,
-			// GC erase, dynamic grammar growth and span merges bump
-			// reprocess_epoch_ and force a full pass.
+			// A round processes new items of S[n] plus revisit_, the completed
+			// empty-span items that predictions at n may wait on. GC erase,
+			// grammar growth and span merges bump reprocess_epoch_ (full pass).
 			const auto& cur = S[n].values();
 			if (reprocess_epoch_ != epoch
 				|| done > cur.size())
@@ -1214,8 +1243,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 			for (size_t k : revisit_) snapshot_.push_back(cur[k]);
 			for (size_t k = done; k < cur.size(); ++k) {
 				snapshot_.push_back(cur[k]);
-				if (completed(cur[k]) && (cur[k].from == n
-					|| g.conjunctive(cur[k].prod)))
+				if (completed(cur[k]) && cur[k].from == n)
 					revisit_.push_back(k);
 			}
 			done = cur.size();
@@ -1225,7 +1253,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 					"-----------------\n... processing ("
 					<< lproc++ << " / " << proc++ << ")" <<
 					" at S[" << n << "]: \t", x) << "\n";)
-				if (completed(x)) complete(x, t, c);
+				if (completed(x)) complete(x, t);
 				else if (get_lit(x).nt()) {
 					if (g.is_cc_fn(get_lit(x).n()))
 						scan_cc_function(x, n, ch, at_end,
@@ -1236,30 +1264,16 @@ parser<C, T>::result parser<C, T>::_parse() {
 			//DBGP(print_S(std::cout << "S loop:\n") << "\n";)
 			//DBGP(print(std::cout << "t loop:\n", t) << "\n";)
 			if (t.empty()) {
-				resolve_conjunctions(c);
-				//DBGP(print(std::cout << "c after resolve:\n", c) << std::endl;)
-				for (const auto& x : c) {
-					DBGP(print(std::cout << "complete after resolve\t\t", x) << "\n";)
-					complete(x, t, t, true);
-				}
+				for (const auto& x : c) complete(x, t);
 				c.clear();
 			}
-			//DBGP(if (!t.empty()) print(std::cout << "t not empty:\n", t) << "\n";)
-			} while (!t.empty());
+			// the closure is at its fixpoint, so the next span is decided
+			if (t.empty() && any_conj) decide_spans(t);
+			} while (!t.empty() && !cycle_.hit);
 			MC(maks(cnt.inner_loop_iterations_max, pos_iters);)
-			// Retraction starts from items completed at this position
-			// and only reaches items derived from them, so from here on
-			// nothing at a set <= n is ever retracted and complete() is
-			// never again called on an item of set n. The dependency
-			// and completion bookkeeping keyed on those items is dead.
+			if (cycle_.hit) break;
+			// complete() is never again called on an item of set n
 			if (!complete_memo.empty()) complete_memo.clear();
-			if (any_conj) {
-				if (!forward_deps.empty()) forward_deps.clear();
-				if (!completion_deps.empty()) completion_deps.clear();
-				if (!completion_count.empty()) completion_count.clear();
-				if (!counted_completions.empty())
-					counted_completions.clear();
-			}
 			MC(maks(cnt.s_max_per_pos, S[n].size());)
 
 		if (po.measure_each_pos && new_pos) {
@@ -1285,9 +1299,6 @@ parser<C, T>::result parser<C, T>::_parse() {
 			// a completed item completes its waiters only at its own
 			// position, so it keeps its rule alive until the end of it
 			for (const item& x : S[n]) if (completed(x)) gc_uncount(x);
-			if (U.size() > n)
-				for (const item& x : U[n])
-					if (completed(x)) gc_uncount(x);
 			gc_free_dead_rules();
 			for (auto it = gcready.begin(); it != gcready.end();) {
 				auto rm = *it;
@@ -1344,6 +1355,24 @@ parser<C, T>::result parser<C, T>::_parse() {
 		po = o.parse_opts;
 		return r;
 	}
+	if (cycle_.hit) {
+		report_.error(idni::diagnostics::code::runtime_error,
+			messages::negation_cycle_span,
+			{{ label::name, cycle_.names }, { label::from, cycle_.from },
+				{ label::to, cycle_.to }});
+		in_->clear();
+		error err;
+		err.loc = cycle_.to;
+		locate(err);
+		g.rollback_dynamic();
+		if (po.on_recognition_end) po.on_recognition_end(*this);
+		release_recognition();
+		parse_scope.reset();
+		release_chart();
+		result r = failed_result(std::move(err));
+		po = o.parse_opts;
+		return r;
+	}
 
 	in_->clear();
 	MC({
@@ -1367,6 +1396,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 
 	// The tree builders read S, the sorted indexes and the binarization
 	// temporaries; every other recognition container is dead here.
+	if (po.on_recognition_end) po.on_recognition_end(*this);
 	release_recognition();
 
 	tref fr = 0;
@@ -1441,11 +1471,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 template <typename C, typename T>
 void parser<C, T>::release_recognition() {
 	auto drop = [](auto& c) { std::decay_t<decltype(c)> e; std::swap(c, e); };
-	drop(U), drop(snapshot_), drop(revisit_), drop(fromS),
+	drop(snapshot_), drop(revisit_), drop(fromS),
 	drop(cache), drop(live_count), drop(live_items), drop(dead_rules),
-	drop(gcready), drop(completion_deps),
-	drop(completion_count), drop(counted_completions), drop(forward_deps),
-	drop(complete_memo), drop(dyn_child_span);
+	drop(gcready), drop(complete_memo), drop(dyn_child_span), drop(groups_),
+	drop(done_nts_), drop(possible_nt_), drop(possible_conj_),
+	drop(parked_next_);
 }
 // The tree and the error report are built. The chart and the binarization
 // temporaries the tree builders read go back to the allocator instead of
@@ -1633,13 +1663,6 @@ template <typename C, typename T>
 typename parser<C, T>::error parser<C, T>::get_error() {
 	error err;
 	auto& in = *in_;
-	auto near_ctxt = [&in](size_t from, size_t pos) {
-		std::vector<T> errctxt;
-		// using from as delimiter..
-		for (size_t p = pos + 1; p > from; )
-			errctxt.push_back(in.tat(--p));
-		return errctxt;
-	};
 	std::stringstream es;
 	auto item2_ept = [this, &es](const item& t) {
 		typename error::exp_prod_t ept;
@@ -1752,6 +1775,19 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 
 		break;
 	}
+	locate(err);
+	return err;
+}
+template <typename C, typename T>
+void parser<C, T>::locate(error& err) {
+	auto& in = *in_;
+	auto near_ctxt = [&in](size_t from, size_t pos) {
+		std::vector<T> errctxt;
+		// using from as delimiter..
+		for (size_t p = pos + 1; p > from; )
+			errctxt.push_back(in.tat(--p));
+		return errctxt;
+	};
 	err.end = err.loc == in.tpos();
 	if (err.loc != SIZE_MAX && err.loc == in.invalid_tpos())
 		err.invalid_input = true, err.input_pos = in.invalid_pos();
@@ -1764,7 +1800,6 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		err.ctxt = near_ctxt(line_loc, err.loc + 1);
 	} else
 		err.ctxt = near_ctxt(0, 0);
-	return err;
 }
 template <typename C, typename T>
 int parser<C, T>::do_preprocess() {

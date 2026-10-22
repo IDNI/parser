@@ -10,6 +10,8 @@
 #include <istream>
 #include <streambuf>
 #include <algorithm>
+#include <numeric>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -26,6 +28,7 @@
 #include "utility/term_colors.h"
 #include "utility/tree.h"
 #include "utility/forest.h"
+#include "utility/graph.h"
 
 #include "parser_strings.h"
 #include "grammar_options.h"
@@ -607,6 +610,16 @@ public:
 	size_t len(const size_t& p, const size_t& c) const;
 	/// Returns true if the literal is nullable
 	bool nullable(lit<C, T> l) const;
+	/// The negation cycles of the enabled productions. A parse fails
+	/// while a cycle on the empty string is an error here. A cycle over
+	/// a longer span is a warning.
+	const idni::diagnostics::report& negation_cycles() const;
+	/// Names of @p ids, where generated helper names (`__`) show only
+	/// when no user-facing names are present.
+	std::string nonterminal_name_list(const std::set<size_t>& ids) const;
+	/// Returns true if each literal of @p s other than the one at @p k is
+	/// nullable, so the literal at @p k can match the span of all of @p s
+	bool nullable_except(const lits<C, T>& s, size_t k) const;
 	/// Returns true if the production rule has more then 1 conjunction
 	bool conjunctive(size_t p) const;
 	/// Returns number of conjunctions for a given production p
@@ -745,7 +758,18 @@ private:
 	/// Unlinks the `A => ch` productions and drops the accept caches of
 	/// the old classes after a write of cc_fns. The hook of char-classes.
 	void drop_char_class_caches();
+	/// The value of a nonterminal on the empty string.
+	enum class empty_value : uint8_t { no, yes, unknown };
+	/// The value of each nonterminal on the empty string under the
+	/// productions @p prods. A negation that depends on itself there
+	/// stays unknown.
+	std::vector<empty_value> empty_values(const std::vector<size_t>& prods)
+		const;
 	void compute_nullables();
+	/// Keeps an error for each nonterminal that is unknown on the empty
+	/// string, and a warning for each cycle of the enabled productions
+	/// through a negated conjunct whose steps can stay on one span.
+	void check_negation_cycles();
 	/**
 	 * Relinks every nonterminal dynamic_idx_ or ctx has an opinion about
 	 * so exactly ctx's values are committed, alongside host values, which
@@ -893,6 +917,8 @@ private:
 	/// ((size_t)-1, (size_t)-1) outside a firing.
 	std::pair<size_t, size_t> active_grow_ =
 		{ static_cast<size_t>(-1), static_cast<size_t>(-1) };
+	/// The errors and the warnings that check_negation_cycles() keeps.
+	idni::diagnostics::report cycle_report_ = {};
 	/// The repository of the bound options, or null when none is bound.
 	options_repository* options_repo_ = nullptr;
 };
@@ -1324,6 +1350,9 @@ public:
 		/// Values this parse can match, and where its confirmed grows
 		/// are kept. Null uses the parser's own internal container.
 		dynamic_context<C>* dynamic_ctx = nullptr;
+		/// Called once the recognition ends, before the parser frees its
+		/// recognition state, so a test can read that state.
+		std::function<void(const parser&)> on_recognition_end = {};
 		/// The shaping that the build applies, on the bintree path. The
 		/// build does not make a node that the trim of these options
 		/// drops. Null builds the full tree.
@@ -1673,6 +1702,8 @@ private:
 	using container_t    = ankerl::unordered_dense::set<item, item_hash>;
 	using container_iter = typename container_t::iterator;
 public:
+	/// The items that gc counts as live. Valid in on_recognition_end.
+	size_t live_item_count() const { return live_items.size(); }
 	std::ostream& print(std::ostream& os, const item& i) const;
 	std::ostream& print(std::ostream& os, const container_t& c,
 		bool only_completed = false) const;
@@ -1699,15 +1730,42 @@ private:
 	bool found(size_t start = SIZE_MAX);
 	error get_error();
 	std::vector<container_t> S;
-	std::vector<container_t> U; /// uncompleted
 	/// reused across fixpoint iterations so the item snapshot allocates once
 	std::vector<item> snapshot_ = {};
-	/// indices into S[n] of the completed items the position loop in
-	/// _parse revisits every round (empty-span items and conjuncts)
+	/// indices into S[n] of the completed empty-span items the position
+	/// loop in _parse revisits every round
 	std::vector<size_t> revisit_ = {};
 	/// Bumped whenever an Earley set loses an item or the grammar or a
 	/// dynamic span annotation changes; see the position loop in _parse.
 	size_t reprocess_epoch_ = 0;
+	/// The value of a conjunction group on its span.
+	enum class conj_value : uint8_t { unknown, yes, no };
+	/// The completed conjuncts of one production over one span that ends
+	/// at the current position, and the value of the span.
+	struct conj_group {
+		std::vector<item> items;
+		conj_value value = conj_value::unknown;
+	};
+	/// production and start -> its group at the current position
+	ankerl::unordered_dense::map<std::pair<size_t, size_t>, conj_group>
+		groups_;
+	/// head and start of each nonterminal completed at the current position
+	ankerl::unordered_dense::set<std::pair<size_t, size_t>> done_nts_;
+	/// the nonterminals, and the production and conjunct of each
+	/// conjunct, that can still match the span the solver decides
+	std::vector<bool> possible_nt_;
+	ankerl::unordered_dense::set<std::pair<size_t, size_t>> possible_conj_;
+	/// completed conjuncts that a scan ends at the next position
+	container_t parked_next_;
+	/// the current position
+	size_t pos_ = 0;
+	/// a span whose groups no order decides
+	struct span_cycle {
+		bool hit = false;
+		size_t from = 0, to = 0;
+		std::string names;
+	};
+	span_cycle cycle_;
 		///mapping from to position of end in S for items
 	ankerl::unordered_dense::map<size_t,
 		ankerl::unordered_dense::set<size_t>> fromS;
@@ -1747,21 +1805,10 @@ private:
 		"the chart index must start on a cache line");
 	alignas(64) cc_index_t sorted_citem, rsorted_citem;
 
-	/// completion key (nt_id, from, set) for dependency tracking
-	using completion_key = std::tuple<size_t, size_t, size_t>;
-	std::unordered_map<completion_key, std::vector<item>>
-		completion_deps;
 	/// child scans read the item indexes instead of S
 	bool use_citem_index = false;
-	/// O(1) "is anything still completed?" predicate.
-	ankerl::unordered_dense::map<completion_key, size_t> completion_count;
-	/// completed items currently counted in completion_count (one count per live item)
-	ankerl::unordered_dense::set<item, item_hash> counted_completions;
-	/// predecessor->derived edges: items produced by advancing the key item
-	ankerl::unordered_dense::map<item, std::vector<item>, item_hash>
-		forward_deps;
-	/// True iff any production in `g` is conjunctive. Cascade machinery
-	/// is dead code when this is false, so its bookkeeping is skipped.
+	/// True iff any production in `g` is conjunctive. The conjunction
+	/// solver is skipped when this is false.
 	bool any_conj = false;
 	/// Per-item memoization for complete(): index into the position wait
 	/// vector at the last call. complete() only re-processes entries
@@ -1869,11 +1916,27 @@ private:
 	result _parse();
 	std::pair<container_iter, bool> add(container_t& t, const item& i);
 	bool nullable(const item& i) const;
-	void resolve_conjunctions(container_t& c);
-	void cascade_uncomplete(size_t nt_id, size_t from, size_t set,
-		container_t& c);
-	void retract_item(const item& x, container_t& c);
-	bool nt_still_completed(size_t nt_id, size_t from, size_t set) const;
+	/// Parks a completed conjunct until its group is decided, or drops
+	/// it when the group failed. False when the item goes into S.
+	bool divert(const item& x);
+	/// Decides the groups of the highest start with an undecided group.
+	/// An accepted group goes to @p t, so the closure runs before the
+	/// next decision. A span that stays undecided is a cycle.
+	void decide_spans(container_t& t);
+	/// The nonterminals and the conjuncts that can still match the span
+	/// [from, pos_].
+	void possible_sets(size_t from);
+	bool possible(size_t nt) const;
+	/// The value of production @p p over [from, pos_]. @p grp is its
+	/// group, or null when it has no completed conjunct.
+	conj_value group_value(size_t p, size_t from, const conj_group* grp)
+		const;
+	/// The names of the undecided heads at @p from that lie on a cycle
+	/// through a negation, over the nonterminals that can still match.
+	std::string cycle_members(size_t from) const;
+	/// Sets the line, the column and the context of the location of
+	/// @p err.
+	void locate(error& err);
 	/// Predict the productions of the nonterminal after the dot of `i`.
 	/// `ch` is the character at the item's set; a production whose first
 	/// literal is a terminal or character-class function that cannot
@@ -1888,8 +1951,7 @@ private:
 	void scan(const item& i, size_t n, T ch, bool at_end);
 	void scan_cc_function(const item& i, size_t n, T ch, bool at_end,
 		container_t& t);
-	void complete(const item& i, container_t& t, container_t& c,
-						bool conj_resolved = false);
+	void complete(const item& i, container_t& t);
 	/// Confirms every registered child span x's completion grew, once x
 	/// is genuinely completed (not a conjunct parked for later
 	/// resolution). Called from complete(), never for a negative x.

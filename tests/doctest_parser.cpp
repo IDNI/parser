@@ -10,8 +10,10 @@
 #include "testing.h"
 #include "format/json/json.h"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <sstream>
 
 using namespace std;
@@ -817,6 +819,23 @@ TEST_SUITE("regression: binarize modes") {
 			{ "ad", "ab" });
 	}
 
+	TEST_CASE("a conjunct that is a conjunctive rule") {
+		check_modes("start => x & y.\nx => p & q.\n"
+			"p => \"ab\".\nq => \"ab\".\ny => \"ab\".\n",
+			{ "ab" }, { "a", "abc" });
+		check_modes("start => x & y.\nx => p & q.\n"
+			"p => \"a\" \"b\".\nq => \"ab\".\ny => \"ab\".\n",
+			{ "ab" }, { "ba" });
+		check_modes("start => x & y.\nx => p & q.\n"
+			"p => \"a\".\nq => \"a\".\ny => \"a\".\n",
+			{ "a" });
+		check_modes("start => x.\nx => p & q.\n"
+			"p => \"a\" \"b\".\nq => \"ab\".\n",
+			{ "ab" });
+		check_modes("start => x & y.\nx => p & q.\n"
+			"p => \"ab\".\nq => \"ab\".\ny => \"ac\".\n",
+			{}, { "ab", "ac" });
+	}
 
 	const string group_neg = "@use char classes alpha, any.\n"
 		"start => (id & ew) \"+\".\n"
@@ -854,6 +873,43 @@ TEST_SUITE("regression: binarize modes") {
 		check_modes(group_neg, { "ab+" }, {}, "", { true });
 		check_modes(raw_string, { "a(x)a", "ab(x)ab" }, {}, "raw",
 			{ true });
+	}
+
+	// The live items of a gc parse at the end of the recognition.
+	static size_t live_items_at_end(const string& src, const string& in,
+		bool bin, parse_tree_path tp, size_t lag)
+	{
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char>::options o;
+		o.binarize = bin;
+		parser<char> p(g, o);
+		size_t live = SIZE_MAX;
+		auto r = p.parse(in.data(), in.size(), { .tree_path = tp,
+			.enable_gc = true, .gc_lag = lag,
+			.on_recognition_end = [&live](const parser<char>& q) {
+				live = q.live_item_count(); } });
+		CHECK(r.found);
+		return live;
+	}
+
+	TEST_CASE("no live item of a dropped group stays counted") {
+		// `a` fails over "x", so its alternative of `start` must leave
+		// no live item behind
+		const string rules = "a => d & ~b.\nb => d & ~c.\nc => \"z\".\n"
+			"d => \"x\".\ntail => \"yyyy\".\n";
+		for (auto tp : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+		for (bool bin : { false, true })
+		for (size_t lag : { 1u, 0u }) {
+			const string name = mode_name("xyyyy", bin, true, lag, tp);
+			CHECK_MESSAGE(live_items_at_end("start => a tail | d tail.\n"
+				+ rules, "xyyyy", bin, tp, lag) == live_items_at_end(
+				"start => d tail.\n" + rules, "xyyyy", bin, tp, lag),
+				name);
+		}
 	}
 
 	const string empty_conj_rules = "s => ' '.\nr => 'c' | null.\n"
@@ -913,12 +969,536 @@ TEST_SUITE("regression: binarize modes") {
 		}
 	}
 
+	// `n` needs `d` without `c`. `t` needs `n` and `u` needs `~n`, so only
+	// one of them matches. `u` completes before `n`, so it is retracted
+	// late, and the rule levels above `t | u` must come back for `t`.
+	const string neg_sibling_rules = "t => d & n.\nu => d & ~n.\n"
+		"n => d & ~c.\nd => c | \"int\".\nc => \"const\".\n";
+
+	TEST_CASE("a sibling conjunction with a negated nested conjunct") {
+		check_modes("start => w.\nw => t | u.\n" + neg_sibling_rules,
+			{ "int", "const" }, { "in", "intt" });
+		check_modes("start => t | u.\n" + neg_sibling_rules,
+			{ "int", "const" });
+		check_modes("start => w.\nw => t.\nt => d & n.\n"
+			"n => d & ~c.\nd => c | \"int\".\nc => \"const\".\n",
+			{ "int" }, { "const" });
+	}
+
+	TEST_CASE("a negated nested conjunct under more rule levels") {
+		check_modes("start => v.\nv => w.\nw => t | u.\n"
+			+ neg_sibling_rules, { "int", "const" });
+		check_modes("start => x.\nx => v.\nv => w.\nw => t | u.\n"
+			+ neg_sibling_rules, { "int", "const" });
+		check_modes("start => x 'b'.\nx => v.\nv => w.\nw => t | u.\n"
+			+ neg_sibling_rules, { "intb", "constb" }, { "int" });
+	}
+
+	TEST_CASE("a negated conjunct that completes in a later round") {
+		// `n` completes two conjunction rounds after `d`
+		const string late = "start => w.\nw => t | u.\n"
+			"t => d & n.\nu => d & ~n.\nn => m.\nm => k.\n"
+			"k => d & ~c.\nd => c | \"int\".\nc => \"const\".\n";
+		check_modes(late, { "int", "const" });
+		check_modes("start => w.\nw => t | u.\n"
+			"t => d & n & ~c.\nu => d & ~n & ~c.\nn => m.\n"
+			"m => d & ~c.\nd => c | \"int\".\nc => \"const\".\n",
+			{ "int" }, { "const" });
+	}
+
 	TEST_CASE("both sibling conjunctions match") {
 		const string both = "start => w.\nw => t | u.\n"
 			"t => d & n.\nu => d & ~k.\nn => d & ~c.\nk => c.\n"
 			"d => c | \"int\".\nc => \"const\".\n";
 		check_modes(both, { "int" }, { "const" });
 		check_tree_count("@disable disambiguation.\n" + both, "int", 2);
+	}
+
+	// `u` needs `~n` and `n` needs `~k`. `k` completes through a nested
+	// conjunction, so `n` and `u` must wait for it.
+	const string neg_chain_rules = "u => d & ~n.\nn => d & ~k.\n"
+		"k => kk.\nkk => c & e.\ne => \"const\".\n"
+		"d => c | \"int\".\nc => \"const\".\n";
+
+	TEST_CASE("a negated conjunct waits for the groups it can derive") {
+		check_modes("start => u.\n" + neg_chain_rules,
+			{ "const" }, { "int" });
+		check_modes("start => w.\nw => u.\n" + neg_chain_rules,
+			{ "const" }, { "int" });
+	}
+
+	TEST_CASE("a chain of three negations") {
+		const string chain = "u => d & ~n.\nn => d & ~k.\nk => d & ~m.\n"
+			"m => mm.\nmm => c & e.\ne => \"const\".\n"
+			"d => c | \"int\".\nc => \"const\".\n";
+		check_modes("start => u.\n" + chain, { "int" }, { "const" });
+		check_modes("start => w.\nw => u.\n" + chain,
+			{ "int" }, { "const" });
+		check_modes("start => u.\nu => d & ~n.\nn => d & ~k.\n"
+			"k => d & ~m.\nm => d & ~x.\nx => xx.\nxx => c & e.\n"
+			"e => \"const\".\nd => c | \"int\".\nc => \"const\".\n",
+			{ "const" }, { "int" });
+	}
+
+	TEST_CASE("an inner negated rule that completes in a later round") {
+		// `k` completes two conjunction rounds after `d`
+		check_modes("start => u.\nu => d & ~n.\nn => d & ~k.\n"
+			"k => kk.\nkk => j & e.\nj => jj.\njj => c & e.\n"
+			"e => \"const\".\nd => c | \"int\".\nc => \"const\".\n",
+			{ "const" }, { "int" });
+	}
+
+	TEST_CASE("a waiting group completes the conjunct of a deferred one") {
+		// `p` misses `l` while `l` waits for `hh`, which fails
+		check_modes("start => p.\np => l & q.\nl => r & ~h.\nh => hh.\n"
+			"hh => s & ~s2.\nq => \"ab\".\nr => \"ab\".\n"
+			"s => \"ab\".\ns2 => \"ab\".\n", { "ab" });
+	}
+
+	// The negation cycles of a grammar, or the load report of a grammar
+	// that does not load.
+	static string cycle_report(const string& src) {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		ostringstream os;
+		if (!gr.has_value()) return os << gr.report(), "load: " + os.str();
+		grammar<char> g = std::move(gr).value();
+		os << g.negation_cycles();
+		return os.str();
+	}
+
+	TEST_CASE("a negation cycle is a warning of the grammar") {
+		auto check = [](const string& src, const string& names) {
+			const string r = cycle_report(src), msg = src + r;
+			CHECK_MESSAGE(!r.starts_with("load: "), msg);
+			CHECK_MESSAGE(r.find(parser_strings::messages
+				::negation_cycle_possible) != string::npos, msg);
+			CHECK_MESSAGE(r.find("(name=" + names + ")") != string::npos,
+				msg);
+		};
+		const string two = "a => d & ~b.\nb => d & ~a.\nd => \"x\".\n";
+		check("start => a.\n" + two, "a, b");
+		check("start => b.\n" + two, "a, b");
+		check("start => a | b.\n" + two, "a, b");
+		check("start => a.\na => d & ~a.\nd => \"x\".\n", "a");
+		check("start => a & k.\nk => d & ~z.\nz => \"z\".\n" + two,
+			"a, b");
+		// one input can order this cycle, but no grammar text does
+		check("start => a.\na => d & ~b.\nb => z & ~a.\nd => \"x\".\n"
+			"z => \"z\".\n", "a, b");
+		check("start => cy.\ncy => ca | cb.\nca => cd & ~cb.\n"
+			"cb => cd & ~ca.\ncd => \"x\".\n", "ca, cb");
+	}
+
+	// In each mode, the parse of `in` fails with the cycle error when `cycle`
+	// holds, and finds `in` otherwise.
+	static void check_cycle_modes(grammar<char>& g, const string& in,
+		bool cycle)
+	{
+		for (auto tp : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+		for (bool bin : { false, true })
+		for (int gc : { 0, 1, 2 }) {
+			const size_t lag = gc == 2 ? 0u : 1u;
+			parser<char>::options o;
+			o.binarize = bin;
+			parser<char> p(g, o);
+			auto r = p.parse(in.data(), in.size(), { .tree_path = tp,
+				.enable_gc = gc > 0, .gc_lag = lag });
+			ostringstream os;
+			os << r.report();
+			const string name = mode_name(in, bin, gc > 0, lag, tp);
+			CHECK_MESSAGE(r.found == !cycle, name);
+			CHECK_MESSAGE((os.str().find(parser_strings::messages
+				::negation_cycle_span) != string::npos) == cycle, name);
+		}
+	}
+
+	TEST_CASE("a grammar built with no report fails its parse on a cycle") {
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start")), a(nts("a")), b(nts("b")),
+			d(nts("d")), x('x');
+		ps(start, a), ps(a, d & ~b), ps(b, d & ~a), ps(d, x);
+		grammar<char> g(nts, ps, start, {});
+		CHECK(!g.negation_cycles().has_error());
+		CHECK(!g.negation_cycles().nodes().empty());
+		check_cycle_modes(g, "x", true);
+	}
+
+	TEST_CASE("a grammar with no cycle parses as before") {
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start")), a(nts("a")), b(nts("b")),
+			d(nts("d")), x('x'), y('y');
+		ps(start, a), ps(a, d & ~b), ps(b, y), ps(d, x);
+		grammar<char> g(nts, ps, start, {});
+		CHECK(!g.negation_cycles().has_error());
+		check_cycle_modes(g, "x", false);
+	}
+
+	TEST_CASE("a guard opens and closes a negation cycle") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, "start => a.\n"
+			"a => d & ~b.\nb => 'y'.\nb[loop] => d & ~a.\nd => 'x'.\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		check_cycle_modes(g, "x", false);
+		g.productions_enable("loop");
+		CHECK(!g.negation_cycles().nodes().empty());
+		check_cycle_modes(g, "x", true);
+		g.productions_disable("loop");
+		CHECK(g.negation_cycles().nodes().empty());
+		check_cycle_modes(g, "x", false);
+	}
+
+	// A dynamic value is a string of terminals, so it cannot open a cycle,
+	// and a change of the values keeps the state of the guards.
+	TEST_CASE("a dynamic value keeps the cycle state") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, "@dynamic t.\n"
+			"start => a | t.\na => d & ~b.\nb => 'y'.\n"
+			"b[loop] => d & ~a.\nd => 'x'.\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		g.productions_enable("loop");
+		REQUIRE(g.add_dynamic("t", { "z" }).has_value());
+		CHECK(!g.negation_cycles().nodes().empty());
+		check_cycle_modes(g, "z", false);
+		check_cycle_modes(g, "x", true);
+		g.productions_disable("loop");
+		REQUIRE(g.add_dynamic("t", { "w" }).has_value());
+		CHECK(g.negation_cycles().nodes().empty());
+		check_cycle_modes(g, "w", false);
+		check_cycle_modes(g, "x", false);
+	}
+
+#ifdef PROJECT_SOURCE_DIR
+	TEST_CASE("a grammar of the repository has no negation cycle") {
+		vector<string> files = { "tests/fixtures/tau.tgf" };
+		for (const auto& e : filesystem::recursive_directory_iterator(
+			string(PROJECT_SOURCE_DIR) + "/src"))
+			if (e.path().extension() == ".tgf")
+				files.push_back(filesystem::relative(e.path(),
+					PROJECT_SOURCE_DIR).string());
+		for (const string& f : files) {
+			ifstream ifs(string(PROJECT_SOURCE_DIR) + "/" + f);
+			REQUIRE_MESSAGE(ifs.is_open(), f);
+			ostringstream src;
+			src << ifs.rdbuf();
+			nonterminals<char, char32_t> nts;
+			auto gr = tgf<char, char32_t>::from_string(nts, src.str());
+			CHECK_MESSAGE(gr.has_value(), f);
+		}
+	}
+#endif
+
+	// `z` reaches `a` only after the terminal "z" or before it, so `z`
+	// never matches the span of `a`, and `~z` holds at input "x"
+	const string false_reach_rules = "a => d & ~b.\nb => d & ~c.\n"
+		"c => d & ~z.\nd => \"x\".\n";
+
+	TEST_CASE("a negation depends only on a literal that can match its span") {
+		const string r = false_reach_rules;
+		CHECK(cycle_report("start => a.\n" + r + "z => \"z\" a.\n").empty());
+		check_modes("start => a.\n" + r + "z => \"z\" a.\n", { "x" });
+		check_modes("start => a.\n" + r + "z => \"z\" b.\n", { "x" });
+		check_modes("start => a.\n" + r + "z => a \"z\".\n", { "x" });
+		check_modes("start => a \"z\".\n" + r + "z => \"z\" a.\n",
+			{ "xz" });
+		check_modes("start => a.\n" + r + "z => \"z\" c.\n", { "x" });
+		check_modes("start => a.\n" + r + "z => \"z\" q.\nq => \"q\".\n",
+			{ "x" });
+		check_modes("start => a | k.\nk => d & ~w.\nw => \"w\".\n" + r
+			+ "z => \"z\" a.\n", { "x" });
+		check_modes("start => b.\n" + r + "z => \"z\" a.\n", {}, { "x" });
+		check_modes("start => c.\n" + r + "z => \"z\" a.\n", { "x" });
+		check_modes("start => a.\na => d & ~b.\nb => d & ~z.\n"
+			"d => \"x\".\nz => \"z\" a.\n", {}, { "x" });
+		check_modes("start => a.\na => d & ~z.\nd => \"x\".\n"
+			"z => \"z\" a.\n", { "x" });
+		check_modes("start => a.\nc => d & ~z.\nb => d & ~c.\n"
+			"a => d & ~b.\nd => \"x\".\nz => \"z\" a.\n", { "x" });
+		// `x` completes in a later round than `a`, inside the span of `n`
+		check_modes("start => a.\na => d & ~n.\nd => \"zx\".\n"
+			"n => \"z\" x.\nx => y & ~w.\ny => e & ~v.\ne => \"x\".\n"
+			"w => \"w\".\nv => \"v\".\n", {}, { "zx" });
+	}
+
+	// In each mode, the parse of `in` fails with the cycle error of the
+	// span [from, to] and of the nonterminals `names`.
+	static void check_span_cycle(const string& src, const string& in,
+		const string& names, size_t from, size_t to)
+	{
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE_MESSAGE(gr.has_value(), src);
+		grammar<char> g = std::move(gr).value();
+		const string attrs = "(name=" + names + " from="
+			+ to_string(from) + " to=" + to_string(to) + ")";
+		for (auto tp : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+		for (bool bin : { false, true })
+		for (int gc : { 0, 1, 2 }) {
+			const size_t lag = gc == 2 ? 0u : 1u;
+			parser<char>::options o;
+			o.binarize = bin;
+			parser<char> p(g, o);
+			auto r = p.parse(in.data(), in.size(), { .tree_path = tp,
+				.enable_gc = gc > 0, .gc_lag = lag });
+			ostringstream os;
+			os << r.report();
+			const string name = src + mode_name(in, bin, gc > 0, lag,
+				tp) + "\n" + os.str();
+			CHECK_MESSAGE(!r.found, name);
+			CHECK_MESSAGE(os.str().find(parser_strings::messages
+				::negation_cycle_span) != string::npos, name);
+			CHECK_MESSAGE(os.str().find(attrs) != string::npos, name);
+		}
+	}
+
+	const string two_cycle = "a => d & ~b.\nb => d & ~a.\nd => \"x\".\n";
+
+	TEST_CASE("a negation cycle on one span is a parse error") {
+		check_span_cycle("start => a.\n" + two_cycle, "x", "a, b", 0, 1);
+		check_span_cycle("start => b.\n" + two_cycle, "x", "a, b", 0, 1);
+		check_span_cycle("start => a.\na => d & ~a.\nd => \"x\".\n", "x",
+			"a", 0, 1);
+		// `start` waits for `a`, but it is not on the cycle
+		check_span_cycle("start => a & k.\nk => d & ~z.\nz => \"z\".\n"
+			+ two_cycle, "x", "a, b", 0, 1);
+	}
+
+	TEST_CASE("a cycle grammar parses an input that does not reach the cycle") {
+		const string src = "start => a | 'q'.\n" + two_cycle;
+		check_modes(src, { "q" });
+		check_span_cycle(src, "x", "a, b", 0, 1);
+	}
+
+	TEST_CASE("an ordered cycle grammar parses") {
+		check_modes("start => a | b.\na => d & ~b.\nb => z & ~a.\n"
+			"d => \"x\".\nz => \"z\".\n", { "x", "z" });
+	}
+
+	TEST_CASE("the empty string of a nonterminal has three values") {
+		check_modes("start => a 'x'.\na => e & ~b.\nb => 'y'.\n"
+			"e => null.\n", { "x" });
+		const string src = "start => a 'x'.\na => e & ~a.\ne => null.\n";
+		const string r = cycle_report(src);
+		CHECK_MESSAGE(!r.starts_with("load: "), r);
+		CHECK_MESSAGE(r.find(parser_strings::messages::negation_cycle_empty)
+			!= string::npos, r);
+		CHECK_MESSAGE(r.find("(name=a)") != string::npos, r);
+		// the grammar loads, but no parse of it gives an answer
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g);
+		auto res = p.parse("x", 1);
+		CHECK_FALSE(res.found);
+		ostringstream os;
+		os << res.report();
+		CHECK_MESSAGE(os.str().find(parser_strings::messages
+			::negation_cycle_empty) != string::npos, os.str());
+	}
+
+	TEST_CASE("a conjunct of a dropped group is no tree node") {
+		const string src = "start => cj | dd.\ncj => dd & ~bb.\n"
+			"bb => dd.\ndd => \"x\".\n";
+		check_modes(src, { "x" });
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		for (auto tp : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+		for (bool bin : { false, true })
+		for (int gc : { 0, 1, 2 }) {
+			const size_t lag = gc == 2 ? 0u : 1u;
+			mode_tree m = parse_mode(g, "x", bin, gc > 0, tp,
+				SIZE_MAX, lag);
+			const string name = mode_name("x", bin, gc > 0, lag, tp)
+				+ "\n" + m.shaped;
+			REQUIRE_MESSAGE(m.found, name);
+			CHECK_MESSAGE(m.shaped.find("cj") == string::npos, name);
+		}
+	}
+
+	// A random Boolean grammar over the nonterminals start, a, b, c, d and
+	// the terminals x, y. A symbol below 5 is a nonterminal.
+	struct random_conjunct {
+		bool neg = false;
+		vector<size_t> seq;
+	};
+	using random_grammar = vector<vector<vector<random_conjunct>>>;
+
+	static random_grammar make_random_grammar(mt19937& rng) {
+		// the modulo of the raw output is the same on every platform
+		auto pick = [&rng](size_t n) { return size_t(rng() % n); };
+		random_grammar g(5);
+		for (auto& prods : g) {
+			prods.resize(pick(3) == 2 ? 2 : 1);
+			for (auto& conjs : prods) {
+				conjs.resize(1 + pick(3));
+				for (size_t i = 0; i != conjs.size(); ++i) {
+					conjs[i].neg = i > 0 && pick(5) < 3;
+					conjs[i].seq.resize(pick(3) == 2 ? 2 : 1);
+					for (size_t& x : conjs[i].seq) x = 1 + pick(6);
+				}
+			}
+		}
+		return g;
+	}
+
+	static string random_grammar_text(const random_grammar& g,
+		bool reversed)
+	{
+		const vector<string> names = { "start", "a", "b", "c", "d",
+			"'x'", "'y'" };
+		ostringstream os;
+		for (size_t k = 0; k != g.size(); ++k) {
+			size_t n = reversed ? g.size() - 1 - k : k;
+			os << names[n] << " =>";
+			for (size_t p = 0; p != g[n].size(); ++p) {
+				os << (p ? " |" : "");
+				for (size_t i = 0; i != g[n][p].size(); ++i) {
+					const auto& cj = g[n][p][i];
+					os << (i ? " & " : " ") << (cj.neg ? "~(" : "");
+					for (size_t j = 0; j != cj.seq.size(); ++j)
+						os << (j ? " " : "") << names[cj.seq[j]];
+					os << (cj.neg ? ")" : "");
+				}
+			}
+			os << ".\n";
+		}
+		return os.str();
+	}
+
+	// Values per nonterminal and span: 1 true, 0 false, -1 unknown. A span
+	// takes the well-founded semantics over the final values of its shorter
+	// spans: a real cycle stays unknown, a pure self-derivation is false.
+	struct random_grammar_values {
+		map<tuple<size_t, size_t, size_t>, int> v;
+		int start = 0;
+		bool any_unknown = false;
+	};
+
+	static random_grammar_values random_grammar_value(
+		const random_grammar& g, const string& in)
+	{
+		const size_t n = in.size();
+		random_grammar_values r;
+		auto& v = r.v;
+		auto val = [&](size_t x, size_t i, size_t j) {
+			if (x >= 5) return j == i + 1 && in[i] == "xy"[x - 5]
+				? 1 : 0;
+			auto it = v.find({ x, i, j });
+			return it == v.end() ? 0 : it->second;
+		};
+		for (size_t len = 1; len <= n; ++len)
+		for (size_t i = 0; i + len <= n; ++i) {
+			const size_t j = i + len;
+			// `sure` asks for a value of 1, otherwise for one that is
+			// not 0. `same` holds the nonterminals of this span.
+			auto holds = [&](const vector<size_t>& s,
+				const vector<bool>& same, bool sure)
+			{
+				auto ok = [sure](int x) { return sure ? x == 1 : x != 0; };
+				if (s.size() == 1) return s[0] >= 5
+					? ok(val(s[0], i, j)) : bool(same[s[0]]);
+				for (size_t k = i + 1; k < j; ++k)
+					if (ok(val(s[0], i, k)) && ok(val(s[1], k, j)))
+						return true;
+				return false;
+			};
+			// the least set over this span, with each negation read
+			// against `other`
+			auto least = [&](const vector<bool>& other, bool sure) {
+				vector<bool> set(5, false);
+				for (bool changed = true; changed; ) {
+					changed = false;
+					for (size_t x = 0; x != 5; ++x) {
+						if (set[x]) continue;
+						for (const auto& conjs : g[x]) {
+							bool all = true;
+							for (const auto& cj : conjs)
+								if (cj.neg ? holds(cj.seq, other,
+									!sure) : !holds(cj.seq, set,
+									sure)) { all = false; break; }
+							if (all) { set[x] = changed = true;
+								break; }
+						}
+					}
+				}
+				return set;
+			};
+			vector<bool> sure(5, false), possible;
+			for (;;) {
+				possible = least(sure, false);
+				vector<bool> next = least(possible, true);
+				if (next == sure) break;
+				sure = std::move(next);
+			}
+			for (size_t x = 0; x != 5; ++x) {
+				int value = sure[x] ? 1 : possible[x] ? -1 : 0;
+				v[{ x, i, j }] = value;
+				if (value == -1) r.any_unknown = true;
+			}
+		}
+		r.start = val(0, 0, n);
+		return r;
+	}
+
+	TEST_CASE("random Boolean grammars agree with the span semantics") {
+		mt19937 rng(2);
+		vector<string> inputs;
+		for (size_t len = 1; len <= 3; ++len)
+			for (size_t m = 0; m != (1u << len); ++m) {
+				string s;
+				for (size_t k = 0; k != len; ++k)
+					s += "xy"[(m >> k) & 1];
+				inputs.push_back(s);
+			}
+		for (size_t round = 0; round != 30; ++round) {
+			const random_grammar rg = make_random_grammar(rng);
+			for (bool reversed : { false, true }) {
+				const string src = random_grammar_text(rg, reversed);
+				nonterminals<char> nts;
+				auto gr = tgf<char>::from_string(nts, src);
+				const string load = src + cycle_report(src);
+				REQUIRE_MESSAGE(gr.has_value(), load);
+				grammar<char> g = std::move(gr).value();
+				for (const string& in : inputs) {
+					const auto expected = random_grammar_value(rg, in);
+					for (auto tp : { parse_tree_path::bintree_path,
+						parse_tree_path::forest_path })
+					for (bool bin : { false, true })
+					for (int gc : { 0, 1, 2 }) {
+						const size_t lag = gc == 2 ? 0u : 1u;
+						parser<char>::options o;
+						o.binarize = bin;
+						parser<char> p(g, o);
+						auto r = p.parse(in.data(), in.size(),
+							{ .tree_path = tp, .enable_gc = gc > 0,
+							.gc_lag = lag });
+						ostringstream os;
+						os << r.report();
+						// a cycle on any span the chart reaches stops
+						// the parse, so it needs some unknown span
+						const bool cycle = os.str().find(parser_strings
+							::messages::negation_cycle_span)
+								!= string::npos;
+						const string name = src + mode_name(in, bin,
+							gc > 0, lag, tp) + "\n" + os.str();
+						if (cycle) CHECK_MESSAGE(expected.any_unknown,
+							name);
+						else CHECK_MESSAGE(r.found
+							== (expected.start == 1), name);
+						if (expected.start == -1)
+							CHECK_MESSAGE(cycle, name);
+					}
+				}
+			}
+		}
 	}
 
 	// one character for the derived class path, two for the chart path
@@ -1001,6 +1581,41 @@ TEST_SUITE("regression: binarize modes") {
 // it must wrap the alternatives under a synthetic __AMB__ node. These tests
 // exercise that path.
 // ---------------------------------------------------------------------------
+TEST_SUITE("parser: conjunction benchmark") {
+
+	// Run by name: one group for each of 100 rules at every position.
+	TEST_CASE("conjunction benchmark" * doctest::skip(true)) {
+		string src = "start => start unit | unit.\nunit => r0";
+		for (size_t k = 1; k != 100; ++k) src += " | r" + to_string(k);
+		src += ".\n";
+		for (size_t k = 0; k != 100; ++k)
+			src += "r" + to_string(k) + " => \"ab\" & ~z" + to_string(k)
+				+ ". z" + to_string(k) + " => \"zz\".\n";
+		string in;
+		while (in.size() != 10240) in += "ab";
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char>::options o;
+		o.binarize = false;
+		parser<char> p(g, o);
+		double total = 0;
+		for (size_t run = 0; run != 3; ++run) {
+			const auto t0 = chrono::steady_clock::now();
+			auto r = p.parse(in.data(), in.size(), { .tree_path =
+				parse_tree_path::bintree_path, .enable_gc = false });
+			const chrono::duration<double> d =
+				chrono::steady_clock::now() - t0;
+			CHECK(r.found);
+			total += d.count();
+			cout << "conjunction benchmark run " << run + 1 << ": "
+				<< d.count() << " s\n";
+		}
+		cout << "conjunction benchmark mean: " << total / 3 << " s\n";
+	}
+}
+
 TEST_SUITE("AMB wrapping") {
 
 	using p_t = parser<char>;
