@@ -2,6 +2,7 @@
 """Exercise asynchronous evaluation in the FTXUI REPL."""
 
 import argparse
+import os
 import sys
 import time
 
@@ -77,12 +78,47 @@ def check_plain_stop(fixture_bin):
             child.kill(9)
 
 
+def check_secret_with_no_pages(fixture_bin):
+    """A secret that gets no memory gives out_of_memory at Enter. The keys
+    behind the failed one go nowhere, and the REPL goes on. A fixture that
+    cannot refuse a page prints "not here"."""
+    long_secret = "k" * (os.sysconf("SC_PAGESIZE") + 1)
+    for command, keys in (("no page", "hunter2"),
+            ("no growth", long_secret + "\x7f\x7fkk")):
+        tester = ReplTester(fixture_bin, "unused", prompt=b"test>")
+        try:
+            if not tester.wait_ready():
+                fail("initial prompt did not appear", tester)
+            tester.send(command)
+            if not wait_for(tester, lambda lines: any(
+                    "Secret:" in line or "not here" in line
+                    for line in lines)):
+                fail("the secret dialog did not appear", tester)
+            if any("not here" in line for line in tester.render()):
+                return
+            tester.send_text(keys + "\r")
+            if not wait_for(tester, lambda lines: any(
+                    "no pages: out of memory" in line for line in lines)):
+                fail(command + ": no out_of_memory", tester)
+            tester._stabilize(0.2)
+            if tester.get_input_line().strip() != "test>":
+                fail(command + ": a key of the secret is in the input line",
+                    tester)
+            tester.send("check")
+            if not wait_for(tester, lambda lines: any(
+                    "stop: no" == line.strip() for line in lines)):
+                fail(command + ": the REPL did not go on", tester)
+        finally:
+            tester.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("fixture_bin")
     args = parser.parse_args()
 
     check_plain_stop(args.fixture_bin)
+    check_secret_with_no_pages(args.fixture_bin)
 
     tester = ReplTester(args.fixture_bin, "unused", prompt=b"test>")
     try:
@@ -165,6 +201,36 @@ def main():
                 lambda lines: input_line(lines).endswith("ask")):
             fail("Up did not recall the command of the question", tester)
         tester.send_ctrl("u")
+        tester.send("secret")
+        if not wait_for(tester,
+                lambda lines: any("Secret:" in line for line in lines)):
+            fail("the secret dialog did not appear", tester)
+        tester.send_text("hunter2")
+        if not wait_for(tester,
+                lambda lines: any("*******" in line for line in lines)):
+            fail("the secret dialog shows no stars", tester)
+        if any("hunter2" in line for line in tester.render()):
+            fail("the secret dialog shows the secret", tester)
+        tester.send_text("\r")
+        if not wait_for(tester, lambda lines: any(
+                "secret: 7 bytes, matches" in line for line in lines)):
+            fail("the program did not get the secret", tester)
+        tester.send("secret")
+        if not wait_for(tester,
+                lambda lines: any("Secret:" in line for line in lines)):
+            fail("the second secret dialog did not appear", tester)
+        tester.send_text("abc\x1b")
+        if not wait_for(tester,
+                lambda lines: any("secret: none" in line for line in lines)):
+            fail("Esc in the secret dialog gave a value", tester)
+        tester.send("secret")
+        if not wait_for(tester,
+                lambda lines: any("Secret:" in line for line in lines)):
+            fail("the third secret dialog did not appear", tester)
+        tester.send_ctrl("c")
+        if not wait_for(tester, lambda lines: any(
+                "secret: none, stop: no" in line for line in lines)):
+            fail("Ctrl-C in the dialog was a stop of the command", tester)
         tester.send("loop")
         # the output of a command shows only at its end, so the spinner
         # tells that the loop runs
