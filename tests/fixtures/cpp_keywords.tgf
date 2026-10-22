@@ -1,0 +1,15 @@
+# Rule names that are C++ keywords or names of the generated code.
+start       => operator | class | new | operator_ | nonterminal | nul
+             | char_type | terminal_type | symbol_type | size_t
+             | cpp_keywords_parser_nonterminals.
+operator    => "op".
+class       => "cl".
+new         => "nw".
+operator_   => "ou".
+nonterminal => "nt".
+nul         => "nl".
+char_type   => "ct".
+terminal_type => "tt".
+symbol_type => "st".
+size_t      => "sz".
+cpp_keywords_parser_nonterminals => "kn".
