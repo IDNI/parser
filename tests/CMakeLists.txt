@@ -840,7 +840,33 @@ if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 				"import sys; open(sys.argv[1], 'rb').read().decode('utf-8')"
 				"${CMAKE_BINARY_DIR}/specialize/long_line_grammar/main.cpp")
 	endif()
+	# only a library build has a table source of its own
+	if(NOT TAU_PARSER_BUILD_HEADER_ONLY AND CMAKE_GENERATOR MATCHES "Ninja"
+			AND TAU_PARSER_DATA_SOURCE_OPTIONS)
+		add_test(NAME specialize_table_data_options
+			COMMAND "${CMAKE_COMMAND}"
+				"-DNINJA=${CMAKE_MAKE_PROGRAM}"
+				"-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+				"-DSOURCE=${CMAKE_BINARY_DIR}/specialize/long_text_grammar/long_text_parser.generated.cpp"
+				"-DOPTIONS=${TAU_PARSER_DATA_SOURCE_OPTIONS}"
+				-P "${CMAKE_CURRENT_SOURCE_DIR}/specialize_data_options.cmake")
+	endif()
 endif()
+
+# The data option check reads a compilation database by its fields, so a
+# build path with spaces passes, and a missing option fails.
+set(_compdb "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/specialize_compdb_spaces.json")
+set(_compdb_source
+	"/build dir/with spaces/specialize/t_grammar/t_parser.generated.cpp")
+add_test(NAME specialize_data_options_spaces
+	COMMAND "${CMAKE_COMMAND}" "-DCOMPDB=${_compdb}"
+		"-DSOURCE=${_compdb_source}" "-DOPTIONS=-O1;-fno-unroll-loops"
+		-P "${CMAKE_CURRENT_SOURCE_DIR}/specialize_data_options.cmake")
+add_test(NAME specialize_data_options_missing
+	COMMAND "${CMAKE_COMMAND}" "-DCOMPDB=${_compdb}"
+		"-DSOURCE=${_compdb_source}" "-DOPTIONS=-O3"
+		-P "${CMAKE_CURRENT_SOURCE_DIR}/specialize_data_options.cmake")
+set_tests_properties(specialize_data_options_missing PROPERTIES WILL_FAIL TRUE)
 
 # Parity between the native tgf and the MinGW build run under wine.
 # Registered only when the cross-build and wine are both present.
@@ -1155,6 +1181,11 @@ if(TAU_TEST_BASH)
 	add_test(NAME audit_store_paths
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/audit-store-paths-self-check.sh")
+	# ./dev specialize picks a static library build unless the caller names a
+	# library kind, with a fake cmake on PATH.
+	add_test(NAME specialize_wrapper_library_kind
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/specialize-wrapper-self-check.sh")
 	# The release workflow must pin a new tag to the built commit.
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"
