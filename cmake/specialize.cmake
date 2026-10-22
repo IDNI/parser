@@ -42,6 +42,43 @@ function(add_tgf_specialization_for TGF_FILE)
 		string(FIND "${SPEC_GRAMMAR_SOURCE}" "${SPEC_END_MARKER}" _found)
 	endwhile()
 
+	# A compiler needs to accept only 65536 characters in one literal. A
+	# cut at a line end, or else before the lead byte of a UTF-8 sequence,
+	# keeps each part valid UTF-8.
+	set(_part_max 60000)
+	set(SPEC_GRAMMAR_PARTS "")
+	set(_rest "${SPEC_GRAMMAR_SOURCE}")
+	string(LENGTH "${_rest}" _len)
+	while(_len GREATER 0)
+		set(_cut ${_len})
+		if(_len GREATER _part_max)
+			string(SUBSTRING "${_rest}" 0 ${_part_max} _part)
+			string(FIND "${_part}" "\n" _nl REVERSE)
+			if(_nl GREATER -1)
+				math(EXPR _cut "${_nl} + 1")
+			else()
+				set(_cut ${_part_max})
+				# step back over the continuation bytes 10xxxxxx
+				string(SUBSTRING "${_rest}" ${_cut} 1 _byte)
+				string(HEX "${_byte}" _hex)
+				while(_hex MATCHES "^[89ab]")
+					math(EXPR _cut "${_cut} - 1")
+					string(SUBSTRING "${_rest}" ${_cut} 1 _byte)
+					string(HEX "${_byte}" _hex)
+				endwhile()
+			endif()
+		endif()
+		string(SUBSTRING "${_rest}" 0 ${_cut} _part)
+		string(APPEND SPEC_GRAMMAR_PARTS
+			"R\"${SPEC_DELIM}(${_part})${SPEC_DELIM}\",\n")
+		string(SUBSTRING "${_rest}" ${_cut} -1 _rest)
+		math(EXPR _len "${_len} - ${_cut}")
+	endwhile()
+	# an array needs one element
+	if(SPEC_GRAMMAR_PARTS STREQUAL "")
+		set(SPEC_GRAMMAR_PARTS "\"\",\n")
+	endif()
+
 	set(SPEC_PARSER_NAME      "${SPEC_GEN_NAME}")
 	set(SPEC_GENERATED_HEADER "${SPEC_GEN_NAME}.generated.h")
 	set(SPEC_DISPLAY_NAME     "${BASENAME}.tgf")
