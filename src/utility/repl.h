@@ -124,6 +124,24 @@ void link_front(evaluator_t& re, repl_front* f, fallback_t fallback) {
 	else fallback(re);
 }
 
+/// Print the report @p rep of an eval() of @p re with its print_report, or
+/// as text on stderr when it has no such member.
+template <typename evaluator_t>
+void print_eval_report(const evaluator_t& re, const diagnostics::report& rep)
+{
+	if constexpr (requires { re.print_report(rep); }) re.print_report(rep);
+	else rep.print(std::cerr, term::colors(false));
+}
+
+/// True when @p ran has no value or an error report. A result with no value
+/// and no error gets the error statement_failed, so a report tells it.
+inline bool eval_failed(diagnostics::result<int>& ran) {
+	if (ran.has_value() && !ran.report().has_error()) return false;
+	if (!ran.report().has_error()) ran.error(diagnostics::code::runtime_error,
+		parser_strings::messages::statement_failed);
+	return true;
+}
+
 /// Remove one trailing '\r' of @p line, the rest of a CRLF line end.
 inline void drop_cr(std::string& line) {
 	if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -165,7 +183,10 @@ inline diagnostics::result<bool> read_yes_no(std::string_view prompt) {
 ///         which allows to plug own evaluation logic.
 ///         A status code is always a value: 0 for normal operation, 1 if
 ///         the repl should exit, 2 if the input was incomplete. A
-///         valueless result means the command failed.
+///         valueless result means the command failed. A pipe stops at an
+///         error report and returns it, an interactive front prints it.
+/// - optionally a method void print_report(const diagnostics::report&)
+///         const, which prints that report. Else it goes to stderr.
 /// - a member repl_front* front = nullptr, or a member
 ///         repl<evaluator_t>* r = 0; accessible to this struct
 ///         if it is private, add friend struct repl<evaluator_t>;
@@ -245,6 +266,7 @@ struct repl : repl_front {
 				//if (pos_ - 1 < input_.size()) split_line();
 				//else {
 					auto ret = evaluate(s, res);
+					if (ret < 0) return res;
 					if (ret == 1) break;
 					if (ret == 2) continue;
 				//}
@@ -260,16 +282,19 @@ struct repl : repl_front {
 		input_.insert(it_at(pos_ - 1), '\n');
 		print_input(), go(r, 0);
 	}
-	/// Merges the report of the history store into @p res.
+	/// Merges the report of the history store into @p res. A pipe merges
+	/// the error report of eval() into @p res and gives -1. An interactive
+	/// REPL prints that report and goes on.
 	int evaluate(const std::string& line, diagnostics::result<int>& res) {
 		std::string s = line;
 		// only the first command, maybe over several lines, starts the input
 		if (!input_started_) term::drop_utf8_bom(s);
-		int ret = 0;
+		diagnostics::result<int> ran;
 		{
 			repl_stop_signal::scope stop;
-			ret = re_.eval(s).value_or(0);
+			ran = re_.eval(s);
 		}
+		const int ret = ran.has_value() ? ran.value() : 0;
 		if (ret != 2) input_started_ = true;
 		TDBG(std::cerr << " <EVAL: " << ret << ">";)
 		if (ret == 2) { // Unexpected end of file, continue
@@ -281,6 +306,13 @@ struct repl : repl_front {
 			return ret;
 		}
 		res.merge(history_.store(s));
+		if (eval_failed(ran)) {
+			if (is_pipe_) {
+				res.merge(std::move(ran));
+				return -1;
+			}
+			print_eval_report(re_, ran.report());
+		}
 		if (ret == 1) return ret; // exit loop if 1
 		reset_input();
 		return 0;

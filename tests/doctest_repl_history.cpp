@@ -46,14 +46,14 @@ struct tmp_history : repl_history {
 };
 
 // An evaluator whose command ends with a period; any other text asks the
-// REPL for more lines.
+// REPL for more lines. "none." gives no value and no error.
 struct recording_evaluator {
 	repl<recording_evaluator>* r = nullptr;
 	std::vector<std::string> seen;
 	diagnostics::result<int> eval(const std::string& s) {
 		seen.push_back(s);
 		diagnostics::result<int> res;
-		res = s.find('.') == std::string::npos ? 2 : 0;
+		if (s != "none.") res = s.find('.') == std::string::npos ? 2 : 0;
 		return res;
 	}
 };
@@ -358,6 +358,17 @@ TEST_SUITE("repl: a leading byte order mark") {
 		CHECK(stored.find("\xEF\xBB\xBF") == std::string::npos);
 		f.close();
 		std::filesystem::remove(history);
+	}
+
+	TEST_CASE("a result with no value and no error stops a pipe") {
+		const std::string history = cleaned("doctest_repl_history_none.tmp");
+		auto seen = run_repl_on("none.\nnext.\n", history);
+		CHECK(seen == std::vector<std::string>{ "none." });
+		std::filesystem::remove(history);
+#ifdef _WIN32
+		// the rest of a stopped pipe must not reach the next case
+		term::input_buffer.clear();
+#endif
 	}
 }
 

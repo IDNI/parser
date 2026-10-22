@@ -65,6 +65,7 @@ TEST_SUITE("tgf cli: evaluator option defaults") {
 			{ "print-input", defaults.print_input },
 			{ "colors", defaults.colors },
 			{ "json", defaults.json },
+			{ "stop-on-error", defaults.stop_on_error },
 		};
 		REQUIRE(tgf_repl_option_set().options.size() == std::size(values));
 		for (const auto& [name, expected] : values) {

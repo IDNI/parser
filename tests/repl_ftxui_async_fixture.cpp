@@ -28,6 +28,10 @@ struct slow_evaluator {
 
 	const char* stop_text() { return front->stop_requested() ? "yes" : "no"; }
 
+	void print_report(const idni::diagnostics::report& rep) const {
+		rep.print(std::cerr, idni::term::colors(false));
+	}
+
 	idni::diagnostics::result<int> eval(const std::string& text) {
 		idni::diagnostics::result<int> result;
 		if (text == "slow") {
@@ -67,6 +71,11 @@ struct slow_evaluator {
 		} else if (text == "check") {
 			std::cout << "stop: " << stop_text() << "\n";
 			result = 0;
+		} else if (text == "fail") {
+			// a failed statement of an evaluator with stop_on_error
+			std::cout << "failed: " << text << "\n";
+			result.error(idni::diagnostics::code::runtime_error,
+				"the statement fail failed");
 		} else if (text == "incomplete") result = 2;
 		else if (text == "quit") {
 			std::cout << "Quit.\n";
@@ -105,6 +114,8 @@ int main(int argc, char** argv) {
 		idni::repl<slow_evaluator> repl(evaluator, "test> ", {});
 		evaluator.reprompt();
 		auto run = repl.run();
+		if (run.report().has_error())
+			run.report().print(std::cerr, idni::term::colors(false));
 		return run.has_value() ? run.value() : 1;
 	}
 	idni::repl_ftxui repl(evaluator, "test> ", {});

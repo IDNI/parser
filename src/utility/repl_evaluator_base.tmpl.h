@@ -141,7 +141,10 @@ eval_result repl_evaluator_base<repl_parser_t, statement_nt, options_t>::run_sta
 			er.status = st;
 			break;
 		}
-		if (st == cmd_status::error) er.status = cmd_status::error;
+		if (st == cmd_status::error) {
+			er.status = cmd_status::error;
+			if (opt.stop_on_error) break;
+		}
 	}
 	return er;
 }
@@ -153,8 +156,16 @@ diagnostics::result<int> repl_evaluator_base<repl_parser_t, statement_nt, option
 	eval_result er;
 	{
 		bintree<format::json::node>::gc_pause pause;
-		er = run_statements(src,
-			[this](const trv& s) { return run_statement(s); });
+		er = run_statements(src, [this](const trv& s) {
+			cmd_result r = run_statement(s);
+			// the report of a statement that stops the text goes to the
+			// caller of eval()
+			if (!opt.stop_on_error || r.status != cmd_status::error) {
+				report.append(std::move(r.report));
+				flush_report();
+			}
+			return r;
+		});
 	}
 	// The answers are printed, and only the handles in er hold data.
 	format::json::tree::gc_if_grown();
@@ -164,13 +175,22 @@ diagnostics::result<int> repl_evaluator_base<repl_parser_t, statement_nt, option
 		return res;
 	}
 	if (er.status == cmd_status::quit) return diagnostics::result<int>(1);
-	if (er.report.nodes().size()) {
+	const bool stop = opt.stop_on_error && er.status == cmd_status::error;
+	if (!stop && er.report.nodes().size()) {
 		report.append(std::move(er.report));
 		flush_report();
 	}
 	end_answer();
 	reprompt();
-	return diagnostics::result<int>(0);
+	if (!stop) return diagnostics::result<int>(0);
+	diagnostics::result<int> res;
+	res.append(std::move(er.report));
+	if (!er.results.empty()) res.append(std::move(er.results.back().report));
+	// an evaluator that printed the report of the statement itself
+	if (!res.report().has_error()) res.error(
+		diagnostics::code::runtime_error,
+		parser_strings::messages::statement_failed);
+	return res;
 }
 
 } // namespace idni

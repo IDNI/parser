@@ -66,12 +66,37 @@ def check_plain_stop(fixture_bin):
             child.kill(9)
 
 
+def check_plain_error(fixture_bin):
+    """The plain REPL prints the error of a failed statement and goes on."""
+    child = pexpect.spawn(fixture_bin, ["--plain"], timeout=10,
+        dimensions=(24, 80))
+    try:
+        child.expect_exact(b"test> ")
+        child.sendline(b"fail")
+        child.expect_exact(b"failed: fail")
+        child.expect_exact(b"the statement fail failed")
+        child.expect_exact(b"test> ")
+        child.sendline(b"after")
+        child.expect_exact(b"evaluated: after")
+        child.sendline(b"quit")
+        child.expect_exact(b"Quit.")
+        child.expect(pexpect.EOF)
+    except (pexpect.TIMEOUT, pexpect.EOF) as error:
+        print("plain REPL error: " + type(error).__name__, file=sys.stderr)
+        print(child.before.decode(errors="replace"), file=sys.stderr)
+        raise SystemExit(1)
+    finally:
+        if child.isalive():
+            child.kill(9)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("fixture_bin")
     args = parser.parse_args()
 
     check_plain_stop(args.fixture_bin)
+    check_plain_error(args.fixture_bin)
 
     tester = ReplTester(args.fixture_bin, "unused", prompt=b"test>")
     try:
@@ -208,6 +233,14 @@ def main():
         if not wait_for(tester, lambda lines: any("stop: no" == line.strip()
                 for line in lines)):
             fail("the stop request stayed for the next command", tester)
+        tester.send("fail")
+        if not wait_for(tester, lambda lines: any(
+                "the statement fail failed" in line for line in lines)):
+            fail("the error of a failed statement did not show", tester)
+        tester.send("after")
+        if not wait_for(tester, lambda lines: any(
+                "evaluated: after" in line for line in lines)):
+            fail("the REPL did not go on after a failed statement", tester)
         tester.send("quit")
         tester.child.expect_exact(b"Quit.", timeout=10)
         tester.child.expect(pexpect.EOF, timeout=10)

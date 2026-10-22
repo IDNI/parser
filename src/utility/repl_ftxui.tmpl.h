@@ -310,11 +310,12 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_pipe() {
 		cout << line << "\n";
 		string full = acc.empty() ? line : acc + "\n" + line;
 		if (full.empty()) continue;
-		int ret = 0;
+		diagnostics::result<int> ran;
 		{
 			repl_stop_signal::scope stop;
-			ret = re_.eval(full).value_or(0);
+			ran = re_.eval(full);
 		}
+		const int ret = ran.has_value() ? ran.value() : 0;
 		if (ret == 2) {
 			acc = std::move(full);
 			cout << continuation_prompt_;
@@ -324,6 +325,10 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_pipe() {
 		// store on ok and quit (matches repl<>)
 		res.merge(store_history(full));
 		acc.clear();
+		if (eval_failed(ran)) {
+			res.merge(std::move(ran));
+			return res;
+		}
 		if (ret == 1) break;
 		cout << prompt_;
 		cout.flush();
@@ -586,7 +591,10 @@ void repl_eval_widget<evaluator_t>::start(ftxui::ScreenInteractive* screen,
 		options_scope scope(*repo);
 		out_tsb_->set_routed_thread(std::this_thread::get_id());
 		err_tsb_->set_routed_thread(std::this_thread::get_id());
-		result_ = evaluator_.eval(text_).value_or(0);
+		auto ran = evaluator_.eval(text_);
+		// the interactive REPL prints the error of a stopped text and goes on
+		if (eval_failed(ran)) print_eval_report(evaluator_, ran.report());
+		result_ = ran.has_value() ? ran.value() : 0;
 		done_.store(true, std::memory_order_release);
 		post_event(screen_);
 	});

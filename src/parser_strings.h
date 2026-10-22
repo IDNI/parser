@@ -246,6 +246,7 @@ struct messages {
 		"Conjunct has too many literals";
 	// REPL command errors
 	static constexpr sv unknown_command        = "Unknown command";
+	static constexpr sv statement_failed       = "The statement failed";
 	// a yes or no question of the REPL front
 	static constexpr sv answer_read_failed     =
 		"Cannot read the answer from stdin";
