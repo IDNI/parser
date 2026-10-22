@@ -1710,10 +1710,14 @@ private:
 	void cache_insert(size_t nt, size_t pos, const item& i);
 	void cache_erase(size_t nt, size_t pos, const item& i);
 
-	/// refcounter for the earley item
-	/// default value is 0, which means it can be garbaged
-	/// non-zero implies, its not to be collected
-	std::map<item, int_t> refi;
+	/// gc: a rule key is the head nonterminal id and the start position
+	using rule_key = std::pair<size_t, size_t>;
+	/// gc: the items of each rule that can still advance or still complete
+	/// a waiting item. A rule with none left frees its waiting items.
+	ankerl::unordered_dense::map<rule_key, size_t> live_count;
+	container_t live_items;
+	/// rules whose count fell to zero, checked at the end of a position
+	std::vector<rule_key> dead_rules;
 	/// items ready for collection
 	container_t gcready;
 	/// The tree builders scan these indexes by (nt, position) in their hot
@@ -1840,7 +1844,9 @@ private:
 	lit<C, T> get_nt(const item& i) const;
 	std::basic_string<C> get_fresh_tnt();
 	std::vector<item> back_track(const item& obj);
-	void remove_item(const item& i);
+	void gc_count(const item& i);
+	void gc_uncount(const item& i);
+	void gc_free_dead_rules();
 	// parsing
 	result _parse();
 	std::pair<container_iter, bool> add(container_t& t, const item& i);

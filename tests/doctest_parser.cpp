@@ -818,6 +818,44 @@ TEST_SUITE("regression: binarize modes") {
 	}
 
 
+	const string group_neg = "@use char classes alpha, any.\n"
+		"start => (id & ew) \"+\".\n"
+		"id => alpha+ & ~\"if\".\n"
+		"ew => any* alpha.\n";
+	const string group_pos = "@use char classes alpha, any.\n"
+		"start => (id & ew) \"+\".\n"
+		"id => alpha+.\n"
+		"ew => any* alpha.\n";
+	const string raw_string = "@use char classes alnum.\n"
+		"start => 'R' '\"' raw '\"'.\n"
+		"raw   => same_len & same_chars.\n"
+		"same_len   => d same_len d | mid.\n"
+		"same_chars => 'a' ra & 'a' same_chars"
+			" | 'b' rb & 'b' same_chars | mid tail.\n"
+		"ra    => d ra d | mid tail 'a'.\n"
+		"rb    => d rb d | mid tail 'b'.\n"
+		"tail  => d tail | null.\n"
+		"mid   => '(' body ')'.\n"
+		"body  => alnum*.\n"
+		"d     => 'a' | 'b'.\n";
+
+	TEST_CASE("a conjunct with a negation inside a group") {
+		check_modes(group_neg, { "ab+", "i+", "iff+" }, { "if+", "a1+" });
+		check_modes(group_pos, { "ab+", "if+" });
+	}
+
+	TEST_CASE("a raw string delimiter by conjunction only") {
+		const vector<string> ok = { "a(x)a", "ab(x)ab", "(x)", "ba(x1)ba" };
+		const vector<string> bad = { "ab(x)ba", "a(x)ab", "a(x)", "(x)a" };
+		check_modes(raw_string, ok, bad, "raw");
+	}
+
+	TEST_CASE("conjunctions under gc") {
+		check_modes(group_neg, { "ab+" }, {}, "", { true });
+		check_modes(raw_string, { "a(x)a", "ab(x)ab" }, {}, "raw",
+			{ true });
+	}
+
 	TEST_CASE("nested rules and repetitions") {
 		check_modes(
 			"@use char class digit, space.\n"
