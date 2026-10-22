@@ -308,6 +308,7 @@ foreach(X IN LISTS DOCTESTS)
 	if(${N} STREQUAL "doctest_term_colors")
 		target_sources(${N} PRIVATE "${N}_unit.cpp")
 	endif()
+	set(_test_core "")
 	if(EMSCRIPTEN)
 		tauparser_emcc_setup(${N})
 		# emcc catches no exception by default, and a throw ends the program
@@ -318,15 +319,17 @@ foreach(X IN LISTS DOCTESTS)
 			target_link_options(${N} PRIVATE -fexceptions)
 		endif()
 	elseif(X STREQUAL "tgf_connect_core")
-		tauparser_setup(${N} PRIVATE tgf_connect_core)
-	elseif(X STREQUAL "tgf_json_api")
-		tauparser_setup(${N} PRIVATE tgf_cli_core)
-	elseif(X STREQUAL "tgf_serve")
-		tauparser_setup(${N} PRIVATE tgf_cli_core)
-	elseif(X STREQUAL "tgf_connect")
-		tauparser_setup(${N} PRIVATE tgf_cli_core)
+		set(_test_core tgf_connect_core)
+		tauparser_setup(${N} PRIVATE ${_test_core})
+	elseif(X STREQUAL "tgf_json_api" OR X STREQUAL "tgf_serve"
+			OR X STREQUAL "tgf_connect")
+		set(_test_core tgf_cli_core)
+		tauparser_setup(${N} PRIVATE ${_test_core})
 	elseif(X STREQUAL "repl_evaluator_threads")
 		tauparser_setup(${N} PRIVATE tgf_cli_core)
+	elseif(X STREQUAL "tgf_cli" AND TARGET tgf_cli_core)
+		set(_test_core tgf_cli_core)
+		tauparser_setup(${N} PRIVATE "")
 	else()
 		tauparser_setup(${N} PRIVATE "")
 	endif()
@@ -350,20 +353,16 @@ foreach(X IN LISTS DOCTESTS)
 	if (TAU_PARSER_IS_GNU_OR_CLANG)
 		target_compile_options(${N} PUBLIC "-Wno-parentheses")
 	endif()
-	if (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
-		CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-		if(NOT EMSCRIPTEN)
-			target_link_libraries(${N} PRIVATE
-				tauparser
-				doctest
-				-static-libgcc
-				-static-libstdc++
-			)
+	if(NOT EMSCRIPTEN)
+		set(_test_links doctest)
+		if(NOT _test_core)
+			list(APPEND _test_links tauparser)
 		endif()
-	else()
-		if(NOT EMSCRIPTEN)
-			target_link_libraries(${N} PRIVATE tauparser doctest)
+		if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
+			CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+			list(APPEND _test_links -static-libgcc -static-libstdc++)
 		endif()
+		target_link_libraries(${N} PRIVATE ${_test_links})
 	endif()
 	target_include_directories(${N} PUBLIC
 		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>
@@ -470,9 +469,9 @@ foreach(X IN LISTS DOCTESTS)
 			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
 	endif()
 	if(${N} STREQUAL "doctest_tgf_cli" AND NOT EMSCRIPTEN)
-		if(TARGET tgf_cli_core)
+		if(_test_core)
 			# the core library owns the generated parsers
-			target_link_libraries(${N} PRIVATE tgf_cli_core)
+			target_link_libraries(${N} PRIVATE ${_test_core})
 			# tgf_run() is defined by the core library only
 			target_compile_definitions(${N} PRIVATE TAU_TEST_HAS_TGF_CLI)
 		elseif(NOT TAU_PARSER_BUILD_HEADER_ONLY)
@@ -549,7 +548,7 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 	target_include_directories(repl_ftxui_async_fixture PRIVATE
 		"${PROJECT_SOURCE_DIR}/src")
 	target_link_libraries(repl_ftxui_async_fixture PRIVATE
-		ftxui::screen ftxui::dom ftxui::component Threads::Threads)
+		ftxui::component Threads::Threads)
 	# assert on, so the thread check of the REPL worker fails in each build
 	target_compile_options(repl_ftxui_async_fixture PRIVATE -UNDEBUG)
 	# A Windows host pipes through PowerShell, which writes the mark itself.
