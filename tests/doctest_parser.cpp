@@ -717,6 +717,118 @@ TEST_SUITE("regression: binarize_comb dot==1") {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Each binarize, gc and tree path mode builds the same shaped tree.
+// ---------------------------------------------------------------------------
+TEST_SUITE("regression: binarize modes") {
+
+	struct mode_tree {
+		bool found = false;
+		string shaped;
+	};
+
+	static mode_tree parse_mode(grammar<char>& g, const string& in,
+		bool bin, bool gc, parse_tree_path tp, size_t start = SIZE_MAX,
+		size_t lag = 1)
+	{
+		parser<char>::options o;
+		o.binarize = bin;
+		parser<char> p(g, o);
+		auto r = p.parse(in.data(), in.size(), { .start = start,
+			.tree_path = tp, .enable_gc = gc, .gc_lag = lag });
+		mode_tree m;
+		m.found = r.found;
+		if (r.found) m.shaped = parser<char>::tree::get(
+			r.get_shaped_tree2()).print_to_str();
+		return m;
+	}
+
+	// doctest applies its message builder with `*`, which binds before
+	// `<<` and `+`, so each message is one string
+	static string mode_name(const string& in, bool bin, bool gc,
+		size_t lag, parse_tree_path tp)
+	{
+		ostringstream os;
+		os << in << ", binarize " << (bin ? "on" : "off")
+			<< ", gc " << (gc ? "on" : "off");
+		if (gc) os << ", lag " << lag;
+		os << ", " << (tp == parse_tree_path::bintree_path
+			? "bintree" : "forest") << " path";
+		return os.str();
+	}
+
+	// Every input in `inputs` parses and every input in `rejects` fails,
+	// in each mode. gc runs with a lag of 1 and of 0.
+	static void check_modes(const string& tgf_src,
+		const vector<string>& inputs, const vector<string>& rejects = {},
+		const string& start_name = "", const vector<bool>& gcs =
+			{ false, true })
+	{
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, tgf_src);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		size_t start = start_name.empty() ? SIZE_MAX
+			: g.nt(start_name).n();
+		const vector<size_t> lags = { 1, 0 }, no_lag = { 1 };
+		for (const string& in : rejects)
+			for (auto tp : { parse_tree_path::bintree_path,
+				parse_tree_path::forest_path })
+			for (bool bin : { false, true })
+			for (bool gc : gcs)
+			for (size_t lag : gc ? lags : no_lag)
+				CHECK_MESSAGE(!parse_mode(g, in, bin, gc, tp,
+					start, lag).found,
+					mode_name(in, bin, gc, lag, tp));
+		for (const string& in : inputs) {
+			mode_tree base = parse_mode(g, in, false, false,
+				parse_tree_path::forest_path, start);
+			REQUIRE_MESSAGE(base.found, in);
+			for (auto tp : { parse_tree_path::bintree_path,
+				parse_tree_path::forest_path })
+			for (bool bin : { false, true })
+			for (bool gc : gcs)
+			for (size_t lag : gc ? lags : no_lag) {
+				mode_tree m = parse_mode(g, in, bin, gc, tp, start,
+					lag);
+				const string name = mode_name(in, bin, gc, lag, tp);
+				const string diff = name + "\n" + m.shaped
+					+ "\nexpected:\n" + base.shaped;
+				CHECK_MESSAGE(m.found, name);
+				CHECK_MESSAGE(m.shaped == base.shaped, diff);
+			}
+		}
+	}
+
+	TEST_CASE("a rule of three or more symbols keeps its children") {
+		check_modes(
+			"@use char class space.\n"
+			"start => \"const\" _ \"int\".\n"
+			"_ => space*.\n",
+			{ "const int", "constint", "const   int" });
+	}
+
+	TEST_CASE("empty children under gc") {
+		check_modes(
+			"@use char class any.\n"
+			"start => \"a\" x y any.\n"
+			"x => null.\n"
+			"y => null.\n",
+			{ "ad", "ab" });
+	}
+
+
+	TEST_CASE("nested rules and repetitions") {
+		check_modes(
+			"@use char class digit, space.\n"
+			"start => list.\n"
+			"list => item (_ ',' _ item)*.\n"
+			"item => digit+ | '(' _ list _ ')'.\n"
+			"_ => space*.\n",
+			{ "1", "1,2", "12 , (3, 4), 5", "((1))" });
+	}
+}
+
 TEST_SUITE("grammar: a nullable conjunction") {
 
 	// The parse of each text in `ok` is found, and of each in `bad` is not.
