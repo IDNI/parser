@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "repl_json.h"
+#include "parser_strings.h"
 
 namespace idni {
 
@@ -24,6 +25,22 @@ inline tref json_status_value(cmd_status s) {
 
 inline tref json_report_value(const diagnostics::report& r) {
 	return format::json::tree::build_report(r, true);
+}
+
+// An error line of the loop itself, which has no request id.
+inline json_line_answer json_error_line(const json_line_loop_options& o,
+	const diagnostics::report& rep)
+{
+	using jt = format::json::tree;
+	return { json_error_response(jt::_null(),
+		o.state ? o.state() : jt::_null(), rep), false };
+}
+
+inline json_line_answer json_too_long_line(const json_line_loop_options& o) {
+	diagnostics::report rep;
+	rep.error(diagnostics::code::out_of_range,
+		parser_strings::messages::line_too_long);
+	return json_error_line(o, rep);
 }
 
 } // namespace detail
@@ -141,6 +158,60 @@ inline diagnostics::result<tref> json_parse_line(std::string_view line,
 	format::json::read_options r = o;
 	r.start = json_parser::wire_line;
 	return format::json::tree::get(line, r);
+}
+
+inline json_line_answer json_answer_line(std::string_view line,
+	const json_request_handler& handle, const json_line_loop_options& o)
+{
+	using jt = format::json::tree;
+	if (line.size() > o.max_line) return detail::json_too_long_line(o);
+	auto parsed = json_parse_line(line, o.read);
+	if (!parsed.has_value())
+		return detail::json_error_line(o, parsed.report());
+	const tref request = parsed.value();
+	if (!request) return {};
+	if (!jt::get(request).is_object()) {
+		diagnostics::report rep;
+		rep.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::request_not_object);
+		return detail::json_error_line(o, rep);
+	}
+	if (!handle) {
+		diagnostics::report rep;
+		rep.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::request_no_handler);
+		return detail::json_error_line(o, rep);
+	}
+	return handle(request);
+}
+
+inline int json_line_loop(std::istream& in, std::ostream& out,
+	const htref& hello,
+	const json_request_handler& handle, const json_line_loop_options& o)
+{
+	using node_tree = bintree<format::json::node>;
+	{
+		node_tree::gc_pause pause;
+		if (hello && hello->get())
+			format::json::write_line(hello->get(), out);
+	}
+	for (std::string line; ; ) {
+		bool too_long = false;
+		if (!json_read_line(in, line, o.max_line, too_long)) break;
+		bool quit = false;
+		{
+			node_tree::gc_pause pause;
+			const json_line_answer a = too_long
+				? detail::json_too_long_line(o)
+				: json_answer_line(line, handle, o);
+			if (a.response) format::json::write_line(a.response, out);
+			quit = a.quit;
+		}
+		// The answer is written and no tref of it is left.
+		format::json::tree::gc_if_grown();
+		if (quit) break;
+	}
+	return 0;
 }
 
 } // namespace idni

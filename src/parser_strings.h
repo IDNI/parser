@@ -570,6 +570,10 @@ struct messages {
 	// JSON API request errors
 	static constexpr sv missing_field          = "Missing field";
 	static constexpr sv invalid_field_type     = "Invalid field type";
+	static constexpr sv request_not_object     =
+		"The request is not a JSON object";
+	static constexpr sv request_no_handler     =
+		"The request has no handler";
 	static constexpr sv invalid_symbol         = "Invalid symbol";
 	static constexpr sv invalid_help_argument  = "Invalid help argument";
 	// escape decode errors

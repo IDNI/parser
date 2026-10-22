@@ -9,6 +9,7 @@
 #include <cmath>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using namespace idni;
 
@@ -96,6 +97,156 @@ TEST_SUITE("repl json: responses") {
 		CHECK(text(json_hello_response(jt::build_integer(7), hello,
 			state)) == "{\"id\":7,\"cmd\":\"hello\",\"status\":\"ok\","
 			"\"hello\":{\"protocol\":1},\"state\":{}}");
+	}
+}
+
+// Answers {"id","seen":<request>} and quits on {"cmd":"quit"}. The value
+// of each "key" member goes into @p taken.
+static json_request_handler echo(std::vector<std::string>& taken) {
+	return [&taken](tref q) {
+		if (const std::string* k = format::json::string_member(q, "key"))
+			taken.push_back(*k);
+		tref id = jt::get(q).find("id");
+		const std::string* cmd = format::json::string_member(q, "cmd");
+		return json_line_answer{ jt::build_object({
+			jt::build_pair("id", id ? id : jt::_null()),
+			jt::build_pair("seen", q) }),
+			cmd && *cmd == "quit" };
+	};
+}
+
+static htref hello_handle() {
+	bintree<format::json::node>::gc_pause pause;
+	return jt::geth(jt::build_object({
+		jt::build_pair("hello", jt::build_integer(1)) }));
+}
+
+// The output lines of json_line_loop over @p input.
+static std::vector<std::string> loop_lines(const std::string& input,
+	const json_line_loop_options& o, const json_request_handler& handle,
+	const htref& hello = hello_handle())
+{
+	std::istringstream in(input);
+	std::ostringstream out;
+	CHECK(json_line_loop(in, out, hello, handle, o) == 0);
+	std::vector<std::string> lines;
+	std::istringstream ls(out.str());
+	for (std::string l; std::getline(ls, l); ) lines.push_back(l);
+	return lines;
+}
+
+static json_line_loop_options with_state() {
+	json_line_loop_options o;
+	o.state = [] { return jt::build_object({
+		jt::build_pair("s", jt::build_integer(7)) }); };
+	return o;
+}
+
+TEST_SUITE("repl json: line loop") {
+	TEST_CASE("the hello comes first and each request gets one answer") {
+		std::vector<std::string> taken;
+		const auto lines = loop_lines(
+			"{\"id\":1}\n{\"id\":2}\n", {}, echo(taken));
+		REQUIRE(lines.size() == 3);
+		CHECK(lines[0] == "{\"hello\":1}");
+		CHECK(lines[1] == "{\"id\":1,\"seen\":{\"id\":1}}");
+		CHECK(lines[2] == "{\"id\":2,\"seen\":{\"id\":2}}");
+	}
+
+	TEST_CASE("the hello handle keeps the hello alive over a gc") {
+		std::vector<std::string> taken;
+		const htref hello = hello_handle();
+		jt::gc();
+		const auto lines = loop_lines("{\"id\":1}\n", {}, echo(taken),
+			hello);
+		REQUIRE(lines.size() == 2);
+		CHECK(lines[0] == "{\"hello\":1}");
+	}
+
+	TEST_CASE("a null hello handle writes no hello line") {
+		for (const htref& h : { htref(), jt::geth(nullptr) }) {
+			std::vector<std::string> taken;
+			const auto lines = loop_lines("{\"id\":1}\n", {},
+				echo(taken), h);
+			REQUIRE(lines.size() == 1);
+			CHECK(lines[0] == "{\"id\":1,\"seen\":{\"id\":1}}");
+		}
+	}
+
+	TEST_CASE("a blank line gives no answer") {
+		std::vector<std::string> taken;
+		const auto lines = loop_lines("\n  \r\n{\"id\":1}\n", {},
+			echo(taken));
+		REQUIRE(lines.size() == 2);
+		CHECK(lines[1] == "{\"id\":1,\"seen\":{\"id\":1}}");
+		CHECK_FALSE(json_answer_line("  ", echo(taken), {}).response);
+	}
+
+	TEST_CASE("a line that is no JSON object gives an error with id null") {
+		std::vector<std::string> taken;
+		const auto lines = loop_lines("5\n[1]\n{ x\n{\"id\":4}\n",
+			with_state(), echo(taken));
+		REQUIRE(lines.size() == 5);
+		for (size_t i = 1; i <= 3; ++i) {
+			CAPTURE(lines[i]);
+			CHECK(lines[i].starts_with("{\"id\":null,\"status\":\"error\","
+				"\"state\":{\"s\":7},"));
+		}
+		CHECK(lines[1].find("The request is not a JSON object")
+			!= std::string::npos);
+		CHECK(lines[4] == "{\"id\":4,\"seen\":{\"id\":4}}");
+	}
+
+	TEST_CASE("an error line without a state function has state null") {
+		const auto a = json_answer_line("5", {}, {});
+		REQUIRE(a.response);
+		CHECK(text(a.response).starts_with(
+			"{\"id\":null,\"status\":\"error\",\"state\":null,"));
+		CHECK_FALSE(a.quit);
+	}
+
+	TEST_CASE("a quit answer ends the loop") {
+		std::vector<std::string> taken;
+		const auto lines = loop_lines("{\"id\":1,\"cmd\":\"quit\"}\n"
+			"{\"id\":2}\n", {}, echo(taken));
+		REQUIRE(lines.size() == 2);
+		CHECK(lines[1].starts_with("{\"id\":1,"));
+	}
+
+	TEST_CASE("a line over the limit is an error and the loop goes on") {
+		std::vector<std::string> taken;
+		json_line_loop_options o = with_state();
+		o.max_line = 12;
+		const auto lines = loop_lines("{\"id\":1,\"x\":\"long\"}\n"
+			"{\"id\":2}\n", o, echo(taken));
+		REQUIRE(lines.size() == 3);
+		CHECK(lines[1].starts_with("{\"id\":null,\"status\":\"error\","
+			"\"state\":{\"s\":7},"));
+		CHECK(lines[1].find("Line is longer than the limit")
+			!= std::string::npos);
+		CHECK(lines[2] == "{\"id\":2,\"seen\":{\"id\":2}}");
+		const auto a = json_answer_line("{\"id\":1,\"x\":\"long\"}",
+			echo(taken), o);
+		REQUIRE(a.response);
+		CHECK(text(a.response).find("Line is longer than the limit")
+			!= std::string::npos);
+	}
+
+	TEST_CASE("an empty handler is an error") {
+		const auto a = json_answer_line("{\"id\":1}", {}, {});
+		REQUIRE(a.response);
+		CHECK(text(a.response).find(parser_strings::messages
+			::request_no_handler) != std::string::npos);
+		CHECK_FALSE(a.quit);
+	}
+
+	TEST_CASE("the handler reads each member of the request") {
+		std::vector<std::string> taken;
+		const auto lines = loop_lines(
+			"{\"id\":1,\"key\":\"one\"}\n"
+			"{\"id\":2,\"key\":\"other\"}\n", {}, echo(taken));
+		REQUIRE(lines.size() == 3);
+		CHECK(taken == std::vector<std::string>{ "one", "other" });
 	}
 }
 
@@ -201,6 +352,25 @@ TEST_SUITE("repl json: read options") {
 		format::json::read_options r;
 		r.max_depth = 32;
 		return r;
+	}
+
+	TEST_CASE("the loop refuses a line deeper than its limit") {
+		std::vector<std::string> taken;
+		json_line_loop_options o = with_state();
+		o.read = depth_32();
+		const auto lines = loop_lines(nest(33) + "\n" + nest(32) + "\n",
+			o, echo(taken));
+		REQUIRE(lines.size() == 3);
+		CHECK(lines[1].starts_with("{\"id\":null,\"status\":\"error\","
+			"\"state\":{\"s\":7},"));
+		CHECK(lines[2].starts_with("{\"id\":1,\"seen\":"));
+	}
+
+	TEST_CASE("the default loop reads a nest of 33 levels") {
+		std::vector<std::string> taken;
+		const auto lines = loop_lines(nest(33) + "\n", {}, echo(taken));
+		REQUIRE(lines.size() == 2);
+		CHECK(lines[1].starts_with("{\"id\":1,\"seen\":"));
 	}
 
 	TEST_CASE("json_parse_line keeps the depth limit") {
