@@ -646,7 +646,7 @@ static std::string upgrade_request(std::string_view target,
 // payload as it is.
 static std::string text_frame(const std::string& payload) {
 	REQUIRE(payload.size() <= 125);
-	return std::string{ char(0x81), char(0x80 | payload.size()),
+	return std::string{ '\x81', char(0x80 | payload.size()),
 		0, 0, 0, 0 } + payload;
 }
 
@@ -777,15 +777,15 @@ TEST_SUITE("line server: websocket") {
 		CHECK(c.read_line() == "HTTP/1.1 101 Switching Protocols");
 		const auto deadline = std::chrono::steady_clock::now()
 			+ std::chrono::seconds(10);
-		while (c.in_buf.find(char(0x88)) == std::string::npos
+		while (c.in_buf.find('\x88') == std::string::npos
 			&& c.read_until(deadline)) {}
 		// a browser answers the close frame with its own
-		c.send_raw(std::string{ char(0x88), char(0x80), 0, 0, 0, 0 });
+		c.send_raw(std::string{ '\x88', '\x80', 0, 0, 0, 0 });
 		const std::string rest = read_to_close(c);
 		const std::string text = "error disallowed_origin";
 		// the header of one unmasked text frame, then the text
-		CHECK(has(rest, std::string{ char(0x81), char(text.size()) } + text));
-		const size_t close_at = rest.find(char(0x88));
+		CHECK(has(rest, std::string{ '\x81', char(text.size()) } + text));
+		const size_t close_at = rest.find('\x88');
 		REQUIRE(close_at != std::string::npos);
 		CHECK(close_at > rest.find(text));
 		CHECK(c.eof_seen);
@@ -1202,7 +1202,7 @@ struct event_handler : session_handler {
 
 static std::string binary_frame(const std::string& payload) {
 	REQUIRE(payload.size() <= 125);
-	return std::string{ char(0x82), char(0x80 | payload.size()),
+	return std::string{ '\x82', char(0x80 | payload.size()),
 		0, 0, 0, 0 } + payload;
 }
 
@@ -1293,7 +1293,7 @@ TEST_SUITE("line server: limits") {
 			const std::string rest = read_to_close(c);
 			const auto took = std::chrono::steady_clock::now() - start;
 			CHECK(c.eof_seen);
-			CHECK(rest.find(char(0x88)) != std::string::npos);
+			CHECK(rest.find('\x88') != std::string::npos);
 			if (close_time) CHECK(took < std::chrono::seconds(4));
 			else CHECK(took >= std::chrono::seconds(4));
 		}
@@ -1391,7 +1391,7 @@ TEST_SUITE("line server: limits") {
 		const std::string rest = read_to_close(c);
 		CHECK(has(rest, "\"status\":\"error\""));
 		// the close frame of the server
-		CHECK(rest.find(char(0x88)) != std::string::npos);
+		CHECK(rest.find('\x88') != std::string::npos);
 	}
 #ifndef _WIN32
 	TEST_CASE("the run gives the SIGPIPE handler of the program back") {
