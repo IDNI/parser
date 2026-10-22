@@ -2,6 +2,9 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -90,6 +93,46 @@ inline int64_t checked_i64(size_t v) {
 		std::numeric_limits<int64_t>::max()));)
 	return saturating_i64(v);
 }
+
+namespace detail {
+
+struct integer_number_value {
+	int64_t value;
+	attr_kind kind;
+};
+
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+integer_number_value integer_number(U value) {
+	if constexpr (std::is_enum_v<U>) {
+		return integer_number(static_cast<std::underlying_type_t<U>>(value));
+	} else if constexpr (std::is_signed_v<U>) {
+		return { static_cast<int64_t>(value), attr_kind::i64 };
+	} else {
+		const auto bits = static_cast<uint64_t>(value);
+		return { std::bit_cast<int64_t>(bits),
+			bits > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())
+				? attr_kind::u64 : attr_kind::i64 };
+	}
+}
+
+} // namespace detail
+
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline attr::attr(int_t key, U value) : key(key) {
+	const auto n = detail::integer_number(value);
+	kind = n.kind;
+	this->value = n.value;
+}
+
+inline attr::attr(int_t key, double value)
+	: key(key), kind(attr_kind::f64),
+	  value(std::bit_cast<int64_t>(value)) {}
+
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline attr_in::attr_in(int_t k, U v) : attr_in(attr(k, v)) {}
 
 inline report::scope_guard::scope_guard(report& r, key name,
 	code tag, int_t initial_value)
@@ -244,14 +287,8 @@ inline report::key report::intern_dynamic(std::string_view s) {
 inline attr report::resolve(const attr_in& a) {
 	attr r;
 	r.key = a.key;
-	// The label decides whether the value is text, not text.data().
-	DBG(assert(bool(a.text.data()) == idni::parser_strings::is_text_label(a.key));)
-	// A release build has no DBG assert, so a wrong call site (a number
-	// under a text label) must still name itself in the rendered output
-	// instead of printing an empty string.
-	r.value = idni::parser_strings::is_text_label(a.key)
-		? intern_dynamic(a.text.data() ? a.text : "<missing text>")
-		: a.num;
+	r.kind = a.kind;
+	r.value = a.kind == attr_kind::text ? intern_dynamic(a.text) : a.num;
 	return r;
 }
 
@@ -264,10 +301,21 @@ inline std::string_view report::str(key id) const {
 	return {};
 }
 
-inline std::string report::format_attr_value(key k, int64_t v) const {
-	if (idni::parser_strings::is_text_label(k))
-		return std::string(str(static_cast<key>(v)));
-	return std::to_string(v);
+inline std::string report::format_attr_value(const attr& a) const {
+	switch (a.kind) {
+	case attr_kind::i64: return std::to_string(a.value);
+	case attr_kind::u64:
+		return std::to_string(std::bit_cast<uint64_t>(a.value));
+	case attr_kind::f64: {
+		// the shortest text that reads back as the same double
+		std::array<char, 32> buf;
+		const auto r = std::to_chars(buf.data(), buf.data() + buf.size(),
+			std::bit_cast<double>(a.value));
+		return std::string(buf.data(), r.ptr);
+	}
+	case attr_kind::text: return std::string(str(static_cast<key>(a.value)));
+	}
+	return {};
 }
 
 inline void report::count(key name, int_t v) {
@@ -546,7 +594,7 @@ void report::append_impl(Other&& other) {
 		other.attrs_.begin(), other.attrs_.end());
 	for (size_t i = attr_dst; i < attrs_.size(); ++i) {
 		attrs_[i].key = remap_key(attrs_[i].key);
-		if (idni::parser_strings::is_text_label(attrs_[i].key))
+		if (attrs_[i].kind == attr_kind::text)
 			attrs_[i].value = remap_value(attrs_[i].value);
 	}
 }
@@ -566,9 +614,12 @@ inline bool report::has_error() const {
 inline std::optional<int64_t> report::error_attr(key k) const {
 	for (const auto& n : nodes_) {
 		if (!is_error(n.tag)) continue;
-		for (uint8_t i = 0; i < n.attr_cnt; ++i)
-			if (attrs_[n.attr_off + i].key == k)
-				return attrs_[n.attr_off + i].value;
+		for (uint8_t i = 0; i < n.attr_cnt; ++i) {
+			const attr& a = attrs_[n.attr_off + i];
+			if (a.key == k && (a.kind == attr_kind::i64
+					|| a.kind == attr_kind::u64))
+				return a.value;
+		}
 	}
 	return std::nullopt;
 }
@@ -612,7 +663,7 @@ inline std::string report::format_message(size_t node_idx) const {
 	for (uint8_t i = 0; i < n.attr_cnt; ++i) {
 		const auto& a = attrs_[n.attr_off + i];
 		append_extra(std::string(str(a.key)) + '='
-			+ format_attr_value(a.key, a.value));
+			+ format_attr_value(a));
 	}
 	// A producer that knows where the error is attaches label::loc, and
 	// the attr loop above prints it. `value` holds whatever the producer
@@ -799,9 +850,9 @@ inline int32_t report::push_tagged_impl(code tag, key name, int64_t v,
 		n.attr_cnt = static_cast<decltype(n.attr_cnt)>(extra_count);
 		for (size_t i = 0; i != extra_count; ++i) {
 			attr resolved = resolve(extra[i]);
-			// Catches a text label whose value is not a genuine
+			// Catches a text attr whose value is not a genuine
 			// interned string key for this report.
-			DBG(assert(!idni::parser_strings::is_text_label(resolved.key)
+			DBG(assert(resolved.kind != attr_kind::text
 				|| (resolved.value < 0 && static_cast<size_t>(
 					-(resolved.value + 1)) < dyn_strings_.size()));)
 			attrs_.push_back(resolved);
@@ -976,7 +1027,7 @@ inline std::string report::color_info_line(const node& n, size_t level,
 			if (i) line += ' ';
 			line += std::string(str(a.key));
 			line += '=';
-			line += format_attr_value(a.key, a.value);
+			line += format_attr_value(a);
 		}
 		line += ')';
 		line += tc.CLEAR();

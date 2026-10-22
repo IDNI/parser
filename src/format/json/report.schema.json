@@ -17,7 +17,7 @@
 			"type": "object",
 			"properties": {
 				"key": { "type": "string" },
-				"value": { "type": ["string", "integer"] }
+				"value": { "type": ["string", "number", "null"] }
 			},
 			"required": ["key", "value"],
 			"additionalProperties": false

@@ -105,16 +105,6 @@ using id_t = idni::int_t;
 	X(digits,             "digits") \
 	X(index,              "index")
 
-// The labels whose attr value holds interned text, not a number. A
-// separate list, so LABELS keeps its two-argument shape and every
-// existing X-macro user over it keeps compiling unchanged.
-#define TEXT_LABELS(X) \
-	X(name) \
-	X(value) \
-	X(type_name) \
-	X(path) \
-	X(expected)
-
 // Human-readable labels for idni::diagnostics::code values.
 // Sentence form: capital first word, trailing period.
 #define CODE_LABELS(X) \
@@ -155,17 +145,6 @@ struct label {
 		count };
 };
 
-// Whether the attr value for label k holds interned text (see
-// report::resolve). Decided by the label, not by the sign of the
-// value.
-constexpr bool is_text_label(id_t k) {
-	switch (k) {
-#define X(nm) case label::nm: return true;
-	TEXT_LABELS(X)
-#undef X
-	default: return false; // a dynamic label (negative key) carries a number
-	}
-}
 
 struct code_label {
 	enum : id_t { none = 0,

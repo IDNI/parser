@@ -508,7 +508,8 @@ constexpr bool is_metric(code c);      // info_micros / info_kb / info_count
 ## attr
 
 ```
-struct attr { int_t key = 0; int64_t value = 0; };
+enum class attr_kind : uint8_t { i64, u64, f64, text };
+struct attr { int_t key = 0; attr_kind kind = attr_kind::i64; int64_t value = 0; };
 ```
 
 Key-value attribute carried alongside a message node. `key` is an interned name in the same table as scope/message names. `int_t` is the project-wide signed integer type defined in [`defs.h`](../src/defs.h).
@@ -517,11 +518,20 @@ The `LABELS` macro in `parser_strings.h` declares a set of well-known labels for
 
 Every `extra` list above takes `attr_in`, not `attr`. `attr_in` also accepts a `std::string_view` value and interns it when the report records the node, so a caller never interns a text value by hand.
 
-A fixed subset of labels carries text instead of a number: `name`, `value`, `type_name`, `path`, and `expected`. This subset has a name, `parser_strings::is_text_label`. `report::format_attr_value`, `report::append_impl`, and `report::resolve` all ask it, not the sign of the value, to tell text from a number. The `resolve` function enforces the rule. It interns the value as text when the label is a text label. It keeps the value as a number otherwise. A genuine negative number and an interned string key otherwise look the same. A label outside the subset always carries a number.
+Each attribute carries its own kind, so any label takes any kind of value, also a label that a caller interns at run time:
 
-A text value therefore needs a static text label. A label a caller interns at run time carries a negative key. The `is_text_label` predicate answers false for a negative key, so the value under it is a number. A debug build asserts when a call site passes text under a numeric label, or a number under a text label. A release build has no assert, so `resolve` renders a text label with no text as `<missing text>`. The rendered attribute therefore names the wrong call site in every build.
+- `i64`: a signed integer, or an unsigned integer up to `INT64_MAX`.
+- `u64`: an unsigned integer above `INT64_MAX`. `value` holds its bits.
+- `f64`: a `double`. `value` holds its bits.
+- `text`: the id of a text that the report interned. `report::append` moves the id into the table of the target report.
 
-`actual` is a numeric label, even though its name pairs with `expected`. Every use of `label::actual` in this project carries a count, next to `label::limit`.
+The constructor of `attr` and `attr_in` sets the kind from the type of the value. An integer type or an enum gives `i64` or `u64`. A `double` gives `f64`, and a `std::string_view` gives `text`. A printed attribute shows the text, the exact decimal integer, or the shortest text that reads back as the same `double`.
+
+`error_attr(key)` gives the integer value of the first error attribute of the key. It gives no value for a text or a `double` attribute.
+
+The size of `attr` is 16 bytes, and the type is trivially copyable.
+
+In the JSON form of a report, a text attribute is a JSON string, an integer is a JSON integer, and a `double` is a JSON number. A `double` that is an infinity or a NaN is `null`, because JSON has no text for it. The reader takes a string as text, an integer as `i64` or `u64`, and any other number as `f64`.
 
 
 ## parser-specific helpers
