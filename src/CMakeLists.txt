@@ -62,6 +62,8 @@ set(TAU_PARSER_HEADERS
 	utility/secret_bytes.tmpl.h
 	utility/process_hardening.h
 	utility/process_hardening.tmpl.h
+	utility/secret_prompt.h
+	utility/secret_prompt.tmpl.h
 	utility/temp_file.h
 	utility/temp_file.tmpl.h
 	utility/term.h
