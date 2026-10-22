@@ -334,6 +334,14 @@ struct messages {
 		"The connection is gone";
 	static constexpr sv net_read_timeout       =
 		"No line arrived before the read timeout";
+	static constexpr sv core_dumps_stay_on     =
+		"Could not turn off core dumps";
+	static constexpr sv memory_reads_stay_open =
+		"Other processes can read the memory of this process";
+	static constexpr sv page_lock_unsupported  =
+		"Could not lock the secret pages in memory";
+	static constexpr sv dontdump_unsupported   =
+		"Could not keep the secret pages out of a core dump";
 	// load and reload command results
 	static constexpr sv reload_succeeded       = "Grammar reloaded";
 	static constexpr sv reload_failed          = "Grammar reload failed";
