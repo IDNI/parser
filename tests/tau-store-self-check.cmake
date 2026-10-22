@@ -559,5 +559,150 @@ if(NOT IS_DIRECTORY "${_cross_bad}")
 	tau_fail("eviction removed an entry whose manifest does not parse")
 endif()
 
+# Only the parent is a root, so the new child cannot rely on its old rank.
+set(_child_prefix "${_root}/evict-child")
+tau_evict_entry(_old_child_1 "${_child_prefix}" boost_headers
+	"target=linux-x86_64\nrank=1" 1)
+tau_evict_entry(_old_child_2 "${_child_prefix}" boost_headers
+	"target=linux-x86_64\nrank=2" 2)
+tau_evict_entry(_new_child "${_child_prefix}" boost_headers
+	"target=linux-x86_64\nrank=3" 0)
+file(REMOVE "${_new_child}/.last-used")
+file(WRITE "${_new_child}.log" "child log\n")
+get_filename_component(_new_child_id "${_new_child}" NAME)
+tau_evict_entry(_child_parent "${_child_prefix}" parent
+	"boost_headers_package_id=${_new_child_id}" 1)
+tau_store_evict("${_child_prefix}" 2 "${_child_parent}")
+if(NOT IS_DIRECTORY "${_new_child}" OR NOT EXISTS "${_new_child}.log")
+	tau_fail("eviction removed the parent's new child or its log")
+endif()
+if(IS_DIRECTORY "${_old_child_1}" OR NOT IS_DIRECTORY "${_old_child_2}")
+	tau_fail("the protected child did not count toward its retention budget")
+endif()
+file(READ "${_new_child}/.last-used" _used)
+if(NOT _used MATCHES "^[0-9]+\n$")
+	tau_fail("the protected child has no epoch-seconds use marker")
+endif()
+string(STRIP "${_used}" _used)
+if(_used LESS 1)
+	tau_fail("the protected child's use marker is not positive")
+endif()
+
+# Shared children consume one retention slot, even with repeated roots.
+tau_evict_entry(_old_child_1 "${_child_prefix}" boost_headers
+	"target=linux-x86_64\nrank=1" 1)
+tau_evict_entry(_other_parent "${_child_prefix}" parent
+	"boost_headers_package_id=${_new_child_id}\nn=other" 1)
+tau_store_evict("${_child_prefix}" 2
+	"${_child_parent}" "${_other_parent}" "${_child_parent}")
+if(NOT IS_DIRECTORY "${_new_child}" OR IS_DIRECTORY "${_old_child_1}"
+		OR NOT IS_DIRECTORY "${_old_child_2}")
+	tau_fail("shared child protection counted an entry more than once")
+endif()
+
+# Missing or empty references must not pin an unrelated package.
+set(_no_child_prefix "${_root}/evict-no-child")
+tau_evict_entry(_no_child_parent "${_no_child_prefix}" parent
+	"target=wasm32-emscripten" 1)
+tau_evict_entry(_empty_parent "${_no_child_prefix}" parent
+	"target=wasm32-emscripten\nboost_headers_package_id=" 1)
+tau_input_id(_missing_id "dep=absent\nsource=missing")
+tau_evict_entry(_missing_parent "${_no_child_prefix}" parent
+	"target=wasm32-emscripten\ncvc5_package_id=${_missing_id}" 1)
+tau_evict_entry(_unused_child "${_no_child_prefix}" boost_headers "n=old" 0)
+file(REMOVE "${_unused_child}/.last-used")
+tau_evict_entry(_kept_child "${_no_child_prefix}" boost_headers "n=new" 10)
+tau_store_evict("${_no_child_prefix}" 1
+	"${_no_child_parent}" "${_empty_parent}" "${_missing_parent}")
+if(IS_DIRECTORY "${_unused_child}" OR NOT IS_DIRECTORY "${_kept_child}")
+	tau_fail("an absent child reference changed unrelated retention")
+endif()
+foreach(_entry "${_no_child_parent}" "${_empty_parent}" "${_missing_parent}")
+	if(NOT IS_DIRECTORY "${_entry}")
+		tau_fail("eviction removed an in-use parent without a present child")
+	endif()
+endforeach()
+file(GLOB _missing_entries "${_no_child_prefix}/store/*/${_missing_id}")
+if(_missing_entries)
+	tau_fail("eviction created an entry for a missing child")
+endif()
+
+# Large ranks make protection independent of timestamp refreshes.
+set(_chain_prefix "${_root}/evict-chain")
+tau_evict_entry(_leaf "${_chain_prefix}" unordered_dense "n=leaf" 0)
+get_filename_component(_leaf_id "${_leaf}" NAME)
+tau_evict_entry(_middle "${_chain_prefix}" ftxui
+	"unordered_dense_package_id=${_leaf_id}" 0)
+get_filename_component(_middle_id "${_middle}" NAME)
+tau_evict_entry(_chain_parent "${_chain_prefix}" parent
+	"ftxui_package_id=${_middle_id}" 1)
+foreach(_dep ftxui unordered_dense)
+	tau_evict_entry(_old "${_chain_prefix}" "${_dep}" "n=old" 9999999999)
+	set(_chain_old_${_dep} "${_old}")
+endforeach()
+tau_store_evict("${_chain_prefix}" 1 "${_chain_parent}")
+foreach(_entry "${_middle}" "${_leaf}")
+	if(NOT IS_DIRECTORY "${_entry}" OR NOT EXISTS "${_entry}/.last-used")
+		tau_fail("eviction removed or did not mark a transitive child")
+	endif()
+endforeach()
+if(IS_DIRECTORY "${_chain_old_ftxui}"
+		OR IS_DIRECTORY "${_chain_old_unordered_dense}")
+	tau_fail("a transitive child did not count toward its retention budget")
+endif()
+
+# Synthetic edges exercise a cycle without requiring hash fixed points.
+file(READ "${_leaf}/manifest.json" _cycle_json)
+_tau_manifest_json_string("${_middle_id}" _cycle_literal)
+string(JSON _cycle_json SET "${_cycle_json}"
+	fields ftxui_package_id "${_cycle_literal}")
+file(WRITE "${_leaf}/manifest.json" "${_cycle_json}\n")
+file(REMOVE "${_middle}/.last-used" "${_leaf}/.last-used")
+foreach(_dep ftxui unordered_dense)
+	tau_evict_entry(_old "${_chain_prefix}" "${_dep}" "n=old" 9999999999)
+endforeach()
+tau_store_evict("${_chain_prefix}" 1 "${_chain_parent}")
+foreach(_entry "${_middle}" "${_leaf}")
+	if(NOT IS_DIRECTORY "${_entry}" OR NOT EXISTS "${_entry}/.last-used")
+		tau_fail("eviction did not preserve and mark a cyclic child graph")
+	endif()
+endforeach()
+
+# The child id, not the field stem, identifies the dependency folder.
+set(_alias_prefix "${_root}/evict-alias")
+tau_evict_entry(_alias_child "${_alias_prefix}" parser-sdk "n=child" 0)
+get_filename_component(_alias_id "${_alias_child}" NAME)
+tau_evict_entry(_alias_old "${_alias_prefix}" parser-sdk "n=old" 9999999999)
+tau_evict_entry(_alias_parent "${_alias_prefix}" parent
+	"parser_sdk_package_id=${_alias_id}" 1)
+tau_store_evict("${_alias_prefix}" 1 "${_alias_parent}")
+if(NOT IS_DIRECTORY "${_alias_child}" OR IS_DIRECTORY "${_alias_old}")
+	tau_fail("a child field did not protect its differently named dependency")
+endif()
+
+# An ambiguous id must fail before eviction can remove an entry.
+set(_duplicate_prefix "${_root}/evict-duplicate")
+tau_evict_entry(_duplicate_child "${_duplicate_prefix}" first "n=child" 0)
+get_filename_component(_duplicate_id "${_duplicate_child}" NAME)
+file(MAKE_DIRECTORY "${_duplicate_prefix}/store/second")
+file(COPY "${_duplicate_child}" DESTINATION "${_duplicate_prefix}/store/second")
+tau_evict_entry(_duplicate_parent "${_duplicate_prefix}" parent
+	"boost_headers_package_id=${_duplicate_id}" 1)
+file(WRITE "${_root}/duplicate-child.cmake"
+	"include(\"${_module}\")\n"
+	"tau_store_evict(\"${_duplicate_prefix}\" 1 \"${_duplicate_parent}\")\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" -P "${_root}/duplicate-child.cmake"
+	RESULT_VARIABLE _duplicate_rc OUTPUT_VARIABLE _duplicate_out
+	ERROR_VARIABLE _duplicate_err)
+if(_duplicate_rc EQUAL 0
+		OR NOT _duplicate_err MATCHES "child input id is not unique")
+	tau_fail("an ambiguous child id did not produce a store error")
+endif()
+set(_duplicate_copy "${_duplicate_prefix}/store/second/${_duplicate_id}")
+if(NOT IS_DIRECTORY "${_duplicate_child}"
+		OR NOT IS_DIRECTORY "${_duplicate_copy}")
+	tau_fail("an ambiguous child id triggered an eviction")
+endif()
+
 # remove only the random scratch content this self-check created
 file(REMOVE_RECURSE "${_root}")
