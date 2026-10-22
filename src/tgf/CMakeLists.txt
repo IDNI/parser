@@ -51,7 +51,7 @@ include(ftxui)
 if(TAU_PARSER_HAS_FTXUI_DEP)
 	find_package(Threads REQUIRED)
 	target_link_libraries(tgf_connect_core PUBLIC
-		ftxui::screen ftxui::dom ftxui::component Threads::Threads)
+		ftxui::component Threads::Threads)
 	target_compile_definitions(tgf_connect_core PUBLIC TAU_PARSER_HAS_FTXUI)
 	message(STATUS "tgf: FTXUI REPL enabled (legacy via -X)")
 elseif(NOT TAU_PARSER_DONT_USE_FTXUI)
