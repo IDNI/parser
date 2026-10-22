@@ -21,6 +21,7 @@
 #include "characters.h"
 #include "term.h"
 #include "repl_history.h"
+#include "secret_prompt.h"
 #include "../parser_strings.h"
 
 namespace idni {
@@ -34,6 +35,9 @@ struct repl_front {
 	/// incomplete. A front with no such lines ignores it.
 	virtual void set_continuation_prompt(const std::string&) {}
 	virtual void clear() = 0;
+	/// Ask the user for a secret while the REPL runs.
+	virtual diagnostics::result<secret_bytes> ask_secret(
+		const std::string& prompt) = 0;
 	/// Ask a yes or no question while the REPL runs. A line that is no
 	/// answer asks again. The question and the answer stay out of the
 	/// history. The end of the input is an error.
@@ -317,6 +321,45 @@ struct repl : repl_front {
 		continuation_prompt_ = p;
 	}
 	void clear() override { if (!is_pipe_) term::clear(); }
+	/// The terminal is raw here, so the keys come one by one with no echo.
+	/// Ctrl-C or Ctrl-D gives the error answer_cancelled. An escape
+	/// sequence, such as an arrow key, is no part of the secret.
+	diagnostics::result<secret_bytes> ask_secret(const std::string& prompt)
+		override
+	{
+		using messages = parser_strings::messages;
+		diagnostics::result<secret_bytes> r;
+		repl_stop_signal::raw_keys keys;
+		std::cerr << prompt << std::flush;
+		secret_bytes s;
+		for (char ch = 0;;) {
+			const std::ptrdiff_t read = term::in(ch);
+			if (read < 0) {
+				std::cerr << '\n';
+				s.clear();
+				return r.with_error(diagnostics::code::io_error,
+					messages::secret_read_failed);
+			}
+			// a raw terminal gives 0 when no key comes in time
+			if (read == 0) {
+				if (is_pipe_) break;
+				continue;
+			}
+			if (ch == 3 || ch == 4) {
+				std::cerr << '\n';
+				s.clear();
+				return r.with_error(diagnostics::code::io_error,
+					messages::answer_cancelled);
+			}
+			if (ch == 10 || ch == 13) break;
+			if (ch == 27) skip_escape_sequence();
+			else if (ch == 8 || ch == 127) pop_utf8_char(s);
+			else s.push_back(ch);
+			ch = 0;
+		}
+		std::cerr << '\n';
+		return r.with_value(std::move(s));
+	}
 	/// The terminal is raw here, so the keys come one by one and the
 	/// question echoes them itself.
 	diagnostics::result<bool> ask_yes_no(const std::string& prompt) override
@@ -365,6 +408,25 @@ struct repl : repl_front {
 	/// Returns the current prompt
 	std::string prompt() const { return prompt_; }
 private:
+	/// Reads the rest of a CSI (ESC [), an SS3 (ESC O) or an Alt key
+	/// sequence. A lone ESC ends when no key comes in time.
+	static void skip_escape_sequence() {
+		char c = 0;
+		if (term::in(c) != 1) return;
+		if (c == 'O') { term::in(c); return; }
+		if (c != '[') return;
+		// parameter and intermediate bytes, then one final byte
+		while (term::in(c) == 1)
+			if (c >= 0x40 && c <= 0x7E) return;
+	}
+	/// Drops the last UTF-8 character: its continuation bytes, then its
+	/// lead byte.
+	static void pop_utf8_char(secret_bytes& s) {
+		while (!s.empty() && (static_cast<unsigned char>(
+				s.view().back()) & 0xC0) == 0x80)
+			s.pop_back();
+		s.pop_back();
+	}
 	/// Iterator at index i: an iterator moves by a signed difference while the
 	/// index is a size, so the single conversion lives here.
 	std::vector<char>::iterator it_at(size_t i) {

@@ -45,6 +45,14 @@ struct slow_evaluator {
 			else std::cout << "answer: "
 				<< (answer.value() ? "yes" : "no") << "\n";
 			result = 0;
+		} else if (text == "secret") {
+			auto secret = front->ask_secret("Secret: ");
+			if (!secret.has_value())
+				std::cout << "secret: none, stop: " << stop_text() << "\n";
+			else std::cout << "secret: " << secret.value().size()
+				<< " bytes, " << (secret.value().view() == "hunter2"
+					? "matches" : "differs") << "\n";
+			result = 0;
 		} else if (text == "loop") {
 			// a step of 50 ms gives a test 5 s to stop it
 			std::cout << "loop start, stop: " << stop_text() << "\n";

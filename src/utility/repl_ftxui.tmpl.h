@@ -555,6 +555,10 @@ void repl_eval_widget<evaluator_t>::start(ftxui::ScreenInteractive* screen,
 	done_.store(false, std::memory_order_relaxed);
 	active_.store(true, std::memory_order_relaxed);
 	{
+		std::lock_guard<std::mutex> lock(screen_io_mutex_);
+		loop_ended_ = false;
+	}
+	{
 		std::lock_guard<std::mutex> lock(written_mutex_);
 		written_.clear();
 	}
@@ -656,30 +660,31 @@ void repl_eval_widget<evaluator_t>::drain_output(bool flush_partial) {
 }
 
 template <typename evaluator_t>
-void repl_eval_widget<evaluator_t>::post_and_wait(
+bool repl_eval_widget<evaluator_t>::post_and_wait(
 	const std::function<void()>& task)
 {
-	std::promise<void> done;
-	std::future<void> finished = done.get_future();
-	{
-		std::lock_guard<std::mutex> lock(screen_io_mutex_);
-		ticker_paused_.store(true, std::memory_order_relaxed);
-		// The FTXUI senders and its exit stack are not thread safe, so
-		// only the loop thread may uninstall and install the screen.
-		screen_->Post([&task, &done] {
-			task();
-			done.set_value();
-		});
-	}
-	finished.wait();
+	bool done = false;
+	std::unique_lock<std::mutex> lock(screen_io_mutex_);
+	if (loop_ended_) return false;
+	ticker_paused_.store(true, std::memory_order_relaxed);
+	// The FTXUI senders and its exit stack are not thread safe, so
+	// only the loop thread may uninstall and install the screen.
+	screen_->Post([this, &task, &done] {
+		task();
+		std::lock_guard<std::mutex> ran(screen_io_mutex_);
+		done = true;
+		loop_cv_.notify_all();
+	});
+	loop_cv_.wait(lock, [this, &done] { return done || loop_ended_; });
 	ticker_paused_.store(false, std::memory_order_relaxed);
+	return done;
 }
 
 template <typename evaluator_t>
-void repl_eval_widget<evaluator_t>::run_on_loop(
+bool repl_eval_widget<evaluator_t>::run_on_loop(
 	const std::function<void()>& fn)
 {
-	post_and_wait([this, &fn] {
+	return post_and_wait([this, &fn] {
 		drain_output(true);
 		fn();
 	});
@@ -722,6 +727,13 @@ void repl_eval_widget<evaluator_t>::request_clear() {
 
 template <typename evaluator_t>
 void repl_eval_widget<evaluator_t>::shutdown() {
+	{
+		std::lock_guard<std::mutex> lock(screen_io_mutex_);
+		loop_ended_ = true;
+		loop_cv_.notify_all();
+	}
+	// the command that runs now ends with the loop
+	stop_requested_.store(true, std::memory_order_relaxed);
 	if (!worker_.joinable() && !ticker_.joinable()) return;
 	ticker_running_.store(false, std::memory_order_relaxed);
 	if (ticker_.joinable()) ticker_.join();
@@ -851,6 +863,62 @@ inline diagnostics::result<bool> ask_yes_no_in_dialog(
 	return r.with_value(*answer);
 }
 
+// The dialog of ask_secret. The bytes go from each key straight into
+// secret_bytes, and the field shows one star for each character.
+inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
+	const std::string& prompt)
+{
+	using namespace ftxui;
+	diagnostics::result<secret_bytes> r;
+	secret_bytes secret;
+	size_t chars = 0;
+	bool given = false;
+	run_screen_dialog([&] {
+		return vbox({ text(prompt),
+			hbox({ text(std::string(chars, '*')),
+				text(" ") | focusCursorBarBlinking }) });
+	}, [&](const Event& e) {
+		if (e == Event::Return) return given = true, true;
+		if (e == Event::Escape || e == Event::CtrlC) return true;
+		if (e == Event::Backspace) {
+			if (secret.empty()) return false;
+			// one UTF-8 character: its continuation bytes, then its lead
+			while (!secret.empty() && (static_cast<unsigned char>(
+					secret.view().back()) & 0xC0) == 0x80)
+				secret.pop_back();
+			secret.pop_back();
+			--chars;
+			return false;
+		}
+		if (e.is_character()) {
+			for (char c : e.input()) secret.push_back(c);
+			++chars;
+		}
+		return false;
+	});
+	if (!given) {
+		secret.clear();
+		return r.with_error(diagnostics::code::io_error,
+			parser_strings::messages::answer_cancelled);
+	}
+	return r.with_value(std::move(secret));
+}
+
+template <typename evaluator_t>
+diagnostics::result<secret_bytes> repl_ftxui<evaluator_t>::ask_secret(
+	const std::string& prompt)
+{
+	if (!screen_) return read_secret(prompt);
+	diagnostics::result<secret_bytes> r;
+	auto ask = [&] { r = ask_secret_in_dialog(prompt); };
+	// The nested loop of the dialog suspends this screen itself.
+	if (!eval_widget_.active()) ask();
+	else if (!eval_widget_.run_on_loop(ask))
+		r.error(diagnostics::code::io_error,
+			parser_strings::messages::answer_cancelled);
+	return r;
+}
+
 template <typename evaluator_t>
 diagnostics::result<bool> repl_ftxui<evaluator_t>::ask_yes_no(
 	const std::string& prompt)
@@ -860,8 +928,10 @@ diagnostics::result<bool> repl_ftxui<evaluator_t>::ask_yes_no(
 	auto ask = [&] { r = ask_yes_no_in_dialog(prompt); };
 	// The nested loop of the dialog suspends this screen itself, so the
 	// terminal must not be restored around it.
-	if (eval_widget_.active()) eval_widget_.run_on_loop(ask);
-	else ask();
+	if (!eval_widget_.active()) ask();
+	else if (!eval_widget_.run_on_loop(ask))
+		r.error(diagnostics::code::io_error,
+			parser_strings::messages::answer_cancelled);
 	return r;
 }
 

@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__UTILITY__REPL_FTXUI_H__
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -40,8 +41,8 @@ struct repl_eval_widget {
 	void shutdown();
 	/// Run @p fn on the loop thread after the output so far is printed,
 	/// and wait for it. @p fn may run a nested FTXUI loop, which suspends
-	/// this screen itself.
-	void run_on_loop(const std::function<void()>& fn);
+	/// this screen itself. False when the loop ended before @p fn ran.
+	bool run_on_loop(const std::function<void()>& fn);
 	/// Ask @p screen to draw again. Any thread may call it.
 	void request_redraw(ftxui::ScreenInteractive* screen);
 	/// Ask the evaluation that runs now to stop. The next one starts
@@ -52,7 +53,8 @@ struct repl_eval_widget {
 private:
 	void finish();
 	/// Post @p task to the loop thread with the ticker paused, and wait.
-	void post_and_wait(const std::function<void()>& task);
+	/// False when the loop ended before @p task ran.
+	bool post_and_wait(const std::function<void()>& task);
 	void post_event(ftxui::ScreenInteractive* screen,
 		bool from_ticker = false);
 	/// Print what the worker wrote, with the terminal restored.
@@ -71,6 +73,10 @@ private:
 	// Held around each post from another thread and each restore of the
 	// terminal, because Uninstall resets the sender that a post reads.
 	std::mutex screen_io_mutex_;
+	// The screen drops each post after the end of its loop, so the end
+	// also ends a wait. Both change under screen_io_mutex_.
+	std::condition_variable loop_cv_;
+	bool loop_ended_ = false;
 	std::thread worker_;
 	std::thread ticker_;
 	int result_ = 0;
@@ -135,9 +141,13 @@ struct repl_ftxui : repl_front {
 	/// Clears the terminal while the interactive screen is temporarily restored.
 	void clear() override;
 
-	/// Asks in a dialog on the alternate screen, which gives the original
-	/// screen back after the answer, or reads a line with read_yes_no() in
-	/// pipe mode.
+	/// Asks in a dialog below the last output that shows a star for each
+	/// character, or reads a line with read_secret() in pipe mode.
+	diagnostics::result<secret_bytes> ask_secret(const std::string& prompt)
+		override;
+
+	/// Asks in a dialog below the last output, or reads a line with
+	/// read_yes_no() in pipe mode.
 	diagnostics::result<bool> ask_yes_no(const std::string& prompt) override;
 
 	/// Ctrl-C during the current command, or a SIGINT in pipe mode.

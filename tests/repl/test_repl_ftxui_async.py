@@ -154,6 +154,36 @@ def main():
         if not recalled.endswith("ask"):
             fail("Up did not recall the command of the question", tester)
         tester.send_ctrl("u")
+        tester.send("secret")
+        if not wait_for(tester,
+                lambda lines: any("Secret:" in line for line in lines)):
+            fail("the secret dialog did not appear", tester)
+        tester.send_text("hunter2")
+        if not wait_for(tester,
+                lambda lines: any("*******" in line for line in lines)):
+            fail("the secret dialog shows no stars", tester)
+        if any("hunter2" in line for line in tester.render()):
+            fail("the secret dialog shows the secret", tester)
+        tester.send_text("\r")
+        if not wait_for(tester, lambda lines: any(
+                "secret: 7 bytes, matches" in line for line in lines)):
+            fail("the program did not get the secret", tester)
+        tester.send("secret")
+        if not wait_for(tester,
+                lambda lines: any("Secret:" in line for line in lines)):
+            fail("the second secret dialog did not appear", tester)
+        tester.send_text("abc\x1b")
+        if not wait_for(tester,
+                lambda lines: any("secret: none" in line for line in lines)):
+            fail("Esc in the secret dialog gave a value", tester)
+        tester.send("secret")
+        if not wait_for(tester,
+                lambda lines: any("Secret:" in line for line in lines)):
+            fail("the third secret dialog did not appear", tester)
+        tester.send_ctrl("c")
+        if not wait_for(tester, lambda lines: any(
+                "secret: none, stop: no" in line for line in lines)):
+            fail("Ctrl-C in the dialog was a stop of the command", tester)
         tester.send("loop")
         # the output of a command shows only at its end, so the spinner
         # tells that the loop runs
