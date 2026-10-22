@@ -136,9 +136,9 @@ struct server_thread {
 	~server_thread() { stop(); }
 
 	// The output lines once @p n "listening" lines are there.
-	std::vector<std::string> wait_listening(size_t n) {
-		auto deadline = std::chrono::steady_clock::now()
-			+ std::chrono::seconds(10);
+	std::vector<std::string> wait_listening(size_t n,
+			std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+		auto deadline = std::chrono::steady_clock::now() + timeout;
 		for (;;) {
 			std::vector<std::string> lines, hits;
 			std::istringstream is(out.text());
@@ -943,6 +943,12 @@ TEST_SUITE("line server: named pipe") {
 			+ std::to_string(::GetCurrentProcessId());
 	}
 
+	// The ntdll of wine exports wine_get_version, the one of Windows does not.
+	static bool under_wine() {
+		const HMODULE ntdll = ::GetModuleHandleA("ntdll.dll");
+		return ntdll && ::GetProcAddress(ntdll, "wine_get_version");
+	}
+
 	TEST_CASE("an echo session, then a second client on the same pipe") {
 		const std::string name = pipe_name("echo");
 		line_server_options o;
@@ -964,7 +970,9 @@ TEST_SUITE("line server: named pipe") {
 		CHECK(wait_for(s.closes, 2));
 	}
 
-	TEST_CASE("a pipe name that another process holds is refused") {
+	// wine ignores FILE_FLAG_FIRST_PIPE_INSTANCE
+	TEST_CASE("a pipe name that another process holds is refused"
+		* doctest::skip(under_wine())) {
 		const std::string name = pipe_name("held");
 		HANDLE held = ::CreateNamedPipeA(name.c_str(),
 			PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT,
@@ -975,12 +983,18 @@ TEST_SUITE("line server: named pipe") {
 		o.make_handler = [](const line_session&) {
 			return std::unique_ptr<session_handler>{};
 		};
-		auto r = line_server_run(o);
+		server_thread s(o);
+		const auto lines = s.wait_listening(1,
+			std::chrono::milliseconds(250));
+		const bool started = std::any_of(lines.begin(), lines.end(),
+			[](const std::string& line) {
+				return line.find("listening") != std::string::npos;
+			});
+		s.stop();
 		::CloseHandle(held);
-		CHECK_FALSE(r.has_value());
-		std::ostringstream os;
-		r.report().print(os, term::colors(false));
-		CHECK(has(os.str(), name));
+		CHECK_FALSE(started);
+		CHECK_FALSE(s.value.has_value());
+		CHECK(has(s.report_text, name));
 	}
 }
 #endif
