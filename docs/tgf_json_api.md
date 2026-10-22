@@ -150,8 +150,8 @@ parent index; `children` is absent when a node has none.
     {"nodes":[{"tag":32771,"message":"Time.","key":"parse","value":120,
       "attrs":[{"key":"name","value":"tok"}],"children":[...]}]}
 
-A text label attribute holds a JSON string; a numeric attribute holds a
-number. `message` is the code name and is present in API output. An info
+A text attribute holds a JSON string, and a number attribute holds a JSON
+number. A double that is an infinity or a NaN is `null`. `message` is the code name and is present in API output. An info
 message with the value 0 has no `value`, and a missing `value` is 0.
 
 ## Command data

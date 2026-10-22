@@ -153,37 +153,51 @@ sink_colors output_colors(color_mode m);
 int64_t checked_i64(size_t v);
 int64_t saturating_i64(size_t v);
 
+/// The kind of the value of an attr.
+enum class attr_kind : uint8_t {
+	i64,  ///< a signed integer
+	u64,  ///< an unsigned integer above INT64_MAX, its bits in value
+	f64,  ///< a double, its bits in value
+	text, ///< the id of a text that the report interned
+};
+
+/// The value of a label. value holds the bits of a number or the text id,
+/// and kind tells which, so each 64-bit integer and each double is exact.
 struct attr {
-	int_t   key   = 0;
-	int64_t value = 0;
+	int_t     key   = 0;
+	attr_kind kind  = attr_kind::i64;
+	int64_t   value = 0;
 
 	attr() = default;
-	attr(int_t key, int_t value) : key(key), value(value) {}
-	attr(int_t key, size_t value) : key(key), value(saturating_i64(value)) {}
+	/// i64, or u64 for an unsigned value above INT64_MAX.
+	template <typename U>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	attr(int_t key, U value);
+	attr(int_t key, double value);
 };
+
+// The report keeps its attrs in one array and copies them as bytes.
+static_assert(sizeof(attr) == 16);
+static_assert(std::is_trivially_copyable_v<attr>);
 
 /// An attribute as written at a call site. The report interns a text
 /// value when it records the node, so a caller never interns one by hand.
-/// resolve() tells text from a number by the label alone
-/// (idni::parser_strings::is_text_label(key)), not by text.data() !=
-/// nullptr, so a default-constructed string_view records the number 0
-/// under a label that is not a text label. A text value therefore
-/// requires a static text label: a runtime-interned label key is
-/// negative and is_text_label answers false for it.
+/// Any label, also a runtime label, takes a value of any kind.
 struct attr_in {
 	int_t            key;
+	attr_kind        kind = attr_kind::i64;
 	int64_t          num = 0;
 	std::string_view text;
 
-	/// @p k must not be a text label (idni::parser_strings::is_text_label) —
-	/// a text label needs the text.
-	attr_in(int_t k, int_t v) : key(k), num(v) {}
-	/// @p k must not be a text label (idni::parser_strings::is_text_label) —
-	/// a text label needs the text.
-	attr_in(int_t k, size_t v) : key(k), num(saturating_i64(v)) {}
+	template <typename U>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	attr_in(int_t k, U v);
+	attr_in(int_t k, double v) : attr_in(attr(k, v)) {}
 	/// The report interns @p v when it records the node.
-	attr_in(int_t k, std::string_view v) : key(k), text(v) {}
-	attr_in(const attr& a) : key(a.key), num(a.value) {}
+	attr_in(int_t k, std::string_view v)
+		: key(k), kind(attr_kind::text), text(v) {}
+	/// @p a holds a number. A text id belongs to the report of @p a.
+	attr_in(const attr& a) : key(a.key), kind(a.kind), num(a.value) {}
 };
 
 struct node {
@@ -351,8 +365,9 @@ struct report {
 	/// True when the report holds an error node.
 	[[nodiscard]] bool has_error() const;
 
-	/// The value of the first attribute @p k on an error node, or nullopt
-	/// when no error node has it.
+	/// The integer value of the first attribute @p k on an error node, or
+	/// nullopt when no error node has it. A text or a double attr gives no
+	/// value. A value above INT64_MAX gives its bits, read as negative.
 	[[nodiscard]] std::optional<int64_t> error_attr(key k) const;
 
 	/// The index in @c nodes() of the first error node, or nullopt when
@@ -489,10 +504,8 @@ private:
 	// µs/ms/s and memory (stored as KB) to kb/mb/gb/tb.
 	static std::string format_value(int64_t v, code c);
 
-	// Render an attribute's value for display. A negative value is an
-	// interned string key resolved back to text via str(); a non-negative
-	// value prints as a plain number.
-	std::string format_attr_value(key k, int64_t v) const;
+	// The interned text of a text attr, else the exact number.
+	std::string format_attr_value(const attr& a) const;
 
 	struct value_columns {
 		size_t num_w  = 0;
