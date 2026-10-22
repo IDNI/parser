@@ -639,5 +639,58 @@ grep -q "cannot create a temporary field block" "$SCRATCH/notmp.err" \
 	|| fail "a missing TMPDIR was not reported"
 [ "$(calls)" -eq "$before" ] || fail "a missing TMPDIR ran a producer"
 
+# A child resolved only by a producer still needs a use marker on a hit.
+nested_child_block="$(printf 'dep=nested-child\nsource=child')"
+nested_child_id="$(bridge_id "$nested_child_block")"
+nested_child_entry="$TAU_SHARED_PREFIX/store/nested-child/$nested_child_id"
+nested_producer() {
+	local child_prefix=""
+	dep_ensure child_prefix producer nested-child "$nested_child_block" \
+		fake_producer || return 1
+	printf 'parent\n' > "$1/file.txt"
+}
+nested_start="$(date -u +%s)"
+for nested_phase in cold warm; do
+	before="$(calls)"
+	nested_parent_block="$(printf '%s\n' 'dep=nested-parent' \
+		"source=$nested_phase" "ftxui_package_id=$nested_child_id")"
+	nested_out=""
+	dep_ensure nested_out producer nested-parent "$nested_parent_block" \
+		nested_producer || fail "nested producer failed"
+	if [ "$nested_phase" = cold ]; then
+		[ "$(calls)" -eq $((before + 1)) ] \
+			|| fail "nested cold start did not build its child once"
+	else
+		[ "$(calls)" -eq "$before" ] \
+			|| fail "nested warm hit rebuilt its child"
+	fi
+	nested_end="$(date -u +%s)"
+	for marked_entry in "$nested_child_entry" "${nested_out%/prefix}"; do
+		marker_file="$marked_entry/.last-used"
+		[ -f "$marker_file" ] || fail "nested resolution has no use marker"
+		IFS= read -r marker < "$marker_file" \
+			|| fail "nested use marker has no trailing newline"
+		case "$marker" in
+			''|*[!0-9]*) fail "nested use marker is not epoch seconds" ;;
+		esac
+		[ "$(wc -l < "$marker_file" | tr -d ' ')" -eq 1 ] \
+			|| fail "nested use marker is not one line"
+		[ "$marker" -ge "$nested_start" ] && [ "$marker" -le "$nested_end" ] \
+			|| fail "nested use marker did not record the current use"
+	done
+	printf '1\n' > "$nested_child_entry/.last-used"
+done
+
+# A failed marker write must not report a successful child resolution.
+rm -f "$nested_child_entry/.last-used"
+mkdir "$nested_child_entry/.last-used"
+nested_parent_block="$(printf 'dep=nested-parent\nsource=blocked')"
+if dep_ensure unused_marker producer nested-parent "$nested_parent_block" \
+		nested_producer 2>"$SCRATCH/marker.err"; then
+	fail "a failed nested use marker write was accepted"
+fi
+grep -q "cannot record package use" "$SCRATCH/marker.err" \
+	|| fail "a failed use marker write was not reported"
+
 echo "tau-dep-ensure self-check passed" >&2
 exit 0

@@ -850,11 +850,15 @@ _tau_dep_ensure_clock() {
 	fi
 }
 
-# Clean up, print the verified prefix on stdout and the outcome line on
-# stderr, then return from the caller.
+# A nested producer has no CMake consumer to record its package use.
 _tau_dep_ensure_finish() {
 	local _tau_dep_ensure_now _tau_dep_ensure_elapsed
-	_tau_dep_ensure_clock
+	if ! _tau_dep_ensure_clock \
+			|| ! printf '%s\n' "$_tau_dep_ensure_now" \
+				> "${1%/prefix}/.last-used"; then
+		echo "dep_ensure: cannot record package use" >&2
+		exit 1
+	fi
 	_tau_dep_ensure_elapsed=$((_tau_dep_ensure_now - _tau_dep_ensure_start))
 	_tau_dep_ensure_cleanup
 	trap - EXIT INT TERM
