@@ -49,9 +49,11 @@ tau_parser_test_marks(TESTS)
 
 set(TEST_LIBS tauparser)
 if(EMSCRIPTEN)
-	# Emscripten produces .js files; run via node
-	find_program(NODE_EXECUTABLE node REQUIRED)
-	set(TEST_RUNNER "${NODE_EXECUTABLE}")
+	if(NOT CMAKE_CROSSCOMPILING_EMULATOR)
+		message(FATAL_ERROR
+			"The Emscripten toolchain does not name a node test runner.")
+	endif()
+	set(TEST_RUNNER "${CMAKE_CROSSCOMPILING_EMULATOR}")
 	set(TEST_SUFFIX ".js")
 	# tauparser is an EXECUTABLE under emscripten, not a library.
 	# Tests are header-only; just need include paths + link flags.
@@ -567,20 +569,30 @@ if(TARGET tgf AND NOT CMAKE_HOST_WIN32)
 			$<TARGET_FILE:tgf>)
 endif()
 
-# WASM parity test - compare native tgf output against tgf.js (Node.js)
-# for a grammar file and REPL commands. Requires the tgf tool, Node.js and
-# a configured wasm tree, whose tgf.js the dev run builds before ctest.
+# WASM parity test - compare native tgf output against tgf.js for a grammar
+# file and REPL commands. Requires the tgf tool and a configured release wasm
+# tree, whose tgf.js the dev run builds before ctest.
 if(TARGET tgf AND NOT WIN32)
-	find_program(NODE_EXECUTABLE node)
-	if(NODE_EXECUTABLE
-		AND EXISTS "${PROJECT_SOURCE_DIR}/build/release-wasm/CMakeCache.txt")
+	include("${PROJECT_SOURCE_DIR}/cmake/emsdk-node.cmake")
+	tau_parser_wasm_tree_node(_wasm_node
+		"${PROJECT_SOURCE_DIR}/build/release-wasm")
+	if(NOT _wasm_node AND EXISTS
+			"${PROJECT_SOURCE_DIR}/build/release-wasm/CMakeCache.txt")
+		find_program(NODE_EXECUTABLE node)
+		if(NODE_EXECUTABLE)
+			set(_wasm_node "${NODE_EXECUTABLE}")
+		endif()
+	endif()
+	if(_wasm_node)
+		message(STATUS "native wasm tests run under ${_wasm_node}")
 		add_test(NAME tgf_wasm_parity
 			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_parity.sh"
 				$<TARGET_FILE:tgf>
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf"
+				${_wasm_node} --
 				"grammar" "p x = 0 || y = 1" "p x = 2" "quit")
 		add_test(NAME tgf_wasm_reload
-			COMMAND ${NODE_EXECUTABLE}
+			COMMAND ${_wasm_node}
 				"${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_reload.js"
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny.tgf"
 				"${PROJECT_SOURCE_DIR}/src/format/json/json.tgf")
@@ -588,9 +600,13 @@ if(TARGET tgf AND NOT WIN32)
 		# under /tmp; the grammar mount and the cwd both cover /tmp.
 		add_test(NAME tgf_wasm_cli_paths
 			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_cli_paths.sh"
-				"${NODE_EXECUTABLE}"
 				"${PROJECT_SOURCE_DIR}/build/release-wasm/tgf.js"
-				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny.tgf")
+				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny.tgf"
+				${_wasm_node})
+	elseif(EXISTS "${PROJECT_SOURCE_DIR}/build/release-wasm/CMakeCache.txt")
+		message(STATUS "native wasm tests skipped: no node command was found")
+	else()
+		message(STATUS "native wasm tests skipped: no release-wasm build tree exists")
 	endif()
 endif()
 
@@ -966,6 +982,21 @@ add_test(NAME serve_option
 		"${PROJECT_SOURCE_DIR}/cmake/serve-option.cmake"
 		"${CMAKE_CURRENT_BINARY_DIR}"
 		"${CMAKE_GENERATOR}")
+
+# The node command of the wasm tests: read-only, and with emcc's own
+# configuration reader when the shared emsdk exists.
+if(EMSCRIPTEN_DIR)
+	set(_emscripten_dir "${EMSCRIPTEN_DIR}")
+else()
+	set(_emscripten_dir
+		"${TAU_SHARED_PREFIX_RESOLVED}/emsdk/upstream/emscripten")
+endif()
+add_test(NAME emsdk_node_command
+	COMMAND ${CMAKE_COMMAND} -P
+		"${CMAKE_CURRENT_SOURCE_DIR}/emsdk-node-self-check.cmake"
+		"${PROJECT_SOURCE_DIR}/cmake/emsdk-node.cmake"
+		"${CMAKE_CURRENT_BINARY_DIR}"
+		"${_emscripten_dir}")
 
 # An installed SDK without net builds a consumer of its net declarations.
 if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
