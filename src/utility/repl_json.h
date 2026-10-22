@@ -10,6 +10,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "utility/diagnostics.h"
 #include "utility/repl_result.h"
@@ -66,6 +67,15 @@ tref json_hello_line(tref hello, tref state);
 /// {"id","cmd":"hello","status":"ok","hello","state"}, the answer to a
 /// hello request.
 tref json_hello_response(tref id, tref hello, tref state);
+
+/// The cmd_result of one {"cmd","status","result","report"} object. A
+/// missing member keeps its default. A "status" that is no string is
+/// cmd_status::error.
+cmd_result json_cmd_result_of(tref value);
+
+/// The results of an eval response. A response with no "results" array
+/// gives one error result with its "report".
+std::vector<cmd_result> json_eval_results_of(tref response);
 
 /// Read one line of at most @p max_line bytes into @p line. The bytes
 /// past the limit are dropped up to the next newline and set

@@ -19,6 +19,13 @@ inline constexpr std::array<std::pair<cmd_status, const char*>, 4>
 		{ cmd_status::quit,       "quit" },
 	} };
 
+/// The status named @p name. An unknown name is cmd_status::error.
+inline cmd_status cmd_status_of(std::string_view name) {
+	for (const auto& [st, n] : cmd_status_names)
+		if (name == n) return st;
+	return cmd_status::error;
+}
+
 inline tref json_status_value(cmd_status s) {
 	return format::json::tree::build_string(cmd_status_name(s));
 }
@@ -125,6 +132,43 @@ inline tref json_hello_response(tref id, tref hello, tref state) {
 			detail::json_status_value(cmd_status::ok)),
 		jt::build_pair(k::hello, hello),
 		jt::build_pair(k::state, state) });
+}
+
+inline cmd_result json_cmd_result_of(tref value) {
+	using jt = format::json::tree;
+	using k = repl_json_keys;
+	cmd_result r;
+	if (value == nullptr) return r;
+	if (const std::string* c = format::json::string_member(value, k::cmd))
+		r.cmd = *c;
+	if (jt::get(value).find(k::status)) {
+		const std::string* st = format::json::string_member(value,
+			k::status);
+		r.status = st ? detail::cmd_status_of(*st) : cmd_status::error;
+	}
+	if (tref d = jt::get(value).find(k::result); d) r.data = jt::geth(d);
+	if (tref rep = jt::get(value).find(k::report); rep)
+		r.report = format::json::report_of(rep);
+	return r;
+}
+
+inline std::vector<cmd_result> json_eval_results_of(tref response) {
+	using jt = format::json::tree;
+	using k = repl_json_keys;
+	std::vector<cmd_result> out;
+	tref rs = response ? jt::get(response).find(k::results) : nullptr;
+	if (rs == nullptr || !jt::get(rs).is_array()) {
+		cmd_result r;
+		r.status = cmd_status::error;
+		if (tref rep = response ? jt::get(response).find(k::report)
+				: nullptr; rep)
+			r.report = format::json::report_of(rep);
+		out.push_back(std::move(r));
+		return out;
+	}
+	for (tref e : jt::get(rs).children())
+		out.push_back(json_cmd_result_of(e));
+	return out;
 }
 
 inline bool json_read_line(std::istream& in, std::string& line,
