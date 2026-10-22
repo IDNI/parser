@@ -13,6 +13,7 @@
 
 #include "utility/diagnostics.h"
 #include "utility/repl_ftxui.h"
+#include "secret_pages_test.h"
 
 using namespace std::chrono_literals;
 
@@ -27,6 +28,20 @@ struct slow_evaluator {
 	}
 
 	const char* stop_text() { return front->stop_requested() ? "yes" : "no"; }
+
+	// Asks for a secret that gets no block of @p pages pages.
+	void ask_with_no_pages([[maybe_unused]] size_t pages) {
+#ifdef SECRET_PAGES_CAN_FAIL
+		const no_secret_pages none(pages);
+		auto secret = front->ask_secret("Secret: ");
+		std::cout << "no pages: " << (secret.has_value() ? "a value"
+			: secret.report().first_error_code()
+				== idni::diagnostics::code::out_of_memory
+			? "out of memory" : "another error") << "\n";
+#else
+		std::cout << "no pages: not here\n";
+#endif
+	}
 
 	idni::diagnostics::result<int> eval(const std::string& text) {
 		idni::diagnostics::result<int> result;
@@ -44,6 +59,17 @@ struct slow_evaluator {
 					<< ", ask " << asks << "\n";
 			else std::cout << "answer: "
 				<< (answer.value() ? "yes" : "no") << "\n";
+			result = 0;
+		} else if (text == "secret") {
+			auto secret = front->ask_secret("Secret: ");
+			if (!secret.has_value())
+				std::cout << "secret: none, stop: " << stop_text() << "\n";
+			else std::cout << "secret: " << secret.value().size()
+				<< " bytes, " << (secret.value().view() == "hunter2"
+					? "matches" : "differs") << "\n";
+			result = 0;
+		} else if (text == "no page" || text == "no growth") {
+			ask_with_no_pages(text == "no page" ? 1 : 2);
 			result = 0;
 		} else if (text == "loop") {
 			// a step of 50 ms gives a test 5 s to stop it

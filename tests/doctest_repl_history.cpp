@@ -7,6 +7,7 @@
 #include "utility/repl.h"
 #include "utility/repl_history.h"
 #include "utility/repl_run.h"
+#include "secret_pages_test.h"
 
 #include <csignal>
 #include <cstdio>
@@ -159,6 +160,61 @@ ask_run run_ask_on(const std::string& input, const std::string& history) {
 	f.close();
 	std::filesystem::remove(history);
 	return out;
+}
+
+// An evaluator that asks for a secret for the command "secret.". The first
+// question gets no block of refused_pages pages.
+struct secret_evaluator {
+	repl<secret_evaluator>* r = nullptr;
+	std::vector<std::optional<std::string>> secrets;
+	std::vector<std::string> errors;
+	size_t refused_pages = 0;
+	diagnostics::result<int> eval(const std::string& s) {
+		if (s == "secret.") {
+#ifdef SECRET_PAGES_CAN_FAIL
+			const no_secret_pages none(secrets.empty() ? refused_pages : 0);
+#endif
+			auto a = r->ask_secret("Token: ");
+			secrets.push_back(a.has_value()
+				? std::optional<std::string>(std::string(
+					a.value().view()))
+				: std::nullopt);
+			std::ostringstream os;
+			a.report().print(os);
+			errors.push_back(os.str());
+		}
+		diagnostics::result<int> res;
+		res = 0;
+		return res;
+	}
+};
+
+// Runs the plain REPL with @p input as its stdin file.
+secret_evaluator run_secret_on(const std::string& input,
+	size_t refused_pages = 0)
+{
+	const std::string in_path = cleaned("doctest_repl_secret_input.tmp");
+	std::ofstream(in_path, std::ios::binary) << input;
+	const int saved = dup_fd(0);
+	const int in = open_read(in_path.c_str());
+	REQUIRE(saved >= 0);
+	REQUIRE(in >= 0);
+	REQUIRE(dup2_fd(in, 0) == 0);
+	close_fd(in);
+	secret_evaluator ev;
+	ev.refused_pages = refused_pages;
+	std::ostringstream err;
+	auto old = std::cerr.rdbuf(err.rdbuf());
+	{
+		repl<secret_evaluator> r(ev, "> ", {});
+		r.echo = false;
+		r.run();
+	}
+	std::cerr.rdbuf(old);
+	dup2_fd(saved, 0);
+	close_fd(saved);
+	std::filesystem::remove(in_path);
+	return ev;
 }
 
 // An evaluator whose command "loop." runs up to 20 steps and asks for a
@@ -497,12 +553,75 @@ TEST_SUITE("repl_history: policy") {
 	}
 }
 
+TEST_SUITE("repl: ask_secret") {
+
+	TEST_CASE("an escape sequence is no part of the secret") {
+		auto ev = run_secret_on("secret.\nab\x1b[D\x1bO" "Ac\x1b[1;5C\n");
+		REQUIRE(ev.secrets.size() == 1);
+		REQUIRE(ev.secrets[0].has_value());
+		CHECK(*ev.secrets[0] == "abc");
+	}
+
+	TEST_CASE("backspace drops one whole UTF-8 character") {
+		auto ev = run_secret_on("secret.\nab\xc3\xa9\x7f\xe2\x82\xac"
+			"\x08" "d\n");
+		REQUIRE(ev.secrets.size() == 1);
+		REQUIRE(ev.secrets[0].has_value());
+		CHECK(*ev.secrets[0] == "abd");
+	}
+
+	TEST_CASE("Ctrl-C and Ctrl-D cancel with answer_cancelled") {
+		for (const char* key : { "\x03", "\x04" }) {
+			auto ev = run_secret_on(std::string("secret.\nab") + key
+				+ "\n");
+			REQUIRE(ev.secrets.size() == 1);
+			CHECK_FALSE(ev.secrets[0].has_value());
+			CHECK(ev.errors[0].find(
+				parser_strings::messages::answer_cancelled)
+				!= std::string::npos);
+		}
+	}
+
+#ifdef SECRET_PAGES_CAN_FAIL
+	// The line @p secret gives the error with no @p part of it, and the
+	// question after it gets its own line.
+	void check_no_pages(const std::string& secret, size_t pages,
+		const char* part)
+	{
+		auto ev = run_secret_on("secret.\n" + secret + "\nsecret.\nabc\n",
+			pages);
+		REQUIRE(ev.secrets.size() == 2);
+		CHECK_FALSE(ev.secrets[0].has_value());
+		CHECK(ev.errors[0].find(
+			parser_strings::messages::secret_out_of_memory)
+			!= std::string::npos);
+		CHECK(ev.errors[0].find(part) == std::string::npos);
+		REQUIRE(ev.secrets[1].has_value());
+		CHECK(*ev.secrets[1] == "abc");
+	}
+
+	TEST_CASE("no page for the first byte is an error and the REPL goes on") {
+		check_no_pages("hunter2\x7f\x7f" "hunter2", 1, "hunter2");
+	}
+
+	TEST_CASE("no pages for a growth is an error and the REPL goes on") {
+		const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+		check_no_pages(std::string(page + 100, 'q'), 2, "qqqq");
+	}
+#endif
+}
+
 TEST_SUITE("repl_front") {
 	struct counting_front : idni::repl_front {
 		std::string prompt;
 		int clears = 0;
 		void set_prompt(const std::string& p) override { prompt = p; }
 		void clear() override { ++clears; }
+		diagnostics::result<idni::secret_bytes> ask_secret(
+			const std::string&) override {
+			return diagnostics::result<idni::secret_bytes>(
+				idni::secret_bytes{});
+		}
 		diagnostics::result<bool> ask_yes_no(const std::string&) override {
 			return diagnostics::result<bool>(true);
 		}
