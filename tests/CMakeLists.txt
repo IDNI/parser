@@ -473,6 +473,29 @@ if(TARGET tgf AND TAU_PARSER_BASH AND NOT CMAKE_CROSSCOMPILING)
 			$<TARGET_FILE:tgf>)
 endif()
 
+# The generated parser of a grammar with C++ keyword rule names must compile.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_gen_names)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/gen_names")
+	set(_gen_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp_keywords.tgf")
+	set(_gen_h "${_gen_dir}/cpp_keywords_parser.generated.h")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	add_custom_command(
+		OUTPUT  "${_gen_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_gen_tgf}" gen
+			--name cpp_keywords_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_gen_tgf}" tgf
+		VERBATIM)
+	add_executable(${N} "${N}.cpp" "${_gen_h}")
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	target_compile_definitions(${N} PRIVATE
+		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # Parity between the native tgf and the MinGW build run under wine.
 # Registered only when the cross-build and wine are both present.
 if(TARGET tgf AND NOT WIN32)
