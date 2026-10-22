@@ -931,11 +931,9 @@ void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
 			merge_dyn_child_span(j, entries);
 		}
 	}
-	// by this time, terminal is advanced over
-	// and new item j will be created.
-	// hence, the previous item i can be marked
-	// for gc
-	if (!o.binarize && po.enable_gc) gcready.insert(i);
+	// the terminal is scanned and new item j comes next, so the previous
+	// item i can be marked for gc.
+	if (po.enable_gc) gcready.insert(i);
 	if (j.set >= S.size()) S.resize(j.set + 1);
 	DBGP(print(std::cout << " +  adding from scan into S[" << j.set <<
 		"]: \t", j) << std::endl;)
@@ -990,7 +988,7 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 	DBGP(print(std::cout, k) << "\n";)
 	//++refi[i];
 	// i is scanned over and item k is completed so collectible.
-	if (!o.binarize && po.enable_gc ) gcready.insert(i);
+	if (po.enable_gc) gcready.insert(i);
 	//gcready.insert(k);
 	if (eof_fn) c.insert(k); // add current item for completion if eof_fn
 }
@@ -1308,6 +1306,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 						} else refi.erase(rit);
 					}
 					if (!can_remove) { ++it; continue; }
+					// the binarized tree reads a partial rhs of 2+ symbols
+					if (o.binarize && !completed(rm) && rm.dot >= 2) {
+						it = gcready.erase(it);
+						continue;
+					}
 					auto its = S[rm.set].find(rm);
 					if ( its != S[rm.set].end() ){
 						++reprocess_epoch_;
@@ -1889,11 +1892,25 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			return cur.from == from && completed(cur)
 				&& g(cur.prod).n() == nt;
 		};
+		// a binarization temporary is no production head, so its items
+		// come from the index that pre_process() fills
+		static const std::basic_string<C> bin_prefix = from_str<C>(
+			std::string("__B_"));
+		std::vector<item> bin_items;
+		const bool temp = use_citem_index
+			&& g.nts.get(nt).starts_with(bin_prefix);
+		if (temp)
+			for (const item& cur : sorted_citem[{ nt, from }])
+				if (cur.set == set) bin_items.push_back(cur);
+		const auto& cands = temp ? bin_items : S[set].values();
+		auto matches_cand = [&](const item& cur) {
+			return temp || matches(cur);
+		};
 
 		if (ad_allowed) {
 			size_t best_prod = SIZE_MAX;
-			for (auto& cur : S[set]) {
-				if (!matches(cur)) continue;
+			for (auto& cur : cands) {
+				if (!matches_cand(cur)) continue;
 				if (cur.prod >= best_prod) continue;
 				pnodes nxtlits;
 				pnodes_set cur_packs;
@@ -1908,8 +1925,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				}
 			}
 		} else {
-			for (auto& cur : S[set]) {
-				if (!matches(cur)) continue;
+			for (auto& cur : cands) {
+				if (!matches_cand(cur)) continue;
 				pnodes nxtlits;
 				pnodes_set cur_packs;
 				if (o.binarize)
@@ -2211,8 +2228,9 @@ bool parser<C, T>::binarize_comb(const item& eitem,
 		std::vector<lit<C, T>> v(g[eitem.prod][eitem.con].data(),
 			g[eitem.prod][eitem.con].data() + eitem.dot - 1);
 		//DBG(assert(bin_tnt.find(v) != bin_tnt.end());)
-		const lit<C, T>& leftlit = bin_tnt[v];
-		//DBG(std::cout << "\n" << d->get(bin_tnt[v].n()) << std::endl);
+		auto tnt = bin_tnt.find(v);
+		if (tnt == bin_tnt.end()) return false;
+		const lit<C, T>& leftlit = tnt->second;
 		auto &leftit = sorted_citem[{ leftlit.n(), eitem.from }];
 		// doing left right optimization
 		for (auto& it : leftit) for (auto& rit : rcomb) {
