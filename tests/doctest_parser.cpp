@@ -1863,6 +1863,34 @@ TEST_SUITE("parse_tree_path") {
 		}
 	}
 
+	// The parser makes this shape only through a defect, so the graph is
+	// built by hand.
+	TEST_CASE("a forest node without children keeps its place in the tree") {
+		nonterminals<char> nts;
+		auto start_lit = nts("start"), x = nts("x"), e = nts("e");
+		p_t::pnode root(start_lit, { 0, 2 }), xn(x, { 0, 1 }),
+			en(e, { 1, 1 }), a(lit<char>('a'), { 0, 1 }),
+			b(lit<char>('b'), { 1, 2 });
+		p_t::pgraph gr;
+		gr.root = root;
+		gr[root].insert({ xn, en, b });
+		gr[xn].insert({ a });
+		tref t = gr.extract_tree2()->get();
+		REQUIRE(t != nullptr);
+		std::vector<lit<char>> kids;
+		for (tref c : p_t::tree::get(t).children())
+			kids.push_back(p_t::tree::get(c).value.first);
+		CHECK(kids == std::vector<lit<char>>{ x, e, lit<char>('b') });
+		CHECK(tree_terminals(t) == "ab");
+
+		p_t::pgraph lone;
+		lone.root = root;
+		tref l = lone.extract_tree2()->get();
+		REQUIRE(l != nullptr);
+		CHECK(p_t::tree::get(l).value.first == start_lit);
+		CHECK(!p_t::tree::get(l).has_child());
+	}
+
 	TEST_CASE("count_bintree_parses returns correct tree count") {
 		{
 			nonterminals<char> nts;
