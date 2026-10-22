@@ -1,0 +1,42 @@
+# Checks that the compile command of the table source SOURCE of a specialized
+# binary has each data option of the list OPTIONS. Run with cmake -P and COMPDB,
+# or with NINJA and BUILD_DIR for a database from ninja -t compdb.
+cmake_minimum_required(VERSION 3.20)
+if(DEFINED COMPDB)
+	file(READ "${COMPDB}" db)
+else()
+	execute_process(
+		COMMAND "${NINJA}" -C "${BUILD_DIR}" -t compdb
+		OUTPUT_VARIABLE db
+		RESULT_VARIABLE rc)
+	if(NOT rc EQUAL 0)
+		message(FATAL_ERROR "ninja -t compdb failed: ${rc}")
+	endif()
+endif()
+cmake_path(SET source NORMALIZE "${SOURCE}")
+string(JSON count LENGTH "${db}")
+set(found "")
+if(count GREATER 0)
+	math(EXPR last "${count} - 1")
+	foreach(i RANGE ${last})
+		string(JSON dir GET "${db}" ${i} directory)
+		string(JSON file GET "${db}" ${i} file)
+		cmake_path(SET dir "${dir}")
+		cmake_path(SET file "${file}")
+		# a relative file is relative to the directory of its entry
+		cmake_path(ABSOLUTE_PATH file BASE_DIRECTORY "${dir}" NORMALIZE)
+		if(file STREQUAL source)
+			string(JSON found GET "${db}" ${i} command)
+		endif()
+	endforeach()
+endif()
+if(found STREQUAL "")
+	message(FATAL_ERROR "no compile command for ${SOURCE}")
+endif()
+foreach(option IN LISTS OPTIONS)
+	string(FIND "${found}" " ${option}" pos)
+	if(pos EQUAL -1)
+		message(FATAL_ERROR "${SOURCE} builds without ${option}:\n${found}")
+	endif()
+endforeach()
+message(STATUS "${SOURCE} builds with ${OPTIONS}")
