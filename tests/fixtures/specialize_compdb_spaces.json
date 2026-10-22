@@ -1,0 +1,14 @@
+[
+{
+  "directory": "/build dir/with spaces",
+  "command": "/usr/bin/c++ -O2 -o main.cpp.o -c \"/build dir/with spaces/specialize/t_grammar/main.cpp\"",
+  "file": "/build dir/with spaces/specialize/t_grammar/main.cpp",
+  "output": "main.cpp.o"
+},
+{
+  "directory": "/build dir/with spaces",
+  "command": "/usr/bin/c++ -O1 -fno-unroll-loops -o t.o -c \"/build dir/with spaces/specialize/t_grammar/t_parser.generated.cpp\"",
+  "file": "specialize/t_grammar/t_parser.generated.cpp",
+  "output": "t.o"
+}
+]
