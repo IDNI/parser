@@ -212,6 +212,10 @@ struct tree : public lcrs_tree<node> {
 	/// The exact integer of a number node, from its text. No value for a
 	/// number that is not an integer or that is outside int64.
 	std::optional<int64_t> get_integer() const;
+	/// The exact value of an integer number node from 0 to UINT64_MAX, or no
+	/// value for any other node. The default reader makes a whole 1.0 or 1e2
+	/// an integer node, and read_options::keep_float_form keeps a float.
+	std::optional<uint64_t> get_unsigned_integer() const;
 	/// The canonical decimal text of an integer number node of any size.
 	/// No value for a float node, also for one with a whole value.
 	std::optional<std::string_view> get_integer_text() const;

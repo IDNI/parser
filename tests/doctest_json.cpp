@@ -7,6 +7,9 @@
 #include "format/ast.json/ast_json.h"
 #include "parser.h"
 
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -40,6 +43,39 @@ TEST_SUITE("json: value kinds") {
 		const jt& t = jt::get(parsed("42"));
 		CHECK(t.is_number());
 		CHECK(t.get_number() == 42);
+	}
+	TEST_CASE("unsigned integer from 0 to UINT64_MAX") {
+		struct row {
+			std::string text;
+			bool keep_float_form;
+			std::optional<uint64_t> value;
+		};
+		constexpr uint64_t above_int64 =
+			uint64_t(std::numeric_limits<int64_t>::max()) + 1;
+		const row rows[] = {
+			{ "0", false, 0u },
+			{ "9223372036854775808", false, above_int64 },
+			{ "18446744073709551615", false,
+				std::numeric_limits<uint64_t>::max() },
+			{ "-1", false, std::nullopt },
+			{ "18446744073709551616", false, std::nullopt },
+			{ "1.5", false, std::nullopt },
+			// the default reader makes a whole float an integer node
+			{ "1.0", false, 1u },
+			{ "1e2", false, 100u },
+			{ "1.0", true, std::nullopt },
+			{ "1e2", true, std::nullopt },
+			{ "\"1\"", false, std::nullopt },
+			{ "null", false, std::nullopt },
+		};
+		for (const auto& [text, keep_float_form, value] : rows) {
+			CAPTURE(text);
+			CAPTURE(keep_float_form);
+			auto r = jt::get(text,
+				read_options{ .keep_float_form = keep_float_form });
+			REQUIRE(r.has_value());
+			CHECK(jt::get(r.value()).get_unsigned_integer() == value);
+		}
 	}
 	TEST_CASE("negative fractional exponent number") {
 		CHECK(jt::get(parsed("-1.5e2")).get_number() == -150);
