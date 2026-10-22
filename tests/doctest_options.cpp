@@ -25,6 +25,7 @@
 #endif
 
 #include "../src/utility/options.h"
+#include "../src/utility/environment.h"
 #include "test_env.h"
 
 using namespace std;
@@ -151,6 +152,50 @@ args_config tool_config() {
 }
 
 } // namespace
+
+TEST_SUITE("environment") {
+
+TEST_CASE("an unset variable has no value") {
+	test_unsetenv("ENV_VALUE_TEST");
+	auto value = env_value("ENV_VALUE_TEST");
+	REQUIRE(value.has_value());
+	CHECK_FALSE(value.value().has_value());
+}
+
+TEST_CASE("an empty variable has an empty value") {
+	test_setenv("ENV_VALUE_TEST", "");
+	auto value = env_value("ENV_VALUE_TEST");
+	test_unsetenv("ENV_VALUE_TEST");
+	REQUIRE(value.has_value());
+	REQUIRE(value.value().has_value());
+	CHECK(value.value()->empty());
+}
+
+TEST_CASE("a variable value is copied from a bounded name") {
+	test_setenv("ENV_VALUE", "copied");
+	const std::string storage = "ENV_VALUE_suffix";
+	auto value = env_value(std::string_view(storage.data(), 9));
+	test_setenv("ENV_VALUE", "changed");
+	test_unsetenv("ENV_VALUE");
+	REQUIRE(value.has_value());
+	REQUIRE(value.value().has_value());
+	CHECK(*value.value() == "copied");
+}
+
+TEST_CASE("a name with NUL gives an error that names the variable") {
+	const std::string name("ENV_VALUE\0suffix", 16);
+	auto value = env_value(name);
+	CHECK_FALSE(value.has_value());
+	CHECK(value.report().has_error());
+	CHECK(value.report().first_error_code() == diagnostics::code::runtime_error);
+	const auto index = value.report().first_error_index();
+	REQUIRE(index.has_value());
+	const auto message = value.report().format_message(*index);
+	CHECK(message.find("ENV_VALUE") != std::string::npos);
+	CHECK(message.find("suffix") != std::string::npos);
+}
+
+}
 
 TEST_SUITE("options declare") {
 

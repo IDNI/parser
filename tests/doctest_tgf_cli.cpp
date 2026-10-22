@@ -9,6 +9,7 @@
 #include "../src/tgf/tgf_cli.h"
 #include "../src/tgf/parser_gen.h"
 #include "../src/parser_strings.h"
+#include "../src/utility/environment.h"
 #include "test_env.h"
 #include "tgf_run_capture.h"
 
@@ -536,9 +537,9 @@ TEST_SUITE("tgf cli: report colors") {
 	}
 
 	TEST_CASE("TGF_COLORS controls command reports in a pipe") {
-		const char* current = std::getenv("TGF_COLORS");
-		const bool had_value = current != nullptr;
-		const string saved = current ? current : "";
+		auto current = env_value("TGF_COLORS");
+		REQUIRE(current.has_value());
+		auto saved = std::move(current).value();
 		for (const char* value : { "false", "true" }) {
 			options_repository mine;
 			options_scope scope(mine);
@@ -548,7 +549,7 @@ TEST_SUITE("tgf cli: report colors") {
 			CHECK_FALSE(r.err.empty());
 			CHECK((r.err.find('\x1b') != string::npos) == (string(value) == "true"));
 		}
-		if (had_value) test_setenv("TGF_COLORS", saved.c_str());
+		if (saved) test_setenv("TGF_COLORS", saved->c_str());
 		else test_unsetenv("TGF_COLORS");
 	}
 }
@@ -779,15 +780,15 @@ TEST_SUITE("tgf cli: shared argument reader") {
 
 TEST_SUITE("tgf cli: info flag priority") {
 	TEST_CASE("only the highest-priority info flag prints") {
-		const char* version_env = std::getenv("TGF_VERSION");
-		const bool had_version = version_env != nullptr;
-		const string saved_version = version_env ? version_env : "";
-		const char* license_env = std::getenv("TGF_LICENSE");
-		const bool had_license = license_env != nullptr;
-		const string saved_license = license_env ? license_env : "";
-		const char* help_env = std::getenv("TGF_HELP");
-		const bool had_help = help_env != nullptr;
-		const string saved_help = help_env ? help_env : "";
+		auto version_value = env_value("TGF_VERSION");
+		REQUIRE(version_value.has_value());
+		auto saved_version = std::move(version_value).value();
+		auto license_value = env_value("TGF_LICENSE");
+		REQUIRE(license_value.has_value());
+		auto saved_license = std::move(license_value).value();
+		auto help_value = env_value("TGF_HELP");
+		REQUIRE(help_value.has_value());
+		auto saved_help = std::move(help_value).value();
 		test_unsetenv("TGF_VERSION");
 		test_unsetenv("TGF_LICENSE");
 		test_unsetenv("TGF_HELP");
@@ -796,17 +797,17 @@ TEST_SUITE("tgf cli: info flag priority") {
 			options_scope scope(mine);
 			return capture_tgf_run(args, "", false);
 		};
-		auto version = run({ "tgf", "--version", "--license" });
-		CHECK(version.code == 0);
-		CHECK(version.out == run({ "tgf", "--version" }).out);
-		auto help = run({ "tgf", "--version", "--license", "--help" });
-		CHECK(help.code == 0);
-		CHECK(help.out == run({ "tgf", "--help" }).out);
-		if (had_version) test_setenv("TGF_VERSION", saved_version.c_str());
+		auto version_result = run({ "tgf", "--version", "--license" });
+		CHECK(version_result.code == 0);
+		CHECK(version_result.out == run({ "tgf", "--version" }).out);
+		auto help_result = run({ "tgf", "--version", "--license", "--help" });
+		CHECK(help_result.code == 0);
+		CHECK(help_result.out == run({ "tgf", "--help" }).out);
+		if (saved_version) test_setenv("TGF_VERSION", saved_version->c_str());
 		else test_unsetenv("TGF_VERSION");
-		if (had_license) test_setenv("TGF_LICENSE", saved_license.c_str());
+		if (saved_license) test_setenv("TGF_LICENSE", saved_license->c_str());
 		else test_unsetenv("TGF_LICENSE");
-		if (had_help) test_setenv("TGF_HELP", saved_help.c_str());
+		if (saved_help) test_setenv("TGF_HELP", saved_help->c_str());
 		else test_unsetenv("TGF_HELP");
 	}
 }
@@ -857,9 +858,9 @@ TEST_SUITE("tgf cli: the REPL on the evaluator base") {
 	}
 
 	TEST_CASE("enable colors forces color output in a pipe") {
-		const char* current = std::getenv("TGF_COLORS");
-		const bool had_value = current != nullptr;
-		const string saved = current ? current : "";
+		auto current = env_value("TGF_COLORS");
+		REQUIRE(current.has_value());
+		auto saved = std::move(current).value();
 		test_unsetenv("TGF_COLORS");
 		auto run = [](const string& command) {
 			options_repository mine;
@@ -871,7 +872,7 @@ TEST_SUITE("tgf cli: the REPL on the evaluator base") {
 		CHECK(enabled.err.find('\x1b') != string::npos);
 		auto disabled = run("disable colors . parse 1x");
 		CHECK(disabled.err.find('\x1b') == string::npos);
-		if (had_value) test_setenv("TGF_COLORS", saved.c_str());
+		if (saved) test_setenv("TGF_COLORS", saved->c_str());
 		else test_unsetenv("TGF_COLORS");
 	}
 
