@@ -13,6 +13,7 @@
 
 #include "line_address.h"
 #include "parser_strings.h"
+#include "../utility/environment.h"
 
 namespace idni {
 
@@ -102,25 +103,15 @@ inline diagnostics::result<std::string> expand_home(std::string_view path) {
 #else
 	constexpr const char* home_var = "HOME";
 #endif
-#ifdef _MSC_VER
-	// the MSVC CRT marks getenv unsafe and asks for _dupenv_s
-	char* raw = nullptr;
-	std::size_t raw_size = 0;
-	const bool read = _dupenv_s(&raw, &raw_size, home_var) == 0;
-	const std::unique_ptr<char, decltype(&std::free)> owned(raw,
-		&std::free);
-	const char* home = read ? owned.get() : nullptr;
-#else
-	const char* home = std::getenv(home_var);
-#endif
-	if (!home || !*home) {
+	auto home = res.merge_take(env_value(home_var));
+	if (!home) return res;
+	if (!*home || (**home).empty()) {
 		res.error(diagnostics::code::runtime_error,
 			parser_strings::messages::option_env_read_failed,
 			{ { parser_strings::label::name, std::string(home_var) } });
 		return res;
 	}
-	return res.with_value(std::string(home)
-		+ std::string(path.substr(1)));
+	return res.with_value(**home + std::string(path.substr(1)));
 }
 
 inline diagnostics::result<connect_target> parse_connect_address(

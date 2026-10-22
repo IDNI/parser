@@ -9,6 +9,7 @@
 #define __IDNI__PARSER__TESTS__TGF_SERVE_TEST_FIXTURE_H__
 
 #include "../quiet_doctest.h"
+#include "../src/utility/environment.h"
 #include "tgf/tgf_cli.h"
 #include "format/json/json.h"
 #include "tgf_serve_process.h"
@@ -46,18 +47,9 @@ inline idni::tgf_repl_options repl_options(bool json = true,
 // The path of the program @p name. ctest passes it in the variable @p env,
 // so a Windows backslash needs no escaping; the build path is the fallback.
 inline std::string program_path(const char* env, const std::string& name) {
-#ifdef _MSC_VER
-	// the MSVC CRT marks getenv unsafe and asks for _dupenv_s
-	char* raw = nullptr;
-	std::size_t raw_size = 0;
-	const bool read = _dupenv_s(&raw, &raw_size, env) == 0;
-	const std::string p = read && raw ? raw : "";
-	std::free(raw);
-	if (!p.empty()) return p;
-#else
-	const char* p = std::getenv(env);
-	if (p && *p) return p;
-#endif
+	auto path = idni::env_value(env);
+	REQUIRE(path.has_value());
+	if (path.value() && !path.value()->empty()) return *path.value();
 #ifdef _WIN32
 	return std::string(PROJECT_BINARY_DIR) + "/" + name + ".exe";
 #else
