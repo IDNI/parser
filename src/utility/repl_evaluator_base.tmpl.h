@@ -100,9 +100,7 @@ template <typename repl_parser_t, size_t statement_nt, typename options_t>
 cmd_status repl_evaluator_base<repl_parser_t, statement_nt, options_t>::status_of(
 	std::string_view name)
 {
-	for (const auto& [st, n] : detail::cmd_status_names)
-		if (name == n) return st;
-	return cmd_status::error;
+	return detail::cmd_status_of(name);
 }
 
 template <typename repl_parser_t, size_t statement_nt, typename options_t>

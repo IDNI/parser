@@ -250,6 +250,103 @@ TEST_SUITE("repl json: line loop") {
 	}
 }
 
+// The wire text of every field of @p r, so two results compare by value.
+static std::string fields(const cmd_result& r) {
+	return r.cmd + "|" + cmd_status_name(r.status) + "|" + text(r.data->get())
+		+ "|" + text(jt::build_report(r.report, true));
+}
+
+TEST_SUITE("repl json: answer readers") {
+	TEST_CASE("each result of json_eval_response reads back equal") {
+		eval_result er;
+		er.status = cmd_status::error;
+		cmd_result a;
+		a.cmd = "parse";
+		a.data = jt::geth(jt::build_object({
+			jt::build_pair("n", jt::build_integer(1)) }));
+		cmd_result b;
+		b.cmd = "get";
+		b.status = cmd_status::error;
+		b.data = jt::geth(jt::build_array({ jt::build_string("x") }));
+		b.report = one_error();
+		cmd_result c;
+		c.cmd = "more";
+		c.status = cmd_status::incomplete;
+		cmd_result d;
+		d.cmd = "quit";
+		d.status = cmd_status::quit;
+		d.data = jt::geth(jt::_null());
+		er.results = { a, b, c, d };
+		const auto back = json_eval_results_of(json_eval_response(
+			jt::build_integer(1), er, jt::build_object({})));
+		REQUIRE(back.size() == er.results.size());
+		for (size_t i = 0; i < back.size(); ++i) {
+			CAPTURE(i);
+			CHECK(fields(back[i]) == fields(er.results[i]));
+		}
+	}
+
+	TEST_CASE("an eval response with no results gives an empty list") {
+		eval_result er;
+		CHECK(json_eval_results_of(json_eval_response(
+			jt::build_integer(1), er, jt::build_object({}))).empty());
+	}
+
+	TEST_CASE("a missing member keeps its default") {
+		cmd_result full;
+		full.cmd = "get";
+		full.status = cmd_status::error;
+		full.data = jt::geth(jt::build_string("x"));
+		full.report = one_error();
+		const cmd_result none;
+		for (const char* drop : { "cmd", "status", "result", "report" }) {
+			CAPTURE(drop);
+			trefs pairs;
+			for (const char* key : { "cmd", "status", "result", "report" })
+				if (std::string(key) != drop)
+					pairs.push_back(jt::build_pair(key, jt::get(
+						json_cmd_value(full)).find(key)));
+			const cmd_result r = json_cmd_result_of(jt::build_object(pairs));
+			const std::string d = drop;
+			CHECK(r.cmd == (d == "cmd" ? none.cmd : full.cmd));
+			CHECK(r.status == (d == "status" ? none.status : full.status));
+			CHECK(text(r.data->get()) == text((d == "result"
+				? none.data : full.data)->get()));
+			CHECK(text(jt::build_report(r.report, true))
+				== text(jt::build_report(d == "report"
+					? none.report : full.report, true)));
+		}
+	}
+
+	TEST_CASE("an unknown status name reads as error") {
+		const cmd_result r = json_cmd_result_of(jt::build_object({
+			jt::build_pair("status", jt::build_string("done")) }));
+		CHECK(r.status == cmd_status::error);
+	}
+
+	TEST_CASE("a status that is no string reads as error") {
+		for (tref v : { jt::build_integer(5), jt::_null() }) {
+			const cmd_result r = json_cmd_result_of(jt::build_object({
+				jt::build_pair("status", v) }));
+			CHECK(r.status == cmd_status::error);
+		}
+	}
+
+	TEST_CASE("a response with no results array gives one error result") {
+		const auto rs = json_eval_results_of(json_error_response(
+			jt::build_integer(2), jt::build_object({}), one_error()));
+		REQUIRE(rs.size() == 1);
+		CHECK(rs[0].status == cmd_status::error);
+		CHECK(text(jt::build_report(rs[0].report, true))
+			== text(jt::build_report(one_error(), true)));
+		const auto bad = json_eval_results_of(jt::build_object({
+			jt::build_pair("results", jt::build_string("x")) }));
+		REQUIRE(bad.size() == 1);
+		CHECK(bad[0].status == cmd_status::error);
+		CHECK(bad[0].report.nodes().empty());
+	}
+}
+
 TEST_SUITE("repl json: line reader") {
 	TEST_CASE("lines, a kept CR and the end of input") {
 		std::istringstream in("a\r\n\nlast");
