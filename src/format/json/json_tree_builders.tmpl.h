@@ -134,10 +134,26 @@ inline tref tree::build_report_node(const diagnostics::report& r, size_t i,
 		trefs attrs;
 		for (uint8_t a = 0; a < nd.attr_cnt; ++a) {
 			const auto& at = r.attrs()[nd.attr_off + a];
-			// a text label stores an interned string key in value
-			tref av = parser_strings::is_text_label(at.key)
-				? build_string(r.str(static_cast<int_t>(at.value)))
-				: build_integer(at.value);
+			tref av = nullptr;
+			switch (at.kind) {
+			case diagnostics::attr_kind::i64:
+				av = build_integer(at.value);
+				break;
+			case diagnostics::attr_kind::u64:
+				// the decimal of a uint64_t is canonical, so no error
+				av = build_integer(std::to_string(
+					std::bit_cast<uint64_t>(at.value))).value();
+				break;
+			case diagnostics::attr_kind::f64: {
+				// JSON has no text for an infinity or a NaN
+				const double d = std::bit_cast<double>(at.value);
+				av = std::isfinite(d) ? build_float(d) : _null();
+				break;
+			}
+			case diagnostics::attr_kind::text:
+				av = build_string(r.str(static_cast<int_t>(at.value)));
+				break;
+			}
 			attrs.push_back(build_object({
 				build_pair("key", build_string(r.str(at.key))),
 				build_pair("value", av) }));
@@ -210,7 +226,8 @@ inline void report_node_of(diagnostics::report& r, tref n) {
 				if (!ak) continue;
 				diagnostics::report::key akey = r.intern(*ak);
 				tref av = at.find("value");
-				if (av && tree::get(av).is_string())
+				if (!av) continue;
+				if (tree::get(av).is_string())
 					attrs.emplace_back(akey, std::string_view(
 						tree::get(av).get_string()));
 				else if (auto v = integer(av)) {
@@ -218,7 +235,12 @@ inline void report_node_of(diagnostics::report& r, tref n) {
 					num.key = akey;
 					num.value = *v;
 					attrs.emplace_back(num);
-				}
+				} else if (auto big = tree::get(av).get_unsigned_integer())
+					// integer() stops at INT64_MAX
+					attrs.emplace_back(diagnostics::attr(akey, *big));
+				else if (tree::get(av).is_number())
+					attrs.emplace_back(diagnostics::attr(akey,
+						tree::get(av).get_number()));
 			}
 		r.push_node(tag, key, node_value, attrs);
 	};

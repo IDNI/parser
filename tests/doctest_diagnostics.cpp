@@ -14,7 +14,11 @@
 #include "utility/diagnostics.h"
 #include "utility/program_codes.h"
 
+#include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -82,6 +86,206 @@ TEST_SUITE("diagnostics: measure()") {
 		int v = res.measure("work", [] { return 7; });
 		CHECK(v == 7);
 		CHECK(res.report().nodes().size() == 1);
+	}
+}
+
+namespace {
+
+enum plain_enum { plain_one = 1 };
+
+// A type with two equal overloads is not constructible, so an ambiguous
+// type fails the build on the target where it is ambiguous.
+template <typename T>
+constexpr bool one_overload =
+	std::is_constructible_v<attr_in, idni::int_t, T>
+	&& std::is_constructible_v<attr, idni::int_t, T>;
+
+static_assert(one_overload<int> && one_overload<long>
+	&& one_overload<long long> && one_overload<unsigned>
+	&& one_overload<unsigned long> && one_overload<unsigned long long>);
+static_assert(one_overload<size_t> && one_overload<ptrdiff_t>);
+static_assert(one_overload<int8_t> && one_overload<int16_t>
+	&& one_overload<int32_t> && one_overload<int64_t>);
+static_assert(one_overload<uint8_t> && one_overload<uint16_t>
+	&& one_overload<uint32_t> && one_overload<uint64_t>);
+static_assert(one_overload<bool> && one_overload<plain_enum>);
+
+// The message of the first node and the printed tree, without colors.
+std::string message_and_print(const report& r) {
+	std::ostringstream os;
+	r.print(os, idni::term::colors(false));
+	return r.format_message(0) + "\n" + os.str();
+}
+
+} // namespace
+
+TEST_SUITE("diagnostics: a number label holds any integer exactly") {
+
+	using idni::parser_strings::label;
+
+	TEST_CASE("UINT64_MAX prints its exact value") {
+		report r;
+		r.error(code::invalid_argument, "too big",
+			{ { label::limit, std::numeric_limits<uint64_t>::max() } });
+		r.push_node(code::info_count, r.intern("n"), 1,
+			{ { label::limit, std::numeric_limits<uint64_t>::max() } });
+		r.pop_node();
+		// the message, the printed error and the printed counter
+		const std::string text = message_and_print(r);
+		const std::string_view limit = "limit=18446744073709551615";
+		size_t found = 0;
+		for (auto at = text.find(limit); at != std::string::npos;
+				at = text.find(limit, at + 1))
+			++found;
+		CHECK(found == 3);
+	}
+
+	TEST_CASE("INT64_MAX + 1 and INT64_MIN print their exact values") {
+		report r;
+		r.error(code::invalid_argument, "edges",
+			{ { label::limit, uint64_t{ 9223372036854775808u } },
+			  { label::actual, std::numeric_limits<int64_t>::min() } });
+		const std::string text = r.format_message(0);
+		CHECK(text.find("limit=9223372036854775808") != std::string::npos);
+		CHECK(text.find("actual=-9223372036854775808") != std::string::npos);
+	}
+
+	TEST_CASE("SIZE_MAX prints its exact value on each target") {
+		report r;
+		r.error(code::invalid_argument, "size",
+			{ { label::size, std::numeric_limits<size_t>::max() } });
+		CHECK(r.format_message(0).find("size=" + std::to_string(
+			std::numeric_limits<size_t>::max())) != std::string::npos);
+	}
+
+	TEST_CASE("only an unsigned value above INT64_MAX is u64") {
+		const attr u(label::limit, uint64_t{ 5 });
+		const attr s(label::limit, size_t{ 5 });
+		const attr i(label::limit, 5);
+		CHECK(u.value == 5);
+		CHECK(u.kind == attr_kind::i64);
+		CHECK((s.value == u.value && s.kind == u.kind));
+		CHECK((i.value == u.value && i.kind == u.kind));
+		const attr top(label::limit,
+			static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
+		CHECK(top.kind == attr_kind::i64);
+		const attr above(label::limit, std::numeric_limits<uint64_t>::max());
+		CHECK(above.kind == attr_kind::u64);
+		report r;
+		r.error(code::invalid_argument, "edges", { above, top });
+		const std::string text = r.format_message(0);
+		CHECK(text.find("limit=18446744073709551615") != std::string::npos);
+		CHECK(text.find("limit=9223372036854775807") != std::string::npos);
+	}
+}
+
+TEST_SUITE("diagnostics: an attr carries its own kind") {
+
+	using idni::parser_strings::label;
+
+	// The kind and the printed value of the attr @p i of node @p n.
+	struct shown {
+		attr_kind kind;
+		std::string text;
+	};
+	shown attr_of(const report& r, size_t n, size_t i) {
+		const auto& nd = r.nodes()[n];
+		REQUIRE(i < nd.attr_cnt);
+		const attr& a = r.attrs()[nd.attr_off + i];
+		const std::string message = r.format_message(n);
+		const std::string name(r.str(a.key));
+		const size_t at = message.find(name + "=");
+		REQUIRE(at != std::string::npos);
+		const size_t from = at + name.size() + 1;
+		const size_t to = message.find_first_of(" ,)", from);
+		return { a.kind, message.substr(from, to == std::string::npos
+			? std::string::npos : to - from) };
+	}
+
+	// One attr of each kind, in the order i64, u64, f64, text.
+	void add_each_kind(report& r, std::string_view text) {
+		r.error(code::invalid_argument, "kinds",
+			{ { label::actual, int64_t{ -5 } },
+			  { label::limit, std::numeric_limits<uint64_t>::max() },
+			  { label::width, 1.5 },
+			  { label::name, text } });
+	}
+
+	void check_each_kind(const report& r, size_t n, std::string_view text) {
+		const auto i = attr_of(r, n, 0);
+		CHECK(i.kind == attr_kind::i64);
+		CHECK(i.text == "-5");
+		const auto u = attr_of(r, n, 1);
+		CHECK(u.kind == attr_kind::u64);
+		CHECK(u.text == "18446744073709551615");
+		const auto f = attr_of(r, n, 2);
+		CHECK(f.kind == attr_kind::f64);
+		CHECK(f.text == "1.5");
+		const auto t = attr_of(r, n, 3);
+		CHECK(t.kind == attr_kind::text);
+		CHECK(t.text == text);
+	}
+
+	TEST_CASE("each kind keeps its value in a report") {
+		report r;
+		add_each_kind(r, "alpha");
+		check_each_kind(r, 0, "alpha");
+	}
+
+	TEST_CASE("each kind keeps its value through append") {
+		report a;
+		add_each_kind(a, "alpha");
+		report b;
+		b.intern("an earlier text of b");
+		add_each_kind(b, "beta");
+		a.append(b);
+		REQUIRE(a.nodes().size() == 2);
+		check_each_kind(a, 0, "alpha");
+		check_each_kind(a, 1, "beta");
+		report c;
+		add_each_kind(c, "gamma");
+		a.append(std::move(c));
+		REQUIRE(a.nodes().size() == 3);
+		check_each_kind(a, 2, "gamma");
+	}
+
+	TEST_CASE("a text value under a runtime label and a number label") {
+		report r;
+		const auto mine = r.intern("mine");
+		CHECK(mine < 0);
+		r.error(code::invalid_argument, "texts",
+			{ { mine, std::string_view("under a runtime label") },
+			  { label::port, std::string_view("eighty") },
+			  { mine, 7 } });
+		const std::string text = r.format_message(0);
+		CHECK(text.find("mine=under a runtime label") != std::string::npos);
+		CHECK(text.find("port=eighty") != std::string::npos);
+		CHECK(text.find("mine=7") != std::string::npos);
+		CHECK(r.attrs()[0].kind == attr_kind::text);
+		CHECK(r.attrs()[1].kind == attr_kind::text);
+		CHECK(r.attrs()[2].kind == attr_kind::i64);
+	}
+
+	TEST_CASE("a double prints its shortest exact text") {
+		report r;
+		r.error(code::invalid_argument, "doubles",
+			{ { label::width, 0.1 }, { label::limit, -2.0 },
+			  { label::size, 1e300 } });
+		const std::string text = r.format_message(0);
+		CHECK(text.find("width=0.1") != std::string::npos);
+		CHECK(text.find("limit=-2") != std::string::npos);
+		CHECK(text.find("size=1e+300") != std::string::npos);
+		CHECK(std::bit_cast<double>(r.attrs()[0].value) == 0.1);
+	}
+
+	TEST_CASE("error_attr gives only an integer value") {
+		report r;
+		r.error(code::invalid_argument, "mixed",
+			{ { label::port, std::string_view("eighty") },
+			  { label::width, 2.5 } });
+		r.error(code::invalid_argument, "number", { { label::port, 80 } });
+		CHECK(r.error_attr(label::port) == 80);
+		CHECK_FALSE(r.error_attr(label::width).has_value());
 	}
 }
 
@@ -910,40 +1114,30 @@ TEST_SUITE("diagnostics: an empty text under a text label") {
 	}
 }
 
-TEST_SUITE("diagnostics: resolve() lets the label decide, not text.data()") {
+TEST_SUITE("diagnostics: the value decides the kind, not the label") {
 
-	TEST_CASE("a number under a text label renders the missing-text marker, "
-		"not a mismatched label name" * doctest::skip(
-			idni::testing::skip_under_debug_assert)) {
+	TEST_CASE("a number under label::path prints the number") {
 		using label = idni::parser_strings::label;
 		report r;
-		r.error(code::io_error, "failed", {{label::path, label::root}});
-
-		CHECK(r.format_message(0).find("root") == std::string::npos);
-		CHECK(r.format_message(0).find("<missing text>")
-			!= std::string::npos);
+		r.error(code::io_error, "failed", {{label::path, 42}});
+		CHECK(r.format_message(0).find("path=42") != std::string::npos);
 	}
 
-	TEST_CASE("a string under a numeric label renders as 0, "
-		"not an interned key" * doctest::skip(
-			idni::testing::skip_under_debug_assert)) {
+	TEST_CASE("a text under label::exit_code prints the text") {
 		using label = idni::parser_strings::label;
 		report r;
 		r.error(code::io_error, "failed",
 			{{label::exit_code, std::string_view("stray-text")}});
-
-		CHECK(r.format_message(0).find("exit code=0") != std::string::npos);
+		CHECK(r.format_message(0).find("exit code=stray-text")
+			!= std::string::npos);
 	}
 
-	TEST_CASE("a pre-interned key under label::name renders the "
-		"missing-text marker, in a release build with no DBG assert" *
-		doctest::skip(idni::testing::skip_under_debug_assert)) {
+	TEST_CASE("a label id under label::name prints its number") {
 		using label = idni::parser_strings::label;
 		report r;
 		r.error(code::io_error, "failed", {{label::name, label::root}});
-
-		CHECK(r.format_message(0).find("<missing text>")
-			!= std::string::npos);
+		CHECK(r.format_message(0).find("name=" + std::to_string(
+			static_cast<int>(label::root))) != std::string::npos);
 	}
 }
 
