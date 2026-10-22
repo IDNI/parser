@@ -26,8 +26,6 @@ using id_t = idni::int_t;
 	X(dynamic_grow_calls,         "dynamic grow calls") \
 	X(s_max_per_pos,              "s max per pos") \
 	X(t_size_peak,                "t size peak") \
-	X(c_size_peak,                "c size peak") \
-	X(completion_deps_size_peak,  "completion deps size peak") \
 	X(gc_live_counts,             "gc live counts") \
 	X(gc_live_uncounts,           "gc live uncounts") \
 	X(gc_dead_rules,              "gc dead rules") \
@@ -35,8 +33,6 @@ using id_t = idni::int_t;
 	X(gc_live_size_peak,          "gc live size peak") \
 	X(conjunction_attempts,       "conjunction attempts") \
 	X(conjunction_failures,       "conjunction failures") \
-	X(cascade_uncomplete_calls,   "cascade uncomplete calls") \
-	X(cascade_dep_total,          "cascade dep total") \
 	X(fromS_writes,               "fromS writes") \
 	X(fromS_reads,                "fromS reads") \
 	X(s_total_remaining,          "S total remaining") \
@@ -245,6 +241,12 @@ struct messages {
 		"Production has too many conjuncts";
 	static constexpr sv too_many_literals =
 		"Conjunct has too many literals";
+	static constexpr sv negation_cycle_possible =
+		"Negations can form a cycle on one span";
+	static constexpr sv negation_cycle_empty =
+		"Negations form a cycle on the empty string";
+	static constexpr sv negation_cycle_span =
+		"Negations form a cycle on one span of the input";
 	// REPL command errors
 	static constexpr sv unknown_command        = "Unknown command";
 	static constexpr sv statement_failed       = "The statement failed";

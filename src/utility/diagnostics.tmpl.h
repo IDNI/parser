@@ -236,6 +236,7 @@ inline void report::reset(key root) {
 	attrs_.clear();
 	scope_stack_.clear();
 	has_error_ = false;
+	has_warning_ = false;
 	out_of_memory_ = false;
 	out_of_memory_printed_ = false;
 	push_scope(root, code::info_scope);
@@ -248,6 +249,7 @@ inline void report::clear() {
 	dyn_strings_index_.reset();
 	scope_stack_.clear();
 	has_error_ = false;
+	has_warning_ = false;
 	out_of_memory_ = false;
 	out_of_memory_printed_ = false;
 }
@@ -492,6 +494,7 @@ void report::append_impl(Other&& other) {
 	out_of_memory_ = out_of_memory_ || other.out_of_memory_;
 	out_of_memory_printed_ = out_of_memory_ && oom_printed;
 	has_error_ = has_error_ || other.has_error_;
+	has_warning_ = has_warning_ || other.has_warning_;
 	if (other.nodes_.empty()) return;
 	size_t base      = nodes_.size();
 	size_t attr_base = attrs_.size();
@@ -621,6 +624,10 @@ inline std::optional<std::string_view> report::text_attr(size_t node_index,
 	return std::nullopt;
 }
 
+inline bool report::has_warning() const {
+	return has_warning_;
+}
+
 inline std::optional<int64_t> report::error_attr(key k) const {
 	for (size_t i = 0; i != nodes_.size(); ++i) {
 		if (!is_error(nodes_[i].tag)) continue;
@@ -666,6 +673,7 @@ inline void report::demote_errors_to_warnings() {
 		nodes_.back().printed = out_of_memory_printed_;
 	}
 	out_of_memory_printed_ = false;
+	has_warning_ = has_warning_ || has_error_;
 	has_error_ = false;
 }
 
@@ -861,6 +869,7 @@ inline int32_t report::push_tagged_impl(code tag, key name, int64_t v,
 	// values inside the valid bands still pass.
 	DBG(assert(severity_bits(tag) != 0xC000u);)
 	if (is_error(tag)) has_error_ = true;
+	if (is_warning(tag)) has_warning_ = true;
 	node n;
 	n.tag    = tag;
 	n.key    = name;

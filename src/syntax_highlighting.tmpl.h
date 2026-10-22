@@ -457,6 +457,8 @@ inline syntax_highlighting::syntax_highlighting(const std::string& grammar_src,
 	diagnostics_ = ss.str();
 	if (!gr.has_value()) return;
 	g_ = std::make_unique<grammar<char, char>>(std::move(gr).value());
+	g_->negation_cycles().print(ss);
+	diagnostics_ = ss.str();
 	p_ = std::make_unique<parser<char, char>>(*g_,
 		default_parser_options<char, char>());
 

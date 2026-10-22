@@ -731,6 +731,8 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 		host_dynamic_values(nt(name), values);
 	compute_nullables();
 	// set guards to create ntsm: nt -> prod rule map
+	// the cycles depend on the guards, which a variant can change after
+	// the load, so negation_cycles() gives them and the load does not
 	set_enabled_productions(opt_.enabled_guards);
 	//DBG(print_data(std::cout << "\n", "\t") << "\n\n";)
 }
@@ -758,7 +760,8 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  cc_source_prods_(std::move(o.cc_source_prods_)),
 	  dynamic_(std::move(o.dynamic_)),
 	  dynamic_idx_(std::move(o.dynamic_idx_)),
-	  pending_(std::move(o.pending_)), active_grow_(o.active_grow_)
+	  pending_(std::move(o.pending_)), active_grow_(o.active_grow_),
+	  cycle_report_(std::move(o.cycle_report_))
 {
 	if (!repo) return;
 	auto r = bind_to(*repo);
@@ -901,6 +904,9 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	}
 	for (const auto& [l, ps] : ntsm) if (l.nt()) ntsm_by_nt[l.n()] = ps;
 	apply_derived_char_classes();
+	// a guard change can open or close a cycle, and each grammar change
+	// ends here
+	check_negation_cycles();
 }
 template <typename C, typename T>
 void grammar<C, T>::derive_char_classes(bool on) {
@@ -1074,6 +1080,12 @@ template <typename C, typename T>
 bool grammar<C, T>::nullable(lit<C, T> l) const {
 	return (!l.nt() && l.is_null()) ||
 		(l.nt() && (nullables.find(l.n()) != nullables.end()));
+}
+template <typename C, typename T>
+bool grammar<C, T>::nullable_except(const lits<C, T>& s, size_t k) const {
+	for (size_t i = 0; i < s.size(); ++i)
+		if (i != k && !nullable(s[i])) return false;
+	return true;
 }
 template <typename C, typename T>
 size_t grammar<C, T>::n_conjs(size_t p) const {
@@ -1564,27 +1576,139 @@ bool grammar<C, T>::all_conjuncts_null(const std::vector<lits<C, T>>& cs)
 		if (all_nulls(a) == a.neg) return false;
 	return true;
 }
+// The well-founded semantics: the heads that can match empty read each
+// negation against the heads that surely match empty, and the reverse,
+// until the sure set stops growing. A loop with no negation stays false.
+template <typename C, typename T>
+std::vector<typename grammar<C, T>::empty_value> grammar<C, T>::empty_values(
+	const std::vector<size_t>& prods) const
+{
+	size_t nn = nts.size();
+	for (size_t p : prods) {
+		nn = std::max(nn, G[p].first.n() + 1);
+		for (const auto& conj : G[p].second) for (const auto& l : conj)
+			if (l.nt()) nn = std::max(nn, l.n() + 1);
+	}
+	auto empty = [](const lits<C, T>& s, const std::vector<bool>& set) {
+		for (const auto& l : s)
+			if (l.nt() ? !set[l.n()] : !l.is_null()) return false;
+		return true;
+	};
+	auto least = [&](const std::vector<bool>& other) {
+		std::vector<bool> set(nn, false);
+		for (bool changed = true; changed; ) {
+			changed = false;
+			for (size_t p : prods) {
+				const auto& [head, conjs] = G[p];
+				if (set[head.n()]) continue;
+				bool all = true;
+				for (const auto& conj : conjs)
+					if (conj.neg ? empty(conj, other)
+						: !empty(conj, set)) { all = false; break; }
+				if (all) set[head.n()] = changed = true;
+			}
+		}
+		return set;
+	};
+	std::vector<bool> sure(nn, false), possible;
+	for (;;) {
+		possible = least(sure);
+		std::vector<bool> next = least(possible);
+		if (next == sure) break;
+		sure = std::move(next);
+	}
+	std::vector<empty_value> v(nn, empty_value::no);
+	for (size_t x = 0; x != nn; ++x)
+		if (sure[x]) v[x] = empty_value::yes;
+		else if (possible[x]) v[x] = empty_value::unknown;
+	return v;
+}
 template <typename C, typename T>
 void grammar<C, T>::compute_nullables() {
+	std::vector<size_t> all(G.size());
+	std::iota(all.begin(), all.end(), size_t{ 0 });
+	const auto v = empty_values(all);
 	nullables.clear();
-	size_t k;
-	do {
-		k = nullables.size();
-		for (size_t n = 0; n != G.size(); ++n)
-			if (all_conjuncts_null(G[n].second))
-				nullables.insert(G[n].first.n());
-	} while (k != nullables.size());
-	// a negated conjunct loses its empty match once its body turns
-	// nullable, so drop each head that no production still makes empty
-	std::set<size_t> kept;
-	do {
-		kept.clear();
-		for (size_t n = 0; n != G.size(); ++n)
-			if (nullables.contains(G[n].first.n())
-				&& all_conjuncts_null(G[n].second))
-				kept.insert(G[n].first.n());
-		std::swap(kept, nullables);
-	} while (kept.size() != nullables.size());
+	for (size_t x = 0; x != v.size(); ++x)
+		if (v[x] == empty_value::yes) nullables.insert(x);
+}
+template <typename C, typename T>
+const idni::diagnostics::report& grammar<C, T>::negation_cycles() const {
+	return cycle_report_;
+}
+template <typename C, typename T>
+std::string grammar<C, T>::nonterminal_name_list(
+	const std::set<size_t>& ids) const
+{
+	// the names tgf makes for a group start with two underscores
+	std::set<std::string> names, helpers;
+	for (size_t v : ids) {
+		std::string name = to_std_string(nts.get(v));
+		(name.starts_with("__") ? helpers : names).insert(name);
+	}
+	std::string list;
+	for (const auto& name : names.empty() ? helpers : names)
+		list += (list.empty() ? "" : ", ") + name;
+	return list;
+}
+template <typename C, typename T>
+void grammar<C, T>::check_negation_cycles() {
+	cycle_report_ = {};
+	std::vector<size_t> enabled;
+	for (const auto& [head, ps] : ntsm)
+		enabled.insert(enabled.end(), ps.begin(), ps.end());
+	size_t nn = 0;
+	for (size_t p : enabled) {
+		const auto& [head, conjs] = G[p];
+		nn = std::max(nn, head.n() + 1);
+		for (const auto& conj : conjs) for (const auto& l : conj)
+			if (l.nt()) nn = std::max(nn, l.n() + 1);
+	}
+	const auto empty = empty_values(enabled);
+	nn = std::max(nn, empty.size());
+	auto can_be_empty = [&](const lit<C, T>& l) {
+		return l.nt() ? empty[l.n()] != empty_value::no : l.is_null();
+	};
+	std::set<size_t> unknown_ids;
+	auto unknown = [&](size_t v) {
+		return empty[v] == empty_value::unknown;
+	};
+	for (size_t v = 0; v != nn; ++v)
+		if (unknown(v)) unknown_ids.insert(v);
+	if (!unknown_ids.empty())
+		cycle_report_.error(idni::diagnostics::code::invalid_argument,
+			idni::parser_strings::messages::negation_cycle_empty,
+			{{ idni::parser_strings::label::name,
+				nonterminal_name_list(unknown_ids) }});
+	std::vector<std::vector<graph_edge>> out(nn);
+	for (size_t p : enabled)
+		for (const auto& conj : G[p].second)
+			for (size_t k = 0; k != conj.size(); ++k) {
+				if (!conj[k].nt()) continue;
+				bool span = true;
+				for (size_t i = 0; i != conj.size(); ++i)
+					if (i != k && !can_be_empty(conj[i])) span = false;
+				if (!span) continue;
+				out[G[p].first.n()].push_back({ conj[k].n(), conj.neg });
+			}
+	const std::vector<size_t> comp = components(out);
+	std::vector<bool> cyclic = negated_cycles(out, comp);
+	std::vector<std::set<size_t>> members(cyclic.size());
+	for (size_t v = 0; v != nn; ++v) {
+		if (comp[v] >= members.size()) continue;
+		members[comp[v]].insert(v);
+	}
+	// the error of the empty string already names its cycle
+	for (size_t v : unknown_ids)
+		if (comp[v] < cyclic.size()) cyclic[comp[v]] = false;
+	for (size_t c = 0; c != cyclic.size(); ++c) {
+		if (!cyclic[c]) continue;
+		// the parser reports the cycle that an input reaches
+		cycle_report_.warning(
+			idni::parser_strings::messages::negation_cycle_possible,
+			{{ idni::parser_strings::label::name,
+				nonterminal_name_list(members[c]) }});
+	}
 }
 template <typename C, typename T>
 lit<C, T> grammar<C, T>::nt(size_t n) const { return lit<C, T>(n, &nts); }

@@ -507,6 +507,142 @@ TEST_SUITE("tgf cli: derived character classes") {
 	}
 }
 
+TEST_SUITE("tgf cli: negation cycles") {
+
+	TEST_CASE("tgf parse reports a negation cycle") {
+		namespace fs = std::filesystem;
+		const string path = (fs::temp_directory_path()
+			/ "tgf_cli_negation_cycle.tgf").string();
+		ofstream(path) << "start => a.\na => d & ~b.\nb => d & ~a.\n"
+			"d => \"x\".\n";
+		auto r = capture_tgf_run({ "tgf", path, "parse", "-c", "false",
+			"-e", "x" });
+		fs::remove(path);
+		const string all = r.out + r.err;
+		CHECK(r.code == 1);
+		CHECK_MESSAGE(all.find(parser_strings::messages::negation_cycle_span)
+			!= string::npos, all);
+		CHECK_MESSAGE(all.find("name=a, b") != string::npos, all);
+	}
+
+	// `q` does not reach the cycle of `a` and `b`
+	const string warn_cycle = "start => a | 'q'.\na => d & ~b.\n"
+		"b => d & ~a.\nd => \"x\".\n";
+	const string empty_cycle = "start => a 'q'.\na => e & ~a.\n"
+		"e => null.\n";
+	const string no_cycle = "start => a | 'q'.\na => d & ~b.\n"
+		"b => 'y'.\nd => \"x\".\n";
+
+	static size_t count_of(const string& text, string_view part) {
+		size_t n = 0;
+		for (size_t at = text.find(part); at != string::npos;
+			at = text.find(part, at + 1)) ++n;
+		return n;
+	}
+
+	// Run `tgf <grammar> <args...>` on the grammar text @p src. The input
+	// `q` is the expression of parse and the one row of test.
+	static tgf_run_capture run_on(const string& src, const string& command,
+		const vector<string>& extra = {})
+	{
+		namespace fs = std::filesystem;
+		const string g = (fs::temp_directory_path()
+			/ "tgf_cli_cycle_report.tgf").string();
+		const string t = (fs::temp_directory_path()
+			/ "tgf_cli_cycle_report.tgf.test").string();
+		ofstream(g) << src;
+		ofstream(t) << "start : q.\n";
+		vector<string> args{ "tgf", g, command };
+		// test has no color option
+		if (command == "test") args.push_back(t);
+		else args.insert(args.end(), { "-c", "false" });
+		if (command == "parse") args.insert(args.end(), { "-e", "q" });
+		args.insert(args.end(), extra.begin(), extra.end());
+		auto r = capture_tgf_run(args);
+		fs::remove(g), fs::remove(t);
+		return r;
+	}
+
+	TEST_CASE("each command prints a negation cycle warning once") {
+		for (const string cmd : { "grammar", "parse", "test" }) {
+			auto r = run_on(warn_cycle, cmd);
+			CHECK_MESSAGE(r.code == 0, (cmd + "\n" + r.out));
+			CHECK_MESSAGE(count_of(r.out, parser_strings::messages
+				::negation_cycle_possible) == 1, (cmd + "\n" + r.out));
+			CHECK_MESSAGE(r.out.find("name=a, b") != string::npos,
+				(cmd + "\n" + r.out));
+		}
+	}
+
+	TEST_CASE("each command stops on a negation cycle error") {
+		for (const string cmd : { "grammar", "parse", "test" }) {
+			auto r = run_on(empty_cycle, cmd);
+			CHECK_MESSAGE(r.code == 1, (cmd + "\n" + r.out));
+			CHECK_MESSAGE(count_of(r.out, parser_strings::messages
+				::negation_cycle_empty) == 1, (cmd + "\n" + r.out));
+			// the command stops before its work
+			CHECK_MESSAGE(r.out.find("running test") == string::npos,
+				(cmd + "\n" + r.out));
+			CHECK_MESSAGE(r.out.find("G0:") == string::npos,
+				(cmd + "\n" + r.out));
+		}
+	}
+
+	TEST_CASE("each command prints no cycle message without a cycle") {
+		for (const string cmd : { "grammar", "parse", "test" }) {
+			auto r = run_on(no_cycle, cmd);
+			CHECK_MESSAGE(r.code == 0, (cmd + "\n" + r.out));
+			CHECK_MESSAGE(r.out.find("Negations") == string::npos,
+				(cmd + "\n" + r.out));
+		}
+	}
+
+	TEST_CASE("the cycle report follows the variant of the command") {
+		const string guarded = "@variants on: g1; off: g2.\n"
+			"@variant off.\nstart => a | 'q'.\na => d & ~b.\n"
+			"b[g1] => d & ~a.\nb[g2] => d.\nd => \"x\".\n";
+		auto on = run_on(guarded, "grammar", { "--variant", "on" });
+		CHECK_MESSAGE(count_of(on.out, parser_strings::messages
+			::negation_cycle_possible) == 1, on.out);
+		auto off = run_on(guarded, "grammar", { "--variant", "off" });
+		CHECK_MESSAGE(off.out.find("Negations") == string::npos, off.out);
+		auto def = run_on(guarded, "grammar");
+		CHECK_MESSAGE(def.out.find("Negations") == string::npos, def.out);
+	}
+
+	TEST_CASE("test JSON summary omits an info-only report") {
+		auto r = run_on(no_cycle, "test", { "--json" });
+		CHECK_MESSAGE(r.code == 0, r.out);
+		CHECK_MESSAGE(r.out.find("\"test_summary\"") != string::npos,
+			r.out);
+		CHECK_MESSAGE(r.out.find("\"report\"") == string::npos, r.out);
+		CHECK_MESSAGE(r.out.find("Scope.") == string::npos, r.out);
+	}
+
+	TEST_CASE("test JSON summary carries a load warning") {
+		auto r = run_on(warn_cycle, "test", { "--json" });
+		CHECK_MESSAGE(r.code == 0, r.out);
+		CHECK_MESSAGE(r.out.find("\"test_summary\"") != string::npos,
+			r.out);
+		CHECK_MESSAGE(r.out.find("\"report\"") != string::npos, r.out);
+		CHECK_MESSAGE(r.out.find("Negations can form a cycle")
+			!= string::npos, r.out);
+	}
+
+	TEST_CASE("a JSON command carries the cycle report") {
+		auto w = run_on(warn_cycle, "parse", { "--json" });
+		CHECK_MESSAGE(w.code == 0, w.out);
+		CHECK_MESSAGE(count_of(w.out, parser_strings::messages
+			::negation_cycle_possible) == 1, w.out);
+		auto e = run_on(empty_cycle, "parse", { "--json" });
+		CHECK_MESSAGE(e.code == 1, e.out);
+		CHECK_MESSAGE(e.out.find("\"status\":\"error\"") != string::npos,
+			e.out);
+		CHECK_MESSAGE(count_of(e.out, parser_strings::messages
+			::negation_cycle_empty) == 1, e.out);
+	}
+}
+
 TEST_SUITE("tgf cli: report colors") {
 
 	TEST_CASE("a failed parse with -c false prints no escape sequence") {

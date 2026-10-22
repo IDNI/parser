@@ -117,6 +117,8 @@ Following example shows that `identifier` is satisfied if an input matches `char
 identifier => chars & ~keyword.
 ```
 
+A negation must not depend on itself over one span of the input, as in `a => d & ~b. b => d & ~a.`. If an input reaches such a cycle, the parse fails. Its error names the span and the nonterminals of the cycle.
+
 ### EBNF syntax
 
 TGF supports `{ }` for repeated occurrences, `[ ]` for optional occurance, and `( )` for grouping alternations. Further there are postfix operators `*` (alternative to `[{ }]`), `+` (alternative to `{ }`) and `?` (alternative to `[ ]`).

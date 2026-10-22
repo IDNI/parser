@@ -247,6 +247,7 @@ TEST_CASE("a second close gives false and no report entry") {
 	REQUIRE(mm.close().has_value());
 	CHECK_FALSE(*mm.close());
 	CHECK(mm.report().nodes().empty());
+	CHECK_FALSE(mm.report().has_warning());
 }
 
 TEST_CASE("a read map syncs and closes, and a write map flushes its data") {

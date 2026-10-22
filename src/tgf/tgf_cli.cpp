@@ -188,6 +188,14 @@ bool tgf_repl_evaluator::require_grammar() {
 	return false;
 }
 
+void tgf_repl_evaluator::report_negation_cycles() {
+	if (grammar_loaded) report.append(g().negation_cycles());
+}
+
+bool tgf_repl_evaluator::has_negation_cycle_error() const {
+	return grammar_loaded && g().negation_cycles().has_error();
+}
+
 bool tgf_repl_evaluator::paths_allowed() {
 	if (!opt.no_server_paths) return true;
 	report.error(diagnostics::code::server_path,
@@ -247,6 +255,8 @@ bool tgf_repl_evaluator::adopt_grammar(const std::string& name,
 	grammar_source      = std::move(text);
 	grammar_from_source = from_source;
 	grammar_loaded      = true;
+	// the first load comes before argv, so run_tool reports its cycles
+	if (argv_written) report_negation_cycles();
 	return true;
 }
 
@@ -272,6 +282,7 @@ void tgf_repl_evaluator::set_argv_values(
 	std::vector<std::pair<std::string, option_value>> values)
 {
 	argv_values = std::move(values);
+	argv_written = true;
 }
 
 void tgf_repl_evaluator::set_grammar_option(std::string_view name,
@@ -1099,8 +1110,7 @@ tgf_repl_evaluator::~tgf_repl_evaluator() {
 			idni::options().unbind(o.name);
 }
 
-// With @p json, one JSON line per test item and one summary line, which
-// carries the errors of the evaluator report.
+// Load warnings and errors belong in the JSON summary, not in each test row.
 static int run_tests(tgf_repl_evaluator& re, const vector<string>& files,
 	bool json)
 {
@@ -1139,7 +1149,7 @@ static int run_tests(tgf_repl_evaluator& re, const vector<string>& files,
 			jt::build_pair("passed", n(total_passed)),
 			jt::build_pair("failed", n(total_failed)),
 			jt::build_pair("ok", jt::build_bool(ret == 0)) };
-		if (auto rep = re.take_report(); rep.has_error())
+		if (auto rep = re.take_report(); rep.has_error() || rep.has_warning())
 			s.push_back(jt::build_pair("report",
 				jt::build_report(rep, true)));
 		format::json::write_line(jt::build_object({
@@ -1424,6 +1434,19 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 			!sid.empty() && is(tgf_command::repl))
 		re.begin_server_session(sid);
 
+	// the parser gives no answer for any input of such a grammar
+	if ((is(tgf_command::grammar) || is(tgf_command::parse)
+			|| is(tgf_command::test) || is(tgf_command::gen))
+		&& re.has_negation_cycle_error())
+	{
+		if (opts.get<bool>("json"))
+			format::json::write_line(json_result_response(
+				cmd_status::error, args.command,
+				jt::build_object({}), state_value(re),
+				re.take_report()), cout);
+		else re.flush_report();
+		return 1;
+	}
 	if (is(tgf_command::grammar)) return show_command(re);
 
 	if (is(tgf_command::serve)) return serve_command(tool, re);
@@ -1552,6 +1575,8 @@ static int run_tool(int argc, char** argv, const args_config& cfg,
 	parsed_args args = std::move(*read);
 
 	re.set_argv_values(args.values);
+	// argv sets the variant, and the variant decides the cycles
+	re.report_negation_cycles();
 	if (grammar_input && !args.inputs.empty())
 		args.inputs.erase(args.inputs.begin());
 	// A server keeps the bytes it loaded, so a session and a reload see

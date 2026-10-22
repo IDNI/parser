@@ -206,6 +206,12 @@ struct grammar_wrap {
 	}
 
 	const grammar_t& grammar() const { return *g; }
+	std::string negation_cycles() const {
+		if (!g) return "";
+		std::ostringstream os;
+		g->negation_cycles().reprint(os);
+		return os.str();
+	}
 	const nts_t& nonterminals() const { return *nts; }
 
 private:
@@ -494,6 +500,12 @@ struct parser_wrap {
 	}
 
 	const grammar_t& grammar() const { return *owned_g; }
+	std::string negation_cycles() const {
+		if (!owned_g) return "";
+		std::ostringstream os;
+		owned_g->negation_cycles().reprint(os);
+		return os.str();
+	}
 };
 
 // =========================================================================
@@ -607,6 +619,7 @@ EMSCRIPTEN_BINDINGS(tauparser) {
 		.constructor<>()
 		.function("from_tgf_string",     &grammar_wrap::from_tgf_string)
 		.function("from_tgf_file",       &grammar_wrap::from_tgf_file)
+		.function("negation_cycles",     &grammar_wrap::negation_cycles)
 		.function("good",                &grammar_wrap::good)
 		.function("nt",                  &grammar_wrap::nt)
 		.function("nt_name",             &grammar_wrap::nt_name)
@@ -703,6 +716,7 @@ EMSCRIPTEN_BINDINGS(tauparser) {
 		.function("init",              &parser_wrap::init)
 		.function("from_tgf_string",   &parser_wrap::from_tgf_string)
 		.function("from_tgf_file",     &parser_wrap::from_tgf_file)
+		.function("negation_cycles",   &parser_wrap::negation_cycles)
 		.function("good",              &parser_wrap::good)
 		.function("parse",             &parser_wrap::parse)
 		.function("parse_with_options",&parser_wrap::parse_with_options)

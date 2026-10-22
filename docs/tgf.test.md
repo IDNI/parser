@@ -38,6 +38,8 @@ opening file: ambig_bc.tgf.test
 	"x"		FAIL (negated, but parsed and matched)
 ```
 
+A negation cycle warning of the grammar prints once, after the last summary line. A negation cycle on the empty string is an error: the command prints it, runs no file and exits with `1`. With `--json`, load warnings and errors appear in the `report` member of the summary line. Reports with only info nodes are not included. See [negation cycles](tgf_tool.md#negation-cycles).
+
 Every `FAIL` line increases the file's failed count and sets the process exit code to `1`. The command takes several files. After the last file, it prints a combined line:
 
 ```

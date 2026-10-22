@@ -249,7 +249,7 @@ TEST_CASE("a cycle is rejected with reason cycle") {
 	loaded L = load_tgf(
 		"@use char class any.\n"
 		"start => A.\n"
-		"A => any & ~B.\n"
+		"A => any & B.\n"
 		"B => A.\n");
 	REQUIRE(L.g.has_value());
 	CHECK(has_reason(*L, "cycle"));

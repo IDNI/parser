@@ -1,7 +1,7 @@
 # Conjunctions whose conjuncts all match the same text. The parse keeps
 # every alternative, so a conjunction must not show as an ambiguity.
 @disable disambiguation.
-start => one 'b' | two | neg | ng | hu | cy.
+start => one 'b' | two | neg | ng | hu.
 one   => a & c.
 two   => p & q & ~r.
 a     => 'a'.
@@ -33,8 +33,3 @@ hmm   => hc & he.
 he    => "on".
 hd    => hc | "off".
 hc    => "on".
-# A negation cycle has no order, so both groups fail.
-cy    => ca | cb.
-ca    => cd & ~cb.
-cb    => cd & ~ca.
-cd    => "x".

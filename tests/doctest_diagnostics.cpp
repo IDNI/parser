@@ -444,6 +444,85 @@ TEST_SUITE("diagnostics: integer template values") {
 	}
 }
 
+TEST_SUITE("diagnostics: has_warning()") {
+
+	TEST_CASE("empty, info-only and error-only reports have no warning") {
+		report r;
+		CHECK_FALSE(r.has_warning());
+		r.reset("root");
+		r.info("Opened the store");
+		r.count("rows", 1);
+		CHECK_FALSE(r.has_warning());
+		r.error(code::io_error, "Could not open the store");
+		CHECK(r.has_error());
+		CHECK_FALSE(r.has_warning());
+		r.warning("The cache is cold");
+		CHECK(r.has_warning());
+		CHECK(r.has_error());
+	}
+
+	TEST_CASE("each tag in the warning severity band counts as a warning") {
+		for (const auto tag : { code::warning, static_cast<code>(0x4001),
+				static_cast<code>(0x7fff) }) {
+			report r;
+			r.push_node(tag, r.intern("warning"), 0);
+			r.pop_node();
+			CHECK(r.has_warning());
+			CHECK_FALSE(r.has_error());
+		}
+	}
+
+	TEST_CASE("append keeps warnings from either report") {
+		report child;
+		child.warning("The cache is cold");
+		report copied;
+		copied.append(child);
+		CHECK(copied.has_warning());
+		CHECK(child.has_warning());
+		report moved;
+		moved.append(std::move(child));
+		CHECK(moved.has_warning());
+		report info;
+		info.info("Opened the store");
+		moved.append(info);
+		moved.append(report{});
+		CHECK(moved.has_warning());
+		CHECK_FALSE(info.has_warning());
+	}
+
+	TEST_CASE("copy and move construction keep the warning state") {
+		report source;
+		source.warning("The cache is cold");
+		report copied(source);
+		CHECK(copied.has_warning());
+		report moved(std::move(copied));
+		CHECK(moved.has_warning());
+	}
+
+	TEST_CASE("clear and both reset forms remove the warning state") {
+		report r;
+		r.warning("The cache is cold");
+		REQUIRE(r.has_warning());
+		SUBCASE("clear") { r.clear(); }
+		SUBCASE("reset with text") { r.reset("root"); }
+		SUBCASE("reset with a key") { r.reset(r.intern("root")); }
+		CHECK_FALSE(r.has_warning());
+	}
+
+	TEST_CASE("demotion creates warnings only when errors exist") {
+		report r;
+		r.info("Opened the store");
+		r.demote_errors_to_warnings();
+		CHECK_FALSE(r.has_warning());
+		r.error(code::io_error, "Could not open the store");
+		r.demote_errors_to_warnings();
+		CHECK(r.has_warning());
+		CHECK_FALSE(r.has_error());
+		r.demote_errors_to_warnings();
+		CHECK(r.has_warning());
+	}
+}
+
 TEST_SUITE("diagnostics: error_attr()") {
 
 	TEST_CASE("the attribute of an error, not of a warning") {
