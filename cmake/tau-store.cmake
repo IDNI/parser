@@ -147,109 +147,6 @@ function(tau_store_lookup prefix dep input_id out_found out_prefix)
 	set(${out_prefix} "${_entry}/prefix" PARENT_SCOPE)
 endfunction()
 
-# Rename a staging entry into place without replacing an existing destination.
-# Sets <out-result> to 0 on success, NO_REPLACE when the destination exists, or
-# an error message.
-function(_tau_store_rename_no_replace staging entry out_result)
-	file(RENAME "${staging}" "${entry}" RESULT _rc NO_REPLACE)
-	set(${out_result} "${_rc}" PARENT_SCOPE)
-endfunction()
-
-# Probe whether a no-clobber directory move is available and behaves as
-# required: an absent destination is moved, an existing destination is left
-# untouched and the source is kept. Sets <out-ok> to TRUE only when both cases
-# are observed. Never trusts the command name alone.
-function(_tau_store_mv_no_clobber_supported out scratch)
-	set(_ok FALSE)
-	if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-		find_program(_mv mv NO_CACHE)
-		if(_mv)
-			string(RANDOM LENGTH 12 _tok)
-			set(_a_src "${scratch}/.tau-mv-${_tok}-a-src")
-			set(_a_dst "${scratch}/.tau-mv-${_tok}-a-dst")
-			set(_b_src "${scratch}/.tau-mv-${_tok}-b-src")
-			set(_b_dst "${scratch}/.tau-mv-${_tok}-b-dst")
-			file(MAKE_DIRECTORY "${_a_src}")
-			file(WRITE "${_a_src}/s" "s")
-			file(MAKE_DIRECTORY "${_a_dst}")
-			file(WRITE "${_a_dst}/keep" "k")
-			file(MAKE_DIRECTORY "${_b_src}")
-			file(WRITE "${_b_src}/s" "s")
-			execute_process(COMMAND "${_mv}" --no-clobber --no-target-directory
-				"${_a_src}" "${_a_dst}"
-				RESULT_VARIABLE _arc OUTPUT_QUIET ERROR_QUIET)
-			execute_process(COMMAND "${_mv}" --no-clobber --no-target-directory
-				"${_b_src}" "${_b_dst}"
-				RESULT_VARIABLE _brc OUTPUT_QUIET ERROR_QUIET)
-			if(EXISTS "${_a_src}/s" AND EXISTS "${_a_dst}/keep"
-					AND NOT EXISTS "${_b_src}" AND EXISTS "${_b_dst}/s")
-				set(_ok TRUE)
-			endif()
-			file(REMOVE_RECURSE "${_a_src}" "${_a_dst}" "${_b_src}" "${_b_dst}")
-		endif()
-	endif()
-	set(${out} "${_ok}" PARENT_SCOPE)
-endfunction()
-
-# The interpreter of the python3 helpers. FindPython3 runs each candidate, so
-# it never takes a stub that does not run.
-function(_tau_store_python out)
-	if(NOT Python3_EXECUTABLE)
-		find_package(Python3 COMPONENTS Interpreter QUIET)
-	endif()
-	set(${out} "${Python3_EXECUTABLE}" PARENT_SCOPE)
-endfunction()
-
-# Move <src> to <dst> with renamex_np(RENAME_EXCL) through a python3 ctypes
-# helper. Sets <out-rc> to the process exit code: 0 when moved, non-zero when
-# the destination exists or the call failed. python3 is already required on
-# every host by store-transport.sh, and renamex_np is macOS's atomic
-# no-replace rename.
-function(_tau_store_renamex_np src dst out_rc)
-	_tau_store_python(_python3)
-	if(NOT _python3)
-		set(${out_rc} "python3 not found" PARENT_SCOPE)
-		return()
-	endif()
-	execute_process(COMMAND "${_python3}" -c
-		"import ctypes,sys;c=ctypes.CDLL(None,use_errno=True);f=c.renamex_np;f.argtypes=[ctypes.c_char_p,ctypes.c_char_p,ctypes.c_uint];f.restype=ctypes.c_int;sys.exit(0 if f(sys.argv[1].encode(),sys.argv[2].encode(),0x4)==0 else 1)"
-		"${src}" "${dst}"
-		RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
-	set(${out_rc} "${_rc}" PARENT_SCOPE)
-endfunction()
-
-# Probe whether renamex_np(RENAME_EXCL) is available and behaves as required:
-# an absent destination is moved, an existing destination is left untouched
-# and the source is kept. Sets <out-ok> to TRUE only when both cases are
-# observed, and only on macOS.
-function(_tau_store_renamex_np_supported out scratch)
-	set(_ok FALSE)
-	if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
-		_tau_store_python(_python3)
-		if(_python3)
-			string(RANDOM LENGTH 12 _tok)
-			set(_a_src "${scratch}/.tau-rnx-${_tok}-a-src")
-			set(_a_dst "${scratch}/.tau-rnx-${_tok}-a-dst")
-			set(_b_src "${scratch}/.tau-rnx-${_tok}-b-src")
-			set(_b_dst "${scratch}/.tau-rnx-${_tok}-b-dst")
-			file(MAKE_DIRECTORY "${_a_src}")
-			file(WRITE "${_a_src}/s" "s")
-			file(MAKE_DIRECTORY "${_a_dst}")
-			file(WRITE "${_a_dst}/keep" "k")
-			file(MAKE_DIRECTORY "${_b_src}")
-			file(WRITE "${_b_src}/s" "s")
-			_tau_store_renamex_np("${_a_src}" "${_a_dst}" _arc)
-			_tau_store_renamex_np("${_b_src}" "${_b_dst}" _brc)
-			if(EXISTS "${_a_src}/s" AND EXISTS "${_a_dst}/keep"
-					AND NOT EXISTS "${_b_src}" AND EXISTS "${_b_dst}/s")
-				set(_ok TRUE)
-			endif()
-			file(REMOVE_RECURSE "${_a_src}" "${_a_dst}" "${_b_src}" "${_b_dst}")
-		endif()
-	endif()
-	set(${out} "${_ok}" PARENT_SCOPE)
-endfunction()
-
 # Require an existing final entry to be complete, non-symlinked, and to agree
 # with the staging manifest bytes and digests. Sets <out-prefix> on agreement.
 # A partial entry, a symlink, a manifest mismatch, or a digest mismatch is a
@@ -326,44 +223,11 @@ function(tau_store_publish out_prefix prefix dep input_id staging)
 		set(${out_prefix} "${_existing_prefix}" PARENT_SCOPE)
 		return()
 	endif()
-	_tau_store_rename_no_replace("${_staging}" "${_entry}" _rename_rc)
+	file(RENAME "${_staging}" "${_entry}" RESULT _rename_rc NO_REPLACE)
 	if(NOT _rename_rc EQUAL 0 AND NOT EXISTS "${_entry}")
-		# CMake directory NO_REPLACE is unavailable on some kernels and
-		# filesystems (renameat2 returns EPERM). Use a proven no-clobber move
-		# instead, and never a plain rename.
-		_tau_store_mv_no_clobber_supported(_mv_ok "${_dep_dir}")
-		if(_mv_ok)
-			find_program(_mv mv NO_CACHE)
-			execute_process(COMMAND "${_mv}" --no-clobber --no-target-directory
-				"${_staging}" "${_entry}"
-				RESULT_VARIABLE _mv_rc OUTPUT_QUIET ERROR_QUIET)
-			# GNU mv -n can exit 0 without moving, so judge the outcome
-			# from the filesystem.
-			if(NOT EXISTS "${_staging}" AND EXISTS "${_entry}")
-				set(_rename_rc 0)
-			elseif(EXISTS "${_staging}" AND EXISTS "${_entry}")
-				set(_rename_rc "NO_REPLACE")
-			else()
-				set(_rename_rc "mv no-clobber left an unexpected state")
-			endif()
-		else()
-			_tau_store_renamex_np_supported(_rnx_ok "${_dep_dir}")
-			if(_rnx_ok)
-				_tau_store_renamex_np("${_staging}" "${_entry}" _rnx_rc)
-				# Judge the outcome from the filesystem.
-				if(NOT EXISTS "${_staging}" AND EXISTS "${_entry}")
-					set(_rename_rc 0)
-				elseif(EXISTS "${_staging}" AND EXISTS "${_entry}")
-					set(_rename_rc "NO_REPLACE")
-				else()
-					set(_rename_rc
-						"renamex_np left an unexpected state")
-				endif()
-			else()
-				set(_rename_rc
-					"no no-replace directory move is available")
-			endif()
-		endif()
+		# The lock keeps other publishers out, and a rename never replaces a
+		# non-empty directory, so a plain rename is safe where NO_REPLACE fails.
+		file(RENAME "${_staging}" "${_entry}" RESULT _rename_rc)
 	endif()
 	if(NOT _rename_rc EQUAL 0)
 		if(EXISTS "${_entry}")
