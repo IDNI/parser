@@ -21,12 +21,17 @@
 
 #include "format/json/json.h"
 #include "utility/secret_bytes.h"
+#include "secret_pages_test.h"
+#include "secret_test.h"
 
 using idni::secret_bytes;
+using idni::diagnostics::code;
 namespace json = idni::format::json;
 
 template <typename T>
 concept streamable = requires(std::ostream& os, const T& t) { os << t; };
+template <typename T>
+concept has_push_back = requires(T& t) { t.push_back('a'); };
 
 // A secret must not reach a copy, a stream or a JSON value.
 static_assert(!std::is_copy_constructible_v<secret_bytes>);
@@ -45,6 +50,13 @@ static_assert(!std::is_invocable_v<decltype(&json::tree::build_string),
 		const secret_bytes&>);
 static_assert(!std::is_convertible_v<const secret_bytes&, std::string>);
 static_assert(!std::is_convertible_v<const secret_bytes&, std::string_view>);
+
+// Each way to fill a secret reports a failed allocation, so no member can
+// end the process on it.
+static_assert(!std::is_constructible_v<secret_bytes, std::string_view>);
+static_assert(!std::is_constructible_v<secret_bytes, const char*>);
+static_assert(has_push_back<std::string>);
+static_assert(!has_push_back<secret_bytes>);
 
 // No size calculation wraps, also with a size of 32 bits.
 template <typename S>
@@ -74,6 +86,15 @@ bool all_zero(const std::byte* p, size_t n) {
 }
 
 size_t page_bytes() { return idni::detail::page_size(); }
+
+void push_all(secret_bytes& s, size_t n) {
+	bool added = true;
+	for (size_t i = 0; i < n; ++i) added = added && s.try_push_back('g');
+	REQUIRE(added);
+}
+
+// The next byte of @p s needs a growth.
+void fill_page(secret_bytes& s) { push_all(s, page_bytes()); }
 
 // The system locks @p size more bytes now.
 bool lock_expected([[maybe_unused]] size_t size = page_bytes()) {
@@ -130,13 +151,13 @@ TEST_CASE("empty") {
 }
 
 TEST_CASE("takes the bytes of a text") {
-	secret_bytes s("password");
+	secret_bytes s = test_secret("password");
 	CHECK(s.size() == 8);
 	CHECK(s.view() == "password");
 }
 
 TEST_CASE("a move leaves the source empty") {
-	secret_bytes a("key");
+	secret_bytes a = test_secret("key");
 	const std::byte* data = a.bytes().data();
 	secret_bytes b(std::move(a));
 	CHECK(a.empty());
@@ -145,7 +166,7 @@ TEST_CASE("a move leaves the source empty") {
 	CHECK(b.view() == "key");
 	CHECK(b.bytes().data() == data);
 
-	secret_bytes c("other");
+	secret_bytes c = test_secret("other");
 	c = std::move(b);
 	CHECK(b.empty());
 	CHECK(b.bytes().data() == nullptr);
@@ -154,7 +175,7 @@ TEST_CASE("a move leaves the source empty") {
 }
 
 TEST_CASE("a self move keeps the bytes") {
-	secret_bytes s("key");
+	secret_bytes s = test_secret("key");
 	const std::byte* data = s.bytes().data();
 	secret_bytes& same = s;
 	s = std::move(same);
@@ -164,7 +185,7 @@ TEST_CASE("a self move keeps the bytes") {
 
 #ifdef __linux__
 TEST_CASE("a move and a growth give the old pages back") {
-	secret_bytes a("key"), b("other");
+	secret_bytes a = test_secret("key"), b = test_secret("other");
 	const std::byte* old = b.bytes().data();
 	REQUIRE(is_mapped(old));
 	b = std::move(a);
@@ -172,9 +193,9 @@ TEST_CASE("a move and a growth give the old pages back") {
 	CHECK_FALSE(kept_by_move);
 
 	secret_bytes s;
-	for (size_t i = 0; i < page_bytes(); ++i) s.push_back('g');
+	fill_page(s);
 	old = s.bytes().data();
-	s.push_back('g');
+	REQUIRE(s.try_push_back('g'));
 	const bool kept_by_growth = is_mapped(old);
 	CHECK_FALSE(kept_by_growth);
 	CHECK(s.bytes().data() != old);
@@ -202,21 +223,21 @@ TEST_CASE("a release wipes the pages") {
 #endif
 
 TEST_CASE("clear sets the bytes to zero") {
-	secret_bytes s("secret");
+	secret_bytes s = test_secret("secret");
 	const std::byte* data = s.bytes().data();
 	s.clear();
 	CHECK(s.empty());
 	// clear keeps the block, so the old bytes are still readable here.
 	CHECK(all_zero(data, 6));
-	s.push_back('x');
+	REQUIRE(s.try_push_back('x'));
 	CHECK(s.view() == "x");
 }
 
 TEST_CASE("pop_back drops the last byte") {
 	secret_bytes s;
-	s.push_back('a');
-	s.push_back('b');
-	s.push_back('c');
+	REQUIRE(s.try_push_back('a'));
+	REQUIRE(s.try_push_back('b'));
+	REQUIRE(s.try_push_back('c'));
 	const std::byte* data = s.bytes().data();
 	s.pop_back();
 	CHECK(s.size() == 2);
@@ -227,10 +248,13 @@ TEST_CASE("pop_back drops the last byte") {
 	CHECK(e.empty());
 }
 
-TEST_CASE("push_back grows over several pages") {
+TEST_CASE("try_push_back grows over several pages") {
 	secret_bytes s;
 	const size_t n = 3 * 4096 + 5;
-	for (size_t i = 0; i < n; ++i) s.push_back(static_cast<char>('a' + i % 26));
+	bool added = true;
+	for (size_t i = 0; i < n; ++i)
+		added = added && s.try_push_back(static_cast<char>('a' + i % 26));
+	REQUIRE(added);
 	REQUIRE(s.size() == n);
 	bool same = true;
 	for (size_t i = 0; i < n; ++i)
@@ -246,7 +270,7 @@ TEST_CASE("push_back grows over several pages") {
 
 TEST_CASE("the pages are locked and kept out of a core dump") {
 	const bool expected = lock_expected();
-	secret_bytes s("key");
+	secret_bytes s = test_secret("key");
 	CHECK(s.locked() == expected);
 #ifdef __linux__
 	CHECK(s.no_dump());
@@ -258,7 +282,7 @@ TEST_CASE("the pages are locked and kept out of a core dump") {
 	CHECK(s.no_dump());
 	CHECK_FALSE(moved.no_dump());
 	secret_bytes grown;
-	for (size_t i = 0; i < 5000; ++i) grown.push_back('g');
+	push_all(grown, 5000);
 	CHECK(grown.no_dump());
 #endif
 }
@@ -266,7 +290,7 @@ TEST_CASE("the pages are locked and kept out of a core dump") {
 // Emscripten defines the flag but has no fork.
 #if defined(MADV_WIPEONFORK) && !defined(__EMSCRIPTEN__)
 TEST_CASE("a forked child sees zero bytes") {
-	secret_bytes s("key");
+	secret_bytes s = test_secret("key");
 	const pid_t pid = ::fork();
 	if (pid == 0) ::_exit(all_zero(s.bytes().data(), s.size()) ? 0 : 1);
 	REQUIRE(pid > 0);
@@ -278,8 +302,120 @@ TEST_CASE("a forked child sees zero bytes") {
 }
 #endif
 
+TEST_CASE("zeroed gives n zero bytes") {
+	const bool expected = lock_expected();
+	auto r = secret_bytes::zeroed(64);
+	REQUIRE(r.has_value());
+	CHECK(r->size() == 64);
+	CHECK(all_zero(r->bytes().data(), r->size()));
+	CHECK(r->locked() == expected);
+#ifdef __linux__
+	CHECK(r->no_dump());
+#endif
+}
+
+TEST_CASE("zeroed of 0 bytes is empty") {
+	auto r = secret_bytes::zeroed(0);
+	REQUIRE(r.has_value());
+	CHECK(r->empty());
+	CHECK(r->bytes().data() == nullptr);
+	CHECK_FALSE(r->locked());
+}
+
+TEST_CASE("copy_of takes the bytes of a text") {
+	auto r = secret_bytes::copy_of("password");
+	REQUIRE(r.has_value());
+	CHECK(r->size() == 8);
+	CHECK(r->view() == "password");
+	auto e = secret_bytes::copy_of("");
+	REQUIRE(e.has_value());
+	CHECK(e->empty());
+	CHECK(e->bytes().data() == nullptr);
+}
+
+TEST_CASE("a write through mutable_bytes shows in bytes") {
+	auto r = secret_bytes::zeroed(4);
+	REQUIRE(r.has_value());
+	auto out = r->mutable_bytes();
+	REQUIRE(out.size() == 4);
+	std::memcpy(out.data(), "abcd", 4);
+	CHECK(r->view() == "abcd");
+	CHECK(r->bytes().data() == out.data());
+}
+
+TEST_CASE("clear wipes a byte past the size") {
+	auto r = secret_bytes::zeroed(4);
+	REQUIRE(r.has_value());
+	auto kept = r->mutable_bytes();
+	r->pop_back();
+	// clear keeps the block, so the write and the read are in its pages
+	kept[3] = std::byte{ 'S' };
+	r->clear();
+	CHECK(all_zero(kept.data(), kept.size()));
+}
+
+TEST_CASE("a moved factory secret keeps its bytes") {
+	auto r = secret_bytes::copy_of("key");
+	REQUIRE(r.has_value());
+	const std::byte* data = r->bytes().data();
+	secret_bytes s(std::move(*r));
+	CHECK(r->empty());
+	CHECK(s.view() == "key");
+	CHECK(s.bytes().data() == data);
+}
+
+TEST_CASE("a failed allocation gives out_of_memory") {
+	// SIZE_MAX rounded up to whole pages overflows a size
+	for (size_t n : { size_t{ SIZE_MAX / 2 }, size_t{ SIZE_MAX } }) {
+		auto r = secret_bytes::zeroed(n);
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == code::out_of_memory);
+	}
+	CHECK(std::string(idni::diagnostics::code_name(code::out_of_memory))
+		== "Out of memory.");
+}
+
+#ifdef SECRET_PAGES_CAN_FAIL
+TEST_CASE("try_push_back gives false for the first byte with no page") {
+	secret_bytes s;
+	{
+		const no_secret_pages none(1);
+		CHECK_FALSE(s.try_push_back('a'));
+	}
+	CHECK(s.empty());
+	CHECK(s.bytes().data() == nullptr);
+	CHECK(s.try_push_back('a'));
+	CHECK(s.view() == "a");
+}
+
+TEST_CASE("try_push_back keeps the bytes when a growth gets no pages") {
+	secret_bytes s;
+	fill_page(s);
+	const std::byte* data = s.bytes().data();
+	{
+		const no_secret_pages none(2);
+		CHECK_FALSE(s.try_push_back('x'));
+		CHECK_FALSE(s.try_push_back('x'));
+	}
+	CHECK(s.bytes().data() == data);
+	const bool kept = s.view() == std::string(page_bytes(), 'g');
+	CHECK(kept);
+	CHECK(s.try_push_back('x'));
+	CHECK(s.size() == page_bytes() + 1);
+	CHECK(s.view().back() == 'x');
+}
+
+TEST_CASE("copy_of with no page gives out_of_memory") {
+	const no_secret_pages none(1);
+	auto r = secret_bytes::copy_of("password");
+	CHECK_FALSE(r.has_value());
+	CHECK(r.report().first_error_code() == code::out_of_memory);
+}
+#endif
+
 TEST_CASE("constant_time_equal") {
-	secret_bytes a("token"), b("token"), c("tokem"), d("tok");
+	secret_bytes a = test_secret("token"), b = test_secret("token"),
+		c = test_secret("tokem"), d = test_secret("tok");
 	CHECK(idni::constant_time_equal(a.bytes(), b.bytes()));
 	CHECK_FALSE(idni::constant_time_equal(a.bytes(), c.bytes()));
 	// the page behind a shorter text holds zero bytes, so it comes first too
