@@ -1032,6 +1032,29 @@ add_test(NAME emsdk_node_command
 # net and on wasm with the browser transport. Both are cmake scripts on the
 # host, so the wasm one registers in the wasm build too.
 if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(_tau_test_compiler_launcher_args "")
+	if(CMAKE_C_COMPILER_LAUNCHER)
+		list(APPEND _tau_test_compiler_launcher_args
+			"-DC_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}")
+	endif()
+	if(CMAKE_CXX_COMPILER_LAUNCHER)
+		list(APPEND _tau_test_compiler_launcher_args
+			"-DCXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
+	endif()
+	add_test(NAME tau_deps_parser_sdk_unicode16
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tau-deps-parser-sdk-unicode16"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_DIR=${unordered_dense_DIR}"
+			${_tau_test_compiler_launcher_args}
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-parser-sdk-self-check.cmake")
+	# The producer builds nothing, so a run past two minutes is a hang.
+	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES TIMEOUT 120)
 	add_test(NAME sdk_consumer_no_net
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1041,6 +1064,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
