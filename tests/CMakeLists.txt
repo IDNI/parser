@@ -234,6 +234,10 @@ foreach(X IN LISTS DOCTESTS)
 	target_include_directories(${N} PUBLIC
 		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>
 	)
+	if(${N} STREQUAL "doctest_unicode_properties")
+		target_compile_definitions(${N} PRIVATE
+			TAU_PARSER_TEST_UNICODE_VERSION="${TAU_PARSER_UNICODE_VERSION}")
+	endif()
 	if((N STREQUAL "doctest_highlight"
 			OR N STREQUAL "doctest_char_classes"
 			OR N STREQUAL "doctest_json_tree"

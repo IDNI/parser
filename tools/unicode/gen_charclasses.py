@@ -2,9 +2,7 @@
 # To view the license please visit
 # https://github.com/IDNI/parser/blob/main/LICENSE.md
 
-"""Generate src/utility/charclasses_unicode.generated.h and
-src/utility/unicode_properties.generated.h from the Unicode Character
-Database (UCD).
+"""Generate Unicode table headers from the Unicode Character Database (UCD).
 
 The first header holds a two-stage lookup table that maps each code point to
 a bitmask of the 12 <cctype> classes. The second holds a two-stage table of
@@ -26,9 +24,12 @@ UCD_FILES = ("UnicodeData.txt", "DerivedCoreProperties.txt", "PropList.txt",
 	"SpecialCasing.txt", "extracted/DerivedNumericType.txt", "ReadMe.txt")
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUTPUT = ROOT / "src" / "utility" / "charclasses_unicode.generated.h"
-DEFAULT_PROPERTIES_OUTPUT = (ROOT / "src" / "utility"
-	/ "unicode_properties.generated.h")
+
+
+def default_output_paths(version):
+	base = ROOT / "src" / "utility" / "unicode" / version
+	return (base / "charclasses_unicode.generated.h",
+		base / "unicode_properties.generated.h")
 
 MAX_CP = 0x110000
 BLOCK_SIZE = 256
@@ -355,6 +356,8 @@ HEADER_TOP = """\
 
 namespace idni::charclasses {{
 
+inline constexpr const char* unicode_version = "{version}";
+
 // Property bitmask bits — one bit per <cctype> class
 enum unicode_prop : uint16_t {{
     UC_ALPHA  = 1 << 0,   // isalpha  (DerivedCoreProperties: Alphabetic)
@@ -403,6 +406,8 @@ PROPERTIES_TOP = """\
 #include <cstdint>
 
 namespace idni::charclasses::unicode::tables {{
+
+inline constexpr const char* unicode_version = "{version}";
 
 // The bits of a word of props_stage2. The low four bits hold the digit value.
 enum property_bit : uint16_t {{
@@ -637,14 +642,21 @@ def main():
 		help="read the UCD files from this folder, do not download")
 	parser.add_argument("--cache-dir", default=default_cache_dir(),
 		help="folder for downloaded UCD files (default %(default)s)")
-	parser.add_argument("--output", default=DEFAULT_OUTPUT,
-		help="header to write (default %(default)s)")
+	parser.add_argument("--output",
+		help="header of the classes to write (default "
+		"src/utility/unicode/<version>/charclasses_unicode.generated.h)")
 	parser.add_argument("--properties-output",
-		default=DEFAULT_PROPERTIES_OUTPUT,
-		help="header of the properties to write (default %(default)s)")
+		help="header of the properties to write (default "
+		"src/utility/unicode/<version>/unicode_properties.generated.h)")
 	parser.add_argument("--selftest", action="store_true",
 		help="check the tables against the UCD files, do not write the header")
 	args = parser.parse_args()
+	default_output, default_properties_output = default_output_paths(
+		args.unicode_version)
+	if not args.output:
+		args.output = default_output
+	if not args.properties_output:
+		args.properties_output = default_properties_output
 
 	ucd_dir = args.ucd_dir or download_ucd(args.unicode_version, args.cache_dir)
 	error = check_ucd_version(ucd_dir, args.unicode_version)
@@ -673,11 +685,13 @@ def main():
 		return 0 if ok else 1
 
 	text = render_header(args.unicode_version, stage1, stage2, blocks)
+	Path(args.output).parent.mkdir(parents=True, exist_ok=True)
 	with open(args.output, "w", encoding="utf-8", newline="\n") as f:
 		f.write(text)
 	print(f"wrote {args.output}: {blocks} unique blocks", file=sys.stderr)
 	text = render_properties_header(args.unicode_version, p_stage1, p_stage2,
 		p_blocks, lower, upper)
+	Path(args.properties_output).parent.mkdir(parents=True, exist_ok=True)
 	with open(args.properties_output, "w", encoding="utf-8",
 			newline="\n") as f:
 		f.write(text)

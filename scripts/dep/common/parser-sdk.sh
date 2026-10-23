@@ -122,6 +122,7 @@ _dep_parser_field_block() {
 		"target=${DEP_PARSER_TARGET:-$(dep_host_target)}" \
 		"parser_commit=${PARSER_COMMIT}" \
 		"parser_tree_hash=${PARSER_TREE_HASH}" \
+		"unicode_version=${PARSER_UNICODE_VERSION}" \
 		"recipe_hash=${recipe_hash}" \
 		"recipe_common_hash=${recipe_common_hash}" \
 		"helper_build_hash=${build_hash}" \
@@ -303,6 +304,14 @@ case "$PARSER_LTO_FAT" in
 		exit 2
 		;;
 esac
+PARSER_UNICODE_VERSION="$(dep_var TAU_PARSER_UNICODE_VERSION 17.0.0)"
+case "$PARSER_UNICODE_VERSION" in
+	17.0.0|16.0.0) ;;
+	*)
+		echo "dep-parser-sdk: -DTAU_PARSER_UNICODE_VERSION must be 17.0.0 or 16.0.0, got '${PARSER_UNICODE_VERSION}'" >&2
+		exit 2
+		;;
+esac
 # Fat LTO objects only exist with LTO on. With LTO off the recorded value is
 # OFF, because no LTO object is produced.
 if [ "$PARSER_LTO" = "ON" ]; then
@@ -452,6 +461,7 @@ _DEP_PARSER_CONFIGURE_ARGS=(
 	-DCMAKE_POSITION_INDEPENDENT_CODE=ON
 	-DCMAKE_INTERPROCEDURAL_OPTIMIZATION="$PARSER_LTO_IPO"
 	-DTAU_PARSER_LTO="$PARSER_LTO"
+	-DTAU_PARSER_UNICODE_VERSION="$PARSER_UNICODE_VERSION"
 	-DCMAKE_C_FLAGS="$DEP_PARSER_CFLAGS"
 	-DCMAKE_CXX_FLAGS="$PARSER_CONFIG_CXX_FLAGS"
 	-DTAU_PARSER_INSTALL=ON
