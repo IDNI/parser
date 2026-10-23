@@ -85,7 +85,7 @@ _parser_wasm_emcc() {
 
 _dep_parser_wasm_field_block() {
 	local recipe_hash recipe_common_hash tree_hash build_type threads cflags cxxflags compiler
-	local ftxui_id unordered_dense_id
+	local ftxui_id unordered_dense_id unicode_version
 	local build_helper publish_helper manifest store
 	local build_hash publish_hash manifest_hash store_hash
 	build_type="$(_parser_wasm_cache_value "$TAU_PARSER_WASM_CMAKE_CACHE" CMAKE_BUILD_TYPE)"
@@ -97,6 +97,19 @@ _dep_parser_wasm_field_block() {
 	cxxflags="$(_parser_wasm_flags "$TAU_PARSER_WASM_CMAKE_CACHE" CXX "$build_type")"
 	threads="OFF"
 	case " ${cxxflags} " in *" -pthread "*) threads="ON" ;; esac
+	unicode_version="$(_parser_wasm_cache_value \
+		"$TAU_PARSER_WASM_CMAKE_CACHE" TAU_PARSER_UNICODE_VERSION)"
+	[ -n "$unicode_version" ] || {
+		echo "dep-parser-wasm: no TAU_PARSER_UNICODE_VERSION in the cache" >&2
+		return 1
+	}
+	case "$unicode_version" in
+		17.0.0|16.0.0) ;;
+		*)
+			echo "dep-parser-wasm: unsupported TAU_PARSER_UNICODE_VERSION '${unicode_version}' in the cache" >&2
+			return 1
+			;;
+	esac
 	ftxui_id="$(_parser_wasm_prefix_id "$TAU_PARSER_WASM_CMAKE_CACHE" TAU_PARSER_FTXUI_PREFIX)" \
 		|| { echo "dep-parser-wasm: no TAU_PARSER_FTXUI_PREFIX in the cache" >&2; return 1; }
 	unordered_dense_id="$(_parser_wasm_prefix_id "$TAU_PARSER_WASM_CMAKE_CACHE" TAU_PARSER_UNORDERED_DENSE_PREFIX)" \
@@ -120,6 +133,7 @@ _dep_parser_wasm_field_block() {
 		"target_triple=wasm32" \
 		"cflags=${cflags}" \
 		"cxxflags=${cxxflags}" \
+		"unicode_version=${unicode_version}" \
 		"threads=${threads}" \
 		"ftxui_package_id=${ftxui_id}" \
 		"unordered_dense_package_id=${unordered_dense_id}" \

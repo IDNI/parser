@@ -86,6 +86,8 @@ option(TAU_PARSER_MACOS_PACKAGE        "Build macOS package"                OFF)
 option(TAU_PARSER_LTO                  "Build with link time optimization"  OFF)
 set(TAU_PARSER_SPECIALIZE "" CACHE FILEPATH
 	"TGF grammar file to specialize into a _grammar executable")
+set(TAU_PARSER_UNICODE_VERSION "17.0.0" CACHE STRING
+	"Unicode tables for charclasses and unicode properties (17.0.0 or 16.0.0)")
 
 # Feed the TAU_BUILD_JOBS resolved by include(tau-resolve) above into
 # CMAKE_BUILD_PARALLEL_LEVEL, so `cmake --build`/ctest and anything else
@@ -136,6 +138,20 @@ set_property(CACHE TAU_PARSER_WINDOWS_PACKAGE       PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_WINDOWS_ZIP_PACKAGE   PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_MACOS_PACKAGE         PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_LTO                   PROPERTY STRINGS "OFF" "ON")
+set_property(CACHE TAU_PARSER_UNICODE_VERSION
+	PROPERTY STRINGS "17.0.0" "16.0.0")
+
+if(NOT TAU_PARSER_UNICODE_VERSION STREQUAL "17.0.0"
+		AND NOT TAU_PARSER_UNICODE_VERSION STREQUAL "16.0.0")
+	message(FATAL_ERROR
+		"TAU_PARSER_UNICODE_VERSION must be 17.0.0 or 16.0.0, got "
+		"'${TAU_PARSER_UNICODE_VERSION}'")
+endif()
+if(TAU_PARSER_UNICODE_VERSION STREQUAL "17.0.0")
+	set(TAU_PARSER_UNICODE_VERSION_NUMBER 170000)
+else()
+	set(TAU_PARSER_UNICODE_VERSION_NUMBER 160000)
+endif()
 
 # build all
 if(TAU_PARSER_BUILD_ALL)
@@ -375,6 +391,7 @@ message(STATUS "TAU_PARSER_BUILD_BROWSER_PAGE:   ${TAU_PARSER_BUILD_BROWSER_PAGE
 message(STATUS "TAU_PARSER_WASM_PTHREADS:        ${TAU_PARSER_WASM_PTHREADS}")
 message(STATUS "TAU_PARSER_DONT_USE_FTXUI:       ${TAU_PARSER_DONT_USE_FTXUI}")
 message(STATUS "TAU_PARSER_SPECIALIZE:           ${TAU_PARSER_SPECIALIZE}")
+message(STATUS "TAU_PARSER_UNICODE_VERSION:      ${TAU_PARSER_UNICODE_VERSION}")
 message(STATUS "TAU_PARSER_BUILD_PIC:            ${TAU_PARSER_BUILD_PIC}")
 message(STATUS "TAU_PARSER_ADDRESS_SANITIZER:    ${TAU_PARSER_ADDRESS_SANITIZER}")
 message(STATUS "TAU_PARSER_WINDOWS_PACKAGE:      ${TAU_PARSER_WINDOWS_PACKAGE}")
@@ -410,6 +427,8 @@ function(tauparser_setup target access libs)
 		"${TAU_PARSER_COMPILE_OPTIONS}"
 		"${TAU_PARSER_LINK_OPTIONS}"
 		"${libs}")
+	target_compile_definitions(${target} ${access}
+		TAU_PARSER_UNICODE_VERSION=${TAU_PARSER_UNICODE_VERSION_NUMBER})
 	target_git_definitions(${target} INTERFACE)
 endfunction()
 

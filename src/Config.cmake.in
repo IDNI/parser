@@ -1,6 +1,17 @@
 @PACKAGE_INIT@
 
 set(TAU_PARSER_HAS_NET @TAU_PARSER_CONFIG_HAS_NET@)
+set(_tau_parser_package_unicode_version "@TAU_PARSER_CONFIG_UNICODE_VERSION@")
+if(DEFINED TAU_PARSER_UNICODE_VERSION
+		AND NOT TAU_PARSER_UNICODE_VERSION STREQUAL
+			"${_tau_parser_package_unicode_version}")
+	message(FATAL_ERROR
+		"tauparser package Unicode version mismatch: requested "
+		"'${TAU_PARSER_UNICODE_VERSION}', package has "
+		"'${_tau_parser_package_unicode_version}'")
+endif()
+set(TAU_PARSER_UNICODE_VERSION "${_tau_parser_package_unicode_version}")
+unset(_tau_parser_package_unicode_version)
 if(TAU_PARSER_HAS_NET)
 	include(CMakeFindDependencyMacro)
 	find_dependency(Threads)

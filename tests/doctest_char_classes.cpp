@@ -28,10 +28,30 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace std;
 using namespace idni;
+
+#ifndef TAU_PARSER_UNICODE_VERSION
+#define TAU_PARSER_UNICODE_VERSION 170000
+#endif
+
+static constexpr std::string_view expected_unicode_version() {
+#if TAU_PARSER_UNICODE_VERSION == 170000
+	return "17.0.0";
+#elif TAU_PARSER_UNICODE_VERSION == 160000
+	return "16.0.0";
+#else
+#error "TAU_PARSER_UNICODE_VERSION must be 170000 or 160000"
+#endif
+}
+
+TEST_CASE("the selected Unicode class table version is reported") {
+	CHECK(std::string_view(charclasses::unicode_version)
+		== expected_unicode_version());
+}
 
 TEST_CASE("a class takes any integral code point type") {
 	namespace uc = charclasses::unicode;

@@ -52,7 +52,7 @@ The Unicode classes in `idni::charclasses::unicode` use real Unicode classes.
 
 - The `char` functions give the same answer as the plain `char` functions.
 - The `char32_t` functions read one bit from a lookup table in
-  `charclasses_unicode.generated.h`.
+  `unicode/<version>/charclasses_unicode.generated.h`.
   A code point above U+10FFFF has no class, so each function returns false.
   The end of file value is above U+10FFFF, so it also has no class.
 
@@ -107,9 +107,9 @@ The rules for one language, such as Turkish or Lithuanian, are not here.
 No uppercase mapping needs the context, so both forms of `to_upper_full`
 give the same mapping for each code point.
 
-The tables are Unicode 17.0.0. A program that must match another Unicode
-version can differ for the code points that are new or changed after that
-version.
+The parser build option `TAU_PARSER_UNICODE_VERSION` selects one Unicode
+table set for all classes and properties. The allowed values are `17.0.0`
+(default) and `16.0.0`.
 
 <a id="python-string-classes"></a>
 ## Python string classes
@@ -145,10 +145,12 @@ See [character class functions](char_class_fns.md) for the full list.
 ## Unicode tables
 
 The Unicode classes read the tables in
-`src/utility/charclasses_unicode.generated.h`, and the Unicode properties
-read the tables in `src/utility/unicode_properties.generated.h`.
+`src/utility/unicode/<version>/charclasses_unicode.generated.h`, and the
+Unicode properties read the tables in
+`src/utility/unicode/<version>/unicode_properties.generated.h`.
+The selected `<version>` is the value of `TAU_PARSER_UNICODE_VERSION`.
 The script `tools/unicode/gen_charclasses.py` writes both headers from the
-Unicode Character Database.
+Unicode Character Database into `src/utility/unicode/<version>/`.
 Do not edit the headers by hand.
 Change the script and run it again.
 
@@ -159,7 +161,7 @@ python3 tools/unicode/gen_charclasses.py
 
 The script downloads `UnicodeData.txt`, `DerivedCoreProperties.txt`,
 `PropList.txt`, `SpecialCasing.txt`, `extracted/DerivedNumericType.txt` and
-`ReadMe.txt` of Unicode 17.0.0 into `~/.cache/idni-ucd/<version>/`.
+`ReadMe.txt` of the selected version into `~/.cache/idni-ucd/<version>/`.
 The script stops with an error when a file is missing.
 It also stops when the version in `ReadMe.txt`, `PropList.txt`,
 `DerivedCoreProperties.txt`, `SpecialCasing.txt` or `DerivedNumericType.txt`
