@@ -139,6 +139,7 @@ using id_t = idni::int_t;
 	X(no_grammar,               "No grammar.") \
 	X(server_path,              "Server path.") \
 	X(invalid_utf8,             "Invalid UTF-8.") \
+	X(out_of_memory,            "Out of memory.") \
 	X(warning,                  "Warning.") \
 	X(info,                     "Info.") \
 	X(info_micros,              "Time.") \
@@ -357,6 +358,9 @@ struct messages {
 	static constexpr sv escape_octal_scalar     = "Octal value is not a valid Unicode scalar.";
 	static constexpr sv escape_octal_overflow   = "Octal byte value exceeds 0xFF.";
 	static constexpr sv escape_invalid_utf8     = "Invalid UTF-8.";
+	// secret memory errors
+	static constexpr sv secret_out_of_memory =
+		"The system gives no pages for the secret.";
 	// options repository errors
 	static constexpr sv option_already_exists = "Option already exists";
 	static constexpr sv command_already_exists = "Command already exists";
