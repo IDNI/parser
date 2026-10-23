@@ -6,12 +6,14 @@
 #include "utility/filesystem.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <thread>
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -400,6 +402,68 @@ TEST_CASE("a prefix with a path separator is an invalid_argument") {
 			== diagnostics::code::invalid_argument);
 	}
 }
+}
+
+TEST_SUITE("fs::expand_home") {
+TEST_CASE("~ and ~/ take the home folder") {
+	auto home = fs::expand_home("~");
+	REQUIRE(home.has_value());
+	CHECK_FALSE(home.value().empty());
+	CHECK(home.value().front() != '~');
+	auto sub = fs::expand_home("~/x");
+	REQUIRE(sub.has_value());
+	CHECK(sub.value() == home.value() + "/x");
+}
+
+TEST_CASE("a path without a leading ~ stays as it is") {
+	for (const char* p : { "", "/a/b", "a/~/b", "x~" }) {
+		CAPTURE(p);
+		auto r = fs::expand_home(p);
+		REQUIRE(r.has_value());
+		CHECK(r.value() == p);
+	}
+}
+
+TEST_CASE("~<user> is an invalid_argument that names the path") {
+	auto r = fs::expand_home("~u/x");
+	REQUIRE_FALSE(r.has_value());
+	CHECK(r.report().first_error_code()
+		== diagnostics::code::invalid_argument);
+	std::ostringstream os;
+	r.report().print(os, term::colors(false));
+	CHECK(os.str().find("~u/x") != std::string::npos);
+}
+
+#ifndef _WIN32
+TEST_CASE("an unset or empty HOME is a runtime_error that names it") {
+	const char* old = std::getenv("HOME");
+	const std::string saved = old ? old : "";
+	for (const bool empty : { false, true }) {
+		CAPTURE(empty);
+		REQUIRE((empty ? ::setenv("HOME", "", 1) : ::unsetenv("HOME")) == 0);
+		auto r = fs::expand_home("~");
+		if (old) ::setenv("HOME", saved.c_str(), 1);
+		else ::unsetenv("HOME");
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code()
+			== diagnostics::code::runtime_error);
+		std::ostringstream os;
+		r.report().print(os, term::colors(false));
+		CHECK(os.str().find("HOME") != std::string::npos);
+	}
+}
+#else
+TEST_CASE("a USERPROFILE above ASCII gives a UTF-8 path") {
+	std::vector<wchar_t> old(32768);
+	const DWORD n = ::GetEnvironmentVariableW(L"USERPROFILE", old.data(),
+		static_cast<DWORD>(old.size()));
+	REQUIRE(::SetEnvironmentVariableW(L"USERPROFILE", L"C:\\Jos\u00e9"));
+	auto r = fs::expand_home("~");
+	::SetEnvironmentVariableW(L"USERPROFILE", n ? old.data() : nullptr);
+	REQUIRE(r.has_value());
+	CHECK(r.value() == "C:\\Jos\xc3\xa9");
+}
+#endif
 }
 
 TEST_SUITE("fs::open and fs::create") {
