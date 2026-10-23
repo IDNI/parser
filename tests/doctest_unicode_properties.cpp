@@ -13,9 +13,43 @@
 using namespace idni::charclasses::unicode;
 namespace python = idni::charclasses::python;
 
+#ifndef TAU_PARSER_TEST_UNICODE_VERSION
+#define TAU_PARSER_TEST_UNICODE_VERSION "17.0.0"
+#endif
+
+static constexpr std::string_view expected_unicode_version() {
+	return TAU_PARSER_TEST_UNICODE_VERSION;
+}
+
 // The expected values come from the Unicode Character Database. Python
 // unicodedata and the str methods give the same values for these points.
 TEST_SUITE("unicode properties") {
+
+	TEST_CASE("the selected Unicode table version is reported") {
+		CHECK(std::string_view(tables::unicode_version)
+			== expected_unicode_version());
+	}
+
+	TEST_CASE("code points that differ between Unicode 16.0.0 and 17.0.0") {
+		const auto version = expected_unicode_version();
+		if (version == "17.0.0") {
+			CHECK(is_letter(0x088F));
+			CHECK(python::isalpha(0x088F));
+			CHECK(decimal_digit_value(0x11DE0) == 0);
+			CHECK(has_digit_value(0x11DE0));
+			CHECK(has_numeric_value(0x11DE0));
+			return;
+		}
+		if (version == "16.0.0") {
+			CHECK_FALSE(is_letter(0x088F));
+			CHECK_FALSE(python::isalpha(0x088F));
+			CHECK_FALSE(decimal_digit_value(0x11DE0).has_value());
+			CHECK_FALSE(has_digit_value(0x11DE0));
+			CHECK_FALSE(has_numeric_value(0x11DE0));
+			return;
+		}
+		FAIL_CHECK("unsupported TAU_PARSER_TEST_UNICODE_VERSION");
+	}
 
 	TEST_CASE("decimal_digit_value") {
 		CHECK(decimal_digit_value(U'0') == 0);
