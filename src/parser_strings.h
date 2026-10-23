@@ -186,6 +186,8 @@ struct messages {
 	using sv = std::string_view;
 	static constexpr sv cannot_open_file            = "Cannot open file";
 	static constexpr sv cannot_write_file           = "Cannot write file";
+	static constexpr sv home_of_user_unsupported    =
+		"Only ~ and ~/ name the home folder, not ~<user>";
 	static constexpr sv loading_grammars_unavailable =
 		"Loading grammars is not available in a specialized REPL";
 	static constexpr sv unproductive_nonterminal = "Unproductive nonterminal";

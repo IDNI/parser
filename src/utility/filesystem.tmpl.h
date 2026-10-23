@@ -34,6 +34,7 @@
 
 #include "filesystem.h"
 #include "characters.h"
+#include "environment.h"
 #include "../parser_strings.h"
 
 namespace idni::fs {
@@ -774,6 +775,28 @@ inline result<bool> create_private_dirs(const path& p) {
 	(void)made;
 #endif
 	return r.with_value(true);
+}
+
+inline result<std::string> expand_home(std::string_view p) {
+	using label = idni::parser_strings::label;
+	result<std::string> r;
+	if (p.empty() || p.front() != '~') return r.with_value(std::string(p));
+	if (p.size() > 1 && p[1] != '/' && p[1] != '\\')
+		return r.with_error(diagnostics::code::invalid_argument,
+			idni::parser_strings::messages::home_of_user_unsupported,
+			{{label::path, std::string(p)}});
+#ifdef _WIN32
+	constexpr const char* home_var = "USERPROFILE";
+#else
+	constexpr const char* home_var = "HOME";
+#endif
+	auto home = r.merge_take(env_value(home_var));
+	if (!home) return r;
+	if (!*home || (**home).empty())
+		return r.with_error(diagnostics::code::runtime_error,
+			idni::parser_strings::messages::option_env_read_failed,
+			{{label::name, std::string(home_var)}});
+	return r.with_value(**home + std::string(p.substr(1)));
 }
 
 inline file_outbuf::file_outbuf(file_handle f) : f_(f) {

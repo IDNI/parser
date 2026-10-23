@@ -130,6 +130,11 @@ result<bool> replace(const path& p, std::string_view content);
  */
 result<bool> create_private_dirs(const path& p);
 
+/// Replaces a leading "~" or "~/" of the UTF-8 path @p p by the home
+/// folder: HOME, or USERPROFILE on Windows. docs/filesystem.md gives the
+/// errors.
+result<std::string> expand_home(std::string_view p);
+
 class file_ostream;
 
 /**
