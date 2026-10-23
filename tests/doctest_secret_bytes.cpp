@@ -23,6 +23,7 @@
 #include "utility/secret_bytes.h"
 
 using idni::secret_bytes;
+using idni::diagnostics::code;
 namespace json = idni::format::json;
 
 template <typename T>
@@ -277,6 +278,79 @@ TEST_CASE("a forked child sees zero bytes") {
 	CHECK(s.view() == "key");
 }
 #endif
+
+TEST_CASE("zeroed gives n zero bytes") {
+	const bool expected = lock_expected();
+	auto r = secret_bytes::zeroed(64);
+	REQUIRE(r.has_value());
+	CHECK(r->size() == 64);
+	CHECK(all_zero(r->bytes().data(), r->size()));
+	CHECK(r->locked() == expected);
+#ifdef __linux__
+	CHECK(r->no_dump());
+#endif
+}
+
+TEST_CASE("zeroed of 0 bytes is empty") {
+	auto r = secret_bytes::zeroed(0);
+	REQUIRE(r.has_value());
+	CHECK(r->empty());
+	CHECK(r->bytes().data() == nullptr);
+	CHECK_FALSE(r->locked());
+}
+
+TEST_CASE("copy_of takes the bytes of a text") {
+	auto r = secret_bytes::copy_of("password");
+	REQUIRE(r.has_value());
+	CHECK(r->size() == 8);
+	CHECK(r->view() == "password");
+	auto e = secret_bytes::copy_of("");
+	REQUIRE(e.has_value());
+	CHECK(e->empty());
+	CHECK(e->bytes().data() == nullptr);
+}
+
+TEST_CASE("a write through mutable_bytes shows in bytes") {
+	auto r = secret_bytes::zeroed(4);
+	REQUIRE(r.has_value());
+	auto out = r->mutable_bytes();
+	REQUIRE(out.size() == 4);
+	std::memcpy(out.data(), "abcd", 4);
+	CHECK(r->view() == "abcd");
+	CHECK(r->bytes().data() == out.data());
+}
+
+TEST_CASE("clear wipes a byte past the size") {
+	auto r = secret_bytes::zeroed(4);
+	REQUIRE(r.has_value());
+	auto kept = r->mutable_bytes();
+	r->pop_back();
+	// clear keeps the block, so the write and the read are in its pages
+	kept[3] = std::byte{ 'S' };
+	r->clear();
+	CHECK(all_zero(kept.data(), kept.size()));
+}
+
+TEST_CASE("a moved factory secret keeps its bytes") {
+	auto r = secret_bytes::copy_of("key");
+	REQUIRE(r.has_value());
+	const std::byte* data = r->bytes().data();
+	secret_bytes s(std::move(*r));
+	CHECK(r->empty());
+	CHECK(s.view() == "key");
+	CHECK(s.bytes().data() == data);
+}
+
+TEST_CASE("a failed allocation gives out_of_memory") {
+	// SIZE_MAX rounded up to whole pages overflows a size
+	for (size_t n : { size_t{ SIZE_MAX / 2 }, size_t{ SIZE_MAX } }) {
+		auto r = secret_bytes::zeroed(n);
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == code::out_of_memory);
+	}
+	CHECK(std::string(idni::diagnostics::code_name(code::out_of_memory))
+		== "Out of memory.");
+}
 
 TEST_CASE("constant_time_equal") {
 	secret_bytes a("token"), b("token"), c("tokem"), d("tok");

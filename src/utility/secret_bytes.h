@@ -8,6 +8,8 @@
 #include <span>
 #include <string_view>
 
+#include "diagnostics.h"
+
 namespace idni {
 
 /// Bytes of one secret: a private key, a password or a token.
@@ -15,7 +17,8 @@ namespace idni {
 /// cannot reach a log, a report or a reply by accident.
 struct secret_bytes {
 	secret_bytes() = default;
-	/// Takes the bytes of @p text. The caller clears its own copy.
+	/// Takes the bytes of @p text. The caller clears its own copy. A failed
+	/// allocation ends the process. Use @ref copy_of to get an error.
 	explicit secret_bytes(std::string_view text);
 	/// Clears the bytes before it frees them.
 	~secret_bytes();
@@ -26,14 +29,27 @@ struct secret_bytes {
 	secret_bytes(secret_bytes&& that) noexcept;
 	secret_bytes& operator=(secret_bytes&& that) noexcept;
 
-	/// Adds one byte, for a prompt that reads key by key.
+	/// A secret of @p n zero bytes, for a random fill or a derived key. An
+	/// @p n of 0 gives an empty secret with no pages.
+	[[nodiscard]] static diagnostics::result<secret_bytes> zeroed(size_t n);
+	/// A secret with the bytes of @p text. The caller clears its own copy.
+	/// An empty @p text gives an empty secret with no pages.
+	[[nodiscard]] static diagnostics::result<secret_bytes> copy_of(
+		std::string_view text);
+
+	/// Adds one byte, for a prompt that reads key by key. A failed
+	/// allocation ends the process.
 	void push_back(char c);
 	/// Drops the last byte and wipes it. Nothing happens when empty.
 	void pop_back() noexcept;
-	/// Clears the bytes and makes the size 0.
+	/// Clears the whole block and makes the size 0.
 	void clear() noexcept;
 
 	[[nodiscard]] std::span<const std::byte> bytes() const noexcept
+		{ return { data_, size_ }; }
+	/// Write access to the bytes. The span is valid until the next
+	/// push_back, pop_back, clear or move, and until the end of the secret.
+	[[nodiscard]] std::span<std::byte> mutable_bytes() noexcept
 		{ return { data_, size_ }; }
 	/// For a parser of the secret text. Keep the view inside one call.
 	[[nodiscard]] std::string_view view() const noexcept

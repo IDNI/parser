@@ -23,6 +23,8 @@
 #	include <unistd.h>
 #endif
 
+#include "../parser_strings.h"
+
 namespace idni {
 
 // One definition for every translation unit, so no unnamed namespace.
@@ -74,33 +76,41 @@ constexpr S grown(S capacity) {
 }
 
 // Whole pages of its own, so a lock or a no-dump mark covers no other data.
-// push_back cannot report an error, so a failed allocation ends the program.
-inline block allocate(size_t size) {
+// The block has no data when the system gives no pages.
+inline block try_allocate(size_t size) {
 	block b;
-	b.capacity = whole_pages(size, page_size());
-	if (b.capacity == 0) std::abort();
+	const size_t capacity = whole_pages(size, page_size());
+	if (capacity == 0) return b;
 #ifdef _WIN32
-	void* p = VirtualAlloc(nullptr, b.capacity, MEM_COMMIT | MEM_RESERVE,
+	void* p = VirtualAlloc(nullptr, capacity, MEM_COMMIT | MEM_RESERVE,
 		PAGE_READWRITE);
-	if (!p) std::abort();
-	b.locked = VirtualLock(p, b.capacity) != 0;
+	if (!p) return b;
+	b.locked = VirtualLock(p, capacity) != 0;
 #else
-	void* p = mmap(nullptr, b.capacity, PROT_READ | PROT_WRITE,
+	void* p = mmap(nullptr, capacity, PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (p == MAP_FAILED) std::abort();
+	if (p == MAP_FAILED) return b;
 #	ifndef __EMSCRIPTEN__
 	// wasm memory is one linear buffer, with no pages to lock.
-	b.locked = mlock(p, b.capacity) == 0;
+	b.locked = mlock(p, capacity) == 0;
 #	endif
 #	ifdef MADV_DONTDUMP
-	b.no_dump = madvise(p, b.capacity, MADV_DONTDUMP) == 0;
+	b.no_dump = madvise(p, capacity, MADV_DONTDUMP) == 0;
 #	endif
 #	ifdef MADV_WIPEONFORK
 	// A child gets no lock, so it gets zero pages instead of the secret.
-	madvise(p, b.capacity, MADV_WIPEONFORK);
+	madvise(p, capacity, MADV_WIPEONFORK);
 #	endif
 #endif
 	b.data = static_cast<std::byte*>(p);
+	b.capacity = capacity;
+	return b;
+}
+
+// push_back cannot report an error, so a failed allocation ends the program.
+inline block allocate(size_t size) {
+	block b = try_allocate(size);
+	if (!b.data) std::abort();
 	return b;
 }
 
@@ -131,6 +141,33 @@ inline secret_bytes::secret_bytes(std::string_view text) {
 	capacity_ = b.capacity;
 	locked_ = b.locked;
 	no_dump_ = b.no_dump;
+}
+
+inline diagnostics::result<secret_bytes> secret_bytes::zeroed(size_t n) {
+	using label = parser_strings::label;
+	diagnostics::result<secret_bytes> r;
+	secret_bytes s;
+	if (n == 0) return r.with_value(std::move(s));
+	// New pages from mmap and VirtualAlloc hold zero bytes.
+	const detail::block b = detail::try_allocate(n);
+	if (!b.data) return r.with_error(diagnostics::code::out_of_memory,
+		parser_strings::messages::secret_out_of_memory,
+		{ { label::size, n } });
+	s.data_ = b.data;
+	s.size_ = n;
+	s.capacity_ = b.capacity;
+	s.locked_ = b.locked;
+	s.no_dump_ = b.no_dump;
+	return r.with_value(std::move(s));
+}
+
+inline diagnostics::result<secret_bytes> secret_bytes::copy_of(
+	std::string_view text)
+{
+	diagnostics::result<secret_bytes> r = zeroed(text.size());
+	if (r.has_value() && !text.empty())
+		std::memcpy(r->data_, text.data(), text.size());
+	return r;
 }
 
 inline secret_bytes::~secret_bytes() {
@@ -180,7 +217,8 @@ inline void secret_bytes::pop_back() noexcept {
 }
 
 inline void secret_bytes::clear() noexcept {
-	detail::wipe(data_, size_);
+	// a span that a caller keeps too long can write past the size
+	detail::wipe(data_, capacity_);
 	size_ = 0;
 }
 
