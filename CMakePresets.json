@@ -30,12 +30,12 @@
 		{
 			"name": "_toolchain-mingw",
 			"hidden": true,
-			"toolchainFile": "cmake/mingw-w64-x86_64.cmake"
+			"toolchainFile": "${sourceDir}/cmake/mingw-w64-x86_64.cmake"
 		},
 		{
 			"name": "_toolchain-arm64",
 			"hidden": true,
-			"toolchainFile": "cmake/aarch64-linux-gnu.cmake"
+			"toolchainFile": "${sourceDir}/cmake/aarch64-linux-gnu.cmake"
 		},
 		{
 			"name": "_condition-windows",
