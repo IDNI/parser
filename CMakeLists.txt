@@ -1,4 +1,6 @@
 cmake_minimum_required(VERSION 3.10 FATAL_ERROR)
+# The policies stay at 3.10. cmake/tau-store.cmake stops a CMake before 3.22.1,
+# which the cmake modules need.
 # without it cl gets the default /W3 next to the /W4 of target_setup
 if(POLICY CMP0092)
 	cmake_policy(SET CMP0092 NEW)
