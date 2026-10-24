@@ -1070,6 +1070,21 @@ if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped")
 endif()
 
+# A consumer that adds the parser with add_subdirectory runs a producer from its
+# own folder with no TAU_BASH. The fake producer builds nothing.
+if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	add_test(NAME tau_deps_subdirectory_bash
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tau-deps-subdirectory-bash"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-subdirectory-self-check.cmake")
+endif()
+
 # dep_ensure shell bridge: hermetic, fake producer, build-local scratch prefix.
 # Skipped only when bash is unavailable.
 find_program(TAU_TEST_BASH bash NO_CACHE)
