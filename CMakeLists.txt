@@ -41,6 +41,10 @@ if(WIN32 AND NOT DEFINED CMAKE_TRY_COMPILE_CONFIGURATION)
 	set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
 endif()
 
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+	include(tau-toolchain-guard)
+endif()
+
 # Project name and version
 set(namespace "idni")
 set(PROJECT_SHORT_NAME tauparser)
@@ -51,7 +55,6 @@ project("tauparser"
 if(TAU_PARSER_BUILD_EMSCRIPTEN)
 	tau_parser_record_wasm_node()
 endif()
-
 option(TAU_PARSER_INSTALL "Install tauparser targets and files" OFF)
 
 if(NOT CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)

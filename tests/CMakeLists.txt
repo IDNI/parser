@@ -1044,6 +1044,12 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	set_tests_properties(store_include_paths PROPERTIES TIMEOUT 180)
 endif()
 
+add_test(NAME tau_toolchain_guard
+	COMMAND ${CMAKE_COMMAND} -P
+		"${CMAKE_CURRENT_SOURCE_DIR}/tau-toolchain-guard-self-check.cmake"
+		"${PROJECT_SOURCE_DIR}/cmake/tau-toolchain-guard.cmake"
+		"${CMAKE_CURRENT_BINARY_DIR}")
+
 # LOCAL store primitive: another pure, hermetic self-check with the same
 # build-local temp dir.
 add_test(NAME tau_store_local
