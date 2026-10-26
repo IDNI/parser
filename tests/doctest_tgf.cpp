@@ -1116,6 +1116,18 @@ TEST_SUITE("parser generator") {
 		CHECK(printed.str().find(dir) != string::npos);
 	}
 
+	TEST_CASE("production IDs above 9999 print without excess padding") {
+		nonterminals<char> nts;
+		string source;
+		for (size_t i = 0; i != 10001; ++i)
+			source += "rule" + to_string(i) + " => 'a'.\n";
+		auto gr = tgf<char>::from_string(nts, source);
+		REQUIRE(gr.has_value());
+		ostringstream out;
+		gr.value().print_internal_grammar(out, "", true);
+		CHECK(out.str().find("G10000:") != string::npos);
+	}
+
 	TEST_CASE("a generated parser keeps the variant profiles") {
 		namespace fs = std::filesystem;
 		nonterminals<char> nts;
