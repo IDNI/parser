@@ -47,9 +47,9 @@ struct session_handler {
 	/// One parsed request. The default does nothing.
 	virtual void on_line([[maybe_unused]] tref request,
 		[[maybe_unused]] reply_sink& out) {}
-	/// raw_lines: one request line as it came, with no line end. The view
-	/// ends with the call, so the handler copies what it keeps. The
-	/// default does nothing.
+	/// raw_lines: one request line as it came, with no line end, or with it
+	/// under raw_line_ends. The view ends with the call, so the handler
+	/// copies what it keeps. The default does nothing.
 	virtual void on_text([[maybe_unused]] std::string_view line,
 		[[maybe_unused]] reply_sink& out) {}
 	/// The first line of the connection, after the peer check and
@@ -271,6 +271,10 @@ struct line_server_options {
 	/// parse and no login line. A tcp or websocket host other than the
 	/// loopback is open to the network. docs/line_server.md has the rules.
 	bool raw_lines = false;
+	/// raw_lines on a local_socket or tcp address: on_text gets each line
+	/// with its "\r\n" or "\n". docs/line_server.md gives the end of the
+	/// input, a websocket message, max_line and the start check.
+	bool raw_line_ends = false;
 	/// websocket: a binary message is one line as it came, as a text
 	/// message is. False refuses a binary message and closes. The bytes
 	/// need not be UTF-8, so a raw_lines handler decodes them itself.
