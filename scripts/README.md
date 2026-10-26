@@ -271,7 +271,7 @@ The header-only packages `unordered_dense` and `boost_headers` record no
 compiler, cmake or ninja version. So a new tool version keeps their id.
 
 The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
-`dep-boringssl`, `dep-parser-sdk` (the parser SDK and tgf) and
+`dep-boringssl`, `dep-doctest`, `dep-parser-sdk` (the parser SDK and tgf) and
 `dep-parser-wasm`.
 On wasm32-emscripten, the net library of the SDK is the browser WebSocket
 client. A local socket target or a TCP target gives `unsupported_operation`.
@@ -461,6 +461,30 @@ The source is the local parser tree. So the identity records the source
 commit and a content hash of the tree. Changes that are not committed go into
 the tree hash. The recipe does not read the Tau commit, the Tau tree or
 `TAU_BAS`.
+
+## doctest
+
+- `dep-doctest` — produce the `doctest` package in the dependency store. The
+  producer downloads `doctest/doctest.h` and `LICENSE.txt` of the doctest
+  release tag v2.4.11 and checks the SHA-256 of each. A wrong SHA-256 stops
+  the producer with an error that gives the expected and the actual value.
+  The package holds `<prefix>/include/doctest/doctest.h` and
+  `<prefix>/share/licenses/doctest/LICENSE.txt`. Every target produces the
+  same bytes, so no compiler enters the package identity.
+- The manifest `manifest.json` beside the prefix has the fields
+  `version=2.4.11`, `sha256` (the SHA-256 of the header) and `license_sha256`.
+- The parser tests resolve the package at each configure, with or without
+  `TAU_PARSER_DEPS_FROM_STORE`. The cache variable `TAU_PARSER_DOCTEST_PREFIX`
+  holds the resolved prefix. The test sources include
+  `<doctest/doctest.h>` through `tests/quiet_doctest.h`.
+- A CMake consumer resolves the package through the parser driver:
+
+```cmake
+include("<parser>/cmake/tau-deps.cmake")
+tau_deps_producer_script(DOCTEST_SCRIPT "<parser>" doctest)
+tau_deps_ensure_prefix(doctest "${DOCTEST_SCRIPT}" DOCTEST_PREFIX)
+target_include_directories(<target> SYSTEM PRIVATE "${DOCTEST_PREFIX}/include")
+```
 
 ## Emscripten
 
