@@ -505,6 +505,38 @@ TEST_SUITE("line transport: tls") {
 		peer.wait();
 		CHECK_FALSE(peer.error);
 	}
+
+	TEST_CASE("a secure tcp client ends each line with CRLF when set") {
+		ba::io_context io;
+		ba::ssl::context ctx(ba::ssl::context::tls_server);
+		ctx.use_certificate_chain_file(fixture("server.pem").string());
+		ctx.use_private_key_file(fixture("server-key.pem").string(),
+			ba::ssl::context::pem);
+		tcp::acceptor acceptor(io, loopback(0));
+		std::string bytes;
+		std::thread peer([&] {
+			error_code ec;
+			tcp::socket sock = acceptor.accept(ec);
+			if (ec) return;
+			beast::ssl_stream<tcp::socket> s(std::move(sock), ctx);
+			s.handshake(ba::ssl::stream_base::server, ec);
+			if (ec) return;
+			ba::read(s, ba::dynamic_buffer(bytes), ec);
+		});
+		auto limits = trusted_limits();
+		limits.line_end = line_end::crlf;
+		auto result = line_connect(secure_tcp(acceptor.local_endpoint().port()),
+			limits);
+		// a failed connect still lets the peer thread end before the join
+		CHECK(result.has_value());
+		if (result.has_value()) {
+			CHECK(result.value()->send_line("hello"));
+			CHECK(result.value()->send_line("tok"));
+			result.value()->close();
+		}
+		peer.join();
+		CHECK(bytes == "hello\r\ntok\r\n");
+	}
 }
 
 TEST_SUITE("line server: tls on tcp") {
