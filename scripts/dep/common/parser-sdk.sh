@@ -14,7 +14,8 @@ PARSER_CXX_STANDARD=17
 
 # SHA-256 over the content of every file in the parser tree, in sorted order.
 # The skip set matches .dockerignore plus the stale build outputs doctest.h and
-# version_license.h in the source tree, so no .git directory is needed.
+# version_license.h in the source tree, so no .git directory is needed. The
+# store package gives doctest.h, so a copy in src/ is never part of the SDK.
 #
 # Excluded, because each is hashed into the id separately or is provenance and
 # cannot change the produced bytes:

@@ -406,8 +406,8 @@ RUN --mount=type=secret,id=gh_token \
 FROM wasm-resolve AS wasm-publish
 
 # The trusted workflow turns this on. It runs before the parser-wasm producer
-# below, so only the wasm FTXUI and unordered_dense packages are published;
-# parser-wasm travels through the layer cache within one run.
+# below, so only the wasm FTXUI, unordered_dense and doctest packages are
+# published. parser-wasm travels through the layer cache within one run.
 ARG TAU_STORE_PUBLISH=OFF
 RUN --mount=type=secret,id=gh_token \
 	if [ "$TAU_STORE_PUBLISH" = "ON" ]; then \
