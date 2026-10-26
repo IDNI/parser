@@ -83,6 +83,31 @@ static std::string peer_read(Socket& sock, ba::streambuf& buf) {
 	return line;
 }
 
+// Every byte that @p sock sends until it closes.
+template <typename Socket>
+static std::string peer_read_all(Socket& sock) {
+	std::string bytes;
+	error_code ec;
+	ba::read(sock, ba::dynamic_buffer(bytes), ec);
+	return bytes;
+}
+
+// The bytes of two lines, sent with @p end.
+template <typename Peer, typename Target>
+static std::string sent_bytes(Peer& p, const Target& target, line_end end) {
+	std::string bytes;
+	p.start([&bytes](auto& s) { bytes = peer_read_all(s); });
+	line_limits limits;
+	limits.line_end = end;
+	auto t = line_connect(target, limits);
+	REQUIRE(t.has_value());
+	CHECK(t.value()->send_line("hello"));
+	CHECK(t.value()->send_line("tok"));
+	t.value()->close();
+	if (p.thread.joinable()) p.thread.join();
+	return bytes;
+}
+
 template <typename Socket>
 static void peer_write(Socket& sock, std::string_view text) {
 	error_code ec;
@@ -162,6 +187,16 @@ TEST_SUITE("line transport: tcp") {
 		p.reset();
 		CHECK(got == "hello");
 		CHECK(second == "s3cret token");
+	}
+	TEST_CASE("the line end: LF by default, CRLF when set") {
+		std::unique_ptr<tcp_peer> lf(make_tcp_peer());
+		CHECK(sent_bytes(*lf, tcp_target(lf->acceptor.local_endpoint().port()),
+			line_end::lf) == "hello\ntok\n");
+		std::unique_ptr<tcp_peer> crlf(make_tcp_peer());
+		CHECK(sent_bytes(*crlf,
+			tcp_target(crlf->acceptor.local_endpoint().port()),
+			line_end::crlf) == "hello\r\ntok\r\n");
+		CHECK(line_limits{}.line_end == line_end::lf);
 	}
 	TEST_CASE("a substring view sends only its own bytes") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
@@ -283,6 +318,19 @@ TEST_SUITE("line transport: local socket") {
 		return { .kind = line_transport_kind::local_socket, .path = path };
 	}
 
+	TEST_CASE("the line end: CRLF when set") {
+		const std::string path = socket_path();
+		std::filesystem::remove(path);
+		std::string bytes;
+		{
+			one_peer<local::acceptor> p{ local::endpoint(path) };
+			bytes = sent_bytes(p, connect_target{
+				.kind = line_transport_kind::local_socket, .path = path },
+				line_end::crlf);
+		}
+		std::filesystem::remove(path);
+		CHECK(bytes == "hello\r\ntok\r\n");
+	}
 	TEST_CASE("a line over the limit gives too_long, the next line reads") {
 		const std::string path = socket_path();
 		std::filesystem::remove(path);
@@ -393,6 +441,35 @@ TEST_SUITE("line transport: websocket") {
 		CHECK(link.read_line(line) == read_status::ok);
 		CHECK(line == "tok");
 		link.close();
+	}
+	TEST_CASE("CRLF adds no line end to a message") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		std::string got, second;
+		p->start([&got, &second](tcp::socket& s) {
+			beast::websocket::stream<tcp::socket> ws(std::move(s));
+			error_code ec;
+			ws.accept(ec);
+			if (ec) return;
+			beast::flat_buffer buf;
+			ws.read(buf, ec);
+			if (ec) return;
+			got = beast::buffers_to_string(buf.data());
+			buf.clear();
+			ws.read(buf, ec);
+			if (!ec) second = beast::buffers_to_string(buf.data());
+		});
+		line_limits limits;
+		limits.line_end = line_end::crlf;
+		auto t = line_connect({ .kind = line_transport_kind::websocket,
+			.host = "127.0.0.1", .port = p->acceptor.local_endpoint().port(),
+			.ws_path = "/" }, limits);
+		REQUIRE(t.has_value());
+		CHECK(t.value()->send_line("ping"));
+		CHECK(t.value()->send_line("tok"));
+		p.reset();
+		t.value()->close();
+		CHECK(got == "ping");
+		CHECK(second == "tok");
 	}
 	TEST_CASE("a substring view is one message of its own bytes") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
