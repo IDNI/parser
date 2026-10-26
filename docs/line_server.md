@@ -26,6 +26,13 @@ A refused client gets its answer, and then the server ends the connection. A ref
 - The write of an HTTP answer and the message and close of a refused origin also end after 1 second at most, also when the client reads nothing.
 - A WebSocket session ends with its close handshake.
 
+With `raw_line_ends` on a `local_socket` or `tcp` address, `on_text` gets each line with its `"\r\n"` or `"\n"`.
+
+- The last bytes at the end of the input with `eof_ends_line` have no end.
+- A websocket message comes as it came.
+- `max_line` counts the line with no `"\n"`.
+- The start refuses `raw_line_ends` without `raw_lines`.
+
 ## TLS
 
 - `max_pending` also counts the TLS handshakes in flight. Over the limit, the server refuses a new connection with `busy_message`. A secure connection over the limit, tcp or websocket, closes at once before its handshake, with no answer and no drain.

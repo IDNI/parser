@@ -209,6 +209,42 @@ static tcp::endpoint loopback(uint16_t port) {
 	return { ba::ip::make_address("127.0.0.1"), port };
 }
 
+// Answers each raw line with its bytes, with "\r" and "\n" as text.
+struct line_end_handler : session_handler {
+	void on_text(std::string_view line, reply_sink& out) override {
+		std::string shown = "got:";
+		for (char c : line)
+			shown += c == '\r' ? "\\r" : c == '\n' ? "\\n"
+				: std::string(1, c);
+		out.write(shown);
+	}
+};
+
+static line_server_options line_end_options(line_server_options o,
+	bool keep_ends)
+{
+	o.raw_lines = true;
+	o.raw_line_ends = keep_ends;
+	o.make_handler = [](const line_session&) {
+		return std::make_unique<line_end_handler>();
+	};
+	return o;
+}
+
+// The answer of the server at @p target to the line "hi" sent with @p end.
+static std::string answer_with(const connect_target& target, line_end end) {
+	line_limits limits;
+	limits.timeout_seconds = 10;
+	limits.line_end = end;
+	auto t = line_connect(target, limits);
+	REQUIRE(t.has_value());
+	std::string l;
+	CHECK(t.value()->send_line("hi"));
+	REQUIRE(t.value()->read_line(l) == read_status::ok);
+	t.value()->close();
+	return l;
+}
+
 static bool wait_for(const std::atomic<int>& v, int want) {
 	auto deadline = std::chrono::steady_clock::now()
 		+ std::chrono::seconds(10);
@@ -935,6 +971,21 @@ TEST_SUITE("line server: local socket") {
 				+ std::to_string(::getpid()) + ".sock")).string();
 	}
 
+	TEST_CASE("raw_line_ends: the handler sees the line end") {
+		const std::string path = socket_path("ends");
+		std::filesystem::remove(path);
+		auto o = line_end_options(line_server_options{}, true);
+		o.listen = { { line_transport_kind::local_socket, path, 0 } };
+		server_thread s(o);
+		REQUIRE_FALSE(s.wait_listening(1).empty());
+		const connect_target target{
+			.kind = line_transport_kind::local_socket, .path = path };
+		CHECK(answer_with(target, line_end::crlf) == "got:hi\\r\\n");
+		CHECK(answer_with(target, line_end::lf) == "got:hi\\n");
+		s.stop();
+		std::filesystem::remove(path);
+	}
+
 	TEST_CASE("an echo session, the mode 0600 and the listening lines") {
 		const std::string path = socket_path("echo");
 		std::filesystem::remove(path);
@@ -1026,6 +1077,18 @@ TEST_SUITE("line server: named pipe") {
 	static bool under_wine() {
 		const HMODULE ntdll = ::GetModuleHandleA("ntdll.dll");
 		return ntdll && ::GetProcAddress(ntdll, "wine_get_version");
+	}
+
+	TEST_CASE("raw_line_ends: the handler sees the line end") {
+		const std::string name = pipe_name("ends");
+		auto o = line_end_options(line_server_options{}, true);
+		o.listen = { { line_transport_kind::local_socket, name, 0 } };
+		server_thread s(o);
+		REQUIRE_FALSE(s.wait_listening(1).empty());
+		const connect_target target{
+			.kind = line_transport_kind::local_socket, .path = name };
+		CHECK(answer_with(target, line_end::crlf) == "got:hi\\r\\n");
+		CHECK(answer_with(target, line_end::lf) == "got:hi\\n");
 	}
 
 	TEST_CASE("an echo session, then a second client on the same pipe") {
@@ -1584,6 +1647,31 @@ TEST_SUITE("line server: raw lines") {
 		std::ostringstream os;
 		r.report().print(os, term::colors(false));
 		CHECK(has(os.str(), "raw_lines and authenticate"));
+	}
+	TEST_CASE("raw_line_ends over tcp: the handler sees the line end") {
+		server_thread keep(line_end_options(tcp_options(), true));
+		const connect_target target{ .kind = line_transport_kind::tcp,
+			.host = "127.0.0.1", .port = keep.tcp_port() };
+		CHECK(answer_with(target, line_end::crlf) == "got:hi\\r\\n");
+		CHECK(answer_with(target, line_end::lf) == "got:hi\\n");
+		keep.stop();
+		server_thread drop(line_end_options(tcp_options(), false));
+		const connect_target plain{ .kind = line_transport_kind::tcp,
+			.host = "127.0.0.1", .port = drop.tcp_port() };
+		CHECK(answer_with(plain, line_end::crlf) == "got:hi");
+		CHECK(answer_with(plain, line_end::lf) == "got:hi");
+	}
+	TEST_CASE("raw_line_ends without raw_lines: the start fails") {
+		auto o = tcp_options();
+		o.raw_line_ends = true;
+		o.make_handler = [](const line_session&) {
+			return std::make_unique<line_end_handler>();
+		};
+		auto r = line_server_run(o);
+		REQUIRE_FALSE(r.has_value());
+		std::ostringstream os;
+		r.report().print(os, term::colors(false));
+		CHECK(has(os.str(), "raw_line_ends needs raw_lines"));
 	}
 	TEST_CASE("raw_lines logs each line as text") {
 		std::atomic<int> json_lines{ 0 };

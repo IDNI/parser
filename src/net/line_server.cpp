@@ -505,7 +505,11 @@ void server_connection::on_read(error_code ec, size_t n) {
 	}
 	if (ec) { close(); return; }
 	feed_lines(line, dropping, srv->opt.max_line, read_buf.data(), n,
-		[this](std::string& l) { handle_line(l); },
+		[this](std::string& l) {
+			// the split takes the newline, which raw_line_ends gives back
+			if (srv->opt.raw_line_ends) l.push_back('\n');
+			handle_line(l);
+		},
 		[this] { handle_too_long(); });
 	// The lines are answered and logged, so no JSON tref is left.
 	jt::gc_if_grown();
@@ -550,7 +554,8 @@ void server_connection::on_ws_read(error_code ec) {
 
 void server_connection::handle_line(std::string& l) {
 	if (closed || close_when_drained) return;
-	if (!l.empty() && l.back() == '\r') l.pop_back();
+	if (!srv->opt.raw_line_ends && !l.empty() && l.back() == '\r')
+		l.pop_back();
 	if (srv->opt.raw_lines) { handle_text(l); return; }
 	if (l.empty()) return;
 	session.last_traffic = std::chrono::steady_clock::now();
@@ -1861,6 +1866,9 @@ bool line_server::start() {
 	if (opt.raw_lines && opt.authenticate)
 		report.error(diagnostics::code::invalid_argument,
 			parser_strings::messages::net_raw_lines_authenticate);
+	if (opt.raw_line_ends && !opt.raw_lines)
+		report.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::net_raw_line_ends_needs_raw_lines);
 	if (report.has_error()) return false;
 	if (!check_tls()) return false;
 	if (opt.listen.empty())
