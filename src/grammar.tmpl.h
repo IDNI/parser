@@ -1792,7 +1792,7 @@ std::ostream& grammar<C, T>::print_production(std::ostream& os,
 	if (print_ids) ss << "G" << p << ":";
 	std::string id = ss.str();
 	os << id;
-	for (size_t i = 0; i < ID_SIZE - id.size(); ++i) os << " ";
+	for (size_t i = id.size(); i < ID_SIZE; ++i) os << " ";
 	std::string head = G[p].first.to_std_string();
 	ss = {}, ss << "(" << G[p].first.n()<< ")";
 	std::string head_id = ss.str();
