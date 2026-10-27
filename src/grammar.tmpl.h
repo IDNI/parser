@@ -961,6 +961,10 @@ idni::diagnostics::result<void> grammar<C, T>::set_variant(
 	if (it == opt_.variants.end())
 		return r.with_error(idni::diagnostics::code::not_found,
 			ps::messages::unknown_variant, { { ps::label::name, name } });
+	// a host can select the same profile before each parse, and a rebuild
+	// costs milliseconds
+	if (name == opt_.variant && it->second == opt_.enabled_guards)
+		return r.with_value();
 	// a bound grammar writes through the repository, so its hooks run
 	if (options_repo_) {
 		r.merge(options_repo_->set("variant", option_value(name)));
