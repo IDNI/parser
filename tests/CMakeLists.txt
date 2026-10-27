@@ -126,6 +126,7 @@ set(DOCTESTS
 	hashing
 	input
 	json
+	iri
 	measure
 	repl_history
 	repl_evaluator_base
