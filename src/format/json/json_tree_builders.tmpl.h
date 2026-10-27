@@ -107,6 +107,19 @@ inline tref tree::build_report(const diagnostics::report& r, bool names) {
 	for (size_t i = 0; i < nodes.size(); ++i)
 		if (nodes[i].parent < 0)
 			roots.push_back(build_report_node(r, i, kids, names));
+	// a recorded out_of_memory has no node, so it gets the fields of one
+	if (r.out_of_memory()) {
+		const auto c = diagnostics::code::out_of_memory;
+		trefs f{ build_pair("tag", build_integer(
+			static_cast<uint16_t>(c))) };
+		if (names) f.push_back(build_pair("message",
+			build_string(diagnostics::code_name(c))));
+		f.push_back(build_pair("key",
+			build_string(diagnostics::code_name(c))));
+		f.push_back(build_pair("value", build_integer(int64_t{ 0 })));
+		f.push_back(build_pair("attrs", build_array({})));
+		roots.push_back(build_object(f));
+	}
 	return build_object({ build_pair("nodes", build_array(roots)) });
 }
 
