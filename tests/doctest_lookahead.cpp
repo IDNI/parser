@@ -61,7 +61,7 @@ outcome parse_once(grammar<char, T>& g, const string& in, bool bin,
 	o.parse_opts.tree_path = tp;
 	o.parse_opts.enable_gc = gc;
 	o.parse_opts.gc_lag = 1;
-	parser<char, T> p(g, o);
+	testing::first_sets_parser<char, T> p(g, o);
 	auto r = p.parse(in.data(), in.size(), o.parse_opts);
 	outcome out;
 	out.found = r.found;

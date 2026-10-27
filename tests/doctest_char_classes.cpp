@@ -383,7 +383,12 @@ static bool parses(parser<char, T>& p, const string& input,
 {
 	typename parser<char, T>::parse_options po;
 	po.start = start;
+	po.first_sets = false;
+	auto shadow = p.parse(input.data(), input.size(), po);
+	auto before = testing::snapshot<char, T>(shadow);
+	po.first_sets = true;
 	auto r = p.parse(input.data(), input.size(), po);
+	CHECK(testing::snapshot<char, T>(r) == before);
 	return r.found;
 }
 

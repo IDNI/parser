@@ -1,0 +1,116 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+#ifndef IDNI_FIRST_SETS_TESTING_H
+#define IDNI_FIRST_SETS_TESTING_H
+
+#include "parser.h"
+#include <map>
+#include <set>
+#include <sstream>
+
+namespace idni::testing {
+
+struct tree_entry {
+	bool is_nt = false, is_null = false;
+	std::string literal;
+	std::array<size_t, 2> span = {};
+	size_t left = 0, right = 0;
+	auto operator<=>(const tree_entry&) const = default;
+};
+
+template <typename C, typename T>
+std::vector<tree_entry> tree_snapshot(tref root) {
+	std::vector<tree_entry> nodes;
+	std::map<tref, size_t> ids;
+	std::map<tree_entry, size_t> canonical;
+	std::vector<std::pair<tref, bool>> todo{ { root, false } };
+	auto held = idni::parser<C, T>::tree::geth(root);
+	while (!todo.empty()) {
+		auto [ref, done] = todo.back();
+		todo.pop_back();
+		if (!ref || ids.contains(ref)) continue;
+		const auto& node = idni::parser<C, T>::tree::get(ref);
+		if (!done) {
+			todo.emplace_back(ref, true);
+			todo.emplace_back(node.r, false);
+			todo.emplace_back(node.l, false);
+			continue;
+		}
+		const auto& l = node.value.first;
+		tree_entry e{ l.nt(), l.is_null(), l.to_std_string(),
+			node.value.second, node.l ? ids.at(node.l) : 0,
+			node.r ? ids.at(node.r) : 0 };
+		// Temporary names depend on chart order, not on tree structure.
+		if (e.is_nt && e.literal.size() > 4 && e.literal.starts_with("__B_")
+			&& std::all_of(e.literal.begin() + 4, e.literal.end(),
+				[](char c) { return c >= '0' && c <= '9'; }))
+			e.literal = "__B_";
+		auto [it, fresh] = canonical.emplace(e, nodes.size() + 1);
+		if (fresh) nodes.push_back(std::move(e));
+		ids[ref] = it->second;
+	}
+	return nodes;
+}
+
+struct parse_snapshot {
+	bool found = false, end = false;
+	size_t loc = SIZE_MAX, trees = 0;
+	std::vector<tree_entry> raw, shaped;
+	std::set<std::string> expected;
+	bool operator==(const parse_snapshot&) const = default;
+};
+
+template <typename C, typename T>
+parse_snapshot snapshot(typename idni::parser<C, T>::result& r) {
+	parse_snapshot s;
+	s.found = r.found;
+	if (r.found) {
+		s.trees = r.count_trees();
+		s.raw = tree_snapshot<C, T>(r.get_bintree());
+		s.shaped = tree_snapshot<C, T>(r.get_shaped_bintree());
+	} else {
+		s.loc = r.parse_error.loc, s.end = r.parse_error.end;
+		for (const auto& e : r.parse_error.expv) s.expected.insert(e.exp);
+	}
+	return s;
+}
+
+#ifdef DOCTEST_LIBRARY_INCLUDED
+template <typename C = char, typename T = C>
+struct first_sets_parser : idni::parser<C, T> {
+	using base_t = idni::parser<C, T>;
+	using parse_options = typename base_t::parse_options;
+	using result = typename base_t::result;
+	using base_t::parse;
+	first_sets_parser(grammar<C, T>& g, typename base_t::options o = {})
+		: base_t(g, o), defaults(o.parse_opts) {}
+	result parse(const C* data, size_t size, parse_options opts) {
+		INFO(idni::to_std_string(std::basic_string<C>(data, size)));
+		auto other = opts;
+		other.first_sets = !opts.first_sets;
+		other.on_recognition_end = {};
+		auto shadow = base_t::parse(data, size, other);
+		auto expected = snapshot<C, T>(shadow);
+		auto r = base_t::parse(data, size, opts);
+		auto actual = snapshot<C, T>(r);
+		CHECK_MESSAGE(actual.found == expected.found, "first-set verdict");
+		CHECK_MESSAGE(actual.raw == expected.raw, "first-set raw tree");
+		CHECK_MESSAGE(actual.shaped == expected.shaped, "first-set shaped tree");
+		CHECK_MESSAGE(actual.trees == expected.trees, "first-set tree count");
+		CHECK_MESSAGE(actual.loc == expected.loc, "first-set error position");
+		CHECK_MESSAGE(actual.end == expected.end, "first-set end of input");
+		CHECK_MESSAGE(actual.expected == expected.expected,
+			"first-set expected symbols");
+		return r;
+	}
+	result parse(const C* data, size_t size) {
+		return parse(data, size, defaults);
+	}
+private:
+	parse_options defaults;
+};
+#endif
+
+} // namespace idni::testing
+#endif

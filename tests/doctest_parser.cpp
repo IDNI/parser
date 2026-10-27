@@ -8,6 +8,7 @@
 #include "quiet_doctest.h"
 #include "parser.h"
 #include "testing.h"
+#include "first_sets_testing.h"
 #include "format/json/json.h"
 
 #include <chrono>
@@ -19,6 +20,10 @@
 
 using namespace std;
 using namespace idni;
+
+namespace parser_tests {
+template <typename C = char, typename T = C>
+using parser = testing::first_sets_parser<C, T>;
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -890,7 +895,7 @@ TEST_SUITE("regression: binarize modes") {
 		size_t live = SIZE_MAX;
 		auto r = p.parse(in.data(), in.size(), { .tree_path = tp,
 			.enable_gc = true, .gc_lag = lag,
-			.on_recognition_end = [&live](const parser<char>& q) {
+			.on_recognition_end = [&live](const idni::parser<char>& q) {
 				live = q.live_item_count(); } });
 		CHECK(r.found);
 		return live;
@@ -3575,3 +3580,5 @@ TEST_SUITE("parser tree: chart index") {
 		check_index_kept(g, "ab");
 	}
 }
+
+} // namespace parser_tests

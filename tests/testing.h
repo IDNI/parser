@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <utility>
 #include "parser.h"
+#include "first_sets_testing.h"
 #include "utility/devhelpers.h"
 
 namespace idni::testing
@@ -260,6 +261,12 @@ namespace idni::testing
 			ss << "\nelapsed parsing: ";
 			emeasure_time_end_to(start_p, end_p, ss) << "\t";
 		}
+		auto actual = snapshot<T, T>(r);
+		auto shadow = p.parse(input.c_str(), input.size(),
+			{ .start = opts.start, .debug = false,
+			  .enable_gc = parse_options<T>.enable_gc, .first_sets = false });
+		bool parity_error = actual != snapshot<T, T>(shadow);
+		if (parity_error) ss << "first-set parse or tree mismatch\n";
 		bool found = r.found;
 		bool found_orig = found;
 #ifdef PARSER_BINTREE_FOREST
@@ -381,7 +388,7 @@ namespace idni::testing
 			found = msg.find(opts.error_expected) ==
 					decltype(opts.error_expected)::npos;
 		bool fail = false;
-		if ((found == expect_fail) ||
+		if (parity_error || (found == expect_fail) ||
 			(found && opts.contains.size() && !contained))
 			fail = failed = true;
 		ss << (verbosity == 0 ? "\t" : "\n\t#") << " " << (fail ? "FAILED" : "OK") << "\n";
