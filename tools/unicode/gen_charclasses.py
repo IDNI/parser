@@ -7,8 +7,9 @@
 The first header holds a two-stage lookup table that maps each code point to
 a bitmask of the 12 <cctype> classes. The second holds a two-stage table of
 the digit value, the space and the printable properties, and the lowercase
-mappings and the uppercase mappings. Do not edit the headers by hand: change this script and run it
-again.
+mappings and the uppercase mappings. The third holds a two-stage table of the
+Bidi_Class of each code point. Do not edit the headers by hand: change this
+script and run it again.
 """
 
 import argparse
@@ -21,7 +22,8 @@ from pathlib import Path
 UNICODE_VERSION = "17.0.0"
 UCD_URL = "https://www.unicode.org/Public/{version}/ucd/{name}"
 UCD_FILES = ("UnicodeData.txt", "DerivedCoreProperties.txt", "PropList.txt",
-	"SpecialCasing.txt", "extracted/DerivedNumericType.txt", "ReadMe.txt")
+	"SpecialCasing.txt", "extracted/DerivedNumericType.txt",
+	"extracted/DerivedBidiClass.txt", "ReadMe.txt")
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def default_output_paths(version):
 	base = ROOT / "src" / "utility" / "unicode" / version
 	return (base / "charclasses_unicode.generated.h",
-		base / "unicode_properties.generated.h")
+		base / "unicode_properties.generated.h",
+		base / "bidi_class.generated.h")
 
 MAX_CP = 0x110000
 BLOCK_SIZE = 256
@@ -157,7 +160,8 @@ def parse_range_file(path):
 
 
 VERSIONED_FILES = ("PropList.txt", "DerivedCoreProperties.txt",
-	"SpecialCasing.txt", "extracted/DerivedNumericType.txt")
+	"SpecialCasing.txt", "extracted/DerivedNumericType.txt",
+	"extracted/DerivedBidiClass.txt")
 # UnicodeData.txt has no version line, so ReadMe.txt of the same folder
 # gives its version.
 README_VERSION = re.compile(r"for Version (\S+) of the Unicode Standard")
@@ -195,6 +199,53 @@ def read_ucd(ucd_dir):
 	derived = parse_range_file(ucd_dir / "DerivedCoreProperties.txt")
 	proplist = parse_range_file(ucd_dir / "PropList.txt")
 	return gc, derived, proplist
+
+
+# The Bidi_Class values in the order of UAX #9 table 4: the short name of
+# the data lines and the long name of the @missing lines. The index is the
+# value of the generated table and of the C++ enum bidi_class.
+BIDI_CLASSES = (
+	("L", "Left_To_Right"), ("R", "Right_To_Left"), ("AL", "Arabic_Letter"),
+	("EN", "European_Number"), ("ES", "European_Separator"),
+	("ET", "European_Terminator"), ("AN", "Arabic_Number"),
+	("CS", "Common_Separator"), ("NSM", "Nonspacing_Mark"),
+	("BN", "Boundary_Neutral"), ("B", "Paragraph_Separator"),
+	("S", "Segment_Separator"), ("WS", "White_Space"),
+	("ON", "Other_Neutral"), ("LRE", "Left_To_Right_Embedding"),
+	("LRO", "Left_To_Right_Override"), ("RLE", "Right_To_Left_Embedding"),
+	("RLO", "Right_To_Left_Override"), ("PDF", "Pop_Directional_Format"),
+	("LRI", "Left_To_Right_Isolate"), ("RLI", "Right_To_Left_Isolate"),
+	("FSI", "First_Strong_Isolate"), ("PDI", "Pop_Directional_Isolate"),
+)
+BIDI_INDEX = {name: i for i, names in enumerate(BIDI_CLASSES)
+	for name in names}
+BIDI_MISSING = re.compile(
+	r"#\s*@missing:\s*([0-9A-Fa-f]+)\.\.([0-9A-Fa-f]+)\s*;\s*(\w+)")
+
+
+def parse_bidi_class(path):
+	"""Return the Bidi_Class index of each code point and the default of
+	the whole range. data_lines() drops the @missing comments, so they are
+	read first. A later line wins, so a data line wins over a default."""
+	classes = [None] * MAX_CP
+	default = None
+	with open(path, encoding="utf-8") as f:
+		for line in f:
+			m = BIDI_MISSING.match(line.strip())
+			if not m:
+				continue
+			lo, hi = int(m.group(1), 16), int(m.group(2), 16)
+			value = BIDI_INDEX[m.group(3)]
+			if lo == 0 and hi == MAX_CP - 1:
+				default = value
+			classes[lo:hi + 1] = [value] * (hi + 1 - lo)
+	for line in data_lines(path):
+		cps, value = (field.strip() for field in line.split(";"))
+		lo, _, hi = cps.partition("..")
+		lo = int(lo, 16)
+		hi = int(hi, 16) if hi else lo
+		classes[lo:hi + 1] = [BIDI_INDEX[value]] * (hi + 1 - lo)
+	return classes, default
 
 
 # The bits of a word of the properties table. The low four bits hold the
@@ -428,6 +479,89 @@ inline constexpr uint16_t props_stage1[{stage1_len}] = {{
 """
 
 
+BIDI_TOP = """\
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// Unicode Bidi_Class lookup tables for char32_t.
+// Unicode version: {version}
+
+#ifndef __IDNI__PARSER__UTILITY__BIDI_CLASS_GENERATED_H__
+#define __IDNI__PARSER__UTILITY__BIDI_CLASS_GENERATED_H__
+
+#include <cstdint>
+
+namespace idni::charclasses::unicode::tables {{
+
+inline constexpr const char* bidi_unicode_version = "{version}";
+
+// A value of bidi_stage2 is the index of a Bidi_Class in the order of
+// UAX #9 table 4:
+// {names}.
+inline constexpr uint8_t bidi_class_count = {count};
+
+// The class of a code point without a data line and outside each block
+// that has its own @missing line.
+inline constexpr uint8_t bidi_default = {default};
+
+// Stage 1: maps the high bits (cp >> 8) to a block index.
+// {stage1_len} entries, {blocks} unique blocks.
+inline constexpr uint16_t bidi_stage1[{stage1_len}] = {{
+"""
+
+
+def render_bidi_header(version, stage1, stage2, blocks, default):
+	out = [BIDI_TOP.format(version=version, stage1_len=len(stage1),
+		blocks=blocks, default=default, count=len(BIDI_CLASSES),
+		names=", ".join(short for short, _ in BIDI_CLASSES))]
+	emit_array(out, stage1)
+	out.append(f"\n}};\n\ninline constexpr uint8_t bidi_stage2[{len(stage2)}] = {{\n")
+	rows = []
+	for i in range(0, len(stage2), 16):
+		rows.append("    " + ", ".join(f"{v:2d}" for v in stage2[i:i + 16]))
+	out.append(",\n".join(rows))
+	out.append("\n};\n\n} // namespace idni::charclasses::unicode::tables\n\n"
+		"#endif //__IDNI__PARSER__UTILITY__BIDI_CLASS_GENERATED_H__\n")
+	return "".join(out)
+
+
+# (code point, the short name of its Bidi_Class) in both versions: one of
+# each class, and the @missing defaults of unassigned code points.
+BIDI_CHECKS = (
+	(0x0041, "L"), (0x05D0, "R"), (0x0627, "AL"), (0x0030, "EN"),
+	(0x002B, "ES"), (0x0023, "ET"), (0x0660, "AN"), (0x002C, "CS"),
+	(0x0300, "NSM"), (0x00AD, "BN"), (0x000A, "B"), (0x0009, "S"),
+	(0x0020, "WS"), (0x0021, "ON"), (0x202A, "LRE"), (0x202D, "LRO"),
+	(0x202B, "RLE"), (0x202E, "RLO"), (0x202C, "PDF"), (0x2066, "LRI"),
+	(0x2067, "RLI"), (0x2068, "FSI"), (0x2069, "PDI"), (0x0000, "BN"),
+	(0x05FF, "R"), (0x07BF, "AL"), (0x20CF, "ET"), (0x1EFFF, "R"),
+	(0xFDD0, "BN"), (0x10FFFF, "BN"), (0x30000, "L"),
+)
+
+
+def bidi_selftest(classes, default, stage1, stage2, fields_of):
+	errors = []
+	if default != BIDI_INDEX["L"]:
+		errors.append("the default of 0000..10FFFF is not Left_To_Right")
+	if None in classes:
+		errors.append(f"U+{classes.index(None):04X} has no Bidi_Class")
+	for cp in range(MAX_CP):
+		got = stage2[stage1[cp >> 8] * BLOCK_SIZE + (cp & (BLOCK_SIZE - 1))]
+		if got != classes[cp]:
+			errors.append(f"U+{cp:04X}: table {got}, computed {classes[cp]}")
+	# UnicodeData.txt field 4 is the Bidi_Class of an assigned code point.
+	for cp, f in fields_of.items():
+		if BIDI_INDEX[f[4]] != classes[cp]:
+			errors.append(f"U+{cp:04X}: Bidi_Class {f[4]} in UnicodeData.txt")
+	for cp, name in BIDI_CHECKS:
+		if classes[cp] != BIDI_INDEX[name]:
+			errors.append(f"U+{cp:04X}: Bidi_Class is not {name}")
+	if set(classes) != set(range(len(BIDI_CLASSES))):
+		errors.append("a Bidi_Class has no code point")
+	report_errors(errors)
+	return not errors
+
+
 def emit_hex32(out, values, per_row):
 	rows = []
 	for i in range(0, len(values), per_row):
@@ -648,15 +782,20 @@ def main():
 	parser.add_argument("--properties-output",
 		help="header of the properties to write (default "
 		"src/utility/unicode/<version>/unicode_properties.generated.h)")
+	parser.add_argument("--bidi-output",
+		help="header of the Bidi_Class to write (default "
+		"src/utility/unicode/<version>/bidi_class.generated.h)")
 	parser.add_argument("--selftest", action="store_true",
 		help="check the tables against the UCD files, do not write the header")
 	args = parser.parse_args()
-	default_output, default_properties_output = default_output_paths(
-		args.unicode_version)
+	default_output, default_properties_output, default_bidi_output = \
+		default_output_paths(args.unicode_version)
 	if not args.output:
 		args.output = default_output
 	if not args.properties_output:
 		args.properties_output = default_properties_output
+	if not args.bidi_output:
+		args.bidi_output = default_bidi_output
 
 	ucd_dir = args.ucd_dir or download_ucd(args.unicode_version, args.cache_dir)
 	error = check_ucd_version(ucd_dir, args.unicode_version)
@@ -676,12 +815,17 @@ def main():
 	p_stage1, p_stage2, p_blocks = build_two_stage(words)
 	lower = compute_case(fields_of, special_lower, SIMPLE_LOWER_FIELD)
 	upper = compute_case(fields_of, special_upper, SIMPLE_UPPER_FIELD)
+	bidi, bidi_default = parse_bidi_class(
+		Path(ucd_dir) / "extracted" / "DerivedBidiClass.txt")
+	b_stage1, b_stage2, b_blocks = build_two_stage(bidi)
 
 	if args.selftest:
 		ok = selftest(props, stage1, stage2, gc, derived, proplist)
 		ok = properties_selftest(words, p_stage1, p_stage2, fields_of,
 			proplist, derived, numeric_type, lower, upper, special_lower,
 			special_upper) and ok
+		ok = bidi_selftest(bidi, bidi_default, b_stage1, b_stage2,
+			fields_of) and ok
 		return 0 if ok else 1
 
 	text = render_header(args.unicode_version, stage1, stage2, blocks)
@@ -698,6 +842,13 @@ def main():
 	print(f"wrote {args.properties_output}: {p_blocks} unique blocks, "
 		f"{len(lower[0])} simple and {len(lower[1])} full lowercase mappings, "
 		f"{len(upper[0])} simple and {len(upper[1])} full uppercase mappings",
+		file=sys.stderr)
+	text = render_bidi_header(args.unicode_version, b_stage1, b_stage2,
+		b_blocks, bidi_default)
+	Path(args.bidi_output).parent.mkdir(parents=True, exist_ok=True)
+	with open(args.bidi_output, "w", encoding="utf-8", newline="\n") as f:
+		f.write(text)
+	print(f"wrote {args.bidi_output}: {b_blocks} unique blocks",
 		file=sys.stderr)
 	return 0
 
