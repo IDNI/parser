@@ -33,10 +33,13 @@ set(TAU_PARSER_HEADERS
 	utility/charclasses.h
 	utility/charclasses.impl.h
 	utility/unicode_properties.h
+	utility/bidi_class.h
 	utility/unicode/17.0.0/charclasses_unicode.generated.h
 	utility/unicode/17.0.0/unicode_properties.generated.h
+	utility/unicode/17.0.0/bidi_class.generated.h
 	utility/unicode/16.0.0/charclasses_unicode.generated.h
 	utility/unicode/16.0.0/unicode_properties.generated.h
+	utility/unicode/16.0.0/bidi_class.generated.h
 	utility/python_charclasses.h
 	utility/decimal.h
 	utility/decimal.tmpl.h
