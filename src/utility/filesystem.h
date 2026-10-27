@@ -282,6 +282,40 @@ private:
 	std::unique_ptr<file_outbuf> buf_;
 };
 
+/// An exclusive lock on a file, so only one writer uses a resource. It binds
+/// to the open file, not to the process, and the file stays after the
+/// release. docs/filesystem.md gives the rules and the limits.
+class file_lock {
+public:
+	file_lock() = default;
+	~file_lock();
+	file_lock(const file_lock&) = delete;
+	file_lock& operator=(const file_lock&) = delete;
+	file_lock(file_lock&& o) noexcept;
+	file_lock& operator=(file_lock&& o) noexcept;
+
+	/// Opens or creates @p p and takes an exclusive lock with no wait. A
+	/// lock that another open file holds is code::locked.
+	/// docs/filesystem.md gives the other errors.
+	static result<file_lock> try_lock(const path& p);
+
+	/// Releases the lock now when no other descriptor has the same open file,
+	/// also when the close fails. A lock that holds nothing does nothing. A
+	/// failure is code::io_error with label::path and label::error_number.
+	result<void> unlock();
+
+	/// True while the object holds the lock.
+	bool locked() const;
+
+private:
+	file_lock(file_handle f, path p);
+	// Zero or the system error, with no allocation, so the destructor and
+	// the move can call it.
+	int release() noexcept;
+	file_handle f_ = invalid_file_handle;
+	path p_;
+};
+
 /**
  * @brief The access mode for a mapped file.
  * The enumerators sit directly in idni::fs, not behind mmap_mode::,

@@ -3,22 +3,32 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
+#include "failing_new.h"
+#include "utility/environment.h"
 #include "utility/filesystem.h"
 
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <iostream>
 #include <thread>
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#ifndef __EMSCRIPTEN__
+#include "serve/tgf_serve_process.h"
 #endif
 
 using namespace idni;
@@ -562,5 +572,234 @@ TEST_CASE("open of a missing file gives errno, not an exit code") {
 	CHECK(printed(f.report()).find("errno=") != std::string::npos);
 	CHECK(printed(f.report()).find("exit code=") == std::string::npos);
 }
+
+} // TEST_SUITE
+
+TEST_SUITE("fs::file_lock") {
+
+using diagnostics::code;
+
+#ifdef __EMSCRIPTEN__
+TEST_CASE("wasm gives unsupported_operation") {
+	temp_folder t("doctest_filesystem_lock_wasm.tmp");
+	auto r = fs::file_lock::try_lock(t.file("app.lock"));
+	REQUIRE_FALSE(r.has_value());
+	CHECK(r.report().first_error_code() == code::unsupported_operation);
+}
+#else
+
+// The child copy of this binary locks the path in this variable.
+constexpr const char* lock_child_variable = "IDNI_FS_LOCK_CHILD";
+
+std::string self_executable() {
+#if defined(_WIN32)
+	std::wstring buf(512, L'\0');
+	for (;;) {
+		const DWORD n = ::GetModuleFileNameW(nullptr, buf.data(),
+			static_cast<DWORD>(buf.size()));
+		if (n == 0) return {};
+		if (n < buf.size()) return fs::to_utf8(buf.substr(0, n));
+		buf.resize(buf.size() * 2);
+	}
+#elif defined(__APPLE__)
+	uint32_t n = 0;
+	::_NSGetExecutablePath(nullptr, &n);
+	std::string buf(n, '\0');
+	if (::_NSGetExecutablePath(buf.data(), &n) != 0) return {};
+	return std::string(buf.c_str());
+#else
+	std::error_code ec;
+	return sfs::read_symlink("/proc/self/exe", ec).string();
+#endif
+}
+
+void set_lock_child_path(const fs::path* p) {
+#ifdef _WIN32
+	const std::wstring name = fs::to_path(lock_child_variable);
+	::SetEnvironmentVariableW(name.c_str(), p ? p->c_str() : nullptr);
+#else
+	if (p) ::setenv(lock_child_variable, p->c_str(), 1);
+	else ::unsetenv(lock_child_variable);
+#endif
+}
+
+// Runs only in the child of the case below. It holds the lock until a
+// line comes on its input.
+TEST_CASE("lock child") {
+	auto v = env_value(lock_child_variable);
+	if (!v.has_value() || !v.value()) return;
+	auto r = fs::file_lock::try_lock(fs::to_path(*v.value()));
+	std::cout << (r.has_value() ? "lock: held" : "lock: failed")
+		<< std::endl;
+	std::string line;
+	std::getline(std::cin, line);
+}
+
+TEST_CASE("a second lock fails with locked until unlock") {
+	temp_folder t("doctest_filesystem_lock_twice.tmp");
+	const fs::path p = t.file("app.lock");
+	auto first = fs::file_lock::try_lock(p);
+	REQUIRE(first.has_value());
+	fs::file_lock lock = std::move(first).value();
+	CHECK(lock.locked());
+	auto second = fs::file_lock::try_lock(p);
+	REQUIRE_FALSE(second.has_value());
+	CHECK(second.report().first_error_code() == code::locked);
+	std::ostringstream os;
+	second.report().print(os);
+	CHECK(os.str().find("app.lock") != std::string::npos);
+	CHECK(lock.unlock().has_value());
+	CHECK_FALSE(lock.locked());
+	CHECK(lock.unlock().has_value());
+	CHECK(fs::exists(p));
+	auto third = fs::file_lock::try_lock(p);
+	CHECK(third.has_value());
+}
+
+TEST_CASE("a lock of a child process gives locked until the child exits") {
+	temp_folder t("doctest_filesystem_lock_child.tmp");
+	const fs::path p = t.file("app.lock");
+	const std::string exe = self_executable();
+	REQUIRE_FALSE(exe.empty());
+	tgf_serve_test::child_process child;
+	set_lock_child_path(&p);
+	const bool started = child.start(exe,
+		{ "--test-case=lock child", "--no-intro", "--no-version" });
+	set_lock_child_path(nullptr);
+	REQUIRE(started);
+	std::string line;
+	while (child.read_stdout_line(line, 30000)
+			&& line.rfind("lock: ", 0) != 0) {}
+	REQUIRE(line == "lock: held");
+	auto held = fs::file_lock::try_lock(p);
+	REQUIRE_FALSE(held.has_value());
+	CHECK(held.report().first_error_code() == code::locked);
+	REQUIRE(child.write_stdin("release"));
+	// The output ends when the child exits.
+	while (child.read_stdout_line(line, 30000)) {}
+	child.stop();
+	auto after = fs::file_lock::try_lock(p);
+	CHECK(after.has_value());
+}
+
+TEST_CASE("a symbolic link at the path is an error and its target stays absent") {
+	temp_folder t("doctest_filesystem_lock_link.tmp");
+	const fs::path target = t.file("target.lock");
+	const fs::path p = t.file("app.lock");
+#ifdef _WIN32
+#ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
+#endif
+	if (!::CreateSymbolicLinkW(p.c_str(), target.c_str(),
+			SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+		MESSAGE("no privilege to create a symbolic link");
+		return;
+	}
+#else
+	REQUIRE(::symlink(target.c_str(), p.c_str()) == 0);
+#endif
+	auto r = fs::file_lock::try_lock(p);
+	REQUIRE_FALSE(r.has_value());
+	CHECK(has_io_error(r.report()));
+	CHECK_FALSE(fs::exists(target));
+}
+
+TEST_CASE("a folder at the path is an error and the folder stays") {
+	temp_folder t("doctest_filesystem_lock_folder.tmp");
+	const fs::path p = t.file("app.lock");
+	std::error_code ec;
+	REQUIRE(sfs::create_directory(sfs::path(p), ec));
+	auto r = fs::file_lock::try_lock(p);
+	REQUIRE_FALSE(r.has_value());
+	CHECK(has_io_error(r.report()));
+	CHECK(sfs::is_directory(sfs::path(p), ec));
+}
+
+TEST_CASE("a move keeps the lock and the moved-from lock holds nothing") {
+	temp_folder t("doctest_filesystem_lock_move.tmp");
+	const fs::path p = t.file("app.lock");
+	auto r = fs::file_lock::try_lock(p);
+	REQUIRE(r.has_value());
+	fs::file_lock a = std::move(r).value();
+	fs::file_lock b = std::move(a);
+	CHECK_FALSE(a.locked());
+	CHECK(b.locked());
+	fs::file_lock c;
+	c = std::move(b);
+	CHECK_FALSE(b.locked());
+	CHECK(c.locked());
+	CHECK(fs::file_lock::try_lock(p).report().first_error_code()
+		== code::locked);
+	CHECK(c.unlock().has_value());
+	CHECK(fs::file_lock::try_lock(p).has_value());
+}
+
+TEST_CASE("a failed allocation of try_lock keeps no lock") {
+	temp_folder t("doctest_filesystem_lock_new.tmp");
+	// longer than the small buffer of a string
+	const fs::path p = t.file(std::string(80, 'l') + ".lock");
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		std::size_t calls = 0;
+		try {
+			allocation_scope allocations(nth);
+			auto r = fs::file_lock::try_lock(p);
+			calls = new_calls;
+		} catch (const std::bad_alloc&) {
+			calls = nth;
+		}
+		REQUIRE(fs::file_lock::try_lock(p).has_value());
+		if (calls < nth) {
+			CHECK(nth > 1);
+			break;
+		}
+	}
+}
+
+TEST_CASE("the release of a lock allocates nothing") {
+	temp_folder t("doctest_filesystem_lock_release.tmp");
+	const fs::path p = t.file("app.lock");
+	const fs::path q = t.file("other.lock");
+	std::size_t calls = 0;
+	{
+		auto r = fs::file_lock::try_lock(p);
+		REQUIRE(r.has_value());
+		auto s = fs::file_lock::try_lock(q);
+		REQUIRE(s.has_value());
+		fs::file_lock a = std::move(r).value();
+		fs::file_lock b = std::move(s).value();
+		allocation_scope allocations(0);
+		a = std::move(b);
+		calls = new_calls;
+	}
+	CHECK(calls == 0);
+	CHECK(fs::file_lock::try_lock(p).has_value());
+	CHECK(fs::file_lock::try_lock(q).has_value());
+}
+
+#ifndef _WIN32
+// Windows has no FIFO in a folder.
+TEST_CASE("a FIFO at the path is an error and the FIFO stays") {
+	temp_folder t("doctest_filesystem_lock_fifo.tmp");
+	const fs::path p = t.file("app.lock");
+	REQUIRE(::mkfifo(p.c_str(), 0600) == 0);
+	auto r = fs::file_lock::try_lock(p);
+	REQUIRE_FALSE(r.has_value());
+	CHECK(has_io_error(r.report()));
+	struct stat st{};
+	REQUIRE(::lstat(p.c_str(), &st) == 0);
+	CHECK(S_ISFIFO(st.st_mode));
+}
+
+TEST_CASE("a new lock file gets mode 0600") {
+	temp_folder t("doctest_filesystem_lock_mode.tmp");
+	const fs::path p = t.file("app.lock");
+	auto r = fs::file_lock::try_lock(p);
+	REQUIRE(r.has_value());
+	CHECK(mode_of(p) == 0600);
+}
+#endif
+
+#endif // __EMSCRIPTEN__
 
 } // TEST_SUITE

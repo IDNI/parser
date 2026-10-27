@@ -107,6 +107,47 @@ A `file_handle` is a raw handle, not an owning type. The caller that opens or cr
 The destructor deletes the file it owns. A moved-from `temp_file` owns nothing, so its destructor deletes nothing.
 
 
+## file_lock
+
+`fs::file_lock` is an exclusive lock on a file. Use it to make sure that only one writer uses a resource, for example a data folder.
+
+```
+class file_lock {
+public:
+    static result<file_lock> try_lock(const path& p);
+    result<void> unlock();
+    bool locked() const;
+};
+```
+
+`try_lock` opens or creates the file at `p` and takes an exclusive lock. It does not wait. A new file gets mode 0600 less the bits of the umask on POSIX. A child program does not inherit the handle.
+
+| Failure | Code |
+|---|---|
+| Another open file holds the lock. | `code::locked` |
+| The platform is WebAssembly. | `code::unsupported_operation` |
+| A symbolic link, a junction, a folder or another file that is not regular is at `p`. | `code::io_error` |
+| A system call fails. | `code::io_error`, with the system error number in `label::error_number` |
+
+Each error names the path in `label::path`. A caller tests `report().first_error_code() == code::locked` to tell a held lock from an I/O error.
+
+`unlock` closes the open file of the object. This releases the lock now when no other descriptor has the same open file. A lock that holds nothing does nothing. The destructor also releases the lock, but it drops a close error. Call `unlock` to see that error.
+
+The object can move and cannot copy. A moved-from lock holds nothing.
+
+On POSIX, the lock is a `flock` on a file that `open` opens with `O_NOFOLLOW`. On Windows, the lock is a `LockFileEx` over the whole file, on a handle that `CreateFileW` opens with `FILE_FLAG_OPEN_REPARSE_POINT`.
+
+The lock binds to the open file, not to the process. A second `try_lock` of the same path fails also in the same process. The operating system releases the lock when the last descriptor of the open file closes, also after a crash. On POSIX, a forked child shares the open file. It keeps the lock until it closes its copy, exits, or starts another program, also after an `unlock` in the parent.
+
+The lock file stays after the release. A removal of the file races with a new lock of the same path: a second process can lock the old file while a third process makes a new file. Thus the lock never deletes the file.
+
+Limits:
+
+- Only the last part of the path is checked for a symbolic link. A symbolic link in a parent folder is followed.
+- No lock on a network file system is promised.
+- WebAssembly has one process and no real lock, so `try_lock` always fails there.
+
+
 ## memory_map
 
 `fs::memory_map` opens a file and maps it into memory as two separate steps. It moves through three states.
