@@ -14,6 +14,7 @@
 #include <cwchar>
 #include <filesystem>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -30,6 +31,9 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#ifndef __EMSCRIPTEN__
+#include <sys/file.h>
+#endif
 #endif
 
 #include "filesystem.h"
@@ -86,6 +90,19 @@ inline result<size_t> size(const path& p) {
 	return r.with_value(static_cast<size_t>(s.st_size));
 }
 #endif
+
+namespace detail {
+
+// Zero or the system error, with no allocation.
+inline int close_error(file_handle f) noexcept {
+#ifdef _WIN32
+	return ::CloseHandle(f) ? 0 : static_cast<int>(::GetLastError());
+#else
+	return ::close(f) == 0 ? 0 : errno;
+#endif
+}
+
+} // namespace detail
 
 #ifdef _WIN32
 inline result<bool> unlink(const path& p) {
@@ -215,6 +232,26 @@ inline void private_path_error(diagnostics::report& rep,
 
 // The temp file of fs::replace is <path><temp_infix><unique part>.
 inline constexpr std::string_view temp_infix = ".tmp.";
+
+class unique_handle {
+public:
+	explicit unique_handle(file_handle f = invalid_file_handle) : f_(f) {}
+	~unique_handle() { reset(); }
+	unique_handle(const unique_handle&) = delete;
+	unique_handle& operator=(const unique_handle&) = delete;
+	unique_handle(unique_handle&& other) noexcept : f_(other.release()) {}
+	unique_handle& operator=(unique_handle&& other) noexcept {
+		if (this != &other) { reset(); f_ = other.release(); }
+		return *this;
+	}
+	file_handle get() const { return f_; }
+	file_handle release() { return std::exchange(f_, invalid_file_handle); }
+	int reset() {
+		return f_ == invalid_file_handle ? 0 : close_error(release());
+	}
+private:
+	file_handle f_;
+};
 
 #ifndef _WIN32
 // The whole of @p text, also after a short write or a signal.
@@ -932,6 +969,157 @@ inline result<file_ostream> open_private_append(const path& p) {
 	}
 	return r.with_value(file_ostream(fd));
 #endif
+}
+
+inline file_lock::file_lock(file_handle f, path p)
+	: f_(f), p_(std::move(p)) {}
+
+inline file_lock::~file_lock() { (void)release(); }
+
+inline file_lock::file_lock(file_lock&& o) noexcept
+	: f_(o.f_), p_(std::move(o.p_))
+{
+	o.f_ = invalid_file_handle;
+}
+
+inline file_lock& file_lock::operator=(file_lock&& o) noexcept {
+	if (this == &o) return *this;
+	(void)release();
+	f_ = o.f_;
+	p_ = std::move(o.p_);
+	o.f_ = invalid_file_handle;
+	return *this;
+}
+
+inline bool file_lock::locked() const { return f_ != invalid_file_handle; }
+
+namespace detail {
+
+inline void lock_held_error(diagnostics::report& rep, const path& p) {
+	using label = idni::parser_strings::label;
+	rep.error(diagnostics::code::locked,
+		"another open file holds the lock", { { label::path, to_utf8(p) } });
+}
+
+} // namespace detail
+
+#if defined(__EMSCRIPTEN__)
+// Emscripten has one process and a flock that always succeeds, so a lock
+// there would not lock.
+inline result<file_lock> file_lock::try_lock(const path& p) {
+	using label = idni::parser_strings::label;
+	result<file_lock> r;
+	return r.with_error(diagnostics::code::unsupported_operation,
+		"WebAssembly has no file lock", { { label::path, to_utf8(p) } });
+}
+#elif defined(_WIN32)
+inline result<file_lock> file_lock::try_lock(const path& p) {
+	result<file_lock> r;
+	// FILE_FLAG_OPEN_REPARSE_POINT opens a link itself, so its target is
+	// never created or locked. No security attributes, so a child program
+	// does not inherit the handle.
+	detail::unique_handle h(::CreateFileW(p.c_str(),
+		GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		nullptr, OPEN_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+	if (h.get() == invalid_file_handle) {
+		detail::private_path_error(r.report(),
+			"failed to open the lock file", p,
+			static_cast<int>(::GetLastError()));
+		return r;
+	}
+	BY_HANDLE_FILE_INFORMATION info{};
+	if (!::GetFileInformationByHandle(h.get(), &info)) {
+		const DWORD err = ::GetLastError();
+		detail::private_path_error(r.report(),
+			"failed to read the lock file information", p,
+			static_cast<int>(err));
+		return r;
+	}
+	if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+		detail::private_path_error(r.report(),
+			"the lock path is a symbolic link or a junction", p);
+		return r;
+	}
+	if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+		detail::private_path_error(r.report(),
+			"the lock path is not a regular file", p);
+		return r;
+	}
+	// no allocation stands between the lock and its owner
+	path lock_path = p;
+	OVERLAPPED ov{};
+	if (!::LockFileEx(h.get(),
+			LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+			0, MAXDWORD, MAXDWORD, &ov)) {
+		const DWORD err = ::GetLastError();
+		if (err == ERROR_LOCK_VIOLATION) detail::lock_held_error(r.report(), p);
+		else detail::private_path_error(r.report(),
+			"failed to lock the file", p, static_cast<int>(err));
+		return r;
+	}
+	return r.with_value(file_lock(h.release(), std::move(lock_path)));
+}
+#else
+inline result<file_lock> file_lock::try_lock(const path& p) {
+	result<file_lock> r;
+	detail::unique_handle fd(::open(p.c_str(),
+		O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR));
+	if (fd.get() < 0) {
+		const int err = errno;
+		detail::private_path_error(r.report(), err == ELOOP
+				? "the lock path is a symbolic link"
+				: "failed to open the lock file", p, err);
+		return r;
+	}
+	struct stat st{};
+	if (::fstat(fd.get(), &st) != 0) {
+		const int err = errno;
+		detail::private_path_error(r.report(),
+			"failed to read the lock file status", p, err);
+		return r;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		detail::private_path_error(r.report(),
+			"the lock path is not a regular file", p);
+		return r;
+	}
+	// no allocation stands between the lock and its owner
+	path lock_path = p;
+	if (::flock(fd.get(), LOCK_EX | LOCK_NB) != 0) {
+		const int err = errno;
+		if (err == EWOULDBLOCK) detail::lock_held_error(r.report(), p);
+		else detail::private_path_error(r.report(),
+			"failed to lock the file", p, err);
+		return r;
+	}
+	return r.with_value(file_lock(fd.release(), std::move(lock_path)));
+}
+#endif
+
+inline int file_lock::release() noexcept {
+	const file_handle f = std::exchange(f_, invalid_file_handle);
+	if (f == invalid_file_handle) return 0;
+#ifdef _WIN32
+	// Windows releases the lock of a closed handle only after some delay.
+	OVERLAPPED ov{};
+	const int unlock_err = ::UnlockFileEx(f, 0, MAXDWORD, MAXDWORD, &ov)
+		? 0 : static_cast<int>(::GetLastError());
+	const int close_err = detail::close_error(f);
+	return unlock_err ? unlock_err : close_err;
+#else
+	return detail::close_error(f);
+#endif
+}
+
+inline result<void> file_lock::unlock() {
+	result<void> r;
+	if (const int err = release()) {
+		detail::private_path_error(r.report(),
+			"failed to release the lock", p_, err);
+		return r;
+	}
+	return r.with_value();
 }
 
 } // namespace idni::fs
