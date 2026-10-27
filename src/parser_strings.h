@@ -103,7 +103,8 @@ using id_t = idni::int_t;
 	X(error_number,       "errno") \
 	X(depth,              "depth") \
 	X(digits,             "digits") \
-	X(index,              "index")
+	X(index,              "index") \
+	X(rule,               "rule")
 
 // Human-readable labels for idni::diagnostics::code values.
 // Sentence form: capital first word, trailing period.
@@ -261,6 +262,13 @@ struct messages {
 		"A JSON number is NaN or an infinity";
 	static constexpr sv json_integer_text       =
 		"The text is no canonical decimal integer";
+	// decimal integer text errors
+	static constexpr sv decimal_text            =
+		"The text is no decimal integer";
+	static constexpr sv decimal_range           =
+		"The decimal integer is out of the range";
+	static constexpr sv decimal_limits          =
+		"The lowest value is above the highest value";
 	static constexpr sv secret_signals_unwatched =
 		"Cannot watch the signals of the terminal";
 	// a REPL text that goes on in the next line
@@ -401,6 +409,17 @@ struct messages {
 	static constexpr sv code_registered_twice =
 		"The code is registered twice";
 	static constexpr sv code_without_label = "The code has no label";
+};
+
+// The rules of decimal integer text, as the label rule names them.
+struct decimal_rule {
+	using sv = std::string_view;
+	static constexpr sv empty         = "empty";
+	static constexpr sv not_digit     = "not a digit";
+	static constexpr sv leading_zero  = "leading zero";
+	static constexpr sv negative_zero = "negative zero";
+	static constexpr sv below_lowest  = "below the lowest value";
+	static constexpr sv above_highest = "above the highest value";
 };
 
 struct counters {
