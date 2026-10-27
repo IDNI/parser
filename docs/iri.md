@@ -82,6 +82,57 @@ These texts are errors:
 - brackets, for example `[::1]`;
 - a zone id, for example `::1%eth0`.
 
+## Check an IRI, a URI and the bidi rules
+
+`src/format/iri/iri.h` has three checks on the IRI parser.
+
+```
+bool format::iri::is_iri(std::string_view text);
+bool format::iri::is_uri(std::string_view text);
+diagnostics::result<void> format::iri::bidi_ok(std::string_view text);
+```
+
+- `is_iri` is true when the whole text is the rule `iri`: an IRI with a scheme.
+  A fragment is legal. Any scheme is legal, for example `urn:isbn:0451450523` or `x:y`.
+  A relative reference, for example `//h/p`, `/p` or `p`, is no IRI.
+  The empty text, malformed UTF-8, a surrogate and a NUL byte are no IRI.
+  A literal bidi format character (U+200E, U+200F, U+202A to U+202E) is no IRI by RFC 3987 section 4.1, but its percent triplet is legal.
+- `is_uri` is true when the text is an IRI and each byte is ASCII.
+  A percent triplet is syntax, so `x:/%FF` is a URI.
+  `http://résumé.example.org` is no URI, and `http://r%C3%A9sum%C3%A9.example.org` is a URI.
+- `bidi_ok` checks the bidi rules of RFC 3987 section 4.2.
+
+### The bidi rules
+
+RFC 3987 gives the bidi rules as SHOULD rules. Thus `is_iri` accepts an IRI that breaks them.
+`bidi_ok` checks them separately and reports each rule that fails.
+
+The check applies to each component alone, one by one, not to the whole IRI.
+The components are `iuserinfo`, each dot-separated label of `ireg_name`, each path segment, `iquery` and `ifragment`.
+For each component that holds a character of the Bidi_Class R or AL:
+
+| rule | the component must |
+|---|---|
+| `mixed` | hold no character of the Bidi_Class L |
+| `start` | start with an R or AL character |
+| `end` | end with an R or AL character |
+
+A digit (EN or AN) is legal only inside such a component.
+For example, `http://ab.CDE123FGH.ij/` passes and `http://ab.cd.ef/GH1/` fails with `end`.
+The upper case letters stand for right-to-left letters, as in RFC 3987 section 4.4.
+
+The check does not decode a percent triplet.
+Each character of the triplet counts as it is: `%` is ET, a digit is EN and a hex letter is L.
+Thus `%D7%90` in a right-to-left segment breaks the `mixed` rule.
+
+A text that is no IRI is an error with the code `invalid_argument`, the message `not an IRI` and the text in the label `value`.
+Each failed rule is an error with the code `invalid_argument`.
+Its labels are `rule`, `component` (the grammar name, for example `isegment`) and `value` (the text of the component).
+
+The three functions use the shared IRI parser, so only one thread may call them at a time.
+The same rule applies to `format::json`.
+
+
 ## Names
 
 A TGF name cannot have a `-`, so the grammar uses the RFC names in snake case.
