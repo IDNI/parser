@@ -47,6 +47,41 @@ iri_parser::instance().parse(a.data(), a.size(), po).found; // true
 - The shaped tree keeps the nodes `h16`, `ls32`, `ipv4address` and `dec_octet`.
   The tree inlines `alpha`, `digit`, `hexdig`, `h16_colon` and the `h16_colon_upto_<n>` helpers.
 
+## IP address bytes
+
+`src/format/iri/iri_ip.h` reads the bytes of an IP address with the IRI parser.
+It uses no system header and no network code.
+
+```
+diagnostics::result<std::array<uint8_t, 4>>  format::iri::ipv4_bytes(std::string_view text);
+diagnostics::result<std::array<uint8_t, 16>> format::iri::ipv6_bytes(std::string_view text);
+```
+
+- The parse starts at `ipv4address` or `ipv6address` and must take the whole text.
+- A pre-order walk over the parse tree collects each `h16` and `dec_octet` in source order.
+- A dotted tail gives the last two 16-bit groups. A `::` gives the missing zero groups.
+- The bytes are in network order: each 16-bit group gives its high byte first.
+- The two functions use the shared IRI parser, so only one thread may call them at a time.
+  The same rule applies to `format::json`.
+- Each different address text adds nodes to the shared tree pool, and `iri_parser::tree::gc()` frees the nodes that no handle keeps.
+
+| text | bytes |
+|---|---|
+| `127.0.0.1` | `7f 00 00 01` |
+| `::1`, `0::1`, `0:0:0:0:0:0:0:1`, `::0.0.0.1` | 15 zero bytes, then `01` |
+| `::ffff:127.0.0.1`, `::FFFF:7f00:1` | 10 zero bytes, then `ff ff 7f 00 00 01` |
+| `::127.0.0.1` | 12 zero bytes, then `7f 00 00 01` |
+
+A text that is not the whole rule is an error with the code `invalid_argument`.
+The message is `not an IPv4 address` or `not an IPv6 address`, and the label `value` has the text.
+A text longer than 15 bytes for `ipv4_bytes`, or longer than 45 bytes for `ipv6_bytes`, gets no parse.
+Its error has the labels `size` and `limit`, and no label `value`.
+These texts are errors:
+- trailing text or a space, and an embedded NUL byte, for example `127.0.0.1\0x`;
+- a short or octal IPv4 form, for example `127.1` or `0177.0.0.1`;
+- brackets, for example `[::1]`;
+- a zone id, for example `::1%eth0`.
+
 ## Names
 
 A TGF name cannot have a `-`, so the grammar uses the RFC names in snake case.

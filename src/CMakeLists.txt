@@ -21,6 +21,7 @@ set(TAU_PARSER_HEADERS
 	format/json/json.h
 	format/json/json.tmpl.h
 	format/json/json_parser.generated.h
+	format/iri/iri_ip.h
 	format/iri/iri_parser.generated.h
 	format/json/json_tree.tmpl.h
 	format/json/json_tree_builders.tmpl.h
