@@ -998,6 +998,26 @@ TEST_SUITE("grammar options") {
 		}
 	}
 
+	TEST_CASE("set_variant keeps the grammar when the profile is the same") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, variants_tgf);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		REQUIRE(g.set_variant("vb").has_value());
+		parser<char> p(g);
+		REQUIRE(g.set_variant("vb").has_value());
+		CHECK(g.opt().variant == "vb");
+		CHECK(g.opt().enabled_guards == set<string>{ "b" });
+		CHECK(p.parse("b", 1).found);
+		CHECK_FALSE(p.parse("a", 1).found);
+		// the same name with other guards still rebuilds the profile
+		g.set_enabled_productions({ "a" });
+		REQUIRE(g.set_variant("vb").has_value());
+		CHECK(g.opt().enabled_guards == set<string>{ "b" });
+		CHECK(p.parse("b", 1).found);
+		CHECK_FALSE(p.parse("a", 1).found);
+	}
+
 	TEST_CASE("@variant selects one of two profiles with one set of guards") {
 		options_repository repo;
 		options_scope scope(repo);
