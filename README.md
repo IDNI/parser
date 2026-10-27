@@ -93,6 +93,7 @@ Above program prints:
 - Predefined or custom classes of characters defined by a function (`<cctype>`-like functions).
 - Optional [recoding](docs/recoders.md) of an input string into another type which can be used for lexing, reencoding or accessing binary data.
 - [own UTF-8 support](docs/utf8.md).
+- [IRI grammar](docs/iri.md) - a generated parser of IRIs (RFC 3987) and URIs (RFC 3986).
 
 
 
