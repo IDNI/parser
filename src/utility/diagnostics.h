@@ -362,6 +362,9 @@ struct report {
 	void append(const report& other);
 	void append(report&& other);
 
+	/// True when the report holds no node and no recorded out_of_memory,
+	/// so it has nothing to print or to append.
+	[[nodiscard]] bool empty() const noexcept;
 	/// True when the report holds an error node.
 	[[nodiscard]] bool has_error() const;
 
@@ -377,13 +380,20 @@ struct report {
 	/// The message of the first error node in the order of @c nodes(),
 	/// or "" when no node is an error.
 	[[nodiscard]] std::string_view first_error_message() const;
-	/// The code of the first error node, or code::unknown.
+	/// The code of the first error node, or code::out_of_memory after
+	/// @ref set_out_of_memory, or code::unknown.
 	[[nodiscard]] code first_error_code() const;
 
-	/// Rewrite every error-tagged node to @ref code::warning in place,
-	/// keeping its message and attrs, and clear @ref has_error() to
-	/// false. Used to keep failure history visible after a recovery
-	/// that no longer wants the report to read as failed.
+	/// Records a failed allocation with no allocation of its own, for a
+	/// report that cannot add a node. @ref has_error() is then true, and a
+	/// print writes the label of code::out_of_memory after the nodes.
+	void set_out_of_memory() noexcept;
+	/// True after @ref set_out_of_memory, also through an append.
+	[[nodiscard]] bool out_of_memory() const noexcept;
+
+	/// Rewrite each error node, also a recorded out_of_memory, to a
+	/// @ref code::warning node with the same message and attrs, and clear
+	/// @ref has_error(), so a recovery keeps the failure history visible.
 	void demote_errors_to_warnings();
 
 	std::string format_message(size_t node_idx) const;
@@ -452,11 +462,15 @@ private:
 	std::vector<std::string> dyn_strings_;
 	// Side index for intern_dynamic: maps string content → its negative
 	// key. Keeps interning O(1); str(key) still indexes into dyn_strings_.
-	std::unordered_map<std::string, int_t> dyn_strings_index_;
+	// Made at its first use, because MSVC allocates an empty unordered_map.
+	std::optional<std::unordered_map<std::string, int_t>> dyn_strings_index_;
 	std::vector<int32_t> scope_stack_;
 	// Set by push_tagged when a node with an error tag is added. Lets
 	// has_error() return in O(1). Reset by clear() / reset() / append().
 	bool has_error_ = false;
+	// a fixed field, so a report records a failed allocation without one
+	bool out_of_memory_ = false;
+	mutable bool out_of_memory_printed_ = false;
 
 	int32_t current_parent() const;
 
@@ -525,6 +539,10 @@ private:
 		const std::vector<std::vector<size_t>>& children, size_t idx,
 		size_t level, size_t label_w, value_columns cols,
 		const sink_colors& tc, bool again) const;
+
+	// Write the line of a recorded out_of_memory and mark it.
+	void print_out_of_memory(const sinks& s, const sink_colors& tc,
+		bool again) const;
 
 	// Write the line of the error or warning node @p idx and mark it.
 	void print_message(const sinks& s, size_t idx,
@@ -871,6 +889,13 @@ template <typename T>
 T exit_on_fail(result<T>&& r,
 	int exit_code = 1,
 	std::ostream& os = std::cerr);
+
+/// Runs @p fn, which returns a result<T>, and gives its result. No
+/// exception leaves this call. docs/diagnostics.md gives the error of each
+/// thrown value, and the behavior of a build with no exceptions.
+template <typename T, typename F>
+[[nodiscard]] result<T> guarded(F&& fn, code c,
+	std::string_view message) noexcept;
 
 } // namespace idni::diagnostics
 

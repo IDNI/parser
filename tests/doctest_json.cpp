@@ -438,6 +438,19 @@ TEST_SUITE("json: report print and report nodes") {
 		CHECK(printed(report{}, true) == "{\"nodes\":[]}");
 	}
 
+	TEST_CASE("a recorded out_of_memory is an error node of the JSON report") {
+		report r;
+		r.set_out_of_memory();
+		CHECK(printed(r, true) == "{\"nodes\":[{\"tag\":21,"
+			"\"message\":\"Out of memory.\",\"key\":\"Out of memory.\","
+			"\"value\":0,\"attrs\":[]}]}");
+		CHECK(printed(r, false) == "{\"nodes\":[{\"tag\":21,"
+			"\"key\":\"Out of memory.\",\"value\":0,\"attrs\":[]}]}");
+		report back = report_of(jt::build_report(r, true));
+		CHECK(back.first_error_code() == code::out_of_memory);
+		CHECK(back.first_error_message() == "Out of memory.");
+	}
+
 	TEST_CASE("build_report_node gives one root of build_report") {
 		report r = sample();
 		std::vector<std::vector<size_t>> kids(r.nodes().size());

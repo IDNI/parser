@@ -232,14 +232,14 @@ inline diagnostics::result<tref> tree::get(json_parser::result& r,
 {
 	diagnostics::result<tref> R;
 	if (!r.found) {
-		if (!r.report().nodes().empty()) R.append(std::move(r.report()));
+		if (!r.report().empty()) R.append(std::move(r.report()));
 		// The parser reports its syntax error itself.
 		if (!R.has_error())
 			R.error(code::parse_error, r.parse_error.to_str());
 		return R;
 	}
 	tref n = r.get_shaped_tree2();
-	if (!r.report().nodes().empty()) R.append(std::move(r.report()));
+	if (!r.report().empty()) R.append(std::move(r.report()));
 	if (parse_tree::get(n).is(json_parser::wire_line)
 			&& !(trv(n) | json_parser::value))
 		return std::move(R).with_value(nullptr);
