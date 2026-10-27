@@ -8,9 +8,11 @@
 #include "parser.h"
 #include "recoders.h"
 #include "format/iri/iri_parser.generated.h"
+#include "format/iri/iri.h"
 #include "format/iri/iri_ip.h"
 
 #include <array>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -435,5 +437,204 @@ TEST_SUITE("iri: ip bytes") {
 			check_refused(format::iri::ipv6_bytes(text), text,
 				"not an IPv6 address");
 		}
+	}
+}
+
+
+namespace {
+
+using format::iri::bidi_ok;
+using format::iri::is_iri;
+using format::iri::is_uri;
+
+// @p s with each upper case letter as a Hebrew letter, as RFC 3987
+// section 4.4 writes a right-to-left character.
+std::string rtl(const std::string& s) {
+	std::u32string out;
+	for (char c : s) out.push_back(c >= 'A' && c <= 'Z'
+		? static_cast<char32_t>(0x05D0 + (c - 'A')) : char32_t(c));
+	return to_std_string(out);
+}
+
+std::string printed(const diagnostics::report& rep) {
+	std::ostringstream os;
+	rep.print(os);
+	return os.str();
+}
+
+} // namespace
+
+TEST_SUITE("iri: is_iri and is_uri") {
+
+	TEST_CASE("the examples of RFC 3986 section 1.1.2") {
+		for (const std::string in : { "ftp://ftp.is.co.za/rfc/rfc1808.txt",
+			"http://www.ietf.org/rfc/rfc2396.txt",
+			"ldap://[2001:db8::7]/c=GB?objectClass?one",
+			"mailto:John.Doe@example.com",
+			"news:comp.infosystems.www.servers.unix",
+			"tel:+1-816-555-1212", "telnet://192.0.2.16:80/",
+			"urn:oasis:names:specification:docbook:dtd:xml:4.1.2" })
+		{
+			CAPTURE(in);
+			CHECK(is_iri(in));
+			CHECK(is_uri(in));
+		}
+	}
+
+	TEST_CASE("the IRI examples of RFC 3987 section 3.1") {
+		const std::string pairs[][2] = {
+			{ "http://www.example.org/red%09ros" + utf8(0xE9) + "#red",
+			  "http://www.example.org/red%09ros%C3%A9#red" },
+			{ "http://example.com/" + utf8(0x10300) + utf8(0x10301)
+				+ utf8(0x10302),
+			  "http://example.com/%F0%90%8C%80%F0%90%8C%81%F0%90%8C%82" },
+			{ "http://r" + utf8(0xE9) + "sum" + utf8(0xE9) + ".example.org",
+			  "http://r%C3%A9sum%C3%A9.example.org" } };
+		for (const auto& [iri, uri] : pairs) {
+			CAPTURE(iri);
+			CHECK(is_iri(iri));
+			CHECK_FALSE(is_uri(iri));
+			CHECK(is_iri(uri));
+			CHECK(is_uri(uri));
+		}
+		CHECK(is_uri("http://xn--rsum-bpad.example.org"));
+	}
+
+	TEST_CASE("any scheme, and a fragment is legal") {
+		for (const std::string in : { "urn:isbn:0451450523", "x:y", "x:",
+			"a+b-c.d:e", "x:/a#f", "x://h?q#f" })
+		{
+			CAPTURE(in);
+			CHECK(is_iri(in));
+		}
+	}
+
+	TEST_CASE("a relative reference is no IRI") {
+		for (const std::string in : { "//h/p", "/p", "p", "?q", "#f" }) {
+			CAPTURE(in);
+			CHECK_FALSE(is_iri(in));
+			CHECK_FALSE(is_uri(in));
+		}
+	}
+
+	TEST_CASE("a percent triplet is syntax for is_uri") {
+		CHECK(is_uri("x:/%FF%C0"));
+		CHECK_FALSE(is_uri("x:/%G0"));
+	}
+
+	TEST_CASE("the empty text, malformed UTF-8, a surrogate and a NUL") {
+		for (const std::string& in : { std::string(),
+			std::string("x:/\xC3"), std::string("x:/\xC0\xAF"),
+			std::string("x:/\xED\xA0\x80"), std::string("x:/a\0b", 6) })
+		{
+			CHECK_FALSE(is_iri(in));
+			CHECK_FALSE(is_uri(in));
+			CHECK_FALSE(bidi_ok(in).has_value());
+		}
+	}
+
+	TEST_CASE("a literal bidi format character is no IRI") {
+		constexpr char32_t bidi_format[] = { 0x200E, 0x200F, 0x202A, 0x202B,
+			0x202C, 0x202D, 0x202E };
+		for (char32_t cp : bidi_format)
+		{
+			CAPTURE(static_cast<unsigned>(cp));
+			CHECK_FALSE(is_iri("x:/" + utf8(cp)));
+			CHECK_FALSE(is_iri("http://h/a" + utf8(cp) + "b?q#f"));
+		}
+		const std::string rlo = "x:/" + utf8(0x202E);
+		auto r = bidi_ok(rlo);
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== format::iri::detail::not_iri);
+		CHECK(printed(r.report()).find("value=" + rlo) != std::string::npos);
+		// a percent triplet is syntax, and the neighbors are legal
+		CHECK(is_iri("x:/%E2%80%AE"));
+		CHECK(is_iri("x:/" + utf8(0x2029)));
+		CHECK(is_iri("x:/" + utf8(0x202F)));
+	}
+}
+
+TEST_SUITE("iri: bidi_ok") {
+
+	TEST_CASE("an LTR IRI and an RTL host label pass") {
+		CHECK(bidi_ok("http://u@h.example/a/b?q#f").has_value());
+		CHECK(bidi_ok(rtl("http://AB.example/")).has_value());
+		CHECK(bidi_ok(rtl("x://AB@h/")).has_value());
+		CHECK(bidi_ok(rtl("x:/A1B?CD#EF")).has_value());
+	}
+
+	TEST_CASE("an RTL letter and then a Latin letter fail with the mixed rule") {
+		const std::string in = rtl("x:/A") + "a";
+		CHECK(is_iri(in));
+		auto r = bidi_ok(in);
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code()
+			== diagnostics::code::invalid_argument);
+		CHECK(r.report().first_error_message()
+			== format::iri::detail::bidi_mixed);
+		const std::string p = printed(r.report());
+		CHECK(p.find("rule=mixed") != std::string::npos);
+		CHECK(p.find("component=isegment") != std::string::npos);
+	}
+
+	TEST_CASE("an RTL component starts and ends with an RTL character") {
+		auto end = bidi_ok(rtl("x:/AB1"));
+		REQUIRE_FALSE(end.has_value());
+		CHECK(end.report().first_error_message()
+			== format::iri::detail::bidi_end);
+		auto start = bidi_ok(rtl("x:/a?1AB"));
+		REQUIRE_FALSE(start.has_value());
+		CHECK(start.report().first_error_message()
+			== format::iri::detail::bidi_start);
+		CHECK(printed(start.report()).find("component=iquery")
+			!= std::string::npos);
+	}
+
+	TEST_CASE("an RTL iuserinfo is a component") {
+		auto r = bidi_ok(rtl("x://Ab@h/"));
+		REQUIRE_FALSE(r.has_value());
+		CHECK(printed(r.report()).find("component=iuserinfo")
+			!= std::string::npos);
+	}
+
+	TEST_CASE("a percent triplet is not decoded") {
+		// %D7%90 is an encoded Hebrew letter, and its hex letters are L
+		CHECK(bidi_ok("x:/%D7%90").has_value());
+		const std::string in = rtl("x:/A") + "%D7%90" + rtl("B");
+		REQUIRE(is_iri(in));
+		auto r = bidi_ok(in);
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== format::iri::detail::bidi_mixed);
+	}
+
+	TEST_CASE("the examples 1, 7, 8, 9 and 10 of RFC 3987 section 4.4") {
+		CHECK(bidi_ok(rtl("http://ab.CDEFGH.ij/kl/mn/op.html")).has_value());
+		CHECK(bidi_ok(rtl("http://ab.CDE123FGH.ij/kl/mn/op.html"))
+			.has_value());
+		CHECK(bidi_ok(rtl("http://ab.CDEFGH.123/kl/mn/op.html"))
+			.has_value());
+		for (const std::string in : { "http://ab.cd.ef/GH1/2IJ/KL.html",
+			"http://ab.cd.ef/GH%31/%32IJ/KL.html" })
+		{
+			CAPTURE(in);
+			CHECK(is_iri(rtl(in)));
+			auto r = bidi_ok(rtl(in));
+			REQUIRE_FALSE(r.has_value());
+			CHECK(r.report().first_error_message()
+				== format::iri::detail::bidi_end);
+			const std::string p = printed(r.report());
+			CHECK(p.find("rule=start") != std::string::npos);
+			CHECK(p.find("rule=mixed") != std::string::npos);
+		}
+	}
+
+	TEST_CASE("a text that is no IRI is an error with the text") {
+		auto r = bidi_ok("//h/p");
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== format::iri::detail::not_iri);
+		CHECK(printed(r.report()).find("//h/p") != std::string::npos);
 	}
 }
