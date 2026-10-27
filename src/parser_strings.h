@@ -136,6 +136,7 @@ using id_t = idni::int_t;
 	X(server_path,              "Server path.") \
 	X(invalid_utf8,             "Invalid UTF-8.") \
 	X(out_of_memory,            "Out of memory.") \
+	X(locked,                   "Locked.") \
 	X(warning,                  "Warning.") \
 	X(info,                     "Info.") \
 	X(info_micros,              "Time.") \
