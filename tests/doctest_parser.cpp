@@ -1177,6 +1177,44 @@ TEST_SUITE("regression: binarize modes") {
 		check_cycle_modes(g, "x", false);
 	}
 
+	// The error report predicts each rule, so it meets the cycle of c, which
+	// the first sets leave out of the parse. With no first sets, the parse
+	// itself fails on the cycle.
+	TEST_CASE("the error report rejects a cycle that the parse leaves out") {
+		using plain_parser = idni::parser<char>;
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, "a => d.\nb => 'x' & c.\n"
+			"c => 'z' & ~c.\nd => b.\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const string in = "zx";
+		plain_parser p(g);
+		auto r = p.parse(in.data(), in.size(), { .start = *nts.find("a"),
+			.first_sets = true });
+		REQUIRE(!r.found);
+		using info = plain_parser::error::info_lvl;
+		string text;
+		for (auto lvl : { info::INFO_BASIC, info::INFO_DETAILED,
+			info::INFO_ROOT_CAUSE })
+				text += r.parse_error.to_str(lvl) + "\n---\n";
+		const string head = "Syntax Error: Unexpected 'z' at 1:1 (1): z\n",
+			x = "...expecting 'x' due to (b => • 'x' [0,0])\n",
+			c = "...expecting c due to (b => • c [0,0])\n",
+			z = "...expecting 'z' due to (c => • 'z' [0,0])\n",
+			n = "...expecting __N_0 due to (c =>~(  • __N_0 ) [0,0])\n",
+			of_b = "\t ..required from \"b\" in (d => • b [0,0])\n"
+				"\t  ..required from \"d\" in (a => • d [0,0])\n",
+			of_c = "\t ..required from \"c\" in (b => • c [0,0])\n"
+				"\t  ..required from \"b\" in (d => • b [0,0])\n"
+				"\t   ..required from \"d\" in (a => • d [0,0])\n";
+		// each item of a conjunctive rule gives the lines of each conjunct
+		const string want = head + "---\n"
+			+ head + x + c + z + n + z + n + x + c + "---\n"
+			+ head + x + of_b + c + of_b + z + of_c + n + of_c
+			+ z + of_c + n + of_c + x + of_b + c + of_b + "---\n";
+		CHECK_MESSAGE(text == want, text);
+	}
+
 	// A dynamic value is a string of terminals, so it cannot open a cycle,
 	// and a change of the values keeps the state of the guards.
 	TEST_CASE("a dynamic value keeps the cycle state") {
