@@ -8,11 +8,16 @@
 #include "parser.h"
 #include "recoders.h"
 #include "format/iri/iri_parser.generated.h"
+#include "format/iri/iri_ip.h"
 
 #include <array>
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifdef __linux__
+#include <arpa/inet.h>
+#endif
 
 using namespace idni;
 
@@ -253,6 +258,182 @@ TEST_SUITE("iri: code points") {
 			CHECK(parses("x:/" + c) == ucs);
 			CHECK(parses("x:/a#" + c) == ucs);
 			CHECK(parses("x:/a?" + c) == (ucs || priv));
+		}
+	}
+}
+
+namespace {
+
+using bytes4 = std::array<uint8_t, 4>;
+using bytes16 = std::array<uint8_t, 16>;
+
+bytes16 from_groups(const std::array<uint16_t, 8>& groups) {
+	bytes16 b{};
+	for (size_t i = 0; i != 8; ++i) {
+		b[2 * i] = static_cast<uint8_t>(groups[i] >> 8);
+		b[2 * i + 1] = static_cast<uint8_t>(groups[i] & 0xFF);
+	}
+	return b;
+}
+
+// The system parser reads the same address to the same bytes.
+void check_system_v4([[maybe_unused]] const std::string& text,
+	[[maybe_unused]] const bytes4& b)
+{
+#ifdef __linux__
+	bytes4 sys{};
+	REQUIRE(::inet_pton(AF_INET, text.c_str(), sys.data()) == 1);
+	CHECK(sys == b);
+#endif
+}
+
+void check_system_v6([[maybe_unused]] const std::string& text,
+	[[maybe_unused]] const bytes16& b)
+{
+#ifdef __linux__
+	bytes16 sys{};
+	REQUIRE(::inet_pton(AF_INET6, text.c_str(), sys.data()) == 1);
+	CHECK(sys == b);
+#endif
+}
+
+bytes16 v6(const std::string& text) {
+	CAPTURE(text);
+	auto r = format::iri::ipv6_bytes(text);
+	REQUIRE(r.has_value());
+	check_system_v6(text, r.value());
+	return r.value();
+}
+
+// The error of a text that is no address names the text.
+template <typename R>
+void check_refused(const R& r, std::string_view text,
+	std::string_view message)
+{
+	CHECK_FALSE(r.has_value());
+	REQUIRE(r.report().has_error());
+	const std::string m = r.report().format_message(
+		r.report().first_error_index().value());
+	CHECK(m.find(message) != std::string::npos);
+	CHECK(m.find(std::string(text.substr(0, text.find('\0'))))
+		!= std::string::npos);
+}
+
+} // namespace
+
+TEST_SUITE("iri: ip bytes") {
+
+	TEST_CASE("IPv4 bytes") {
+		const std::pair<std::string, bytes4> cases[] = {
+			{ "127.0.0.1", { 0x7F, 0, 0, 1 } },
+			{ "0.0.0.0", { 0, 0, 0, 0 } },
+			{ "255.255.255.255", { 0xFF, 0xFF, 0xFF, 0xFF } },
+			{ "10.200.249.9", { 10, 200, 249, 9 } },
+		};
+		for (const auto& [text, b] : cases) {
+			CAPTURE(text);
+			auto r = format::iri::ipv4_bytes(text);
+			REQUIRE(r.has_value());
+			CHECK(r.value() == b);
+			check_system_v4(text, r.value());
+		}
+	}
+
+	TEST_CASE("IPv4 refused") {
+		for (const std::string_view text : { std::string_view("127.1"),
+			std::string_view("0177.0.0.1"), std::string_view("1.2.3.4.5"),
+			std::string_view("256.0.0.0"), std::string_view(" 127.0.0.1"),
+			std::string_view("127.0.0.1 "), std::string_view(""),
+			std::string_view("127.0.0.1\0x", 11) })
+		{
+			CAPTURE(std::string(text));
+			check_refused(format::iri::ipv4_bytes(text), text,
+				"not an IPv4 address");
+		}
+	}
+
+	TEST_CASE("a text longer than the longest address gets no parse") {
+		const std::string v4 = "255.255.255.255";
+		const std::string v6long =
+			"ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255";
+		REQUIRE(v4.size() == 15);
+		REQUIRE(v6long.size() == 45);
+		CHECK(format::iri::ipv4_bytes(v4).has_value());
+		CHECK(v6(v6long) == bytes16{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+			0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+		// the error of a parse names the text, this error only its size
+		const std::string huge(size_t{ 1 } << 24, '1');
+		auto check_too_long = [](const auto& r, size_t size,
+			size_t limit)
+		{
+			CHECK_FALSE(r.has_value());
+			CHECK(r.report().error_attr(parser_strings::label::size)
+				== static_cast<int64_t>(size));
+			CHECK(r.report().error_attr(parser_strings::label::limit)
+				== static_cast<int64_t>(limit));
+			CHECK_FALSE(r.report().error_text_attr(
+				parser_strings::label::value).has_value());
+		};
+		check_too_long(format::iri::ipv4_bytes("0" + v4), 16, 15);
+		check_too_long(format::iri::ipv4_bytes(huge), huge.size(), 15);
+		check_too_long(format::iri::ipv6_bytes(v6long + "f"), 46, 45);
+		check_too_long(format::iri::ipv6_bytes(huge), huge.size(), 45);
+	}
+
+	TEST_CASE("the loopback forms") {
+		bytes16 loop{};
+		loop[15] = 1;
+		for (const std::string text : { "::1", "0::1", "0000::0001",
+			"0:0:0:0:0:0:0:1", "::0.0.0.1" })
+			CHECK(v6(text) == loop);
+		const bytes16 mapped = from_groups({ 0, 0, 0, 0, 0, 0xFFFF,
+			0x7F00, 0x0001 });
+		CHECK(v6("::ffff:127.0.0.1") == mapped);
+		CHECK(v6("::FFFF:7f00:1") == mapped);
+		CHECK(v6("::127.0.0.1") == from_groups({ 0, 0, 0, 0, 0, 0,
+			0x7F00, 0x0001 }));
+		CHECK(v6("::") == bytes16{});
+	}
+
+	TEST_CASE("the nine forms") {
+		const std::pair<std::string, std::array<uint16_t, 8>> cases[] = {
+			{ "1:2:3:4:5:6:7:8", { 1, 2, 3, 4, 5, 6, 7, 8 } },
+			{ "1:2:3:4:5:6:1.2.3.4", { 1, 2, 3, 4, 5, 6, 0x0102, 0x0304 } },
+			{ "::2:3:4:5:6:7:8", { 0, 2, 3, 4, 5, 6, 7, 8 } },
+			{ "1::3:4:5:6:7:8", { 1, 0, 3, 4, 5, 6, 7, 8 } },
+			{ "1:2::4:5:6:7:8", { 1, 2, 0, 4, 5, 6, 7, 8 } },
+			{ "1:2:3::5:6:7:8", { 1, 2, 3, 0, 5, 6, 7, 8 } },
+			{ "1:2:3:4::6:7:8", { 1, 2, 3, 4, 0, 6, 7, 8 } },
+			{ "1:2:3:4:5::7:8", { 1, 2, 3, 4, 5, 0, 7, 8 } },
+			{ "::1.2.3.4", { 0, 0, 0, 0, 0, 0, 0x0102, 0x0304 } },
+			{ "1:2:3:4:5:6::8", { 1, 2, 3, 4, 5, 6, 0, 8 } },
+			{ "1:2:3:4:5:6:7::", { 1, 2, 3, 4, 5, 6, 7, 0 } },
+			{ "1::", { 1, 0, 0, 0, 0, 0, 0, 0 } },
+			{ "ABcd:ef01::9:0.255.1.0", { 0xABCD, 0xEF01, 0, 0, 0, 9,
+				0x00FF, 0x0100 } },
+		};
+		for (const auto& [text, groups] : cases)
+			CHECK(v6(text) == from_groups(groups));
+	}
+
+	TEST_CASE("each legal place of the double colon gives the system bytes") {
+		for (size_t before = 0; before <= 7; ++before)
+		for (size_t after = 0; before + after <= 7; ++after) {
+			v6(ipv6(before, after, true));
+			if (before + after <= 5) v6(ipv6(before, after, true, true));
+		}
+	}
+
+	TEST_CASE("IPv6 refused") {
+		for (const std::string_view text : { std::string_view("[::1]"),
+			std::string_view("::1%eth0"), std::string_view(" ::1"),
+			std::string_view("::1 "), std::string_view("1::2::3"),
+			std::string_view("1:2:3:4:5:6:7"), std::string_view(""),
+			std::string_view("::1\0x", 5) })
+		{
+			CAPTURE(std::string(text));
+			check_refused(format::iri::ipv6_bytes(text), text,
+				"not an IPv6 address");
 		}
 	}
 }
