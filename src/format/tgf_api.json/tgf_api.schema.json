@@ -98,6 +98,7 @@
 		},
 		"option_name": {
 			"enum": [
+				"first-sets",
 				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",
@@ -141,6 +142,7 @@
 		},
 		"bool_option_name": {
 			"enum": [
+				"first-sets",
 				"build-shaping",
 				"auto-disambiguate",
 				"trim-terminals",
@@ -183,6 +185,9 @@
 		"options": {
 			"type": "object",
 			"properties": {
+				"first-sets": {
+					"type": "boolean"
+				},
 				"build-shaping": {
 					"type": "boolean"
 				},
@@ -309,6 +314,7 @@
 				}
 			},
 			"required": [
+				"first-sets",
 				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",

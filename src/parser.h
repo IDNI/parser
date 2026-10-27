@@ -4,6 +4,7 @@
 #ifndef __IDNI__PARSER__PARSER_H__
 #define __IDNI__PARSER__PARSER_H__
 #include <array>
+#include <bitset>
 #include <concepts>
 #include <exception>
 #include <variant>
@@ -818,6 +819,17 @@ private:
 	/// Collects the nonterminals of the enabled productions that match
 	/// the empty span only where a lookaround holds.
 	void compute_lookaround_nullables();
+	struct first_set {
+		std::bitset<256> chars = {};
+		bool can_be_empty = false, unknown = false;
+		bool operator==(const first_set&) const = default;
+	};
+	static size_t first_char_index(T ch);
+	first_set first_set_of(const lit<C, T>& l) const;
+	first_set first_set_of(const lits<C, T>& seq) const;
+	first_set production_first_set(size_t p) const;
+	std::vector<bool> initialize_first_sets();
+	void compute_first_sets();
 	/**
 	 * Relinks every nonterminal dynamic_idx_ or ctx has an opinion about
 	 * so exactly ctx's values are committed, alongside host values, which
@@ -872,6 +884,7 @@ private:
 	/// The dependencies do not change with the input position.
 	std::vector<size_t> lookaround_components_ = {};
 	std::vector<std::vector<size_t>> lookaround_component_members_ = {};
+	std::vector<first_set> first_sets_ = {};
 	std::set<size_t> conjunctives = {};
 	std::vector<production> G;
 	/// Number of productions that come from the source grammar. Dynamic
@@ -1421,6 +1434,8 @@ public:
 		/// Called once the recognition ends, before the parser frees its
 		/// recognition state, so a test can read that state.
 		std::function<void(const parser&)> on_recognition_end = {};
+		/// Skip predictions whose first-character set cannot match.
+		bool first_sets = true;
 		/// The shaping that the build applies, on the bintree path. The
 		/// build does not make a node that the trim of these options
 		/// drops. Null builds the full tree.
@@ -2061,9 +2076,7 @@ private:
 	/// @p err.
 	void locate(error& err);
 	/// Predict the productions of the nonterminal after the dot of `i`.
-	/// `ch` is the character at the item's set; a production whose first
-	/// literal is a terminal or character-class function that cannot
-	/// match it is not predicted (one-character lookahead).
+	/// A first-character check avoids predictions that cannot match here.
 	void predict(const item& i, container_t& t, T ch, bool at_end);
 	/// true iff conjunct `c` of production `p` may start with `ch`, or
 	/// with the end of the input when `at_end`.
