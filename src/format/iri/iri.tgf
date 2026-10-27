@@ -1,0 +1,127 @@
+# IRI grammar of RFC 3987 section 2.2, with the rules of RFC 3986 that it
+# uses, with the RFC names in snake case. docs/iri.md has the table and the
+# order of the alternatives, for example ipv4address before ireg_name.
+
+# The rules come from the ABNF of RFC 3986 and RFC 3987.
+
+@start iri_reference.
+
+@inline alpha, digit, hexdig, h16_colon, h16_colon_upto_1, h16_colon_upto_2,
+	h16_colon_upto_3, h16_colon_upto_4, h16_colon_upto_5, h16_colon_upto_6.
+
+# keyword, operator, string, comment, number, type, variable, delimiter
+@highlight type : scheme.
+@highlight variable : ihost, port.
+@highlight string : ipath_abempty, ipath_absolute, ipath_noscheme,
+	ipath_rootless.
+@highlight number : ipv4address, ipv6address, ipvfuture.
+
+iri            => scheme ':' ihier_part ['?' iquery] ['#' ifragment].
+
+ihier_part     => "//" iauthority ipath_abempty
+                | ipath_absolute
+                | ipath_rootless
+                | ipath_empty.
+
+iri_reference  => iri | irelative_ref.
+
+absolute_iri   => scheme ':' ihier_part ['?' iquery].
+
+irelative_ref  => irelative_part ['?' iquery] ['#' ifragment].
+
+irelative_part => "//" iauthority ipath_abempty
+                | ipath_absolute
+                | ipath_noscheme
+                | ipath_empty.
+
+iauthority     => [iuserinfo '@'] ihost [':' port].
+iuserinfo      => (iunreserved | pct_encoded | sub_delims | ':')*.
+ihost          => ip_literal | ipv4address | ireg_name.
+ireg_name      => (iunreserved | pct_encoded | sub_delims)*.
+
+ipath          => ipath_abempty
+                | ipath_absolute
+                | ipath_noscheme
+                | ipath_rootless
+                | ipath_empty.
+ipath_abempty  => ('/' isegment)*.
+ipath_absolute => '/' [isegment_nz ('/' isegment)*].
+ipath_noscheme => isegment_nz_nc ('/' isegment)*.
+ipath_rootless => isegment_nz ('/' isegment)*.
+ipath_empty    => null.
+
+isegment       => ipchar*.
+isegment_nz    => ipchar+.
+isegment_nz_nc => (iunreserved | pct_encoded | sub_delims | '@')+.
+
+ipchar         => iunreserved | pct_encoded | sub_delims | ':' | '@'.
+
+iquery         => (ipchar | iprivate | '/' | '?')*.
+ifragment      => (ipchar | '/' | '?')*.
+
+iunreserved    => alpha | digit | '-' | '.' | '_' | '~' | ucschar.
+
+ucschar        => '\u00A0'..'\uD7FF' | '\uF900'..'\uFDCF'
+                | '\uFDF0'..'\uFFEF'
+                | '\U00010000'..'\U0001FFFD' | '\U00020000'..'\U0002FFFD'
+                | '\U00030000'..'\U0003FFFD' | '\U00040000'..'\U0004FFFD'
+                | '\U00050000'..'\U0005FFFD' | '\U00060000'..'\U0006FFFD'
+                | '\U00070000'..'\U0007FFFD' | '\U00080000'..'\U0008FFFD'
+                | '\U00090000'..'\U0009FFFD' | '\U000A0000'..'\U000AFFFD'
+                | '\U000B0000'..'\U000BFFFD' | '\U000C0000'..'\U000CFFFD'
+                | '\U000D0000'..'\U000DFFFD' | '\U000E1000'..'\U000EFFFD'.
+
+iprivate       => '\uE000'..'\uF8FF' | '\U000F0000'..'\U000FFFFD'
+                | '\U00100000'..'\U0010FFFD'.
+
+scheme         => alpha (alpha | digit | '+' | '-' | '.')*.
+
+port           => digit*.
+
+ip_literal     => '[' (ipv6address | ipvfuture) ']'.
+
+ipvfuture      => ('v' | 'V') hexdig+ '.' (unreserved | sub_delims | ':')+.
+
+# The nine alternatives of RFC 3986 section 3.2.2, in RFC order. A counted
+# repetition n( h16 ":" ) is written out, and *n( h16 ":" ) is n nested
+# optionals.
+ipv6address    =>                                    h16_colon h16_colon
+                   h16_colon h16_colon h16_colon h16_colon ls32
+                | "::" h16_colon h16_colon h16_colon h16_colon h16_colon ls32
+                | [h16] "::" h16_colon h16_colon h16_colon h16_colon ls32
+                | [h16_colon_upto_1 h16] "::" h16_colon h16_colon h16_colon
+                   ls32
+                | [h16_colon_upto_2 h16] "::" h16_colon h16_colon ls32
+                | [h16_colon_upto_3 h16] "::" h16_colon ls32
+                | [h16_colon_upto_4 h16] "::" ls32
+                | [h16_colon_upto_5 h16] "::" h16
+                | [h16_colon_upto_6 h16] "::".
+
+h16_colon      => h16 ':'.
+h16_colon_upto_1 => [h16_colon].
+h16_colon_upto_2 => [h16_colon h16_colon_upto_1].
+h16_colon_upto_3 => [h16_colon h16_colon_upto_2].
+h16_colon_upto_4 => [h16_colon h16_colon_upto_3].
+h16_colon_upto_5 => [h16_colon h16_colon_upto_4].
+h16_colon_upto_6 => [h16_colon h16_colon_upto_5].
+
+h16            => hexdig [hexdig [hexdig [hexdig]]].
+ls32           => h16 ':' h16 | ipv4address.
+ipv4address    => dec_octet '.' dec_octet '.' dec_octet '.' dec_octet.
+dec_octet      => digit
+                | '1'..'9' digit
+                | '1' digit digit
+                | '2' '0'..'4' digit
+                | "25" '0'..'5'.
+
+pct_encoded    => '%' hexdig hexdig.
+
+unreserved     => alpha | digit | '-' | '.' | '_' | '~'.
+reserved       => gen_delims | sub_delims.
+gen_delims     => ':' | '/' | '?' | '#' | '[' | ']' | '@'.
+sub_delims     => '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ','
+                | ';' | '='.
+
+alpha          => 'a'..'z' | 'A'..'Z'.
+digit          => '0'..'9'.
+hexdig         => digit | 'a'..'f' | 'A'..'F'.
