@@ -99,6 +99,27 @@ A value above U+10FFFF has no property.
 | `to_upper_full(cp, out)` | Appends the unconditional full uppercase mapping to `out`, else the simple one. U+00DF gives `SS` |
 | `to_upper_full(text, out)` | Appends the full uppercase mapping of each code point of `text` to `out` |
 
+## Bidi class
+
+`src/utility/bidi_class.h` gives the Bidi_Class of one code point,
+in the namespace `idni::charclasses::unicode`.
+The values come from `extracted/DerivedBidiClass.txt`.
+
+| name | result |
+|---|---|
+| `bidi_class` | An `enum class` of the 23 classes of UAX #9, in the order of its table 4: `L`, `R`, `AL`, `EN`, `ES`, `ET`, `AN`, `CS`, `NSM`, `BN`, `B`, `S`, `WS`, `ON`, `LRE`, `LRO`, `RLE`, `RLO`, `PDF`, `LRI`, `RLI`, `FSI`, `PDI` |
+| `bidi_class_of(cp)` | The class of `cp` |
+
+A code point without a data line gets the class of its `@missing` line.
+For example, U+05FF is unassigned, and the Hebrew block gives it `R`.
+A value above U+10FFFF gets the default of the whole range, `L`.
+
+```
+using namespace idni::charclasses::unicode;
+bidi_class_of(U'a') == bidi_class::L;
+bidi_class_of(0x05D0) == bidi_class::R;
+```
+
 The section [Python string classes](#python-string-classes) uses these functions for the rules of the Python `str` methods.
 The one code point form of `to_lower_full` has no mapping that needs the
 context. The text form has the one rule of the full mapping that needs
@@ -149,7 +170,9 @@ The Unicode classes read the tables in
 Unicode properties read the tables in
 `src/utility/unicode/<version>/unicode_properties.generated.h`.
 The selected `<version>` is the value of `TAU_PARSER_UNICODE_VERSION`.
-The script `tools/unicode/gen_charclasses.py` writes both headers from the
+The Bidi_Class reads the tables in
+`src/utility/unicode/<version>/bidi_class.generated.h`.
+The script `tools/unicode/gen_charclasses.py` writes the three headers from the
 Unicode Character Database into `src/utility/unicode/<version>/`.
 Do not edit the headers by hand.
 Change the script and run it again.
@@ -160,20 +183,26 @@ python3 tools/unicode/gen_charclasses.py
 ```
 
 The script downloads `UnicodeData.txt`, `DerivedCoreProperties.txt`,
-`PropList.txt`, `SpecialCasing.txt`, `extracted/DerivedNumericType.txt` and
-`ReadMe.txt` of the selected version into `~/.cache/idni-ucd/<version>/`.
+`PropList.txt`, `SpecialCasing.txt`, `extracted/DerivedNumericType.txt`,
+`extracted/DerivedBidiClass.txt` and `ReadMe.txt` of the selected version
+into `~/.cache/idni-ucd/<version>/`.
 The script stops with an error when a file is missing.
 It also stops when the version in `ReadMe.txt`, `PropList.txt`,
-`DerivedCoreProperties.txt`, `SpecialCasing.txt` or `DerivedNumericType.txt`
-is not the version that the script asks for.
+`DerivedCoreProperties.txt`, `SpecialCasing.txt`, `DerivedNumericType.txt` or
+`DerivedBidiClass.txt` is not the version that the script asks for.
+The `@missing` lines of `DerivedBidiClass.txt` are comments.
+The script reads them first and uses them as the defaults of their ranges.
+A data line has priority over a default.
 It needs Python 3 and no other package.
 
 Arguments:
 - `--unicode-version <version>` downloads the files of a different Unicode version.
 - `--cache-dir <dir>` keeps the downloaded files in a different folder.
-- `--ucd-dir <dir>` reads the six files from a local folder and downloads nothing.
-  The folder keeps `DerivedNumericType.txt` in its subfolder `extracted`.
+- `--ucd-dir <dir>` reads the seven files from a local folder and downloads nothing.
+  The folder keeps `DerivedNumericType.txt` and `DerivedBidiClass.txt` in its subfolder `extracted`.
 - `--output <file>` writes the header of the classes to a different file.
 - `--properties-output <file>` writes the header of the properties to a different file.
+- `--bidi-output <file>` writes the header of the Bidi_Class to a different file.
 - `--selftest` checks the tables against the data files and the ASCII `<cctype>` classes.
+  It checks the Bidi_Class of each assigned code point against `UnicodeData.txt`.
   It writes no file.
