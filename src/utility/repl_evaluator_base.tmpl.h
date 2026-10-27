@@ -77,7 +77,7 @@ void repl_evaluator_base<repl_parser_t, statement_nt, options_t>::print_report(
 	const diagnostics::report& rep, bool json,
 	const diagnostics::sink_colors& tc, bool print_names)
 {
-	if (rep.nodes().empty()) return;
+	if (rep.empty()) return;
 	if (json) {
 		bintree<format::json::node>::gc_pause pause;
 		format::json::write_line(
@@ -176,7 +176,7 @@ diagnostics::result<int> repl_evaluator_base<repl_parser_t, statement_nt, option
 	}
 	if (er.status == cmd_status::quit) return diagnostics::result<int>(1);
 	const bool stop = opt.stop_on_error && er.status == cmd_status::error;
-	if (!stop && er.report.nodes().size()) {
+	if (!stop && !er.report.empty()) {
 		report.append(std::move(er.report));
 		flush_report();
 	}

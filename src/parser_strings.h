@@ -104,6 +104,7 @@ using id_t = idni::int_t;
 	X(depth,              "depth") \
 	X(digits,             "digits") \
 	X(index,              "index") \
+	X(reason,             "reason") \
 	X(rule,               "rule")
 
 // Human-readable labels for idni::diagnostics::code values.

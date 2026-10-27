@@ -1558,7 +1558,7 @@ int tgf_specialized_run(int argc, char** argv,
 		return tgf_repl_evaluator_base::print_report(r.report(), false,
 			tgf_report_colors()), 1;
 	tgf_tool tool;
-	if (!tool.report.nodes().empty())
+	if (!tool.report.empty())
 		tgf_repl_evaluator_base::print_report(tool.report, false,
 			tgf_report_colors());
 	if (tool.report.has_error()) return 1;
@@ -1577,7 +1577,7 @@ int tgf_run(int argc, char** argv) {
 		return tgf_repl_evaluator_base::print_report(r.report(), false,
 			tgf_report_colors()), 1;
 	tgf_tool tool;
-	if (!tool.report.nodes().empty())
+	if (!tool.report.empty())
 		tgf_repl_evaluator_base::print_report(tool.report, false,
 			tgf_report_colors());
 	if (tool.report.has_error()) return 1;

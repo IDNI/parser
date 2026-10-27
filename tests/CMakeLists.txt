@@ -119,6 +119,7 @@ enable_testing()
 set(DOCTESTS
 	diagnostics
 	decimal
+	guarded
 	program_codes
 	dynamic_grow
 	escapes

@@ -251,6 +251,27 @@ parser p(g);
 ```
 
 
+### result\<T\> guarded(F&& fn, code c, std::string_view message) noexcept;
+
+Runs `fn`, which returns a `result<T>`, and returns its result. No exception leaves `guarded`. `T` can be `void`.
+
+| `fn` throws | the result has |
+|---|---|
+| nothing | the result of `fn`, unchanged |
+| `std::bad_alloc` | `code::out_of_memory` with the label of that code |
+| another `std::exception` | `c` and `message`, with `what()` in `label::reason` |
+| any other value | `c` and `message` |
+
+The error report needs memory. When it cannot get memory, the result has no value, and its report records `code::out_of_memory` with `report::set_out_of_memory()`.
+
+A build with no exceptions only runs `fn`, and does not use `c` and `message`.
+
+```
+auto r = diagnostics::guarded<wallet>([&] { return load_wallet(path); },
+    code::io_error, "Cannot load the wallet");
+```
+
+
 ## report
 
 ```
@@ -364,7 +385,18 @@ Merges another report into this one under the current scope. Parent links and at
 
 ### bool has_error() const;
 
-`true` if any error node is present.
+`true` if any error node is present, or after `set_out_of_memory()`.
+
+
+### void set_out_of_memory() noexcept;
+### bool out_of_memory() const noexcept;
+
+Records a failed allocation in a fixed field of the report, with no allocation. Use it when the report cannot add a node. Then `has_error()` is `true`. `first_error_code()` gives `code::out_of_memory` and `first_error_message()` gives its label, when no error node comes first. A print writes the label after the nodes, and `print_pending` writes it once. `append` and `merge` keep the field. `reset` and `clear` clear it. `demote_errors_to_warnings` turns it into a warning node. The JSON report gives it as an error node with the code and its label.
+
+
+### bool empty() const noexcept;
+
+`true` when the report has no node and no recorded out_of_memory. Use it to skip a report with nothing to print or to append. A default report allocates no memory. The exception is MSVC with iterator debug (`_ITERATOR_DEBUG_LEVEL` above 0), where each default container allocates.
 
 
 ### std::string format_message(size_t node_idx) const;
