@@ -9,6 +9,8 @@
 #include <chrono>
 #include <thread>
 
+#include "utility/tree_options.h"
+
 struct is_capture_predicate {
 
 	bool operator()(const tref& n) const {
@@ -1457,6 +1459,8 @@ TEST_SUITE("gc") {
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 	TEST_CASE("gc_pause: a pause waits while the gc holds the lock") {
 		using N = gc_pause_node;
+		// a store without the lock serves one thread only
+		tree_store_lock = true;
 		std::atomic<bool> opened{ false };
 		std::thread t;
 		{
@@ -1471,6 +1475,67 @@ TEST_SUITE("gc") {
 		t.join();
 		CHECK( opened.load() );
 		CHECK( bintree<N>::gc_pause_depth.load() == 0 );
+		tree_store_lock = false;
+	}
+#endif
+}
+
+// A node type of its own, so the counts of these cases see no other node.
+enum class tree_lock_node : uint32_t {};
+
+TEST_SUITE("tree-lock option") {
+
+	TEST_CASE("tree-lock is off by default") {
+		options_repository repo;
+		CHECK_FALSE( tree_store_lock );
+		CHECK( bind_tree_options(repo).has_value() );
+		CHECK_FALSE( repo.get<bool>("tree-lock") );
+		CHECK_FALSE( tree_store_lock );
+	}
+
+	TEST_CASE("a write of tree-lock by name sets the switch") {
+		options_repository repo;
+		CHECK( bind_tree_options(repo).has_value() );
+		// a second call for the same repository binds nothing again
+		CHECK( bind_tree_options(repo).has_value() );
+		CHECK( repo.set_text("tree-lock", "on").has_value() );
+		CHECK( tree_store_lock );
+		CHECK( repo.get<bool>("tree-lock") );
+		CHECK( repo.set_text("tree-lock", "off").has_value() );
+		CHECK_FALSE( tree_store_lock );
+	}
+
+	TEST_CASE("a lookup finds a node and adds a new one in both modes") {
+		using N = tree_lock_node;
+		using tree = lcrs_tree<N>;
+		for (bool locked : { false, true }) {
+			CAPTURE(locked);
+			tree_store_lock = locked;
+			const uint32_t base = locked ? 10 : 0;
+			const size_t before = bintree<N>::node_count();
+			tref a = tree::get(N{ base });
+			CHECK( bintree<N>::node_count() == before + 1 );
+			CHECK( tree::get(N{ base }) == a );
+			CHECK( bintree<N>::node_count() == before + 1 );
+			tref b = tree::get(N{ base + 1 }, a);
+			CHECK( b != a );
+			CHECK( tree::get(N{ base + 1 }, a) == b );
+			CHECK( tree::get(b).first() == a );
+			CHECK( bintree<N>::node_count() == before + 2 );
+		}
+		tree_store_lock = false;
+	}
+
+	// a wasm build with no pthreads aborts when a thread starts
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+	TEST_CASE("a thread that binds tree-lock exits") {
+		bool bound = false;
+		std::thread([&bound] {
+			options_repository& repo = options();
+			bound = bind_tree_options(repo).has_value();
+			// the exit destroys repo after the later thread locals
+		}).join();
+		CHECK( bound );
 	}
 #endif
 }

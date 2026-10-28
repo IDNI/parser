@@ -295,6 +295,8 @@ idni::diagnostics::result<void> parser<C, T>::bind_options() {
 	// qualified, because parser::options names the struct of the fields
 	options_repository& repo = idni::options();
 	if (!r.merge_ok(repo.declare(parser_option_set()))) return r;
+	// a program of the parser sets the lock of its trees by name too
+	r.merge(bind_tree_options(repo));
 	r.merge(bind_to(repo));
 	return r;
 }
