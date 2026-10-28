@@ -1916,6 +1916,7 @@ struct std::hash<idni::pnode_type<C,T>> {
 // template definitions
 #include "grammar.tmpl.h"       // for grammar and related
 #include "parser_options.h"
+#include "utility/tree_options.h"
 #include "parser.tmpl.h"        // for parser
 #include "parser_tree.tmpl.h" // for parser::tree
 #include "parser_result.tmpl.h" // for parser::result

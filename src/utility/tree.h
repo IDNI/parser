@@ -20,6 +20,7 @@
 #include <sstream>
 #include <cassert>
 #include <iterator>
+#include <mutex>
 #include <shared_mutex>
 #include <atomic>
 #include "ankerl/unordered_dense.h"
@@ -155,6 +156,10 @@ requires(cache_t& cache, const typename cache_t::key_type& key,
 	{ cache.contains(key) } -> std::convertible_to<bool>;
 };
 
+/// Switch of the lock of the tree store of every node type, off by default.
+/// A program turns it on at its start, before a second thread.
+inline bool tree_store_lock = false;
+
 /**
  * @brief Binary tree (each node has left and right child)
  * @tparam T The type of the tree node stored as a value
@@ -249,6 +254,9 @@ struct bintree {
 		static std::shared_mutex value;
 		return value;
 	}
+	// A lock of mutex() that holds nothing while tree_store_lock is off.
+	static std::shared_lock<std::shared_mutex> read_lock();
+	static std::unique_lock<std::shared_mutex> write_lock();
 
 	/**
 	 * @brief Garbage collect tree nodes
@@ -987,6 +995,9 @@ struct lcrs_tree : public bintree<T> {
 		static std::shared_mutex value;
 		return value;
 	}
+	// A lock of hook_mutex() that holds nothing while tree_store_lock is off.
+	static std::shared_lock<std::shared_mutex> hook_read_lock();
+	static std::unique_lock<std::shared_mutex> hook_write_lock();
 	inline static void set_hook(hook_function h);
 	inline static void reset_hook();
 	inline static bool is_hooked();
