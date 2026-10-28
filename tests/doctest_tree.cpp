@@ -1399,6 +1399,13 @@ TEST_SUITE("print") {
 enum class gc_deep_node : uint32_t {};
 enum class gc_wide_node : uint32_t {};
 enum class gc_pause_node : uint32_t {};
+enum class gc_handle_node : uint32_t {};
+enum class gc_parent_node : uint32_t {};
+enum class gc_keep_node : uint32_t {};
+enum class gc_cache_node : uint32_t {};
+enum class gc_set_node : uint32_t {};
+enum class gc_deep_value_node : uint32_t {};
+enum class gc_lock_node : uint32_t {};
 
 TEST_SUITE("gc") {
 
@@ -1455,6 +1462,157 @@ TEST_SUITE("gc") {
 		bintree<N>::gc();
 		CHECK( bintree<N>::node_count() == 2 );
 		CHECK( tree::get(h).children_size() == 1 );
+	}
+
+	TEST_CASE("gc: a node lives while it has a handle, and a new handle "
+		"after the collection keeps it again")
+	{
+		using N = gc_handle_node;
+		using tree = lcrs_tree<N>;
+		htref h = tree::geth(tree::get(N{ 0 }));
+		tree::get(N{ 1 });
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 1 );
+		tref t = h->get();
+		h.reset();
+		// a second handle of the same node before the next collection
+		h = tree::geth(t);
+		CHECK( h->get() == t );
+		h.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 0 );
+		h = tree::geth(tree::get(N{ 2 }));
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 1 );
+		h.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 0 );
+	}
+
+	TEST_CASE("gc: with tree-lock on, a handle keeps its node and the "
+		"collection frees the others")
+	{
+		using N = gc_lock_node;
+		using tree = lcrs_tree<N>;
+		tree_store_lock = true;
+		htref h = tree::geth(tree::get(N{ 0 }, tree::get(N{ 1 })));
+		tree::get(N{ 2 });
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 2 );
+		h.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 0 );
+		tree_store_lock = false;
+	}
+
+	TEST_CASE("gc: a handle of a parent keeps its children, and they go "
+		"when the handle expires")
+	{
+		using N = gc_parent_node;
+		using tree = lcrs_tree<N>;
+		tref c = tree::get(N{ 1 }, tree::get(N{ 2 }));
+		htref ch = tree::geth(c);
+		htref h = tree::geth(tree::get(N{ 0 }, c));
+		ch.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 3 );
+		CHECK( tree::get(h).first() == c );
+		h.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 0 );
+	}
+
+	TEST_CASE("gc(keep): a node in keep stays, and keep gets every node "
+		"that stays")
+	{
+		using N = gc_keep_node;
+		using tree = lcrs_tree<N>;
+		htref h = tree::geth(tree::get(N{ 0 }, tree::get(N{ 1 })));
+		tref k = tree::get(N{ 2 }, tree::get(N{ 3 }));
+		tree::get(N{ 4 });
+		std::unordered_set<tref> keep{ k };
+		bintree<N>::gc(keep);
+		CHECK( bintree<N>::node_count() == 4 );
+		CHECK( keep.size() == 4 );
+		CHECK( keep.contains(h->get()) );
+		CHECK( keep.contains(tree::get(h).first()) );
+		CHECK( keep.contains(k) );
+		CHECK( keep.contains(tree::get(k).first()) );
+		// nothing to free, so keep stays as the caller gave it
+		std::unordered_set<tref> again{ k };
+		bintree<N>::gc(again);
+		CHECK( again.size() == 1 );
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 2 );
+	}
+
+	TEST_CASE("gc: a cache value stays while its key stays, and the entry "
+		"goes with the key")
+	{
+		using N = gc_cache_node;
+		using tree = lcrs_tree<N>;
+		using cache_t = std::unordered_map<tref, tref>;
+		static cache_t& cache = bintree<N>::create_cache<cache_t>();
+		tref key = tree::get(N{ 0 });
+		tref value = tree::get(N{ 1 }, tree::get(N{ 2 }));
+		tref dead = tree::get(N{ 3 });
+		cache.emplace(key, value);
+		cache.emplace(dead, tree::get(N{ 4 }));
+		htref h = tree::geth(key);
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 3 );
+		CHECK( cache.size() == 1 );
+		CHECK( cache.at(key) == value );
+		CHECK( tree::get(value).first() == tree::get(N{ 2 }) );
+		h.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 0 );
+		CHECK( cache.empty() );
+	}
+
+	TEST_CASE("gc: a callback that takes the set gets every node that stays") {
+		using N = gc_set_node;
+		using tree = lcrs_tree<N>;
+		std::unordered_set<tref> seen;
+		size_t calls = 0;
+		bintree<N>::gc_callbacks.push_back(
+			[&](const std::unordered_set<tref>& kept) {
+				seen = kept, ++calls;
+			});
+		htref h = tree::geth(tree::get(N{ 0 }, tree::get(N{ 1 })));
+		tree::get(N{ 2 });
+		bintree<N>::gc();
+		CHECK( calls == 1 );
+		CHECK( seen == std::unordered_set<tref>{ h->get(),
+			tree::get(h).first() } );
+		// a caller can give the set itself, or no node at all
+		for (const auto& cb : bintree<N>::gc_callbacks) cb({});
+		CHECK( seen.empty() );
+		std::unordered_set<tref> one{ h->get() };
+		for (const auto& cb : bintree<N>::gc_callbacks) cb(one);
+		CHECK( seen == one );
+		bintree<N>::gc_callbacks.clear();
+	}
+
+	TEST_CASE("gc: a cache value that is a tree 1000000 levels deep stays "
+		"with its key")
+	{
+		using N = gc_deep_value_node;
+		using tree = lcrs_tree<N>;
+		using cache_t = std::unordered_map<tref, tref>;
+		static cache_t& cache = bintree<N>::create_cache<cache_t>();
+		tref t = tree::get(N{ 0 });
+		for (uint32_t i = 1; i < gc_size; ++i) t = tree::get(N{ i }, t);
+		tref key = tree::get(N{ gc_size });
+		cache.emplace(key, t);
+		htref h = tree::geth(key);
+		tree::get(N{ gc_size + 1 });
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == size_t{ gc_size } + 1 );
+		CHECK( cache.at(key) == t );
+		h.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 0 );
 	}
 
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
