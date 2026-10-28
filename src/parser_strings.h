@@ -429,6 +429,11 @@ struct messages {
 		"An xml:base value is relative, and no absolute base IRI is in scope";
 	static constexpr sv xml_base_too_long         =
 		"The base IRIs of the document have more bytes than the limit";
+	// wait errors
+	static constexpr sv wait_out_of_range       =
+		"The wait time is below zero or above the limit";
+	static constexpr sv wait_unsupported        =
+		"This WebAssembly build cannot wait, link it with -sJSPI";
 	// decimal integer text errors
 	static constexpr sv decimal_text            =
 		"The text is no decimal integer";
