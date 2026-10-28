@@ -985,24 +985,26 @@ bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
 		const lit<C, T>& l = conj[0];
 		if (l.is_null()) return true;
 		if (!l.nt()) return !at_end && l.t() == ch;
-		if (!g.is_cc_fn(l.n())) return true;
-		if (g.is_eof_fn(l.n())) return at_end;
-		if (g.is_lookahead_fn(l.n()))
+		const uint8_t kind = g.nt_kinds(l.n());
+		if (!(kind & g.cc_kind)) return true;
+		if (kind & g.eof_kind) return at_end;
+		if (kind & g.lookahead_kind)
 			return look_holds(l.n(), pos, ch, at_end);
 		return !at_end && !g.char_class_check(l, ch);
 	}
 	for (const lit<C, T>& l : conj) {
 		if (l.is_null()) continue;
 		if (!l.nt()) return !at_end && l.t() == ch;
-		if (g.is_lookahead_fn(l.n())) {
+		const uint8_t kind = g.nt_kinds(l.n());
+		if (kind & g.lookahead_kind) {
 			if (!look_holds(l.n(), pos, ch, at_end)) return false;
 			continue;
 		}
-		if (g.is_eof_fn(l.n())) {
+		if (kind & g.eof_kind) {
 			if (!at_end) return false;
 			continue;
 		}
-		if (g.is_cc_fn(l.n()))
+		if (kind & g.cc_kind)
 			return !at_end && !g.char_class_check(l, ch);
 		if (l.n() >= g.first_sets_.size()) return true;
 		const auto& s = g.first_sets_[l.n()];

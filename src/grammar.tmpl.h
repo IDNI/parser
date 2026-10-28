@@ -829,6 +829,7 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  lookaround_components_(std::move(o.lookaround_components_)),
 	  lookaround_component_members_(std::move(o.lookaround_component_members_)),
 	  first_sets_(std::move(o.first_sets_)),
+	  nt_kinds_(std::move(o.nt_kinds_)),
 	  conjunctives(std::move(o.conjunctives)), G(std::move(o.G)),
 	  source_productions_(o.source_productions_),
 	  cc_char_prods_(std::move(o.cc_char_prods_)),
@@ -916,6 +917,7 @@ idni::diagnostics::result<void> grammar<C, T>::bind_to(
 		rebuild));
 	r.merge(repo.bind("char-classes", cc_fns,
 		detail::char_classes_codec<C, T>{ &nts }, [this] {
+			nt_kinds_.clear();
 			drop_char_class_caches();
 			set_enabled_productions(opt_.enabled_guards);
 		}));
@@ -976,6 +978,8 @@ idni::diagnostics::result<void> grammar<C, T>::set_variant(
 }
 template <typename C, typename T>
 void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
+	// the class analysis below changes cc_fns
+	nt_kinds_.clear();
 	opt_.enabled_guards = grds;
 	std::set<size_t> gids; // ids of enabled guards
 	for (size_t gid = 0; gid != guards.size(); ++gid)
@@ -991,6 +995,7 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	}
 	for (const auto& [l, ps] : ntsm) if (l.nt()) ntsm_by_nt[l.n()] = ps;
 	apply_derived_char_classes();
+	compute_nt_kinds();
 	compute_lookaround_nullables();
 	compute_first_sets();
 	// a guard change can open or close a cycle, and each grammar change
@@ -1684,14 +1689,36 @@ const std::set<size_t>& grammar<C, T>::prod_ids_of_literal(const lit<C, T>& l)
 template <typename C, typename T>
 const lit<C, T>& grammar<C, T>::start_literal() const { return start; }
 template <typename C, typename T>
-bool grammar<C, T>::is_cc_fn(const size_t& p) const { return cc_fns.is_fn(p); }
+bool grammar<C, T>::is_cc_fn(const size_t& p) const {
+	return nt_kinds(p) & cc_kind;
+}
 template <typename C, typename T>
 bool grammar<C, T>::is_eof_fn(const size_t& p) const {
 	return cc_fns.is_eof_fn(p);
 }
 template <typename C, typename T>
 bool grammar<C, T>::is_lookahead_fn(size_t n) const {
-	return cc_fns.is_lookahead_fn(n);
+	return nt_kinds(n) & lookahead_kind;
+}
+template <typename C, typename T>
+uint8_t grammar<C, T>::nt_kinds(size_t n) const {
+	if (n < nt_kinds_.size()) return nt_kinds_[n];
+	// a nonterminal added after the last rebuild, or a rebuild under way
+	return static_cast<uint8_t>((cc_fns.is_fn(n) ? cc_kind : 0)
+		| (cc_fns.is_lookahead_fn(n) ? lookahead_kind : 0)
+		| (cc_fns.is_eof_fn(n) ? eof_kind : 0));
+}
+template <typename C, typename T>
+void grammar<C, T>::compute_nt_kinds() {
+	std::vector<uint8_t> kinds(nts.size(), 0);
+	auto mark = [&kinds](size_t n, nt_kind k) {
+		if (n < kinds.size())
+			kinds[n] = static_cast<uint8_t>(kinds[n] | k);
+	};
+	for (const auto& [n, fn] : cc_fns.fns) mark(n, cc_kind);
+	for (const auto& [n, k] : cc_fns.lookaheads) mark(n, lookahead_kind);
+	mark(cc_fns.eof_fn, eof_kind);
+	nt_kinds_ = std::move(kinds);
 }
 template <typename C, typename T>
 bool grammar<C, T>::lookahead_holds(size_t n, T ch, bool at_end, T prev,
