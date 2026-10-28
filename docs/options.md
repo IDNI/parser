@@ -470,6 +470,34 @@ options().set("count", 5);       // writes to mine
 A repository and the fields it binds belong to one thread: the thread that created the repository. A DBG assert catches a write, a bind, an unbind or a reset on another thread. A DBG assert also catches a scope that ends out of order.
 
 
+## tree_option_set and tree-lock
+
+```
+const option_set& tree_option_set();
+diagnostics::result<void> bind_tree_options(options_repository& repo = options());
+inline bool tree_store_lock = false;
+```
+
+The code is in `src/utility/tree_options.h` and `src/utility/tree.h`.
+
+| name | owner | kind | default | help |
+|------|-------|------|---------|------|
+| `tree-lock` | `tree` | `flag` | `false` | lock the tree store for trees of more than one thread |
+
+The tree store keeps the nodes of every `bintree` type. With `tree-lock` off, the store takes no lock, and one lookup finds or adds a node. With `tree-lock` on, a shared mutex protects the store, the gc and the hooks of `lcrs_tree`.
+
+- Turn `tree-lock` on when two threads can use trees at the same time.
+- Turn it on at the start of the program, before a second thread starts. A change while a second thread uses trees is a data race.
+- A program that makes trees on a second thread, but only while the first thread waits, needs no lock.
+
+`bind_tree_options()` declares `tree_option_set()` in `repo` and binds `tree-lock` to `tree_store_lock`. A second call for one repository changes nothing. One list of the bound repositories serves all threads, so the destructor of a repository removes it on any thread. A new repository at the same address then binds again. The parser calls it in its own `bind_options()`, so a program of the parser can write `tree-lock` by name:
+
+```
+auto bound = bind_tree_options();
+auto on = options().set_text("tree-lock", "on");
+```
+
+
 ## errors
 
 Each error is a message of `parser_strings::messages` in `src/parser_strings.h`. The attributes `label::name` and `label::value` name the option and the value.

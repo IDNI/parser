@@ -40,6 +40,9 @@ using line_client_test::tcp_client;
 namespace ba = boost::asio;
 using ba::ip::tcp;
 
+// The server runs on a second thread, and both threads make trees.
+[[maybe_unused]] static const bool tree_lock_on = (tree_store_lock = true);
+
 // A stream buffer that the server thread writes and the test reads.
 // xsputn of stringbuf calls overflow, so the mutex is recursive.
 struct locked_buf : std::stringbuf {
