@@ -3581,4 +3581,77 @@ TEST_SUITE("parser tree: chart index") {
 	}
 }
 
+TEST_SUITE("parser: forest node ids") {
+	using pnode = idni::parser<char>::pnode;
+	using node = idni::parser<char>::pforest::node;
+
+	TEST_CASE("equal nodes share one id and different nodes do not") {
+		nonterminals<char> nts;
+		const lit<char> x = nts("x"), y = nts("y");
+		const size_t before = pnode()._mpsize();
+		const node a = pnode(x, { 1, 4 });
+		const node b = pnode(x, { 1, 4 });
+		CHECK(a.operator->() == b.operator->());
+		CHECK(pnode()._mpsize() == before + 1);
+		const node other_span = pnode(x, { 1, 5 });
+		const node other_nt = pnode(y, { 1, 4 });
+		const node terminal = pnode(lit<char>{ 'a' }, { 1, 2 });
+		const node null = pnode(lit<char>{}, { 2, 2 });
+		const node nul = pnode(lit<char>{ '\0' }, { 2, 2 });
+		CHECK(a.operator->() != other_span.operator->());
+		CHECK(a.operator->() != other_nt.operator->());
+		CHECK(terminal.operator->() != a.operator->());
+		CHECK(null.operator->() != nul.operator->());
+		CHECK(pnode()._mpsize() == before + 6);
+		CHECK(*a.operator->() == pnode(x, { 1, 4 }));
+		CHECK(a.hash == pnode(x, { 1, 4 }).hash);
+	}
+
+	TEST_CASE("a node keeps its id while the store grows") {
+		nonterminals<char> nts;
+		const lit<char> x = nts("x");
+		const node first = pnode(x, { 0, 1 });
+		const pnode* id = first.operator->();
+		std::vector<node> many;
+		for (size_t i = 1; i != 20000; ++i)
+			many.push_back(pnode(x, { i, i + 1 }));
+		const node again = pnode(x, { 0, 1 });
+		CHECK(again.operator->() == id);
+		CHECK(many.back()->second[0] == 19999);
+	}
+
+	TEST_CASE("the store is cleared when the last node handle goes") {
+		nonterminals<char> nts;
+		const lit<char> x = nts("x");
+		REQUIRE(pnode()._mpsize() == 0);
+		{
+			const node a = pnode(x, { 0, 1 });
+			node b = pnode(x, { 1, 2 });
+			b = a;
+			CHECK(pnode()._mpsize() == 2);
+		}
+		CHECK(pnode()._mpsize() == 0);
+		const node c = pnode(x, { 0, 1 });
+		CHECK(pnode()._mpsize() == 1);
+		CHECK(c->second[1] == 1);
+	}
+
+	TEST_CASE("a forest parse leaves no node in the store") {
+		nonterminals<char> nts;
+		auto start = nts("start"), a = nts("a");
+		prods<char> ps, ch('a'), pa(a);
+		ps(start, pa + pa);
+		ps(a, ch);
+		grammar<char> g(nts, ps, start, {});
+		idni::parser<char> p(g);
+		{
+			auto r = p.parse("aa", 2,
+				{ .tree_path = parse_tree_path::forest_path });
+			REQUIRE(r.found);
+			CHECK(pnode()._mpsize() > 0);
+		}
+		CHECK(pnode()._mpsize() == 0);
+	}
+}
+
 } // namespace parser_tests

@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <unordered_map>
 
 #include "ankerl/unordered_dense.h"
 
@@ -1013,11 +1014,14 @@ struct pnode_type : public std::pair<lit<C, T>, std::array<size_t, 2>> {
 	friend forest<pnode_type>;
 private:
 	static typename forest<pnode_type>::node ptrof(const pnode_type& p);
-	static std::map<const pnode_type, typename forest<pnode_type>::node>&
-		nid()
-	{
-		static std::map<const pnode_type,
-				typename forest<pnode_type>::node> instance;
+	struct stored_hash {
+		size_t operator()(const pnode_type& p) const { return p.hash; }
+	};
+	/// A forest node points into this map, so its nodes must not move.
+	using node_ids = std::unordered_map<pnode_type,
+		typename forest<pnode_type>::node, stored_hash>;
+	static node_ids& nid() {
+		static node_ids instance;
 		return instance;
 	}
 public:
