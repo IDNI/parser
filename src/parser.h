@@ -719,6 +719,10 @@ public:
 	bool is_eof_fn(const size_t& p) const;
 	/// Returns true if the nonterminal n is a lookahead class.
 	bool is_lookahead_fn(size_t n) const;
+	/// Bits of nt_kinds: a lookahead and the eof class are also classes.
+	enum nt_kind : uint8_t { cc_kind = 1, lookahead_kind = 2, eof_kind = 4 };
+	/// The nt_kind bits of the nonterminal n.
+	uint8_t nt_kinds(size_t n) const;
 	/// True when the lookahead class n holds between prev and ch. At the
 	/// end of the input, only a not_ahead lookahead holds, and at the
 	/// start of the input, only a not_behind lookbehind holds.
@@ -831,6 +835,7 @@ private:
 	first_set production_first_set(size_t p) const;
 	std::vector<bool> initialize_first_sets();
 	void compute_first_sets();
+	void compute_nt_kinds();
 	/**
 	 * Relinks every nonterminal dynamic_idx_ or ctx has an opinion about
 	 * so exactly ctx's values are committed, alongside host values, which
@@ -886,6 +891,9 @@ private:
 	std::vector<size_t> lookaround_components_ = {};
 	std::vector<std::vector<size_t>> lookaround_component_members_ = {};
 	std::vector<first_set> first_sets_ = {};
+	/// The kinds of cc_fns by nonterminal id, so a prediction reads no
+	/// map. Empty while cc_fns can differ from it.
+	std::vector<uint8_t> nt_kinds_ = {};
 	std::set<size_t> conjunctives = {};
 	std::vector<production> G;
 	/// Number of productions that come from the source grammar. Dynamic
