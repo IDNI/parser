@@ -13,12 +13,26 @@
 
 namespace idni {
 
+/// The node of a pack member that is a forest node handle.
+struct pack_handle_node {
+	template <typename Handle>
+	const auto& operator()(const Handle& h) const { return *h.operator->(); }
+};
+
+/// The node of a pack member that is a node value.
+struct pack_value_node {
+	template <typename Node>
+	const Node& operator()(const Node& n) const { return n; }
+};
+
 // A contract that tests/doctest_tiebreak.cpp pins: the pack whose first
 // child spans least wins, so a right-recursive list splits at each end.
-template <typename PackSet>
-typename PackSet::value_type pick_best_pack(const PackSet& packs) {
-	using pnode = std::remove_cvref_t<
-		decltype(*packs.begin()->front().operator->())>;
+// @p get gives the node of a pack member: a forest handle by default.
+template <typename PackSet, typename Get = pack_handle_node>
+typename PackSet::value_type pick_best_pack(const PackSet& packs,
+	Get get = {})
+{
+	using pnode = std::remove_cvref_t<decltype(get(packs.begin()->front()))>;
 	if (packs.size() <= 1)
 		return packs.empty() ? typename PackSet::value_type{}
 			: *packs.begin();
@@ -36,7 +50,7 @@ typename PackSet::value_type pick_best_pack(const PackSet& packs) {
 		size_t gspan = SIZE_MAX;
 		std::vector<typename PackSet::const_iterator> gi;
 		for (auto it : cand) {
-			const auto& s = (*it)[k]->second;
+			const auto& s = get((*it)[k]).second;
 			size_t span = s[1] - s[0];
 			if (span < gspan) {
 				gspan = span; gi.clear();
@@ -48,8 +62,8 @@ typename PackSet::value_type pick_best_pack(const PackSet& packs) {
 		k++;
 	}
 	// the set orders by hash, so a tie takes the least pack by content
-	return **std::ranges::min_element(cand, [](auto a, auto b) {
-		return pnode::pack_content_less(*a, *b);
+	return **std::ranges::min_element(cand, [&get](auto a, auto b) {
+		return pnode::pack_content_less(*a, *b, get);
 	});
 }
 
@@ -2120,6 +2134,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			&& g.opt().nodisambig_list.count(n.first.n()) > 0;
 	};
 
+
 	auto is_ebnf = [this](const pnode& n) { return is_ebnf_helper(n); };
 
 	const shaping_options* shaping = opts.build_shaping;
@@ -2134,9 +2149,9 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 
 	// collects the child packs of a node; sets ad_allowed for the node
 	auto collect_packs = [&](const pnode& node, bool& ad_allowed,
-		bool keep_all) -> pnodes_set
+		bool keep_all) -> value_packs
 	{
-		pnodes_set packs;
+		value_packs packs;
 		ad_allowed = !keep_all && check_allowed(node);
 		const size_t nt = node.first.n(), from = node.second[0],
 			set = node.second[1];
@@ -2174,8 +2189,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				if (!matches_cand(cur)) continue;
 				if (std::pair<size_t, size_t>{ cur.prod, cur.con }
 					>= best) continue;
-				pnodes nxtlits;
-				pnodes_set cur_packs;
+				std::vector<pnode> nxtlits;
+				value_packs cur_packs;
 				if (o.binarize)
 					binarize_comb(cur, cur_packs);
 				else
@@ -2189,8 +2204,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		} else {
 			for (auto& cur : cands) {
 				if (!matches_cand(cur)) continue;
-				pnodes nxtlits;
-				pnodes_set cur_packs;
+				std::vector<pnode> nxtlits;
+				value_packs cur_packs;
 				if (o.binarize)
 					binarize_comb(cur, cur_packs);
 				else
@@ -2222,7 +2237,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		bool lift = false;
 		// a cycle cut below: the subtree depends on the open frames
 		bool cut = false;
-		std::vector<pnodes> packs;
+		std::vector<std::vector<pnode>> packs;
 		size_t pi = 0, ei = 0;
 		trefs children, alts;
 		// a lifted helper: the children of each of its packs
@@ -2241,7 +2256,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		return fi == SIZE_MAX ? result : stack[fi].children;
 	};
 	auto push_frame = [&](const pnode& n, size_t from, bool flatten,
-		bool amb_node, std::vector<pnodes>&& packs)
+		bool amb_node, std::vector<std::vector<pnode>>&& packs)
 	{
 		size_t sink = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
@@ -2271,7 +2286,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			return;
 		}
 		bool ad_allowed = false;
-		pnodes_set packs = collect_packs(n, ad_allowed, lift);
+		value_packs packs = collect_packs(n, ad_allowed, lift);
 		trefs& out = sink_of(si);
 		if (packs.empty()) {
 			if (!ebnf) out.push_back(tree::get(n));
@@ -2280,13 +2295,14 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		if (packs.size() == 1)
 			push_frame(n, from, ebnf, false, { *packs.begin() });
 		else if (ad_allowed)
-			push_frame(n, from, ebnf, false, { pick_best_pack(packs) });
+			push_frame(n, from, ebnf, false,
+				{ pick_best_pack(packs, pack_value_node{}) });
 		else {
 			// the printed order of the alternatives is their content
 			// order, so it does not change with the hash function
-			std::vector<pnodes> alts(packs.begin(), packs.end());
-			std::ranges::sort(alts, [](const pnodes& x, const pnodes& y) {
-				return pnode::pack_content_less(x, y);
+			std::vector<std::vector<pnode>> alts(packs.begin(), packs.end());
+			std::ranges::sort(alts, [](const auto& x, const auto& y) {
+				return pnode::pack_content_less(x, y, pack_value_node{});
 			});
 			push_frame(n, from, false, true, std::move(alts));
 			stack.back().lift = lift;
@@ -2299,7 +2315,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			size_t fi = stack.size() - 1;
 			frame& f = stack[fi];
 			if (f.pi < f.packs.size()) {
-				const pnodes& pack = f.packs[f.pi];
+				const std::vector<pnode>& pack = f.packs[f.pi];
 				if (f.ei < pack.size()) {
 					pnode nxt = pack[f.ei++];
 					trefs& out = sink_of(f.flatten ? f.sink : fi);
@@ -2419,18 +2435,28 @@ bool parser<C, T>::init_forest(pforest& f, const lit<C, T>& start_lit,
 
 	return ret;
 }
+template <typename C, typename T>
+bool parser<C, T>::pack_less::operator()(const std::vector<pnode>& a,
+	const std::vector<pnode>& b) const
+{
+	return std::lexicographical_compare(a.begin(), a.end(),
+		b.begin(), b.end(), [](const pnode& x, const pnode& y) {
+			return x.hash != y.hash ? x.hash < y.hash : x < y;
+		});
+}
 // collects all possible variations of the given item's rhs while respecting the
 // span of the item and stores them in the set ambset.
 template <typename C, typename T>
+template <typename Packs>
 void parser<C, T>::sbl_chd_forest(const item& eitem,
-	pnodes& curchd, size_t xto,
-	pnodes_set& ambset)
+	typename Packs::value_type& curchd, size_t xto, Packs& ambset)
 {
 	// walks the rhs from its last symbol, which must end at eitem.set
 	size_t len = g.len(eitem.prod, eitem.con);
 	if (len <= curchd.size()) {
 		if (xto == eitem.from)
-			ambset.insert(pnodes(curchd.rbegin(), curchd.rend()));
+			ambset.insert(typename Packs::value_type(curchd.rbegin(),
+				curchd.rend()));
 		return;
 	}
 	const lit<C, T>& nxtlit =
@@ -2464,8 +2490,8 @@ void parser<C, T>::sbl_chd_forest(const item& eitem,
 	}
 }
 template <typename C, typename T>
-bool parser<C, T>::binarize_comb(const item& eitem,
-	pnodes_set& ambset)
+template <typename Packs>
+bool parser<C, T>::binarize_comb(const item& eitem, Packs& ambset)
 {
 	std::vector<pnode> rcomb, lcomb;
 	if (eitem.dot < 1) return false;
@@ -2539,8 +2565,9 @@ bool parser<C, T>::binarize_comb(const item& eitem,
 // Builds the packs of a derived class or inner rule from its enabled source
 // productions and the character at pos, so the tree keeps its original shape.
 template <typename C, typename T>
+template <typename Packs>
 void parser<C, T>::derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
-	pnodes_set& packs) const
+	Packs& packs) const
 {
 	T ch = in_->tat(pos);
 	for (size_t p : g.enabled_source_prods(nt)) {

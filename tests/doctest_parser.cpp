@@ -3636,6 +3636,55 @@ TEST_SUITE("parser: forest node ids") {
 		CHECK(c->second[1] == 1);
 	}
 
+	TEST_CASE("bintree alternatives are the forest packs in content order") {
+		nonterminals<char> nts;
+		auto start = nts("start"), x = nts("X"), p = nts("P"), q = nts("Q"),
+			r = nts("R"), s = nts("S"), t = nts("T");
+		prods<char> ps, ca('a'), cb('b'), pp(p), pq(q), pr(r), pss(s), pt(t),
+			px(x);
+		ps(start, px);
+		ps(x, pp + pq);
+		ps(x, pr);
+		ps(x, pss + pt);
+		ps(p, ca);
+		ps(q, cb);
+		ps(r, ca + cb);
+		ps(s, ca);
+		ps(t, cb);
+		grammar<char>::options go;
+		go.auto_disambiguate = false;
+		grammar<char> g(nts, ps, start, {}, go);
+		idni::parser<char> fp(g), bp(g);
+		auto fr = fp.parse("ab", 2,
+			{ .tree_path = parse_tree_path::forest_path });
+		REQUIRE(fr.found);
+		std::vector<std::string> forest_order;
+		for (const auto& pack : (*fr.get_forest())[pnode(x, { 0, 2 })])
+			forest_order.push_back(pnode(pack.front()).first
+				.to_std_string());
+		auto br = bp.parse("ab", 2,
+			{ .tree_path = parse_tree_path::bintree_path });
+		REQUIRE(br.found);
+		using tree = idni::parser<char>::tree;
+		tref amb = nullptr;
+		auto find_amb = [&](tref n) {
+			if (tree::get(n).is_nt() && nts.get(tree::get(n).get_nt())
+				== "__AMB__") amb = n;
+			return !amb;
+		};
+		pre_order<pnode>(br.get_bintree()).search_unique(find_amb);
+		REQUIRE(amb);
+		std::vector<std::string> bintree_order;
+		for (tref alt : tree::get(amb).children())
+			bintree_order.push_back(tree::get(tree::get(alt).first())
+				.value.first.to_std_string());
+		CHECK(forest_order.size() == 3);
+		// the forest keeps the hash order, the bintree the content order
+		std::ranges::sort(forest_order);
+		CHECK(bintree_order == forest_order);
+		CHECK(bintree_order == std::vector<std::string>{ "P", "R", "S" });
+	}
+
 	TEST_CASE("a forest parse leaves no node in the store") {
 		nonterminals<char> nts;
 		auto start = nts("start"), a = nts("a");

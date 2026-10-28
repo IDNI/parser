@@ -2131,12 +2131,25 @@ private:
 	bool init_forest(pforest& f, const lit<C, T>& start_lit,
 						const parse_options& po);
 	bool build_forest(pforest& f, const idni::pnode_type<C, T>& root);
-	bool binarize_comb(const item&, pnodes_set&);
-	void sbl_chd_forest(const item&, pnodes&, size_t, pnodes_set&);
+	/// Orders node values as pnodes_set orders forest nodes, so both
+	/// paths see the packs in one order.
+	struct pack_less {
+		bool operator()(const std::vector<pnode>& a,
+			const std::vector<pnode>& b) const;
+	};
+	/// The packs of build_bintree hold node values, so it interns no
+	/// forest node.
+	using value_packs = std::set<std::vector<pnode>, pack_less>;
+	template <typename Packs>
+	bool binarize_comb(const item&, Packs&);
+	template <typename Packs>
+	void sbl_chd_forest(const item&, typename Packs::value_type&, size_t,
+		Packs&);
 	/// Builds the packs of a derived class or inner rule from its source
 	/// productions and the character at pos, instead of from the chart.
+	template <typename Packs>
 	void derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
-		pnodes_set& packs) const;
+		Packs& packs) const;
 	/// True for the node of an EBNF helper, which has no node of its own.
 	bool is_ebnf_helper(const pnode& n) const;
 #ifdef DEBUG
