@@ -434,6 +434,11 @@ struct messages {
 		"The wait time is below zero or above the limit";
 	static constexpr sv wait_unsupported        =
 		"This WebAssembly build cannot wait, link it with -sJSPI";
+	// request budget errors
+	static constexpr sv budget_capacity         =
+		"The capacity of a request budget is not a number of at least 1";
+	static constexpr sv budget_refill           =
+		"The refill of a request budget is not a number above zero";
 	// decimal integer text errors
 	static constexpr sv decimal_text            =
 		"The text is no decimal integer";
