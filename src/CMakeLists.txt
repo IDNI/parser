@@ -125,6 +125,7 @@ set(TAU_PARSER_HEADERS
 	net/line_reader.h
 	net/line_server.h
 	net/line_support.h
+	net/request_budget.h
 	CACHE STRING "Tau Parser headers files"
 )
 
