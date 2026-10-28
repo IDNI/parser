@@ -179,6 +179,7 @@ set(DOCTESTS
 	diagnostics
 	decimal
 	guarded
+	wait
 	program_codes
 	dynamic_grow
 	escapes
@@ -318,6 +319,23 @@ foreach(X IN LISTS DOCTESTS)
 		tauparser_setup(${N} PRIVATE tgf_cli_core)
 	else()
 		tauparser_setup(${N} PRIVATE "")
+	endif()
+	if(EMSCRIPTEN AND X STREQUAL "wait")
+		# emscripten_sleep gives the page its turn only under JSPI, and JSPI
+		# needs the wasm exceptions
+		target_compile_options(${N} PRIVATE
+			-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
+		target_link_options(${N} PRIVATE
+			-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0
+			-sJSPI -Wno-experimental)
+		# the same suite without JSPI, where a wait is not supported
+		set(_nw "doctest_wait_no_async")
+		add_executable(${_nw} "${N}.cpp")
+		tauparser_emcc_setup(${_nw})
+		target_compile_definitions(${_nw} PRIVATE TAU_TEST_WAIT_NO_ASYNC)
+		target_include_directories(${_nw} PUBLIC
+			$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>)
+		add_test(NAME ${_nw} COMMAND ${TEST_RUNNER} ${_nw}${TEST_SUFFIX})
 	endif()
 	if (TAU_PARSER_IS_GNU_OR_CLANG)
 		target_compile_options(${N} PUBLIC "-Wno-parentheses")
