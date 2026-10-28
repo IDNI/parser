@@ -126,6 +126,10 @@ const htref bintree<T>::geth(tref h) {
 		return htree::null();
 	}
 	if (auto sp = res->second.lock()) return sp;
+	// an expired handle that gc() did not reset is in handled() already
+	if (!res->second.owner_before(htree::wp{})
+		&& !htree::wp{}.owner_before(res->second))
+			handled().push_back(res->first);
 	htref ret(new htree(h));
 	res->second = ret;
 	return ret;
@@ -199,15 +203,28 @@ bintree<T>::gc_pause::gc_pause() {
 	gc_pause_depth.fetch_add(1, std::memory_order_relaxed);
 }
 
-template <typename T>
-void bintree<T>::gc() {
-	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
-	std::unordered_set<tref> keep{};
-	gc(keep);
+inline bool gc_live::contains(tref t) const {
+	if (marks) return marks->contains(t);
+	return set && set->contains(t);
+}
+
+inline gc_live::operator const std::unordered_set<tref>&() const {
+	static const std::unordered_set<tref> none;
+	if (set) return *set;
+	if (!marks) return none;
+	if (!copy) copy = std::make_unique<std::unordered_set<tref>>(
+		marks->begin(), marks->end());
+	return *copy;
 }
 
 template <typename T>
-void bintree<T>::gc(std::unordered_set<tref>& keep) {
+void bintree<T>::gc() { collect(nullptr); }
+
+template <typename T>
+void bintree<T>::gc(std::unordered_set<tref>& keep) { collect(&keep); }
+
+template <typename T>
+void bintree<T>::collect(std::unordered_set<tref>* keep) {
 	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
 	auto lock = write_lock();
 	// a pause opens under the lock, so this check sees every open pause
@@ -217,35 +234,43 @@ void bintree<T>::gc(std::unordered_set<tref>& keep) {
 	try { S().rebuild_marked_index(); }
 	catch (const std::bad_alloc&) { return; }
 #endif
-	// DBG(dump();)
-	//DBG(htree::dump();)
-
-	//mark all
-	std::unordered_set<tref> next;
+	// the size of the last result, to grow the set only a few times
+	static size_t last_live = 0;
+	gc_live::marks_t marks;
+	marks.reserve(last_live);
 	// a hand stack, since a deep tree or a long sibling chain overflows
 	// the call stack
 	trefs todo;
-	auto mark = [&next, &todo](tref root) {
+	auto mark = [&marks, &todo](tref root) {
 		todo.push_back(root);
 		while (!todo.empty()) {
 			tref r = todo.back();
 			todo.pop_back();
-			if (!next.insert(r).second) continue;
+			if (!marks.insert(r).second) continue;
 			auto& bn = get(r);
 			if (bn.r != NULL) todo.push_back(bn.r);
 			if (bn.l != NULL) todo.push_back(bn.l);
 		}
 	};
-	//check if any handle expired and needs to be garbaged
-	// otherwise mark all to be retained live
-
-	for (auto& x : M())
-		if (!x.second.expired()) mark(x.second.lock()->get());
-	for (auto& x : keep) mark(x);
+	// A live handle makes its node a root. An expired one leaves the list,
+	// and its reset frees the control block of the handle.
+	auto& m = M();
+	auto& hs = handled();
+	size_t live_handles = 0;
+	for (const bintree* p : hs) {
+		auto it = m.find(p);
+		if (it == m.end()) continue;
+		if (!it->second.expired()) {
+			hs[live_handles++] = p;
+			mark(p->get());
+		} else it->second.reset();
+	}
+	hs.resize(live_handles);
+	if (keep) for (tref t : *keep) mark(t);
 
 	// do not run gc, if no handle expired or empty.
-	if (!M().size() || (next.size() == M().size())) {
-		DBG(std::cout << "gc-do nothing:" << next.size() << "\n";)
+	if (!M().size() || (marks.size() == M().size())) {
+		DBG(std::cout << "gc-do nothing:" << marks.size() << "\n";)
 		return;
 	}
 
@@ -258,63 +283,33 @@ void bintree<T>::gc(std::unordered_set<tref>& keep) {
 	while (grown) {
 		grown = false;
 		std::unordered_set<tref> to_mark;
-		for (const auto& cb : gc_expand_callbacks) cb(next, to_mark);
-		for (tref t : to_mark)
-			if (!next.contains(t)) mark(t), grown = true;
-	}
-
-	/*
-	DBG(assert(next.size() != M().size()));
-	decltype(V) nv;
-	std::unordered_map<int_t, int_t> shift;
-	shift.emplace(-1,-1); // just for null
-	//calculate shifts to handle
-	for (size_t np = 0, i = 0; i < V.size(); i++)
-		if (next.count(i)) shift.emplace(i, np++);
-	for( auto& x : shift)
-		DBG(std::cout<<x.first<< " "<< x.second <<"\n");
-
-	M().clear();
-	//reconstruct new V and M with updated handles
-	for (size_t i = 0; i < V.size(); i++)
-		if (next.count(i)) {
-			auto& bn = *V[i];
-			bintree nbn(bn.value, shift[bn.l], shift[bn.r]);
-			auto res = M().emplace(nbn, nv.size());
-			nv.push_back(&(res.first->first));
+		{
+			gc_live reachable(marks);
+			for (const auto& cb : gc_expand_callbacks)
+				cb(reachable, to_mark);
 		}
-
-	V = std::move(nv); //gc from V
-
-	//update htree handle as well
-	decltype(htree::M) hm;
-	for( auto& x : htree::M())
-	if (!x.second.expired()) {
-		auto psp = x.second.lock();
-		DBG(assert(psp->hnd == x.first);)
-		hm.emplace(psp->hnd = shift[x.first], psp);
+		for (tref t : to_mark)
+			if (!marks.contains(t)) mark(t), grown = true;
 	}
-	htree::M = std::move(hm);
-	*/
+
 	// delete non-reachable garbage nodes: unlink each from the index first
 	// (its hash and equality read the node), then destroy it and recycle its
 	// slot. Reachable nodes are not touched, so their trefs stay valid.
 	auto& s = S();
 	std::vector<const bintree*> garbage;
 	for (const auto& x : *s.index)
-		if (next.count(x.first->get()) == 0) garbage.push_back(x.first);
-		else keep.insert(x.first->get());
+		if (!marks.contains(x.first->get())) garbage.push_back(x.first);
+		else if (keep) keep->insert(x.first->get());
 	s.free_slots.reserve(s.free_slots.size() + garbage.size());
 	for (const bintree* p : garbage) {
 		s.index->erase(p);
 		s.destroy(p);
 	}
+	last_live = marks.size();
 
 	// call callbacks to rebuild caches
-	for (const auto& cb : gc_callbacks) cb(keep);
-
-	// DBG(dump();)
-	//DBG(htree::dump();)
+	gc_live kept(marks);
+	for (const auto& cb : gc_callbacks) cb(kept);
 }
 
 template <typename T>
@@ -334,9 +329,8 @@ cache_t& bintree<T>::create_cache(const cache_t& init) {
 	// Pre-sweep: once this entry's key is fully reachable, its value's
 	// trefs must be too - promote them before the sweep runs, since the
 	// key -> value link is invisible to ordinary tree-structural marking.
-	gc_expand_callbacks.push_back([&cache](
-			const std::unordered_set<tref>& reachable,
-			std::unordered_set<tref>& to_mark)
+	gc_expand_callbacks.push_back([&cache](const gc_live& reachable,
+		std::unordered_set<tref>& to_mark)
 	{
 		for (auto it = cache.begin(); it != cache.end(); it++) {
 			bool key_alive = true;
@@ -354,17 +348,24 @@ cache_t& bintree<T>::create_cache(const cache_t& init) {
 	// (dead key, or a value tref belonging to another bintree<T> universe
 	// that for_each_tref_in deliberately never introspects, so it can
 	// never wrongly veto such an entry - it just isn't checked at all).
-	gc_callbacks.push_back([&cache](const std::unordered_set<tref>& kept) {
-		cache_t new_cache{};
-		for (auto it = cache.begin(); it != cache.end(); it++) {
+	gc_callbacks.push_back([&cache](const gc_live& kept) {
+		auto alive = [&kept](const auto& entry) {
 			bool ok = true;
 			auto check = [&ok, &kept](tref t) {
 				ok = ok && kept.contains(t);
 			};
-			for_each_tref_in(it->first, check);
-			for_each_tref_in(it->second, check);
-			if (ok) new_cache.emplace(it->first, it->second);
-		}
+			for_each_tref_in(entry.first, check);
+			for_each_tref_in(entry.second, check);
+			return ok;
+		};
+		// a copy of the cache costs much, so it runs only when an entry dies
+		bool all = true;
+		for (auto it = cache.begin(); all && it != cache.end(); it++)
+			all = alive(*it);
+		if (all) return;
+		cache_t new_cache{};
+		for (auto it = cache.begin(); it != cache.end(); it++)
+			if (alive(*it)) new_cache.emplace(it->first, it->second);
 		cache = std::move(new_cache);
 	});
 
@@ -529,6 +530,12 @@ typename bintree<T>::storage& bintree<T>::S() {
 
 template <typename T>
 typename bintree<T>::index_t& bintree<T>::M() { return *S().index; }
+
+template <typename T>
+std::vector<const bintree<T>*>& bintree<T>::handled() {
+	static std::vector<const bintree*> v;
+	return v;
+}
 
 template <typename T>
 size_t& bintree<T>::get_hits() {
