@@ -150,6 +150,7 @@ set(DOCTESTS
 	relaxed_directives
 	boolean_grammar
 	negation_regression
+	bintree_build
 	parser
 	treemr
 	tgf
