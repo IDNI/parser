@@ -182,3 +182,34 @@ TEST_CASE("a packed chart finds a start that is not the grammar start") {
 	CHECK(packed.snap.found);
 	CHECK(packed.snap == full.snap);
 }
+
+TEST_CASE("a completion reads the waiters of its head at a closed position") {
+	nonterminals<char> nts;
+	// start waits for a, b and c at position 0, which closes before
+	// they complete
+	auto g = load(nts, "start => a 'x' | b 'y' | c 'z'.\n"
+		"a => 'q' 'q'. b => 'q' 'q'. c => 'q' 'q' | 'q' 'q' 'q'.");
+	const std::vector<std::pair<std::string, std::string>> rows = {
+		{ "qqx", "a" }, { "qqy", "b" }, { "qqz", "c" }, { "qqqz", "c" } };
+	for (const auto& [in, head] : rows) for (auto tp : paths)
+	for (bool gc : { false, true }) for (size_t lag : { 0u, 1u }) {
+		INFO(in);
+		auto cr = run(g, in, {}, { .tree_path = tp, .enable_gc = gc,
+			.gc_lag = lag });
+		REQUIRE(cr.snap.found);
+		size_t heads = 0;
+		for (const tree_entry& e : cr.snap.raw)
+			if (e.is_nt && e.literal != "start") {
+				CHECK(e.literal == head);
+				CHECK(e.span == std::array<size_t, 2>{ 0,
+					in.size() - 1 });
+				++heads;
+			}
+		CHECK(heads == 1);
+	}
+	auto bad = run(g, "qqw", {}, { .enable_gc = true });
+	CHECK_FALSE(bad.snap.found);
+	CHECK(bad.snap.loc == 2);
+	// 'x', 'y', 'z' and the third 'q' of c
+	CHECK(bad.snap.expected.size() == 4);
+}
