@@ -182,6 +182,32 @@ inline bool is_loopback(const connect_target& t) {
 		|| is_loopback_host(t.host);
 }
 
+inline diagnostics::result<void> require_tls_for_remote(std::string_view host,
+	bool secure, std::string_view message) noexcept
+{
+	// the IRI parse of the host allocates, so a failed allocation is a
+	// report and not an exception
+	return diagnostics::guarded<void>([&] {
+		diagnostics::result<void> r;
+		if (secure || is_loopback_host(host)) return r.with_value();
+		return r.with_error(diagnostics::code::invalid_argument, message,
+			{ { parser_strings::label::value, host } });
+	}, diagnostics::code::internal_error,
+		parser_strings::messages::net_tls_check_failed);
+}
+
+inline diagnostics::result<void> require_tls_for_remote(
+	const connect_target& t, std::string_view message) noexcept
+{
+	return diagnostics::guarded<void>([&] {
+		diagnostics::result<void> r;
+		if (t.secure || is_loopback(t)) return r.with_value();
+		return r.with_error(diagnostics::code::invalid_argument, message,
+			{ { parser_strings::label::value, t.host } });
+	}, diagnostics::code::internal_error,
+		parser_strings::messages::net_tls_check_failed);
+}
+
 } // namespace idni
 
 #endif // __IDNI__PARSER__NET__LINE_ADDRESS_TMPL_H__
