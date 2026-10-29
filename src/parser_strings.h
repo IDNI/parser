@@ -533,6 +533,12 @@ struct messages {
 		"The server certificate does not match the host";
 	static constexpr sv net_tls_handshake_failed =
 		"The TLS handshake failed";
+	static constexpr sv net_remote_needs_tls =
+		"A remote address needs TLS";
+	static constexpr sv net_tls_check_failed =
+		"The TLS check of the address failed";
+	static constexpr sv net_remote_listener_needs_tls =
+		"A listener on a remote address needs TLS";
 	static constexpr sv net_tls_needs_tcp =
 		"TLS is available on a tcp or websocket address only";
 	static constexpr sv net_tls_needs_certificate =
