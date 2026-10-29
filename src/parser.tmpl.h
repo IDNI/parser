@@ -331,6 +331,7 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  o(std::move(other.o)), po(std::move(other.po)),
 	  in_(std::move(other.in_)),
 	  indexes_corrupt_(other.indexes_corrupt_), S(std::move(other.S)),
+	  packed_(std::move(other.packed_)), pack_chart_(other.pack_chart_),
 	  snapshot_(std::move(other.snapshot_)),
 	  revisit_(std::move(other.revisit_)),
 	  reprocess_epoch_(other.reprocess_epoch_),
@@ -451,6 +452,10 @@ void parser<C, T>::reset_indexes() {
 		reset(waiting_), reset(live_count), reset(live_items),
 		reset(gcready), reset(sorted_citem), reset(rsorted_citem),
 		reset(complete_memo), reset(dyn_child_span), reset(S);
+	{
+		const std::decay_t<decltype(packed_)> empty;
+		packed_ = empty;
+	}
 	snapshot_.clear(), revisit_.clear(), possible_nt_.clear(),
 		cache.clear(), dead_rules.clear(), bin_tnt.clear();
 }
@@ -933,8 +938,6 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 		if (we.nt == dead_wait) continue;
 		const auto* it = &we.it;
 		if (n_literals(*it) <= it->dot) continue;
-		// gc may have evicted the predictor from S
-		if (S[it->set].find(*it) == S[it->set].end()) continue;
 		DBGP(print(std::cout << " ?  checking \t\t\t\t", *it) << "\n";)
 		item j(*it); ++j.dot, j.set = i.set;
 		// a character class completes once, so its waiter is spent
@@ -1368,7 +1371,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 	size_t n = 0, replay_pos = 0;
 	// fromS is only read by GC drain, so GC off skips every write.
 	need_fromS = po.enable_gc;
-	S.clear(), snapshot_.clear(), fromS.clear(),
+	// The error report and binarization read the incomplete items. A failed
+	// run with first sets reports its error from a replay without them.
+	pack_chart_ = po.first_sets && !o.binarize
+		&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty());
+	S.clear(), packed_.clear(), snapshot_.clear(), fromS.clear(),
 		bin_tnt.clear(), live_count.clear(), live_items.clear(),
 		dead_rules.clear(),
 		cache.clear(), cache_nt.clear(), waiting_.clear(),
@@ -1392,6 +1399,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	constexpr size_t reserved_rows_max = size_t{1} << 20;
 	S.reserve(std::min(in_->fixed_length() + 2, reserved_rows_max));
 	ensure_chart_rows(1);
+	if (pack_chart_) packed_.reserve(in_->known_length() + 1);
 	start_lit = po.start != SIZE_MAX ? g.nt(po.start)
 						: g.start_literal();
 	container_t t, c;
@@ -1529,8 +1537,16 @@ parser<C, T>::result parser<C, T>::_parse() {
 						it = gcready.erase(it);
 						continue;
 					}
-					auto its = S[rm.set].find(rm);
-					if ( its != S[rm.set].end() ){
+					if (pack_chart_) {
+						// a closed set keeps no incomplete item, so
+						// only the waiter goes
+						if (!completed(rm) && get_lit(rm).nt())
+							cache_erase(get_lit(rm).n(),
+								rm.set, rm);
+						MC(count(cnt.gc_collected);)
+					} else if (auto its = S[rm.set].find(rm);
+						its != S[rm.set].end())
+					{
 						++reprocess_epoch_;
 						S[rm.set].erase(its);
 						if (!completed(rm) && get_lit(rm).nt())
@@ -1552,6 +1568,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 				else it++;
 			}
 		}
+		if (pack_chart_) pack_set(n);
 		//DBGP(print_S(std::cout << "\n") << "\n";)
 
 	} while (error_replay ? replay_pos++ < in_->tpos() : in_->tnext());
@@ -1598,7 +1615,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 	in_->clear();
 	MC({
 		size_t s_remaining = 0;
-		for (size_t i = 0; i < S.size(); i++) s_remaining += S[i].size();
+		for (size_t i = 0; i < S.size(); i++) s_remaining += S[i].size()
+			+ (i < packed_.size() ? packed_[i].size() : 0);
 		count(cnt.s_total_remaining, s_remaining);
 		count(cnt.gcready_size_final, gcready.size());
 		count(cnt.gc_live_size_final, live_items.size());
@@ -1716,12 +1734,67 @@ void parser<C, T>::release_recognition() {
 template <typename C, typename T>
 void parser<C, T>::release_chart() {
 	auto drop = [](auto& c) { detail::drop_container(c); };
-	drop(S), drop(bin_tnt), drop(sorted_citem), drop(rsorted_citem);
+	drop(S), drop(packed_), drop(bin_tnt), drop(sorted_citem),
+	drop(rsorted_citem);
+}
+template <typename C, typename T>
+void parser<C, T>::pack_set(size_t n) {
+	if (packed_.size() <= n) packed_.resize(n + 1);
+	auto& v = packed_[n];
+	v.reserve(static_cast<size_t>(std::count_if(S[n].begin(), S[n].end(),
+		[this](const item& x) { return completed(x); })));
+	for (const item& x : S[n]) if (completed(x)) v.push_back(x);
+	auto key = [this](const item& x) {
+		return std::tuple<size_t, size_t, size_t, size_t>(
+			head_of(x), x.from, x.prod, x.con);
+	};
+	std::sort(v.begin(), v.end(), [&key](const item& a, const item& b) {
+		return key(a) < key(b);
+	});
+	// In place: a swap of a dense set allocates in noexcept.
+	S[n].clear(), S[n].rehash(0);
+}
+template <typename C, typename T>
+std::span<const typename parser<C, T>::item> parser<C, T>::packed_items(
+	size_t set, size_t nt, size_t from_lo, size_t from_hi) const
+{
+	if (set >= packed_.size()) return {};
+	const auto& v = packed_[set];
+	auto lo = std::partition_point(v.begin(), v.end(),
+		[&](const item& x) {
+			const size_t h = head_of(x);
+			return h < nt || (h == nt && x.from < from_lo);
+		});
+	auto hi = std::partition_point(lo, v.end(), [&](const item& x) {
+		return head_of(x) == nt && x.from <= from_hi;
+	});
+	return { lo, hi };
+}
+template <typename C, typename T>
+std::vector<typename parser<C, T>::item> parser<C, T>::chart_set(size_t n)
+	const
+{
+	const auto items = chart_items(n);
+	return { items.begin(), items.end() };
+}
+template <typename C, typename T>
+std::span<const typename parser<C, T>::item> parser<C, T>::chart_items(
+	size_t n) const
+{
+	if (pack_chart_ && n < packed_.size()) return packed_[n];
+	if (n < S.size()) return S[n].values();
+	return {};
 }
 template <typename C, typename T>
 bool parser<C, T>::found(size_t start) {
 	//DBGP(print(std::cout << "Slast:\n", S[in_->tpos()]) << std::endl;)
 	bool f = false;
+	const size_t tp = in_->tpos();
+	auto has = [&](const item& x) {
+		if (!pack_chart_) return S[tp].find(x) != S[tp].end();
+		auto r = packed_items(tp, head_of(x), 0, 0);
+		return std::find(r.begin(), r.end(), x) != r.end();
+	};
 	for (size_t n : g.prod_ids_of_literal(start != SIZE_MAX ? g.nt(start)
 							: g.start_literal()))
 	{
@@ -1732,7 +1805,7 @@ bool parser<C, T>::found(size_t start) {
 			bool neg = g[n][c].neg;
 			//DBG(print(std::cout << "search: ", probe) << "\n";)
 			//DBG(std::cout << "neg: " << neg << "\n";)
-			f = S[in_->tpos()].find(probe) != S[in_->tpos()].end();
+			f = has(probe);
 			f = f != neg;
 			if (!f)	break;
 		}
@@ -1907,6 +1980,7 @@ std::string parser<C, T>::lit_words(const lit<C, T>& l) const {
 }
 template <typename C, typename T>
 typename parser<C, T>::error parser<C, T>::get_error() {
+	DBG(assert(!pack_chart_);)
 	error err;
 	auto& in = *in_;
 	std::stringstream es;
@@ -2054,7 +2128,7 @@ int parser<C, T>::do_preprocess() {
 	int count = 0;
 	auto run = [&]() {
 		for (size_t n = 0; n < in_->tpos() + 1; n++)
-			for (const item& i : S[n]) {
+			for (const item& i : chart_items(n)) {
 				if (po.measure_counters) ++count;
 				pre_process(i);
 			}
@@ -2064,7 +2138,7 @@ int parser<C, T>::do_preprocess() {
 	return count;
 #else
 	for (size_t n = 0; n < in_->tpos() + 1; n++)
-		for (const item& i : S[n]) pre_process(i);
+		for (const item& i : chart_items(n)) pre_process(i);
 	return 0;
 #endif
 }
@@ -2174,7 +2248,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		if (temp)
 			for (const item& cur : citems(sorted_citem, nt, from))
 				if (cur.set == set) bin_items.push_back(cur);
-		const auto& cands = temp ? bin_items : S[set].values();
+		const std::span<const item> cands = temp
+			? std::span<const item>(bin_items)
+			: pack_chart_ ? packed_items(set, nt, from, from)
+			: std::span<const item>(S[set].values());
 		const auto leads = any_conj ? lead_conjuncts(cands, nt, from, set)
 			: std::map<size_t, size_t>{};
 		auto matches_cand = [&](const item& cur) {
@@ -2482,6 +2559,9 @@ void parser<C, T>::sbl_chd_forest(const item& eitem,
 		if (use_citem_index) {
 			for (auto& v : citems(rsorted_citem, nxtlit.n(), xto))
 				try_item(v);
+		} else if (pack_chart_) {
+			for (const item& v : packed_items(xto, nxtlit.n(),
+				eitem.from, SIZE_MAX)) try_item(v);
 		} else if (xto < S.size()) {
 			for (auto& v : S[xto])
 				if (completed(v) && g(v.prod).n() == nxtlit.n())
@@ -2847,21 +2927,24 @@ std::ostream& parser<C, T>::print_S(std::ostream& os,
 {
 	for (size_t n = 0; n != S.size(); ++n) {
 		os << "S["<<n<<"]:\n";
-		print(os, S[n], only_completed);
+		for (const item& x : chart_items(n))
+			if (!only_completed || completed(x))
+				print(os << "\t", x) << "\n";
 	}
 	return os;
 }
 template<typename C, typename T>
 std::ostream& parser<C, T>::print_data(std::ostream& os) const {
 	os << "S:\n";
-	for (auto& x : S) {
-		for (auto& y : x) if (y.from != y.set) print(os << "\t " <<
-				y.prod << "/" << y.con << " \t", y) <<"\n";
+	for (size_t n = 0; n != S.size(); ++n) {
+		for (auto& y : chart_items(n)) if (y.from != y.set)
+			print(os << "\t " << y.prod << "/" << y.con << " \t", y)
+				<< "\n";
 		os << "---:\n";
 	}
 	os << "completed S:\n";
-	for (auto& x : S) {
-		for (auto& y : x)
+	for (size_t n = 0; n != S.size(); ++n) {
+		for (auto& y : chart_items(n))
 			if (y.from != y.set && y.dot == g.len(y.prod, y.con))
 				print(os << "\t " << y.prod << " \t", y) <<"\n";
 		os << "---:\n";
