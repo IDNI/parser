@@ -1920,6 +1920,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		bool amb = false;        // one alternative node per pack
 		// EBNF helper: its packs become alternatives of the sink
 		bool lift = false;
+		// a cycle cut below: the subtree depends on the open frames
+		bool cut = false;
 		std::vector<pnodes> packs;
 		size_t pi = 0, ei = 0;
 		trefs children, alts;
@@ -1931,6 +1933,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	};
 	std::vector<frame> stack;
 	trefs result;
+	// Two packs of an ambiguous frame can share a node, so a finished node
+	// keeps its tree while such a frame is open.
+	std::unordered_map<pnode, tref> built;
+	size_t shared = 0;
 	auto sink_of = [&](size_t fi) -> trefs& {
 		return fi == SIZE_MAX ? result : stack[fi].children;
 	};
@@ -1940,7 +1946,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t sink = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
 		visiting.insert(n);
-		stack.push_back(frame{ n, sink, flatten, amb_node, false,
+		if (amb_node) ++shared;
+		stack.push_back(frame{ n, sink, flatten, amb_node, false, false,
 			std::move(packs), 0, 0, {}, {}, {}, {} });
 	};
 	auto open_node = [&](const pnode& n, size_t from) {
@@ -1962,8 +1969,18 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		else if (ad_allowed)
 			push_frame(n, from, ebnf, false, { pick_best(packs) });
 		else {
-			push_frame(n, from, false, true,
-				std::vector<pnodes>(packs.begin(), packs.end()));
+			// the set orders packs by hash, which differs by platform and
+			// by table id, so the alternatives take the order of the values,
+			// span first: a null literal holds 0, and char has no fixed sign
+			std::vector<pnodes> alts(packs.begin(), packs.end());
+			std::ranges::sort(alts, [](const pnodes& x, const pnodes& y) {
+				return std::ranges::lexicographical_compare(x, y,
+					[](const auto& a, const auto& b) {
+						return std::tie(a->second, a->first)
+							< std::tie(b->second, b->first);
+					});
+			});
+			push_frame(n, from, false, true, std::move(alts));
 			stack.back().lift = lift;
 		}
 	};
@@ -1980,7 +1997,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 					trefs& out = sink_of(f.flatten ? f.sink : fi);
 					if (!nxt.first.nt())
 						out.push_back(tree::get(nxt));
+					else if (auto hit = built.find(nxt); hit != built.end())
+						out.push_back(hit->second);
 					else if (visiting.count(nxt)) {
+						f.cut = true;
 						if (!is_ebnf(nxt))
 							out.push_back(tree::get(nxt));
 					} else open_node(nxt, fi);
@@ -2035,6 +2055,11 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				r = amb_of(alts);
 			} else if (!f.flatten) r = tree::get(f.node, f.children);
 			if (r) sink_of(f.sink).push_back(r);
+			// a helper's packs depend on its sink, so only nodes are kept
+			if (r && shared && !f.cut && !is_ebnf(f.node))
+				built.emplace(f.node, r);
+			if (f.cut && fi > 0) stack[fi - 1].cut = true;
+			if (f.amb && --shared == 0) built.clear();
 			visiting.erase(f.node);
 			stack.pop_back();
 		}
