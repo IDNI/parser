@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "parser_strings.h"
 #include "utility/diagnostics.h"
 
 namespace idni {
@@ -87,6 +88,21 @@ bool is_loopback_host(std::string_view host);
 /// local_socket target, and is_loopback_host of the host for tcp and
 /// websocket.
 bool is_loopback(const connect_target& t);
+
+/// Passes when a connection to @p t needs no TLS or has it, else an error
+/// with code::invalid_argument and @p message. Only one thread may call it
+/// at a time. docs/line_address.md gives the rule and the other errors.
+diagnostics::result<void> require_tls_for_remote(const connect_target& t,
+	std::string_view message = parser_strings::messages::net_remote_needs_tls)
+	noexcept;
+
+/// The rule of require_tls_for_remote for a tcp or websocket listener on
+/// @p host: it passes when @p secure is true or @p host is a loopback host.
+/// The caller does not call it for a local_socket listener.
+diagnostics::result<void> require_tls_for_remote(std::string_view host,
+	bool secure,
+	std::string_view message = parser_strings::messages::net_remote_needs_tls)
+	noexcept;
 
 } // namespace idni
 
