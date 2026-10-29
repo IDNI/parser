@@ -714,6 +714,25 @@ if(TARGET tgf AND TAU_PARSER_BASH AND NOT CMAKE_CROSSCOMPILING)
 			$<TARGET_FILE:tgf>)
 endif()
 
+# The Fresh plugin runs under node with a fake editor, so no editor UI is
+# needed. node strips the TypeScript types from 23.6 on.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN AND NOT WIN32)
+	find_program(TAU_PARSER_TEST_NODE node)
+	if(TAU_PARSER_TEST_NODE)
+		execute_process(COMMAND "${TAU_PARSER_TEST_NODE}" --version
+			OUTPUT_VARIABLE _editor_node_version
+			OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+		string(REGEX REPLACE "^v" "" _editor_node_version
+			"${_editor_node_version}")
+		if(_editor_node_version VERSION_GREATER_EQUAL 23.6)
+			add_test(NAME editors_fresh_tgf_highlight
+				COMMAND "${TAU_PARSER_TEST_NODE}"
+					"${CMAKE_CURRENT_SOURCE_DIR}/editors/fresh_tgf_highlight.mjs"
+					$<TARGET_FILE:tgf> "${PROJECT_SOURCE_DIR}")
+		endif()
+	endif()
+endif()
+
 # The generated parser of a grammar with C++ keyword rule names must compile.
 if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	set(N doctest_gen_names)
