@@ -565,6 +565,14 @@ bool parser<C, T>::divert(const item& x) {
 	// the empty span does not depend on the input
 	if (fresh && x.from == pos_) grp.value = conjuncts_empty_here(x.prod)
 		? conj_value::yes : conj_value::no;
+	// a negated conjunct that matches the span fails it at once, so a
+	// negation open since an early position costs no solver run here
+	if (grp.value == conj_value::unknown && negative(x)) {
+		MC(count(cnt.conjunction_failures);)
+		grp.value = conj_value::no;
+		for (const item& y : grp.items) gc_uncount(y);
+		grp.items.clear();
+	}
 	if (grp.value == conj_value::yes) {
 		DBG(assert(!negative(x));)
 		return false;

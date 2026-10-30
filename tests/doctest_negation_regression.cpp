@@ -559,3 +559,78 @@ TEST_CASE("G12 two-symbol body: rejects 'xyz' (too long - three chars)") {
 }
 
 } // TEST_SUITE
+
+// ---------------------------------------------------------------------------
+// A negated conjunct whose tail runs to the end of the input
+// ---------------------------------------------------------------------------
+
+// kw_head matches from each "ex " to the end of the input, so its negation is
+// open over every later statement. A matched negation fails its span at once,
+// so the conjunction attempts grow with the input, not with its square.
+static const char* G13 =
+	"@use char classes printable, space, alpha.\n"
+	"start   => stmt ('.' stmt)*.\n"
+	"stmt    => (words & ~kw_head):plain | (\"ex\" ' ' words):quant.\n"
+	"words   => word (' ' word)*.\n"
+	"word    => alpha+.\n"
+	"kw_head => \"ex\" ' ' (printable | space)*.\n";
+
+static string g13_input(size_t groups) {
+	string s;
+	for (size_t i = 0; i != groups; ++i)
+		s += string(i ? "." : "") + "ex ab cd.exa b.a ex b";
+	return s;
+}
+
+struct g13_result {
+	bool found = false;
+	size_t plain = 0, quant = 0;
+	int64_t attempts = 0;
+};
+
+static g13_result g13_parse(const string& input, bool gc) {
+	g13_result out;
+	nonterminals<char> nts;
+	auto gr = tgf<char>::from_string(nts, string(G13));
+	REQUIRE(gr.has_value());
+	grammar<char> g = std::move(gr).value();
+	parser<char> p(g);
+	auto r = p.parse(input.data(), input.size(), {
+		.measure_counters = true, .enable_gc = gc, .gc_lag = 1 });
+	out.found = r.found;
+	for (const auto& n : r.report().nodes())
+		if (r.report().str(n.key) == "conjunction attempts")
+			out.attempts = n.value;
+	if (!r.found) return out;
+	const size_t plain = g.nt("plain").n(), quant = g.nt("quant").n();
+	auto count = [&](tref c) {
+		const auto& t = parser<char>::tree::get(c);
+		if (t.is_nt() && t.value.first.n() == plain) ++out.plain;
+		if (t.is_nt() && t.value.first.n() == quant) ++out.quant;
+		return true;
+	};
+	pre_order<parser<char>::pnode>(r.get_shaped_tree2()).visit(count);
+	return out;
+}
+
+TEST_SUITE("negation open to the end of the input") {
+
+TEST_CASE("G13: each statement keeps its reading") {
+	for (bool gc : { false, true }) {
+		auto r = g13_parse(g13_input(20), gc);
+		CHECK(r.found);
+		CHECK(r.plain == 40);
+		CHECK(r.quant == 20);
+	}
+}
+
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+TEST_CASE("G13: conjunction attempts grow linearly with the input") {
+	auto half = g13_parse(g13_input(10), false);
+	auto full = g13_parse(g13_input(20), false);
+	REQUIRE(half.attempts > 0);
+	CHECK(full.attempts <= 2 * half.attempts + 20);
+}
+#endif
+
+} // TEST_SUITE
