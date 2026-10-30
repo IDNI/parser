@@ -133,6 +133,7 @@
 				"debug",
 				"error-verbosity",
 				"tree-path",
+				"regular-scan-all",
 				"print-terminals",
 				"status",
 				"print-ambiguity",
@@ -161,6 +162,7 @@
 				"measure-scopes",
 				"measure-counters",
 				"debug",
+				"regular-scan-all",
 				"print-terminals",
 				"status",
 				"print-ambiguity",
@@ -243,6 +245,9 @@
 					"$ref": "#/$defs/string_list"
 				},
 				"regular-scan": {
+					"type": "boolean"
+				},
+				"regular-scan-all": {
 					"type": "boolean"
 				},
 				"highlight-auto": {
@@ -364,6 +369,7 @@
 				"debug",
 				"error-verbosity",
 				"tree-path",
+				"regular-scan-all",
 				"print-terminals",
 				"status",
 				"print-ambiguity",

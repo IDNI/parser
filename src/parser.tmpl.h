@@ -333,6 +333,12 @@ T parser<C, T>::input::tat(size_t p) {
 	return ts[p];
 }
 template <typename C, typename T>
+bool parser<C, T>::input::tavail(size_t p) {
+	if (!decoder) return isstream() ? at(p) != static_cast<C>(e) : p < l;
+	while (p >= ts.size() && !eof()) decode();
+	return p < ts.size();
+}
+template <typename C, typename T>
 bool parser<C, T>::input::teof() {
 	if (!decoder) return eof();
 	if (tp >= ts.size()) decode();
@@ -473,6 +479,7 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 		detail::error_verbosity_codec<C, T>{}, sync));
 	r.merge(repo.bind("tree-path", f.tree_path, detail::tree_path_codec{},
 		sync));
+	r.merge(repo.bind("regular-scan-all", f.regular_scan_all, sync));
 	return r;
 }
 
@@ -1123,6 +1130,71 @@ const std::vector<typename parser<C, T>::predict_entry>&
 	return it->second;
 }
 template <typename C, typename T>
+void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
+	regular_scan_.clear(), regular_done_.clear();
+	// a grown rule changes the language, and the forest has no leaf rule
+	if (!g.opt().regular_scan || !o.dynamic_grow_nts.empty()
+		|| po.tree_path != parse_tree_path::bintree_path) return;
+	const shaping_options& sh = po.build_shaping ? *po.build_shaping
+		: g.opt().shaping;
+	auto& ri = g.regular();
+	size_t states = 0;
+	for (const auto& [nt, e] : ri.exprs) {
+		// the parser scans a class itself
+		if ((start_lit.nt() && nt == start_lit.n()) || g.nt_kinds(nt)
+			|| g.opt().regular_except.contains(nt)) continue;
+		// the leaf has no children until an Earley parse of its span
+		if (!po.regular_scan_all && !sh.to_trim.contains(nt)
+			&& !sh.to_trim_children.contains(nt)
+			&& !sh.to_trim_children_terminals.contains(nt)) continue;
+		auto& d = ri.store.automaton(e);
+		d.complete();
+		// a state that accepts every continuation never ends the scan
+		if (d.has_state(ri.store.all())) continue;
+		if (regular_scan_.size() <= nt) regular_scan_.resize(nt + 1);
+		regular_scan_[nt] = { &d, g.regular_leaf_production(nt) };
+		states += d.states();
+	}
+	MC(count(cnt.regular_scan_states, states);)
+	(void) states;
+}
+
+template <typename C, typename T>
+bool parser<C, T>::regular_predict(const item& i, container_t& t) {
+	const lit<C, T> parl = get_lit(i);
+	if (!regular_leaf(parl.n())) return false;
+	const size_t nt = parl.n(), n = i.set;
+	cache_insert(nt, n, i);
+	if (!regular_done_.insert(std::uint64_t(nt) << 32 | n).second) {
+		MC(count(cnt.regular_scan_repeats);)
+		return true;
+	}
+	MC(count(cnt.regular_scan_runs);)
+	const regular_scan_entry& r = regular_scan_[nt];
+	const std::optional<T> prev = n ? std::optional<T>(in_->tat(n - 1))
+		: std::nullopt;
+	auto next = [&](size_t k) -> std::optional<T> {
+		if (!in_->tavail(n + k)) return std::nullopt;
+		return in_->tat(n + k);
+	};
+	const size_t steps = r.d->ends_from(prev, next, [&](size_t k) {
+		MC(count(cnt.regular_scan_ends);)
+		const item j(n + k, r.prod, 0, n, 1);
+		// an empty match completes in this set, as a null rule does
+		if (k == 0) {
+			add(t, j);
+			return;
+		}
+		if (S.size() <= n + k) S.resize(n + k + 1);
+		S[n + k].insert(j);
+		if (need_fromS) fromS[n].insert(n + k);
+	});
+	MC(count(cnt.regular_scan_steps, steps);)
+	(void) steps;
+	return true;
+}
+
+template <typename C, typename T>
 void parser<C, T>::predict(const item& i, container_t& t, T ch,
 	bool at_end)
 {
@@ -1131,6 +1203,7 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch,
 	lit<C, T> parl = get_lit(i);
 	DBG(assert(parl.nt()));
 	DBG(assert(!completed(i)));
+	if (!regular_scan_.empty() && regular_predict(i, t)) return;
 	// i's own annotation, if any, is looked up once here rather than
 	// once per predicted item. A predicted item shares i's span
 	// (j.set == i.set), so nothing has advanced past a child yet. Fire
@@ -1501,6 +1574,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	if (pack_chart_) packed_.reserve(in_->known_length() + 1);
 	start_lit = po.start != SIZE_MAX ? g.nt(po.start)
 						: g.start_literal();
+	regular_scan_init(start_lit);
 	container_t t, c;
 	for (size_t p : g.prod_ids_of_literal(start_lit))
 		for (size_t cj = 0; cj != g.n_conjs(p); ++cj)
@@ -2547,6 +2621,11 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t si = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
 		bool lift = ebnf && sink_lifts(si);
+		// a scanned match has no items below it, so it is a leaf
+		if (n.first.nt() && regular_leaf(n.first.n())) {
+			sink_of(si).push_back(tree::get(n));
+			return;
+		}
 		if (!ebnf && childless(n)) {
 			sink_of(si).push_back(tree::get(n));
 			return;
