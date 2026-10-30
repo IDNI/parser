@@ -405,6 +405,7 @@ private:
 				keep(gr.bind_options());
 				gr.unbind_options();
 			}
+			keep(gr.check_regular());
 			return gr;
 		}
 		/// Merge @p r into diag. True when it has no error.
@@ -571,6 +572,7 @@ private:
 		else if (name == "dynamic")    dynamic_dir(t);
 		else if (name == "variants")   variants_dir(t);
 		else if (name == "variant")    variant_dir(t);
+		else if (name == "regular")    regular_dir(t);
 		else if (diag) diag->warning(messages::unknown_directive,
 			{{ label::name, name }});
 	}
@@ -757,6 +759,17 @@ private:
 				set_option("auto-disambiguate", false);
 			} else edit_list("enabled-productions", { a }, false);
 		}
+	}
+
+	// @regular a, b. or @regular except a, b. or @regular off.
+	void regular_dir(const trv& t) {
+		auto args = dir_sym_args(t);
+		if (args.size() == 1 && args[0] == "off")
+			set_option("regular-scan", false);
+		else if (!args.empty() && args[0] == "except")
+			edit_list("regular-except",
+				{ args.begin() + 1, args.end() });
+		else edit_list("regular", args);
 	}
 
 	void ambiguous_dir(const trv& t) {

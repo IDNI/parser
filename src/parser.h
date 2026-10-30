@@ -35,6 +35,7 @@
 #include "utility/tree.h"
 #include "utility/forest.h"
 #include "utility/graph.h"
+#include "utility/regular.h"
 
 #include "parser_strings.h"
 #include "grammar_options.h"
@@ -527,6 +528,23 @@ struct dynamic_context {
 template <typename C, typename T> struct grammar_inspector;
 template <typename C, typename T> class parser;
 
+/// The regular nonterminals of a grammar and their expressions. The test
+/// covers the enabled productions reachable from the start.
+template <typename T = char>
+struct regular_info {
+	regular::store<T> store;
+	/// Nonterminals with productions, reachable from the start
+	std::set<size_t> reachable = {};
+	/// The expression of each regular nonterminal
+	std::map<size_t, regular::expr> exprs = {};
+	/// The reason of each reachable nonterminal that is not regular
+	std::map<size_t, std::string> reasons = {};
+	/// Each regular nonterminal that a nonterminal that is not regular
+	/// references, with these references
+	std::map<size_t, std::set<size_t>> predicted = {};
+	bool is_regular(size_t n) const { return exprs.contains(n); }
+};
+
 /**
  * @brief Grammar struct required by parser.
  *
@@ -590,6 +608,12 @@ struct grammar {
 		 * default.
 		 */
 		bool derive_char_classes = true;
+		/// `@regular`: nonterminals that must be regular
+		std::set<size_t> regular = {};
+		/// `@regular except`: nonterminals that the scan skips
+		std::set<size_t> regular_except = {};
+		/// Scan the regular nonterminals with a DFA
+		bool regular_scan = false;
 	};
 private:
 	// private, so a write runs the codec and the hook of its option
@@ -777,6 +801,12 @@ public:
 	/// symbol and the index of the production that recurses.
 	std::vector<std::pair<lit<C, T>, size_t>>
 		nullable_recursive_productions() const;
+	/// The regular test of the enabled productions, computed on first use
+	/// and kept until the productions change.
+	regular_info<T>& regular() const;
+	/// An error for each nonterminal of the option regular that is not
+	/// regular, with the reason.
+	[[nodiscard]] idni::diagnostics::result<void> check_regular() const;
 	std::ostream& check_nullable_recursive_production(
 		std::ostream& os) const;
 	/// Guard name of production @p p, or nullptr when it is not guarded.
@@ -1066,6 +1096,9 @@ private:
 		{ static_cast<size_t>(-1), static_cast<size_t>(-1) };
 	/// The errors and the warnings that check_negation_cycles() keeps.
 	idni::diagnostics::report cycle_report_ = {};
+	/// The result of regular(), null until its first use.
+	mutable std::unique_ptr<regular_info<T>> regular_ = {};
+	void compute_regular(regular_info<T>& ri) const;
 	/// The repository of the bound options, or null when none is bound.
 	options_repository* options_repo_ = nullptr;
 };
@@ -2401,6 +2434,7 @@ struct std::hash<idni::pnode_type<C,T>> {
 
 // template definitions
 #include "grammar.tmpl.h"       // for grammar and related
+#include "grammar_regular.tmpl.h"
 #include "parser_options.h"
 #include "utility/tree_options.h"
 #include "parser.tmpl.h"        // for parser

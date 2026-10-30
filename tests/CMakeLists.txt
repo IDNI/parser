@@ -129,6 +129,7 @@ set(DOCTESTS
 	hashing
 	hash_lt
 	regular
+	regular_grammar
 	input
 	json
 	xml

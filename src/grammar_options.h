@@ -50,6 +50,12 @@ inline const option_set& grammar_option_set() {
 		{ "char-classes", "grammar", option_list{},
 			"character classes, an entry is a class, class as name or "
 			"range as name" },
+		{ "regular", "grammar", option_list{},
+			"nonterminals that must be regular" },
+		{ "regular-except", "grammar", option_list{},
+			"regular nonterminals that the DFA scan skips" },
+		{ "regular-scan", "grammar", false,
+			"scan the regular nonterminals with a DFA" },
 		{ "highlight-auto", "grammar", false,
 			"highlight by name and content heuristics" },
 		{ "highlight", "grammar", option_list{},
