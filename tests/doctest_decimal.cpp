@@ -21,27 +21,14 @@ using rule = parser_strings::decimal_rule;
 
 namespace {
 
-// The text attr @p key of the first error node, or "" when it has none.
-std::string error_text_attr(const diagnostics::report& rep, int_t key) {
-	auto i = rep.first_error_index();
-	if (!i) return {};
-	const diagnostics::node& n = rep.nodes()[*i];
-	for (size_t k = n.attr_off; k != n.attr_off + n.attr_cnt; ++k) {
-		const diagnostics::attr& a = rep.attrs()[k];
-		if (a.key == key && a.kind == diagnostics::attr_kind::text)
-			return std::string(rep.str(static_cast<int_t>(a.value)));
-	}
-	return {};
-}
-
 template <typename R>
 void check_error(const R& r, code c, std::string_view broken,
 	std::string_view text)
 {
 	CHECK_FALSE(r.has_value());
 	CHECK(r.report().first_error_code() == c);
-	CHECK(error_text_attr(r.report(), label::rule) == broken);
-	CHECK(error_text_attr(r.report(), label::value) == text);
+	CHECK(r.report().error_text_attr(label::rule).value_or("") == broken);
+	CHECK(r.report().error_text_attr(label::value).value_or("") == text);
 }
 
 template <typename T>
