@@ -1085,6 +1085,44 @@ bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
 	return true;
 }
 template <typename C, typename T>
+typename parser<C, T>::first_fit parser<C, T>::first_fit_of(size_t p,
+	size_t c, T ch) const
+{
+	for (const lit<C, T>& l : g[p][c]) {
+		if (l.is_null()) continue;
+		if (!l.nt()) return l.t() == ch ? first_fit::yes : first_fit::no;
+		const uint8_t kind = g.nt_kinds(l.n());
+		if (kind & g.lookahead_kind) return first_fit::at_position;
+		if (kind & g.eof_kind) return first_fit::no;
+		if (kind & g.cc_kind) return g.char_class_check(l, ch)
+			? first_fit::no : first_fit::yes;
+		if (l.n() >= g.first_sets_.size()) return first_fit::yes;
+		const auto& s = g.first_sets_[l.n()];
+		const size_t k = g.first_char_index(ch);
+		if (s.unknown || k == SIZE_MAX || s.chars[k]) return first_fit::yes;
+		if (!s.can_be_empty) return first_fit::no;
+	}
+	return first_fit::yes;
+}
+template <typename C, typename T>
+const std::vector<typename parser<C, T>::predict_entry>&
+	parser<C, T>::predict_candidates(size_t nt, T ch)
+{
+	auto [it, fresh] = predictions_by_first.try_emplace(
+		nt * 256 + g.first_char_index(ch));
+	if (fresh)
+		for (size_t p : g.prod_ids_of_literal(g.nt(nt)))
+			for (size_t c = 0; c != g.n_conjs(p); ++c) {
+				const first_fit f = first_fit_of(p, c, ch);
+				if (f == first_fit::no) continue;
+				DBG(assert(p <= UINT32_MAX && c <= UINT16_MAX);)
+				it->second.push_back({ static_cast<uint32_t>(p),
+					static_cast<uint16_t>(c),
+					f == first_fit::at_position });
+			}
+	return it->second;
+}
+template <typename C, typename T>
 void parser<C, T>::predict(const item& i, container_t& t, T ch,
 	bool at_end)
 {
@@ -1113,30 +1151,37 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch,
 			has_inherited = true;
 		}
 	}
+	const auto& prods = g.prod_ids_of_literal(parl);
+	if (!prods.empty()) cache_insert(parl.n(), i.set, i);
 	bool predicted = false;
-	for (size_t p : g.prod_ids_of_literal(get_lit(i))) {
+	auto predict_one = [&](size_t p, size_t c) {
+		item j(i.set, p, c, i.set, 0);
+		MC(count(cnt.predict_inserts);)
+		if (add(t, j).second) {
+			DBGP(print(std::cout <<" +  adding to t \t\t\t",
+				j) << "\n";)
+		}
+		if (has_inherited) merge_dyn_child_span(j, inherited);
+		predicted = true;
+	};
+	// The index holds no position and no end of the input. A grow hook
+	// can change the productions during the parse.
+	if (po.first_sets && po.predict_index && !at_end
+		&& g.first_char_index(ch) < 256
+		&& o.dynamic_grow_nts.empty())
+	{
+		for (const predict_entry& e : predict_candidates(parl.n(), ch))
+			if (!e.check || first_can_match(e.prod, e.con, i.set, ch,
+				at_end)) predict_one(e.prod, e.con);
+	} else for (size_t p : prods)
 		for (size_t c = 0; c != g.n_conjs(p); ++c) {
-			//just once
-			if (c==0 && parl.nt()) cache_insert(parl.n(), i.set, i);
 			// A rejected prefix cannot complete this conjunct.
 			if (!first_can_match(p, c, i.set, ch, at_end)) {
 				MC(count(cnt.predict_lookahead_skips);)
 				continue;
 			}
-			item j(i.set, p, c, i.set, 0);
-			MC(count(cnt.predict_inserts);)
-			if (add(t, j).second) {
-				DBGP(print(std::cout <<" +  adding to t \t\t\t",
-					j) << "\n";)
-				// if item is added, then it is a new item
-				//if(S[i.set].find(j) != S[i.set].end()) {
-					// j item is already present
-				//}
-			}
-			if (has_inherited) merge_dyn_child_span(j, inherited);
-			predicted = true;
+			predict_one(p, c);
 		}
-	}
 	// no item of the rule to count, so no count falls to zero
 	if (po.enable_gc && !predicted)
 		dead_rules.push_back({ parl.n(), i.set });
@@ -1437,6 +1482,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 		parked_next_.clear(), empty_memo_.clear();
 	empty_memo_pos_ = SIZE_MAX;
 	dyn_child_ids.clear();
+	// a variant or a grown rule changes the productions between parses
+	predictions_by_first.clear();
 	cycle_ = {};
 	// no callback to grow anything means no annotation work is needed
 	// either, so a registered pair alone never calls an empty
