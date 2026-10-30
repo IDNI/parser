@@ -1855,14 +1855,14 @@ private:
 	static constexpr uint32_t dead_wait = static_cast<uint32_t>(-1);
 	/// items that wait for a nonterminal, grouped by position
 	std::vector<std::vector<wait_entry>> cache;
-	/// the live (not tombstoned) items of `cache[cache_live_pos]`, the
-	/// position being parsed, where every insert lands: an item names its
-	/// position (`set`) and the nonterminal it waits for (the literal at
-	/// its dot), so it alone keys an entry, and a repeated insert is found
-	/// without walking the position's vector. Cleared when the position
-	/// moves on, so it never holds more than one position's waiters.
-	container_t cache_live;
-	size_t cache_live_pos = 0;
+	/// indexes into cache[pos] for each nonterminal, so a completion reads
+	/// only the waiters of its own head
+	ankerl::unordered_dense::map<std::pair<size_t, size_t>,
+		std::vector<uint32_t>> cache_nt;
+	/// the items of cache at the current position, the only position a
+	/// wait enters at; the literal at the dot of an item is the
+	/// nonterminal it waits for, so the item alone keys its entry
+	container_t waiting_;
 	void cache_insert(size_t nt, size_t pos, const item& i);
 	void cache_erase(size_t nt, size_t pos, const item& i);
 
