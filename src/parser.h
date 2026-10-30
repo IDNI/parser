@@ -1515,8 +1515,9 @@ public:
 		const bool found;
 		/// Contains error information if the parse was unsuccessful
 		const error parse_error;
-		/// Tree shaping options from grammar
-		const shaping_options shaping;
+		/// Tree shaping options of the grammar. A result holds its parser,
+		/// so a reference is safe, and a copy for each parse is costly.
+		const shaping_options& shaping;
 		/// Whether parse recorded timed scopes. Copied at construction
 		/// from parse_options because `parser::po` may be overwritten by
 		/// a subsequent parse before the result is consumed lazily.
