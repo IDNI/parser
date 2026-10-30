@@ -307,7 +307,8 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  parked_next_(std::move(other.parked_next_)), pos_(other.pos_),
 	  cycle_(std::move(other.cycle_)),
 	  fromS(std::move(other.fromS)), need_fromS(other.need_fromS),
-	  cache(std::move(other.cache)),
+	  cache(std::move(other.cache)), cache_nt(std::move(other.cache_nt)),
+	  waiting_(std::move(other.waiting_)),
 	  live_count(std::move(other.live_count)),
 	  live_items(std::move(other.live_items)),
 	  dead_rules(std::move(other.dead_rules)),
@@ -542,16 +543,17 @@ bool parser<C, T>::gives_children(const std::map<size_t, size_t>& leads,
 // waiting items of one position; the nt id groups them by symbol
 template <typename C, typename T>
 void parser<C, T>::cache_insert(size_t nt, size_t pos, const item& i) {
+	if (!waiting_.insert(i).second) return;
 	if (cache.size() <= pos) cache.resize(pos + 1);
 	auto& v = cache[pos];
-	for (const wait_entry& e : v)
-		if (e.nt == nt && e.it == i) return;
+	cache_nt[{ pos, nt }].push_back(static_cast<uint32_t>(v.size()));
 	v.push_back(wait_entry{ static_cast<uint32_t>(nt), i });
 }
 // Erasing tombstones the entry: moving it would break complete_memo.
 template <typename C, typename T>
 void parser<C, T>::cache_erase(size_t nt, size_t pos, const item& i) {
 	if (pos >= cache.size()) return;
+	waiting_.erase(i);
 	for (wait_entry& e : cache[pos])
 		if (e.nt == nt && e.it == i) { e.nt = dead_wait; return; }
 }
@@ -842,11 +844,12 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 	//const container_t& cont = S[i.from];
 	auto smbl = get_nt(i);
 	if (any_conj && smbl.nt()) done_nts_.insert({ smbl.n(), i.from });
-	static const std::vector<wait_entry> no_waiters;
-	const std::vector<wait_entry>& vec = i.from < cache.size()
-		? cache[i.from] : no_waiters;
+	auto bucket = cache_nt.find({ i.from, smbl.n() });
+	if (bucket == cache_nt.end()) return;
+	const std::vector<wait_entry>& vec = cache[i.from];
+	const std::vector<uint32_t>& waiters = bucket->second;
 	// per-item memoization: only iterate wait entries new since last call
-	const size_t cur_size = vec.size();
+	const size_t cur_size = waiters.size();
 	size_t& last_idx = complete_memo[i];
 	if (last_idx >= cur_size) return;
 	const size_t start_idx = last_idx;
@@ -859,8 +862,8 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 	bool smbl_is_dyn_child = !o.dynamic_grow_nts.empty() && smbl.nt() &&
 		dyn_child_ids.count(smbl.n());
 	for (size_t k = start_idx; k < cur_size; k++) {
-		const wait_entry& we = vec[k];
-		if (we.nt == dead_wait || we.nt != smbl.n()) continue;
+		const wait_entry& we = vec[waiters[k]];
+		if (we.nt == dead_wait) continue;
 		const auto* it = &we.it;
 		if (n_literals(*it) <= it->dot) continue;
 		// gc may have evicted the predictor from S
@@ -1265,7 +1268,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 	S.clear(), snapshot_.clear(), fromS.clear(),
 		bin_tnt.clear(), live_count.clear(), live_items.clear(),
 		dead_rules.clear(),
-		cache.clear(), gcready.clear(), sorted_citem.clear(),
+		cache.clear(), cache_nt.clear(), waiting_.clear(),
+		gcready.clear(), sorted_citem.clear(),
 		rsorted_citem.clear(), complete_memo.clear(),
 		dyn_child_span.clear(), groups_.clear(), done_nts_.clear(),
 		parked_next_.clear(), empty_memo_.clear();
@@ -1316,7 +1320,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		// a lookbehind reads the character of the previous position
 		pos_prev_ = n && n == pos_ + 1 ? pos_ch_
 			: n ? in_->tat(n - 1) : static_cast<T>(0);
-		pos_ = n, groups_.clear(), done_nts_.clear();
+		pos_ = n, groups_.clear(), done_nts_.clear(), waiting_.clear();
 		pos_ch_ = ch, pos_at_end_ = at_end;
 		for (const item& x : parked_next_) t.insert(x);
 		parked_next_.clear();
@@ -1577,7 +1581,8 @@ template <typename C, typename T>
 void parser<C, T>::release_recognition() {
 	auto drop = [](auto& c) { std::decay_t<decltype(c)> e; std::swap(c, e); };
 	drop(snapshot_), drop(revisit_), drop(fromS),
-	drop(cache), drop(live_count), drop(live_items), drop(dead_rules),
+	drop(cache), drop(cache_nt), drop(waiting_), drop(live_count),
+	drop(live_items), drop(dead_rules),
 	drop(gcready), drop(complete_memo), drop(dyn_child_span), drop(groups_),
 	drop(done_nts_), drop(possible_nt_), drop(possible_conj_),
 	drop(parked_next_);
