@@ -55,7 +55,8 @@ inline const option_set& grammar_option_set() {
 		{ "regular-except", "grammar", option_list{},
 			"regular nonterminals that the DFA scan skips" },
 		{ "regular-scan", "grammar", false,
-			"scan the regular nonterminals with a DFA" },
+			"scan with a DFA each regular nonterminal whose children the "
+			"shaping trims, as a leaf with its span" },
 		{ "highlight-auto", "grammar", false,
 			"highlight by name and content heuristics" },
 		{ "highlight", "grammar", option_list{},

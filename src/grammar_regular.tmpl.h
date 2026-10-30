@@ -40,6 +40,17 @@ idni::diagnostics::result<void> grammar<C, T>::check_regular() const {
 }
 
 template <typename C, typename T>
+size_t grammar<C, T>::regular_leaf_production(size_t nt) {
+	auto [it, fresh] = regular_leaf_prods_.try_emplace(nt, G.size());
+	if (fresh) {
+		G.emplace_back(lit<C, T>(nt, &nts),
+			std::vector<lits<C, T>>{ lits<C, T>{ { lit<C, T>(T()) } } });
+		regular_leaf_prod_ids_.insert(it->second);
+	}
+	return it->second;
+}
+
+template <typename C, typename T>
 void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 	using regular::expr;
 	auto& rs = ri.store;

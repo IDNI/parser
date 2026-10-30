@@ -23,6 +23,11 @@ using id_t = idni::int_t;
 	X(predict_lookahead_skips,    "predict lookahead skips") \
 	X(scan_calls,                 "scan calls") \
 	X(scan_cc_calls,              "scan cc calls") \
+	X(regular_scan_runs,          "regular scan runs") \
+	X(regular_scan_repeats,       "regular scan repeated predictions") \
+	X(regular_scan_ends,          "regular scan ends") \
+	X(regular_scan_steps,         "regular scan DFA steps") \
+	X(regular_scan_states,        "regular scan DFA states") \
 	X(dynamic_grow_calls,         "dynamic grow calls") \
 	X(s_max_per_pos,              "s max per pos") \
 	X(t_size_peak,                "t size peak") \

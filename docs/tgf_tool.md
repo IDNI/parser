@@ -516,6 +516,7 @@ A list option can be additionally updated by `add` and `del` commands.
   debug                     print debug diagnostics                                                       flag
   error-verbosity           parse error verbosity: basic, detailed, root-cause                            text
   tree-path                 parse tree path: bintree or forest                                            text
+  regular-scan-all          with regular-scan, also scan the regular nonterminals whose children are kept flag
 ```
 
 ### repl options
