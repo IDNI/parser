@@ -1265,6 +1265,10 @@ public:
 		/// Values this parse can match, and where its confirmed grows
 		/// are kept. Null uses the parser's own internal container.
 		dynamic_context<C>* dynamic_ctx = nullptr;
+		/// The shaping that the build applies, on the bintree path. The
+		/// build does not make a node that the trim of these options
+		/// drops. Null builds the full tree.
+		const shaping_options* build_shaping = nullptr;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -1761,6 +1765,9 @@ private:
 	size_t tid; /// id for temporary non-terminals
 	/// The repository of the bound options, or null when none is bound.
 	options_repository* options_repo_ = nullptr;
+	/// The value of the option build-shaping. It sets build_shaping of
+	/// the parse options to the shaping of the grammar.
+	bool build_grammar_shaping = false;
 
 	// helpers
 	// Shared body of the preprocess step in build_bintree() and
@@ -1894,6 +1901,15 @@ template<typename C>
 std::ostream& print_dictmap(std::ostream& os,
 	const std::map<std::basic_string<C>, size_t>& dm);
 #endif // DEBUG
+
+/// True when the trim of @p opts drops the node @p n.
+template <typename C, typename T>
+bool trimmable_node(const typename parser<C, T>::pnode& n,
+	const shaping_options& opts);
+/// True when the trim of @p opts drops the child @p c of the node @p n.
+template <typename C, typename T>
+bool trimmable_child(const typename parser<C, T>::pnode& n,
+	const typename parser<C, T>::pnode& c, const shaping_options& opts);
 
 } // idni namespace
 
