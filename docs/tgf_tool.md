@@ -130,6 +130,7 @@ Options for `parse` command:
 tgf <tgf file> parse [ <options> ]
         --auto-disambiguate
                                    enables auto-disambiguation (default: true)
+        --build-shaping            apply the trim of the grammar shaping during the tree build (default: false)
         --char-classes             character classes, an entry is a class, class as name or range as name
         --colors           -c      use terminal colors (default: true)
         --derive-char-classes
@@ -459,6 +460,7 @@ A list option can be additionally updated by `add` and `del` commands.
 ### parse options
 
 ```
+  build-shaping             apply the trim of the grammar shaping during the tree build                   flag
   gc                        enable garbage collection                                                     flag
   gc-lag                    garbage collection lag                                                        number
   max-length                maximum input length (0 = unlimited)                                          number

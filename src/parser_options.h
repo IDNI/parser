@@ -17,6 +17,8 @@ template <typename C, typename T> class parser;
 // parser.h includes this file after it defines the two DEFAULT_ macros.
 inline const option_set& parser_option_set() {
 	static const option_set v = { .options = {
+		{ "build-shaping", "parse", false,
+			"apply the trim of the grammar shaping during the tree build" },
 		{ "gc", "parse", bool(DEFAULT_ENABLE_GC),
 			"enable garbage collection" },
 		{ "gc-lag", "parse", size_t(DEFAULT_GC_LAG),

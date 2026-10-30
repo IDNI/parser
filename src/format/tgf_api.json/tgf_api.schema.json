@@ -98,6 +98,7 @@
 		},
 		"option_name": {
 			"enum": [
+				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",
 				"trim-terminals",
@@ -140,6 +141,7 @@
 		},
 		"bool_option_name": {
 			"enum": [
+				"build-shaping",
 				"auto-disambiguate",
 				"trim-terminals",
 				"inline-char-classes",
@@ -181,6 +183,9 @@
 		"options": {
 			"type": "object",
 			"properties": {
+				"build-shaping": {
+					"type": "boolean"
+				},
 				"auto-disambiguate": {
 					"type": "boolean"
 				},
@@ -304,6 +309,7 @@
 				}
 			},
 			"required": [
+				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",
 				"trim-terminals",
