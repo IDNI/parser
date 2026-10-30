@@ -43,6 +43,9 @@ inline const option_set& parser_option_set() {
 			"parse error verbosity: basic, detailed, root-cause" },
 		{ "tree-path", "parse", std::string("bintree"),
 			"parse tree path: bintree or forest" },
+		{ "regular-scan-all", "parse", false,
+			"with regular-scan, also scan the regular nonterminals whose "
+			"children the shaping keeps, each as a leaf with its span" },
 	} };
 	return v;
 }
