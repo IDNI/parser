@@ -28,6 +28,9 @@ using id_t = idni::int_t;
 	X(regular_scan_ends,          "regular scan ends") \
 	X(regular_scan_steps,         "regular scan DFA steps") \
 	X(regular_scan_states,        "regular scan DFA states") \
+	X(regular_span_parses,        "regular span parses") \
+	X(regular_span_failures,      "regular span parse failures") \
+	X(regular_span_us,            "regular span parse microseconds") \
 	X(dynamic_grow_calls,         "dynamic grow calls") \
 	X(s_max_per_pos,              "s max per pos") \
 	X(t_size_peak,                "t size peak") \
