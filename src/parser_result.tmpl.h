@@ -288,6 +288,19 @@ bool node_to_inline(const typename parser<C, T>::pnode& n,
 }
 
 template <typename C, typename T>
+bool inline_table<C, T>::operator()(const typename parser<C, T>::pnode& n)
+{
+	if (!n.first.nt()) return false;
+	constexpr size_t base = grammar<C, T>::runtime_nt_base;
+	const bool runtime = n.first.n() >= base;
+	const size_t id = runtime ? n.first.n() - base : n.first.n();
+	auto& table = runtime ? known_runtime : known;
+	if (id >= table.size()) table.resize(id + 1, -1);
+	if (table[id] < 0) table[id] = node_to_inline<C, T>(n, opts) ? 1 : 0;
+	return table[id] == 1;
+}
+
+template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::get_trimmed_forest_tree(
 		const pnode& n0, const shaping_options& opts) const

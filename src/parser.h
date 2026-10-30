@@ -2352,6 +2352,25 @@ bool trimmable_node(const typename parser<C, T>::pnode& n,
 template <typename C, typename T>
 bool trimmable_child(const typename parser<C, T>::pnode& n,
 	const typename parser<C, T>::pnode& c, const shaping_options& opts);
+/// True when the shaping of @p opts replaces the node @p n with its
+/// children.
+template <typename C, typename T>
+bool node_to_inline(const typename parser<C, T>::pnode& n,
+	const shaping_options& opts);
+
+/// The node_to_inline decision for each nonterminal id of one grammar. It
+/// asks node_to_inline one time for each id, on the first use of the id.
+template <typename C, typename T>
+class inline_table {
+public:
+	explicit inline_table(const shaping_options& o) : opts(o) {}
+	bool operator()(const typename parser<C, T>::pnode& n);
+private:
+	const shaping_options& opts;
+	std::vector<int8_t> known;
+	// the ids of the names that a parse adds start at runtime_nt_base
+	std::vector<int8_t> known_runtime;
+};
 
 } // idni namespace
 
