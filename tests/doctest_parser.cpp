@@ -209,6 +209,27 @@ TEST_SUITE("parser: basic") {
 		}
 	}
 
+	TEST_CASE("a result reads the shaping of its grammar without a copy") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		auto left = nts("left");
+		auto right = nts("right");
+		prods<char> ps, a('a'), b('b');
+		ps(start, prods<char>(left) + prods<char>(right));
+		ps(left, a);
+		ps(right, b);
+		auto go = make_grammar_options();
+		go.shaping.to_trim.insert(right.n());
+		grammar<char> g(nts, ps, start, {}, go);
+		parser<char> p(g, make_parser_options<char>());
+		auto r = p.parse("ab", 2);
+		REQUIRE(r.found);
+		CHECK(&r.shaping == &g.opt().shaping);
+		const tref shaped = r.get_shaped_bintree();
+		REQUIRE(shaped);
+		CHECK(parser<char>::tree::get(shaped).children_size() == 1);
+	}
+
 	TEST_CASE("unexpected end of file") {
 		nonterminals<char> nts;
 		auto start = nts("start");
