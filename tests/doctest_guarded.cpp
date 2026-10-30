@@ -50,19 +50,6 @@ namespace {
 
 constexpr std::string_view message = "The step failed";
 
-// The text attr @p key of the first error node, or "" when it has none.
-std::string error_text_attr(const diagnostics::report& rep, int_t key) {
-	auto i = rep.first_error_index();
-	if (!i) return {};
-	const diagnostics::node& n = rep.nodes()[*i];
-	for (size_t k = n.attr_off; k != n.attr_off + n.attr_cnt; ++k) {
-		const diagnostics::attr& a = rep.attrs()[k];
-		if (a.key == key && a.kind == diagnostics::attr_kind::text)
-			return std::string(rep.str(static_cast<int_t>(a.value)));
-	}
-	return {};
-}
-
 // Every allocation fails from the throw of @p x until guarded returns.
 template <typename T, typename X>
 result<T> guard_without_memory(X x) {
@@ -109,7 +96,7 @@ TEST_CASE("the report of fn passes through unchanged") {
 	CHECK_FALSE(r.has_value());
 	CHECK(r.report().first_error_code() == code::not_found);
 	CHECK(r.report().first_error_message() == "no such key");
-	CHECK(error_text_attr(r.report(), label::name) == "k");
+	CHECK(r.report().error_text_attr(label::name) == "k");
 	CHECK_FALSE(r.report().out_of_memory());
 }
 
@@ -131,7 +118,7 @@ TEST_CASE("another exception gives the code, the message and what()") {
 	CHECK_FALSE(r.has_value());
 	CHECK(r.report().first_error_code() == code::io_error);
 	CHECK(r.report().first_error_message() == message);
-	CHECK(error_text_attr(r.report(), label::reason) == "disk full");
+	CHECK(r.report().error_text_attr(label::reason) == "disk full");
 }
 
 TEST_CASE("a thrown value that is no exception gives the code and the message") {
@@ -140,7 +127,7 @@ TEST_CASE("a thrown value that is no exception gives the code and the message") 
 	CHECK_FALSE(r.has_value());
 	CHECK(r.report().first_error_code() == code::io_error);
 	CHECK(r.report().first_error_message() == message);
-	CHECK(error_text_attr(r.report(), label::reason).empty());
+	CHECK_FALSE(r.report().error_text_attr(label::reason).has_value());
 }
 
 TEST_CASE("a void result") {
@@ -152,7 +139,7 @@ TEST_CASE("a void result") {
 	}, code::internal_error, message);
 	CHECK_FALSE(failed.has_value());
 	CHECK(failed.report().first_error_code() == code::internal_error);
-	CHECK(error_text_attr(failed.report(), label::reason) == "bad step");
+	CHECK(failed.report().error_text_attr(label::reason) == "bad step");
 }
 
 TEST_CASE("the report records out_of_memory when it cannot allocate") {

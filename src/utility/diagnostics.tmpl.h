@@ -639,15 +639,47 @@ inline bool report::out_of_memory() const noexcept {
 	return out_of_memory_;
 }
 
+inline const attr* report::find_attr(size_t node_index, key k, bool text)
+	const
+{
+	if (node_index >= nodes_.size()) return nullptr;
+	const node& n = nodes_[node_index];
+	for (uint8_t i = 0; i < n.attr_cnt; ++i) {
+		const attr& a = attrs_[n.attr_off + i];
+		if (a.key != k) continue;
+		// a u64 does not fit the int64_t of the caller
+		if (a.kind == (text ? attr_kind::text : attr_kind::i64)) return &a;
+	}
+	return nullptr;
+}
+
+inline std::optional<int64_t> report::num_attr(size_t node_index, key k)
+	const
+{
+	if (const attr* a = find_attr(node_index, k, false)) return a->value;
+	return std::nullopt;
+}
+
+inline std::optional<std::string_view> report::text_attr(size_t node_index,
+	key k) const
+{
+	if (const attr* a = find_attr(node_index, k, true))
+		return str(static_cast<key>(a->value));
+	return std::nullopt;
+}
+
 inline std::optional<int64_t> report::error_attr(key k) const {
-	for (const auto& n : nodes_) {
-		if (!is_error(n.tag)) continue;
-		for (uint8_t i = 0; i < n.attr_cnt; ++i) {
-			const attr& a = attrs_[n.attr_off + i];
-			if (a.key == k && (a.kind == attr_kind::i64
-					|| a.kind == attr_kind::u64))
-				return a.value;
-		}
+	for (size_t i = 0; i != nodes_.size(); ++i) {
+		if (!is_error(nodes_[i].tag)) continue;
+		if (auto v = num_attr(i, k)) return v;
+	}
+	return std::nullopt;
+}
+
+inline std::optional<std::string_view> report::error_text_attr(key k) const {
+	for (size_t i = 0; i != nodes_.size(); ++i) {
+		if (!is_error(nodes_[i].tag)) continue;
+		if (auto v = text_attr(i, k)) return v;
 	}
 	return std::nullopt;
 }
