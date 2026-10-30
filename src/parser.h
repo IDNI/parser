@@ -1393,6 +1393,8 @@ public:
 		input(std::basic_istream<C>& is, size_t max_length = 0,
 			decoder_type decoder = 0,
 			int_type e = traits_type::eof());
+		/// An input of terminals that needs no decoding.
+		explicit input(std::vector<T> terminals);
 		input(const std::string& filename, size_t max_length = 0,
 			decoder_type decoder = 0,
 			int_type e = traits_type::eof(),
@@ -1438,6 +1440,15 @@ public:
 		bool tnext();
 		/// True when the terminal at p exists. Decodes up to p.
 		bool tavail(size_t p);
+		/// The terminals around a span parse, so a lookaround and eof see
+		/// them. None is the edge of the input.
+		std::optional<T> before = {}, after = {};
+		/// The terminal before p, or before at p == 0.
+		T prev(size_t p) {
+			return p ? tat(p - 1) : before ? *before : static_cast<T>(0);
+		}
+		/// True at the start of the input, also outside of a span.
+		bool at_start(size_t p) const { return p == 0 && !before; }
 		bool teof();
 		/// Reads value at tpos
 		T tat(size_t p);
@@ -1878,6 +1889,12 @@ public:
 	// parse call
 	result parse(const C* data, size_t size);
 	result parse(const C* data, size_t size, parse_options popts);
+	/// Parses the terminals @p span from @p start. A lookaround and eof see
+	/// @p before and @p after around the span, and none is the edge of the
+	/// input. The spans of the tree count from the start of @p span.
+	result parse_span(std::vector<T> span, size_t start,
+		std::optional<T> before, std::optional<T> after,
+		parse_options popts);
 	result parse(std::basic_istream<C>& is);
 	result parse(std::basic_istream<C>& is, parse_options popts);
 	result parse(const std::string& fn);
