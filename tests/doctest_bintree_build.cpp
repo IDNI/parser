@@ -389,3 +389,34 @@ TEST_CASE("the build-shaping option builds with the grammar shaping") {
 	CHECK(built.get_bintree() == trimmed);
 	CHECK(full.get_bintree() != trimmed);
 }
+
+TEST_CASE("the inline table gives the decision of node_to_inline") {
+	nonterminals<char> nts;
+	auto g = load(nts, "@use char class alpha, digit.\n"
+		"@inline item, digit.\n"
+		"start => list [x] y z.\n"
+		"list => item (',' item)*.\n"
+		"item => alpha+ | digit.\n"
+		"x => >'x' 'x'.\n"
+		"y => 'y'.\n"
+		"z => 'z'.\n");
+	auto opts = g.opt().shaping;
+	opts.to_inline.insert({ g.nt("y").n(), g.nt("z").n() });
+	for (bool classes : { false, true }) {
+		INFO(classes);
+		opts.inline_char_classes = classes;
+		inline_table<char, char> table(opts);
+		size_t inlined_nts = 0;
+		for (size_t i = 0; i != nts.size(); ++i) {
+			const parser<char>::pnode n(lit<char, char>(i, &nts), { 0, 0 });
+			INFO(nts.get(i));
+			const bool expected = node_to_inline<char, char>(n, opts);
+			CHECK(table(n) == expected);
+			CHECK(table(n) == expected);
+			inlined_nts += expected;
+		}
+		CHECK(inlined_nts > 2);
+		CHECK_FALSE(table(parser<char>::pnode(lit<char, char>('a'),
+			{ 0, 1 })));
+	}
+}
