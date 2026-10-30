@@ -644,6 +644,33 @@ void dfa<C>::ends(std::basic_string_view<C> in, std::size_t start, F&& on_end)
 }
 
 template <typename C>
+template <typename N, typename F>
+std::size_t dfa<C>::ends_from(std::optional<C> prev, N&& next, F&& on_end) {
+	const std::uint32_t at_edge = nclass_;
+	const state_id dead = dead_;
+	const size_t n = stride();
+	state_id s = start(prev ? class_of(*prev) : at_edge);
+	for (size_t k = 0; ; ++k) {
+		if (s == dead) return k;
+		const std::optional<C> ch = next(k);
+		const std::uint32_t c = ch ? class_of(*ch) : at_edge;
+		const size_t i = static_cast<size_t>(s);
+		std::uint8_t a = acc_[i * (n + 1) + c];
+		if (a > 1) a = accepts(s, c);
+		if (a) on_end(k);
+		if (!ch) return k;
+		const state_id t = next_[i * n + c];
+		s = t < 0 ? step(s, c) : t;
+	}
+}
+
+template <typename C>
+bool dfa<C>::has_state(expr r) const {
+	for (const state& s : states_) if (s.r == r) return true;
+	return false;
+}
+
+template <typename C>
 std::optional<std::size_t> dfa<C>::longest(std::basic_string_view<C> in,
 	std::size_t start)
 {
