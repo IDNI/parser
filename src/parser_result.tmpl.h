@@ -56,7 +56,10 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 {
 	if (!fnd && p.po.report_syntax_error)
 		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
-	if (!froot || !p.bintree_amb_) return;
+	if (!froot) return;
+	if (const shaping_options* s = p.po.build_shaping;
+		s && !s->has_inline_path()) shaped_by = s;
+	if (!p.bintree_amb_) return;
 	const lit<C, T> amb = p.get_grammar().ambiguity_nt();
 	if (tree::get(froot->get()).find_top([&](tref n) {
 		return tree::get(n).value.first == amb;
