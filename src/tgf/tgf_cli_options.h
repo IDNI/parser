@@ -261,7 +261,6 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "tree-path", { "parse" }, 'P' },
 		{ "first-sets", { "parse" } },
 		{ "build-shaping", { "parse" } },
-		{ "regular-scan-all", { "parse" } },
 		{ "print-terminals", { "parse" }, 't' },
 		{ "print-ambiguity", { "parse", "repl" }, 'a' },
 		{ "print-graphs", { "parse", "repl" }, 'p' },

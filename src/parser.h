@@ -612,9 +612,9 @@ struct grammar {
 		std::set<size_t> regular = {};
 		/// `@regular except`: nonterminals that the scan skips
 		std::set<size_t> regular_except = {};
-		/// Scan with a DFA each regular nonterminal whose children the
-		/// shaping trims, as a leaf with its span. The parse option
-		/// regular_scan_all takes the others too.
+		/// Scan the regular nonterminals with their DFA. The tree is the
+		/// same: the build parses the span of a scanned node again, unless
+		/// the build shaping drops its children.
 		bool regular_scan = false;
 	};
 private:
@@ -1590,10 +1590,6 @@ public:
 		/// path). Null: full tree. It must outlive the result. A raw-tree
 		/// reader, such as an ambiguity print, must not set it.
 		const shaping_options* build_shaping = nullptr;
-		/// With the grammar option regular-scan, also scan each regular
-		/// nonterminal whose children the shaping keeps. The tree then has
-		/// a leaf with its span for each of them.
-		bool regular_scan_all = false;
 		/// Scan the regular nonterminals when the grammar option
 		/// regular-scan is on. A span parse of the build turns it off.
 		bool regular_scan = true;
