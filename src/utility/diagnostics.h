@@ -369,9 +369,24 @@ struct report {
 	[[nodiscard]] bool has_error() const;
 
 	/// The integer value of the first attribute @p k on an error node, or
-	/// nullopt when no error node has it. A text or a double attr gives no
-	/// value. A value above INT64_MAX gives its bits, read as negative.
+	/// nullopt when no error node has it. A text, a double or a u64 attr
+	/// gives no value.
 	[[nodiscard]] std::optional<int64_t> error_attr(key k) const;
+	/// The text of the first attribute @p k of kind text on an error node,
+	/// or nullopt when no error node has one. The view is valid while the
+	/// report does not change.
+	[[nodiscard]] std::optional<std::string_view> error_text_attr(key k)
+		const;
+	/// The integer value of the first attribute @p k of the node
+	/// nodes()[@p node_index], read as @ref error_attr does, or nullopt
+	/// when the node has none or the index is out of range.
+	[[nodiscard]] std::optional<int64_t> num_attr(size_t node_index, key k)
+		const;
+	/// The text of the first text attribute @p k of nodes()[@p node_index],
+	/// or nullopt when the node has none or the index is out of range. The
+	/// view is valid while the report does not change.
+	[[nodiscard]] std::optional<std::string_view> text_attr(
+		size_t node_index, key k) const;
 
 	/// The index in @c nodes() of the first error node, or nullopt when
 	/// no node is an error. @c format_message gives the message
@@ -493,6 +508,10 @@ private:
 	// Interns a text attribute at the point it is recorded, so a caller
 	// never interns one by hand.
 	attr resolve(const attr_in& a);
+
+	// The first attribute @p k of the node, of kind text or else of an
+	// integer kind, or nullptr.
+	const attr* find_attr(size_t node_index, key k, bool text) const;
 
 	// Shared body for append(const&) and append(&&). The rvalue overload
 	// passes an rvalue reference so this template can move dynamic

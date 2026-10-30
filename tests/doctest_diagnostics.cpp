@@ -287,6 +287,14 @@ TEST_SUITE("diagnostics: an attr carries its own kind") {
 		CHECK(r.error_attr(label::port) == 80);
 		CHECK_FALSE(r.error_attr(label::width).has_value());
 	}
+
+	TEST_CASE("a u64 attr gives no integer value") {
+		report r;
+		r.error(code::invalid_argument, "above",
+			{ { label::limit, std::numeric_limits<uint64_t>::max() } });
+		CHECK_FALSE(r.error_attr(label::limit).has_value());
+		CHECK_FALSE(r.num_attr(0, label::limit).has_value());
+	}
 }
 
 TEST_SUITE("diagnostics: error_attr()") {
@@ -304,6 +312,102 @@ TEST_SUITE("diagnostics: error_attr()") {
 		report without;
 		without.error(code::io_error, "Could not bind the listen port");
 		CHECK_FALSE(without.error_attr(label::port).has_value());
+	}
+}
+
+TEST_SUITE("diagnostics: error_text_attr()") {
+
+	TEST_CASE("the text of an error attribute") {
+		using idni::parser_strings::label;
+		report r;
+		r.error(code::invalid_argument, "Bad value",
+			{ { label::value, std::string_view("x=1") } });
+		CHECK(r.error_text_attr(label::value) == "x=1");
+	}
+
+	TEST_CASE("a number attribute with the same key gives no text") {
+		using idni::parser_strings::label;
+		report r;
+		r.error(code::invalid_argument, "Bad value", { { label::value, 7 } });
+		CHECK_FALSE(r.error_text_attr(label::value).has_value());
+		CHECK(r.error_attr(label::value) == 7);
+	}
+
+	TEST_CASE("a report with no error node gives no text") {
+		using idni::parser_strings::label;
+		report r;
+		CHECK_FALSE(r.error_text_attr(label::value).has_value());
+	}
+
+	TEST_CASE("an absent key gives no text") {
+		using idni::parser_strings::label;
+		report r;
+		r.error(code::invalid_argument, "Bad value",
+			{ { label::value, std::string_view("x=1") } });
+		CHECK_FALSE(r.error_text_attr(label::path).has_value());
+	}
+
+	TEST_CASE("the text of a note or a warning is not an error text") {
+		using idni::parser_strings::label;
+		report r;
+		r.info("Opened", { { label::path, std::string_view("a.tgf") } });
+		r.warning("Slow", { { label::path, std::string_view("b.tgf") } });
+		CHECK_FALSE(r.error_text_attr(label::path).has_value());
+		r.error(code::io_error, "Cannot read",
+			{ { label::path, std::string_view("c.tgf") } });
+		CHECK(r.error_text_attr(label::path) == "c.tgf");
+	}
+}
+
+TEST_SUITE("diagnostics: text_attr() and num_attr() of one node") {
+
+	TEST_CASE("the text of the attribute of the node") {
+		using idni::parser_strings::label;
+		report r;
+		r.error(code::invalid_argument, "Bad rule",
+			{ { label::rule, std::string_view("start") } });
+		CHECK(r.text_attr(0, label::rule) == "start");
+	}
+
+	TEST_CASE("a node without the key gives no text") {
+		using idni::parser_strings::label;
+		report r;
+		r.error(code::invalid_argument, "Bad rule",
+			{ { label::rule, std::string_view("start") } });
+		CHECK_FALSE(r.text_attr(0, label::value).has_value());
+	}
+
+	TEST_CASE("a number attribute with the same key gives no text") {
+		using idni::parser_strings::label;
+		report r;
+		r.error(code::invalid_argument, "Bad value", { { label::value, 7 } });
+		CHECK_FALSE(r.text_attr(0, label::value).has_value());
+		CHECK(r.num_attr(0, label::value) == 7);
+	}
+
+	TEST_CASE("two nodes give their own texts") {
+		using idni::parser_strings::label;
+		report r;
+		r.error(code::invalid_argument, "Bad value",
+			{ { label::value, std::string_view("first") } });
+		r.error(code::invalid_argument, "Bad rule",
+			{ { label::value, std::string_view("second") },
+			  { label::rule, std::string_view("start") } });
+		CHECK(r.text_attr(0, label::value) == "first");
+		CHECK(r.text_attr(1, label::value) == "second");
+		CHECK(r.text_attr(1, label::rule) == "start");
+		CHECK(r.error_text_attr(label::value) == "first");
+	}
+
+	TEST_CASE("an index out of range gives no value") {
+		using idni::parser_strings::label;
+		report r;
+		CHECK_FALSE(r.text_attr(0, label::value).has_value());
+		r.error(code::invalid_argument, "Bad value",
+			{ { label::value, std::string_view("x") }, { label::port, 80 } });
+		CHECK_FALSE(r.text_attr(1, label::value).has_value());
+		CHECK_FALSE(r.num_attr(1, label::port).has_value());
+		CHECK(r.num_attr(0, label::port) == 80);
 	}
 }
 

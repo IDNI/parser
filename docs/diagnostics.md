@@ -557,9 +557,11 @@ Each attribute carries its own kind, so any label takes any kind of value, also 
 - `f64`: a `double`. `value` holds its bits.
 - `text`: the id of a text that the report interned. `report::append` moves the id into the table of the target report.
 
-The constructor of `attr` and `attr_in` sets the kind from the type of the value. An integer type or an enum gives `i64` or `u64`. A `double` gives `f64`, and a `std::string_view` gives `text`. A printed attribute shows the text, the exact decimal integer, or the shortest text that reads back as the same `double`.
+The constructor of `attr` and `attr_in` sets the kind from the type of the value. An integer type or an enum gives `i64` or `u64`. A `double` gives `f64`, and a `std::string_view` gives `text`. A printed attribute shows the text, the exact decimal integer, or the shortest text that reads back as the same `double`. A whole `double`, for example `2.0`, comes back from the JSON text of a report with the kind `i64`, because the JSON read makes a whole number an integer.
 
-`error_attr(key)` gives the integer value of the first error attribute of the key. It gives no value for a text or a `double` attribute.
+`error_attr(key)` gives the integer value of the first error attribute of the key. It gives no value for a text, a `double` or a `u64` attribute, because a `u64` does not fit the `int64_t` result.
+`error_text_attr(key)` gives the text of the first error attribute of the key with the kind `text`. It gives no value for a number attribute. The view is valid while the report does not change.
+`text_attr(node_index, key)` and `num_attr(node_index, key)` read one node, `nodes()[node_index]`, in the same way. They give no value when the node has no such attribute or the index is out of range. Use them when the node is known, for example the cause node with `label::rule`.
 
 The size of `attr` is 16 bytes, and the type is trivially copyable.
 
