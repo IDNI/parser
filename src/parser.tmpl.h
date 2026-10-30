@@ -1137,20 +1137,15 @@ template <typename C, typename T>
 void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 	regular_scan_.clear(), regular_done_.clear();
 	// a grown rule changes the language, and the forest has no leaf rule
-	if (!g.opt().regular_scan || !o.dynamic_grow_nts.empty()
+	if (!g.opt().regular_scan || !po.regular_scan
+		|| !o.dynamic_grow_nts.empty()
 		|| po.tree_path != parse_tree_path::bintree_path) return;
-	const shaping_options& sh = po.build_shaping ? *po.build_shaping
-		: g.opt().shaping;
 	auto& ri = g.regular();
 	size_t states = 0;
 	for (const auto& [nt, e] : ri.exprs) {
 		// the parser scans a class itself
 		if ((start_lit.nt() && nt == start_lit.n()) || g.nt_kinds(nt)
 			|| g.opt().regular_except.contains(nt)) continue;
-		// the leaf has no children until an Earley parse of its span
-		if (!po.regular_scan_all && !sh.to_trim.contains(nt)
-			&& !sh.to_trim_children.contains(nt)
-			&& !sh.to_trim_children_terminals.contains(nt)) continue;
 		auto& d = ri.store.automaton(e);
 		d.complete();
 		// a state that accepts every continuation never ends the scan
@@ -1196,6 +1191,76 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	MC(count(cnt.regular_scan_steps, steps);)
 	(void) steps;
 	return true;
+}
+
+template <typename C, typename T>
+trefs parser<C, T>::span_trees(const pnode& n) {
+	const size_t from = n.second[0], to = n.second[1];
+	std::vector<T> span;
+	for (size_t p = from; p != to; ++p) span.push_back(in_->tat(p));
+	const std::optional<T> before = from
+		? std::optional<T>(in_->tat(from - 1)) : in_->before;
+	const std::optional<T> after = in_->tavail(to)
+		? std::optional<T>(in_->tat(to)) : in_->after;
+	auto [cached, fresh] = span_cache_.try_emplace(
+		{ n.first.n(), before, after, span });
+	if (fresh) {
+		if (!span_parser_) span_parser_ = std::make_unique<parser>(g, o);
+		parser& sp = *span_parser_;
+		parse_options spo = po;
+		spo.regular_scan = false;
+		spo.measure = spo.measure_each_pos = spo.measure_forest
+			= spo.measure_preprocess = spo.measure_scopes
+			= spo.measure_counters = false;
+		spo.on_recognition_end = {};
+		spo.max_length = 0;
+		sp.span_root_ = true;
+		MC(count(cnt.regular_span_parses);)
+		MC(const auto t0 = std::chrono::steady_clock::now();)
+		auto r = sp.parse_span(std::move(span), n.first.n(), before,
+			after, spo);
+		MC(count(cnt.regular_span_us, static_cast<size_t>(
+			std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - t0).count()));)
+		// the DFA found the span, so a failed parse is a defect: a leaf
+		if (!r.found) {
+			MC(count(cnt.regular_span_failures);)
+			span_cache_.erase(cached);
+			return { tree::get(n) };
+		}
+		cached->second = sp.span_result_;
+		// an __AMB__ node of the span tree is in this tree too
+		bintree_amb_ = bintree_amb_ || sp.bintree_amb_;
+	}
+	const trefs& trees = cached->second;
+	if (from == 0) return trees;
+	// the span parse counts from 0, so each node moves by from
+	std::unordered_map<tref, tref> moved;
+	std::vector<std::pair<tref, bool>> st;
+	trefs out;
+	for (tref root : trees) {
+		st.assign(1, { root, false });
+		while (!st.empty()) {
+			const auto [x, open] = st.back();
+			if (moved.contains(x)) { st.pop_back(); continue; }
+			const auto& b = tree::get(x);
+			if (!open) {
+				st.back().second = true;
+				for (tref c : b.children())
+					if (!moved.contains(c)) st.push_back({ c, false });
+				continue;
+			}
+			st.pop_back();
+			trefs ch;
+			for (tref c : b.children()) ch.push_back(moved.at(c));
+			// a pnode keeps the hash of its span, so it is made anew
+			const pnode v(b.value.first, { b.value.second[0] + from,
+				b.value.second[1] + from });
+			moved.emplace(x, tree::get(v, ch));
+		}
+		out.push_back(moved.at(root));
+	}
+	return out;
 }
 
 template <typename C, typename T>
@@ -1867,6 +1932,15 @@ parser<C, T>::result parser<C, T>::_parse() {
 		if (cnt.bintree_nodes)
 			report_.count(label::bintree_nodes,
 				cnt.bintree_nodes);
+		// the span parses run in the build, after the counters above
+		if (cnt.regular_span_parses) {
+			report_.count(label::regular_span_parses,
+				cnt.regular_span_parses);
+			report_.count(label::regular_span_us, cnt.regular_span_us);
+		}
+		if (cnt.regular_span_failures)
+			report_.count(label::regular_span_failures,
+				cnt.regular_span_failures);
 	})
 
 	if (f) {
@@ -2413,6 +2487,7 @@ template <typename C, typename T>
 tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	[[maybe_unused]] const parse_options& opts)
 {
+	span_cache_.clear();
 	bin_tnt.clear();
 	sorted_citem.clear();
 	rsorted_citem.clear();
@@ -2639,9 +2714,21 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t si = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
 		bool lift = ebnf && sink_lifts(si);
-		// a scanned match has no items below it, so it is a leaf
+		// a scanned match has no items below it: a leaf where the trim
+		// drops its children, else the trees of a parse of its span
 		if (n.first.nt() && regular_leaf(n.first.n())) {
-			sink_of(si).push_back(tree::get(n));
+			if (!ebnf && childless(n)) {
+				sink_of(si).push_back(tree::get(n));
+				return;
+			}
+			// the children of a helper meet the trim of their tree parent
+			const size_t pi = from == SIZE_MAX ? SIZE_MAX
+				: tree_parent(from);
+			for (tref c : span_trees(n))
+				if (!(ebnf && shaping && pi != SIZE_MAX
+					&& trimmable_child<C, T>(stack[pi].node,
+						tree::get(c).value, *shaping)))
+							sink_of(si).push_back(c);
 			return;
 		}
 		if (!ebnf && childless(n)) {
@@ -2760,7 +2847,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			visiting.erase(f.node);
 			stack.pop_back();
 		}
+		if (span_root_) span_result_ = result;
 		if (result.empty()) return nullptr;
+		// a span parse gives its root to a parent
+		if (span_root_) return result[0];
 		// a root to inline has no parent to take its terminals
 		if (shape && to_inline(tree::get(result[0]).value))
 			return drop_terminals(result[0]);

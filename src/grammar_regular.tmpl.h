@@ -107,10 +107,16 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 		if (auto id = nts.find(n)) dynamic.insert(*id);
 
 	std::map<size_t, regular::char_set> class_sets;
-	// a class is a predicate, so its set comes from each character
+	// a range class gives its bounds, another class is a predicate
 	auto chars_of = [&](size_t n) -> const regular::char_set& {
 		auto [it, fresh] = class_sets.try_emplace(n);
 		if (!fresh) return it->second;
+		if (auto r = cc_fns.ranges.find(n); r != cc_fns.ranges.end()) {
+			it->second = regular::char_set::range(
+				regular::store<T>::to_code(r->second.first),
+				regular::store<T>::to_code(r->second.second));
+			return it->second;
+		}
 		const auto& fn = cc_fns.fns.at(n);
 		constexpr regular::code top = std::min(regular::store<T>::max_code,
 			sizeof(T) == 1 ? regular::code(0xff)
@@ -134,8 +140,13 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 			regular::store<T>::to_code(l.t())));
 		const size_t n = l.n();
 		if (is_look(n)) {
-			const lookahead k = lookahead_prods_.at(n).first;
-			regular::char_set s = chars_of(n);
+			const auto& [k, lp] = lookahead_prods_.at(n);
+			const lit<C, T>& a = G[lp].second[0][0];
+			// many lookarounds share an argument, so its set is made once
+			regular::char_set s = !a.nt() ? regular::char_set::of(
+					regular::store<T>::to_code(a.t()))
+				: cc_fns.is_fn(a.n()) && !is_look(a.n())
+					? chars_of(a.n()) : chars_of(n);
 			if (k == lookahead::not_ahead || k == lookahead::not_behind)
 				s = s.complement(regular::store<T>::max_code);
 			return k == lookahead::ahead || k == lookahead::not_ahead

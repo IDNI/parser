@@ -1,9 +1,9 @@
 // To view the license please visit
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
-// The DFA scan of the regular nonterminals: a parse with the scan accepts
-// the same inputs as a parse without it, and gives the same shaped tree,
-// because the scan takes only nonterminals whose children the shaping trims.
+// A parse with the DFA scan accepts the inputs of a parse with no scan and
+// gives the same raw and shaped trees. The build parses a scanned span again,
+// or makes a leaf where the build shaping drops its children.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
@@ -21,25 +21,27 @@ using namespace idni;
 namespace {
 
 struct tally {
-	size_t inputs = 0, found = 0, scanned = 0, bad = 0;
+	size_t inputs = 0, found = 0, bad = 0, span_parses = 0;
 	string first;
 };
 
-// The regular nonterminals with a name of the grammar text, as the value of
-// the option trim-children.
-string regular_names(const grammar<char>& g) {
-	string out;
-	for (const auto& [n, e] : g.regular().exprs) {
-		const string name = g.get_nts().get(n);
-		if (name.starts_with("__") || g.nt_kinds(n)) continue;
-		out += (out.empty() ? "" : ", ") + name;
-	}
-	return out;
+// The value of a counter in the printed report of a parse.
+size_t counter(const diagnostics::report& rep, const string& name) {
+	ostringstream os;
+	rep.print(os);
+	const string text = os.str();
+	smatch m;
+	const regex re(name + R"re(:\s+(\d+))re");
+	return regex_search(text, m, re) ? stoul(m[1]) : 0;
 }
 
-// Parses each input with the scan off and on, and compares.
+string text(tref t) {
+	return t ? parser<char>::tree::get(t).print_to_str() : string();
+}
+
+// Parses each input with the scan off and on, and compares the trees.
 void compare(const string& src, const vector<string>& inputs, tally& t,
-	bool trim_regular)
+	bool build_shaping = false)
 {
 	options_repository repo;
 	options_scope scope(repo);
@@ -51,38 +53,42 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 	REQUIRE(gr.has_value());
 	grammar<char> g(std::move(gr).value());
 	REQUIRE(g.bind_options().has_value());
-	if (trim_regular) {
-		const string names = regular_names(g);
-		if (!names.empty())
-			REQUIRE(repo.set_text("trim-children", names).has_value());
-	}
 	parser<char> p(g);
+	REQUIRE(p.bind_options().has_value());
+	REQUIRE(repo.set("build-shaping", option_value(build_shaping))
+		.has_value());
+	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
 	for (const auto& in : inputs) {
 		++t.inputs;
 		REQUIRE(repo.set("regular-scan", option_value(false)).has_value());
+		// a tref of one parse is not valid after the next parse
 		auto off = p.parse(in.data(), in.size());
-		const tref off_raw = off.found ? off.get_bintree() : nullptr;
-		const tref off_shaped = off.found ? off.get_shaped_bintree()
-			: nullptr;
+		const string off_raw = text(off.found ? off.get_bintree() : nullptr);
+		const string off_shaped = text(off.found
+			? off.get_shaped_bintree() : nullptr);
 		REQUIRE(repo.set("regular-scan", option_value(true)).has_value());
 		auto on = p.parse(in.data(), in.size());
-		const tref on_raw = on.found ? on.get_bintree() : nullptr;
-		const tref on_shaped = on.found ? on.get_shaped_bintree() : nullptr;
+		const string on_raw = text(on.found ? on.get_bintree() : nullptr);
+		const string on_shaped = text(on.found
+			? on.get_shaped_bintree() : nullptr);
+		t.span_parses += counter(on.report(), "regular span parses");
 		t.found += off.found;
-		t.scanned += off_raw != on_raw;
-		if ((off.found != on.found || off_shaped != on_shaped) && !t.bad++)
-			t.first = "\"" + in + "\" in " + src.substr(0, 80);
+		if ((off.found != on.found || off_raw != on_raw
+			|| off_shaped != on_shaped) && !t.bad++)
+				t.first = "\"" + in + "\" in " + src.substr(0, 80);
 	}
+	p.unbind_options();
+	g.unbind_options();
 }
 
-void check(const tally& t) {
+void check(const tally& t, bool spans = true) {
 	ostringstream os;
 	os << "inputs " << t.inputs << ", parsed " << t.found
-		<< ", scan changed the raw tree " << t.scanned
+		<< ", span parses " << t.span_parses
 		<< ", first difference " << t.first;
 	MESSAGE(os.str());
 	CHECK(t.bad == 0);
-	CHECK(t.scanned > 0);
+	if (spans) CHECK(t.span_parses > 0);
 }
 
 vector<string> words(const string& alphabet, size_t max_len) {
@@ -151,14 +157,16 @@ TEST_SUITE("regular scan: the grammar test files") {
 			{ "src/format/json/json.tgf",
 				"tests/format/json/json.tgf.test" },
 		};
-		tally t;
+		tally t, ts;
 		for (const auto& [grammar_file, test_file] : files) {
 			const auto inputs = test_inputs(test_file);
 			CAPTURE(test_file);
 			CHECK(!inputs.empty());
-			compare(read_file(grammar_file), inputs, t, true);
+			compare(read_file(grammar_file), inputs, t);
+			compare(read_file(grammar_file), inputs, ts, true);
 		}
 		check(t);
+		check(ts, false);
 	}
 }
 #endif // PROJECT_SOURCE_DIR
@@ -166,62 +174,147 @@ TEST_SUITE("regular scan: the grammar test files") {
 TEST_SUITE("regular scan: the cases") {
 
 	TEST_CASE("an empty match") {
-		tally t;
-		compare("@trim children e.\n"
+		tally t, ts;
+		const string g = "@trim children e.\n"
 			"start => 'a' e 'b'.\n"
-			"e => 'x'*.\n", words("abx", 4), t, false);
+			"e => 'x'*.\n";
+		compare(g, words("abx", 4), t);
+		compare(g, words("abx", 4), ts, true);
 		check(t);
+		check(ts, false);
 	}
 
 	TEST_CASE("a lookahead at the end of the scan") {
-		tally t;
-		compare("@trim children w.\n"
+		tally t, ts;
+		const string g = "@trim children w.\n"
 			"start => w ('b' | 'c')?.\n"
-			"w => 'a'+ !>'b'.\n", words("abc", 4), t, false);
+			"w => 'a'+ !>'b'.\n";
+		compare(g, words("abc", 4), t);
+		compare(g, words("abc", 4), ts, true);
 		check(t);
+		check(ts, false);
 	}
 
 	TEST_CASE("a lookbehind at the start of the scan") {
-		tally t;
-		compare("@trim children w.\n"
+		tally t, ts;
+		const string g = "@trim children w.\n"
 			"start => 'b'? w.\n"
-			"w => <!'b' 'a'+.\n", words("ab", 4), t, false);
+			"w => <!'b' 'a'+.\n";
+		compare(g, words("ab", 4), t);
+		compare(g, words("ab", 4), ts, true);
 		check(t);
+		check(ts, false);
 	}
 
 	TEST_CASE("the end of the input") {
-		tally t;
-		compare("@use char classes eof.\n"
+		tally t, ts;
+		const string g = "@use char classes eof.\n"
 			"@trim children w.\n"
 			"start => w 'b'?.\n"
-			"w => 'a'+ eof | 'a'.\n", words("ab", 4), t, false);
+			"w => 'a'+ eof | 'a'.\n";
+		compare(g, words("ab", 4), t);
+		compare(g, words("ab", 4), ts, true);
 		check(t);
+		check(ts, false);
 	}
 
 	TEST_CASE("a scanned nonterminal inside a conjunction") {
-		tally t;
-		compare("@trim children w, kw.\n"
+		tally t, ts;
+		const string g = "@trim children w, kw.\n"
 			"start => w & ~kw.\n"
 			"w => 'a'+ 'b'*.\n"
-			"kw => \"ab\".\n", words("ab", 4), t, false);
+			"kw => \"ab\".\n";
+		compare(g, words("ab", 4), t);
+		compare(g, words("ab", 4), ts, true);
 		check(t);
+		check(ts, false);
 	}
 
 	TEST_CASE("a scanned nonterminal under a negation") {
-		tally t;
-		compare("@trim children x, w.\n"
+		tally t, ts;
+		const string g = "@trim children x, w.\n"
 			"start => x & ~w.\n"
 			"x => ('a' | 'b')+.\n"
-			"w => 'a'+.\n", words("ab", 4), t, false);
+			"w => 'a'+.\n";
+		compare(g, words("ab", 4), t);
+		compare(g, words("ab", 4), ts, true);
 		check(t);
+		check(ts, false);
 	}
 
 	TEST_CASE("a nonterminal that accepts every continuation") {
-		tally t;
-		compare("@trim children w, x.\n"
+		tally t, ts;
+		const string g = "@trim children w, x.\n"
 			"start => x ' ' w | x.\n"
 			"x => 'a'+.\n"
-			"w => ~'b'.\n", words("ab ", 4), t, false);
+			"w => ~'b'.\n";
+		compare(g, words("ab ", 4), t);
+		compare(g, words("ab ", 4), ts, true);
 		check(t);
+		check(ts, false);
+	}
+
+	TEST_CASE("@inline and the helpers of groups, options and repetitions") {
+		tally t, ts;
+		const string g = "@inline w.\n"
+			"start => w (' ' w)* ('-' | '+')? x.\n"
+			"w => ('a' | 'b')+ 'c'?.\n"
+			"x => ('a' 'b')* 'c'.\n";
+		compare(g, words("ab -c", 4), t);
+		compare(g, words("ab -c", 4), ts, true);
+		check(t);
+		check(ts, false);
+	}
+
+	TEST_CASE("@trim, trim children and trim children terminals") {
+		tally t, ts;
+		const string g = "@trim tr.\n"
+			"@trim children c.\n"
+			"@trim children terminals ct.\n"
+			"start => tr c ct.\n"
+			"tr => 'a'+.\n"
+			"c => 'b' 'b'?.\n"
+			"ct => 'c'+.\n";
+		compare(g, words("abc", 5), t);
+		compare(g, words("abc", 5), ts, true);
+		check(t);
+		check(ts, false);
+	}
+
+	TEST_CASE("a scanned nonterminal inside another") {
+		tally t, ts;
+		const string g = "start => x (' ' x)*.\n"
+			"x => w ('-' w)?.\n"
+			"w => 'a'+ !>'b' | 'b'.\n";
+		compare(g, words("ab -", 4), t);
+		compare(g, words("ab -", 4), ts, true);
+		check(t);
+		check(ts, false);
+	}
+}
+
+TEST_SUITE("regular scan: the span parse") {
+
+	TEST_CASE("a span parse sees the terminals around the span") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, "start => w v.\n"
+			"w => 'a'+ !>'b'.\n"
+			"v => <!'x' 'a'.\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		parser<char> p(g);
+		const size_t w = *nts.find("w"), v = *nts.find("v");
+		const parser<char>::parse_options po{};
+		CHECK(p.parse_span({ 'a', 'a' }, w, {}, {}, po).found);
+		CHECK(p.parse_span({ 'a', 'a' }, w, {}, 'c', po).found);
+		CHECK(!p.parse_span({ 'a', 'a' }, w, {}, 'b', po).found);
+		CHECK(p.parse_span({ 'a' }, v, 'y', {}, po).found);
+		CHECK(!p.parse_span({ 'a' }, v, 'x', {}, po).found);
+		auto r = p.parse_span({ 'a', 'a' }, w, 'z', 'c', po);
+		REQUIRE(r.found);
+		const auto& root = parser<char>::tree::get(r.get_bintree());
+		CHECK(root.value.first.n() == w);
+		CHECK(root.value.second[0] == 0);
+		CHECK(root.value.second[1] == 2);
 	}
 }

@@ -1594,6 +1594,9 @@ public:
 		/// nonterminal whose children the shaping keeps. The tree then has
 		/// a leaf with its span for each of them.
 		bool regular_scan_all = false;
+		/// Scan the regular nonterminals when the grammar option
+		/// regular-scan is on. A span parse of the build turns it off.
+		bool regular_scan = true;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -2299,6 +2302,19 @@ private:
 	bool regular_leaf(size_t nt) const {
 		return nt < regular_scan_.size() && regular_scan_[nt].d;
 	}
+	/// The parser of the span parses of the build, made on first use.
+	std::unique_ptr<parser> span_parser_ = {};
+	/// A span parse keeps all trees of its root, so the root of a helper
+	/// gives its children.
+	bool span_root_ = false;
+	trefs span_result_ = {};
+	/// The trees of each span parse of one build, at span 0, by the
+	/// nonterminal, the terminals around the span and the span.
+	std::map<std::tuple<size_t, std::optional<T>, std::optional<T>,
+		std::vector<T>>, trefs> span_cache_ = {};
+	/// The trees of the span of the scanned node n, from a parse with n
+	/// as the start. A helper gives the children of its node.
+	trefs span_trees(const pnode& n);
 	/// The first-set check of first_can_match for a character that is not
 	/// the end of the input, without the position.
 	enum class first_fit : uint8_t { no, yes, at_position };
