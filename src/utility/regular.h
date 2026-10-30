@@ -4,12 +4,14 @@
 #ifndef __IDNI__PARSER__UTILITY__REGULAR_H__
 #define __IDNI__PARSER__UTILITY__REGULAR_H__
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -86,18 +88,33 @@ struct node_eq {
 
 template <typename C> class dfa;
 
+/// The codes of the characters C: 0 to max, a signed C as unsigned.
+template <typename C>
+struct code_traits {
+	using unsigned_type = std::make_unsigned_t<C>;
+	static constexpr code max = static_cast<code>(std::min<std::uintmax_t>(
+		std::numeric_limits<unsigned_type>::max(),
+		std::numeric_limits<code>::max()));
+	static code to_code(C c) {
+		return static_cast<code>(static_cast<unsigned_type>(c));
+	}
+};
+
+template <>
+struct code_traits<bool> {
+	static constexpr code max = 1;
+	static code to_code(bool c) { return c ? 1 : 0; }
+};
+
 /// Hash-consed expressions over the characters C. Equal expressions after
 /// the similarity rules get the same id, so an id is a DFA state.
 template <typename C>
 class store {
 public:
 	using char_type = C;
-	using unsigned_type = std::make_unsigned_t<C>;
-	static constexpr code max_code = std::numeric_limits<unsigned_type>::max();
+	static constexpr code max_code = code_traits<C>::max;
 
-	static code to_code(C c) {
-		return static_cast<code>(static_cast<unsigned_type>(c));
-	}
+	static code to_code(C c) { return code_traits<C>::to_code(c); }
 
 	store();
 	// a DFA keeps a reference to its store
@@ -135,6 +152,10 @@ public:
 		std::vector<std::uint32_t>& behind) const;
 	/// the lazy DFA of r, kept for the life of the store
 	dfa<C>& automaton(expr r);
+	/// the number of distinct nodes of r
+	std::size_t count(expr r) const;
+	/// r in a TGF-like text, cut after about max characters
+	std::string show(expr r, std::size_t max = SIZE_MAX) const;
 
 private:
 	expr make(kind k, std::uint32_t set, std::vector<expr> args);
@@ -186,6 +207,8 @@ public:
 	std::size_t states() const { return states_.size(); }
 	std::size_t derivs() const { return derivs_; }
 	std::size_t memory() const;
+	/// Builds every state that a start can reach and gives the count.
+	std::size_t complete();
 
 private:
 	struct state {

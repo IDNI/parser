@@ -409,6 +409,85 @@ dfa<C>& store<C>::automaton(expr r) {
 	return *d;
 }
 
+template <typename C>
+std::size_t store<C>::count(expr r) const {
+	std::vector<bool> seen(nodes_.size(), false);
+	std::vector<expr> st{ r };
+	seen[r] = true;
+	std::size_t n = 0;
+	while (!st.empty()) {
+		const node& x = nodes_[st.back()];
+		st.pop_back(), ++n;
+		for (expr a : x.args)
+			if (!seen[a]) seen[a] = true, st.push_back(a);
+	}
+	return n;
+}
+
+inline void show_code(std::string& out, code c) {
+	static const char* hex = "0123456789abcdef";
+	if (c >= 0x20 && c < 0x7f && c != '\\' && c != ']' && c != '['
+		&& c != '-' && c != '^' && c != '\'' && c != '"')
+			out += static_cast<char>(c);
+	else if (c <= 0xff) out += "\\x", out += hex[c >> 4], out += hex[c & 15];
+	else {
+		out += "\\u{";
+		bool lead = true;
+		for (int sh = 28; sh >= 0; sh -= 4) {
+			const code d = (c >> sh) & 15;
+			if (lead && d == 0 && sh) continue;
+			lead = false, out += hex[d];
+		}
+		out += '}';
+	}
+}
+
+inline void show_set(std::string& out, const char_set& s) {
+	out += '[';
+	for (const auto& [lo, hi] : s.ranges) {
+		show_code(out, lo);
+		if (hi != lo) out += '-', show_code(out, hi);
+	}
+	out += ']';
+	if (s.edge) out += s.ranges.empty() ? "eof" : "|eof";
+}
+
+template <typename C>
+std::string store<C>::show(expr r, std::size_t max) const {
+	std::string out;
+	// a frame is a node and the number of its operands written so far
+	std::vector<std::pair<expr, std::size_t>> st{ { r, 0 } };
+	while (!st.empty() && out.size() < max) {
+		auto& [x, i] = st.back();
+		const node& n = nodes_[x];
+		const bool nary = n.k == kind::cat || n.k == kind::alt
+			|| n.k == kind::conj;
+		if (i == 0) switch (n.k) {
+			case kind::empty: out += "empty"; break;
+			case kind::eps: out += "eps"; break;
+			case kind::set: show_set(out, sets_[n.set]); break;
+			case kind::ahead: out += '>', show_set(out, sets_[n.set]);
+				break;
+			case kind::behind: out += '<', show_set(out, sets_[n.set]);
+				break;
+			case kind::neg: out += x == all_ ? "all" : "~"; break;
+			default: if (nary) out += '(';
+		}
+		if (x == all_ || i == n.args.size()) {
+			if (nary) out += ')';
+			else if (n.k == kind::star) out += '*';
+			st.pop_back();
+			continue;
+		}
+		if (i > 0) out += n.k == kind::cat ? " "
+			: n.k == kind::alt ? " | " : " & ";
+		const expr a = n.args[i++];
+		st.push_back({ a, 0 });
+	}
+	if (!st.empty()) out += " ...";
+	return out;
+}
+
 // ---- dfa --------------------------------------------------------------------
 
 template <typename C>
@@ -571,6 +650,26 @@ std::optional<std::size_t> dfa<C>::longest(std::basic_string_view<C> in,
 	std::optional<std::size_t> r;
 	ends(in, start, [&](std::size_t e) { r = e; });
 	return r;
+}
+
+template <typename C>
+std::size_t dfa<C>::complete() {
+	std::vector<state_id> todo;
+	for (std::uint32_t p = 0; p <= nclass_; ++p) todo.push_back(start(p));
+	std::vector<bool> done;
+	while (!todo.empty()) {
+		const state_id s = todo.back();
+		todo.pop_back();
+		const size_t i = static_cast<size_t>(s);
+		if (done.size() <= i) done.resize(i + 1, false);
+		if (done[i]) continue;
+		done[i] = true;
+		for (std::uint32_t c = 0; c != nclass_; ++c) {
+			const state_id t = next_[i * stride() + c];
+			todo.push_back(t < 0 ? step(s, c) : t);
+		}
+	}
+	return states_.size();
 }
 
 template <typename C>
