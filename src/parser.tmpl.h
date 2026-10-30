@@ -185,6 +185,11 @@ parser<C, T>::input::input(const C* data, size_t l, size_t max_l,
 	decoder_type decoder, int_type eof) :
 		itype(POINTER), e(eof), decoder(decoder), mm(),
 		l(l), max_l(max_l > l ? l : max_l), d(data) {}
+// the decoder is set, so each read takes the terminals, and it never runs
+template <typename C, typename T>
+parser<C, T>::input::input(std::vector<T> terminals) : itype(POINTER),
+	decoder([](input&) { return std::vector<T>{}; }), mm(), l(0),
+	max_l(0), d(0), ts(std::move(terminals)) {}
 template <typename C, typename T>
 parser<C, T>::input::input(std::basic_istream<C>& is, size_t max_l,
 	decoder_type decoder, int_type eof) : itype(STREAM), e(eof),
@@ -729,7 +734,7 @@ bool parser<C, T>::empty_here(const lit<C, T>& l,
 {
 	if (l.nt() && g.is_lookahead_fn(l.n()))
 		return g.lookahead_holds(l.n(), pos_ch_, pos_at_end_, pos_prev_,
-			pos_ == 0);
+			in_->at_start(pos_));
 	if (g.nullable(l)) return true;
 	if (!l.nt() || !g.lookaround_nullable(l.n())) return false;
 	if (lookaround_work) {
@@ -1046,9 +1051,8 @@ template <typename C, typename T>
 bool parser<C, T>::look_holds(size_t nt, size_t pos, T ch, bool at_end)
 	const
 {
-	const T prev = pos == pos_ ? pos_prev_
-		: pos ? in_->tat(pos - 1) : static_cast<T>(0);
-	return g.lookahead_holds(nt, ch, at_end, prev, pos == 0);
+	const T prev = pos == pos_ ? pos_prev_ : in_->prev(pos);
+	return g.lookahead_holds(nt, ch, at_end, prev, in_->at_start(pos));
 }
 template <typename C, typename T>
 bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
@@ -1172,7 +1176,7 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	MC(count(cnt.regular_scan_runs);)
 	const regular_scan_entry& r = regular_scan_[nt];
 	const std::optional<T> prev = n ? std::optional<T>(in_->tat(n - 1))
-		: std::nullopt;
+		: in_->before;
 	auto next = [&](size_t k) -> std::optional<T> {
 		if (!in_->tavail(n + k)) return std::nullopt;
 		return in_->tat(n + k);
@@ -1372,6 +1376,18 @@ parser<C, T>::result parser<C, T>::parse(const C* data, size_t size,
 {
 	po = popts;
 	return parse(data, size);
+}
+template <typename C, typename T>
+parser<C, T>::result parser<C, T>::parse_span(std::vector<T> span,
+	size_t start, std::optional<T> before, std::optional<T> after,
+	parse_options popts)
+{
+	report_.clear();
+	po = popts;
+	po.start = start;
+	in_ = std::make_unique<input>(std::move(span));
+	in_->before = before, in_->after = after;
+	return _parse();
 }
 template <typename C, typename T>
 parser<C, T>::result parser<C, T>::parse(const C* data, size_t size) {
@@ -1591,7 +1607,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 		ch = error_replay ? (n < in_->tpos()
 			? (cache_replay ? static_cast<T>(replay_chars[n]) : in_->tat(n))
 			: T{}) : in_->tcur();
-		const bool at_end = error_replay ? n == in_->tpos() : in_->teof();
+		bool at_end = error_replay ? n == in_->tpos() : in_->teof();
+		// a span parse sees the terminal after its span
+		if (at_end && in_->after) at_end = false, ch = *in_->after;
 		if (cache_replay && !error_replay && !at_end)
 			replay_chars.push_back(ch);
 		if (n > max_item_pos) { too_long = true; break; }
@@ -1611,8 +1629,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		size_t done = 0, epoch = reprocess_epoch_;
 		revisit_.clear();
 		// a lookbehind reads the character of the previous position
-		pos_prev_ = n && n == pos_ + 1 ? pos_ch_
-			: n ? in_->tat(n - 1) : static_cast<T>(0);
+		pos_prev_ = n && n == pos_ + 1 ? pos_ch_ : in_->prev(n);
 		pos_ = n, groups_.clear(), done_nts_.clear(), waiting_.clear();
 		pos_ch_ = ch, pos_at_end_ = at_end;
 		for (const item& x : parked_next_) t.insert(x);
@@ -2141,8 +2158,9 @@ void parser<C, T>::predict_all_at(size_t n) {
 	// deeper prediction is needed, and a skipped conjunct starts with
 	// a terminal or a character class, so no nullable advance either.
 	if (n >= S.size()) return;
-	const bool at_end = n >= in_->tpos();
+	bool at_end = n >= in_->tpos();
 	T ch = at_end ? static_cast<T>(0) : in_->tat(n);
+	if (at_end && in_->after) at_end = false, ch = *in_->after;
 	std::vector<item> snapshot(S[n].begin(), S[n].end());
 	for (const item& x : snapshot) {
 		if (completed(x) || !get_lit(x).nt()
