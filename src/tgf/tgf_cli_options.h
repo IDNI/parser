@@ -245,6 +245,7 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "measure", { "grammar", "parse", "repl" }, 'm' },
 		{ "error-verbosity", { "parse", "repl" }, 'v' },
 		{ "tree-path", { "parse" }, 'P' },
+		{ "build-shaping", { "parse" } },
 		{ "print-terminals", { "parse" }, 't' },
 		{ "print-ambiguity", { "parse", "repl" }, 'a' },
 		{ "print-graphs", { "parse", "repl" }, 'p' },
