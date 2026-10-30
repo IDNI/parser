@@ -197,6 +197,7 @@ tref parser<C, T>::result::get_shaped_bintree(tref t)
 }
 template <typename C, typename T>
 tref parser<C, T>::result::get_shaped_bintree(const shaping_options& opts) {
+	if (shaped_by == &opts) return get_bintree();
 	return shape_tree2_impl(get_bintree(), opts);
 }
 template <typename C, typename T>

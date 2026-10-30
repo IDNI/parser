@@ -273,7 +273,8 @@ shaping_options shaping_of(grammar<char>& g,
 	return s;
 }
 
-// The build with the shaping gives the trim of the full build.
+// The build with the shaping gives the shaped tree of the full build. With
+// a tree path to inline, the build gives the trimmed tree.
 void check_build_shaping(grammar<char>& g, const std::string& in,
 	const shaping_options& s)
 {
@@ -283,18 +284,31 @@ void check_build_shaping(grammar<char>& g, const std::string& in,
 		parser<char> p(g);
 		auto full = p.parse(in.data(), in.size(), { .enable_gc = gc });
 		REQUIRE(full.found);
-		const tref trimmed = full.get_trimmed_bintree(full.get_bintree(), s);
 		const tref shaped = full.get_shaped_bintree(s);
+		const tref expected = s.has_inline_path()
+			? full.get_trimmed_bintree(full.get_bintree(), s) : shaped;
 		parser<char> q(g);
 		auto built = q.parse(in.data(), in.size(),
 			{ .enable_gc = gc, .build_shaping = &s });
 		REQUIRE(built.found);
 		const tref direct = built.get_bintree();
 		CHECK(parser<char>::tree::get(direct).print_to_str()
-			== parser<char>::tree::get(trimmed).print_to_str());
-		CHECK(direct == trimmed);
+			== parser<char>::tree::get(expected).print_to_str());
+		CHECK(direct == expected);
 		CHECK(built.get_shaped_bintree(s) == shaped);
 	}
+}
+
+// Adds the nodes to inline, each a path of one or more names.
+shaping_options inlined(grammar<char>& g, shaping_options s,
+	const std::vector<std::vector<std::string>>& paths)
+{
+	for (const auto& names : paths) {
+		std::vector<size_t> ids;
+		for (const auto& n : names) ids.push_back(g.nt(n).n());
+		s.to_inline.insert(ids);
+	}
+	return s;
 }
 
 const std::string spaced = "@use char class alpha.\n"
@@ -385,9 +399,87 @@ TEST_CASE("the build-shaping option builds with the grammar shaping") {
 	REQUIRE_FALSE(repo.set("build-shaping", option_value(true)).has_error());
 	auto built = p.parse(in.data(), in.size());
 	REQUIRE(built.found);
-	const tref trimmed = full.get_trimmed_bintree(full.get_bintree());
-	CHECK(built.get_bintree() == trimmed);
-	CHECK(full.get_bintree() != trimmed);
+	const tref shaped = full.get_shaped_bintree();
+	CHECK(built.get_bintree() == shaped);
+	CHECK(built.get_shaped_bintree() == shaped);
+	CHECK(full.get_bintree() != shaped);
+}
+
+TEST_CASE("the build shaping inlines the nodes and trims the terminals") {
+	nonterminals<char> nts;
+	auto g = load(nts, spaced);
+	const auto none = shaping_of(g, {}, {}, {});
+	auto terminals = shaping_of(g, { "_", "__" }, {}, {});
+	terminals.trim_terminals = true;
+	terminals.dont_trim_terminals_of.insert(g.nt("word").n());
+	auto classes = inlined(g, none, { { "words" } });
+	classes.inline_char_classes = true;
+	for (const std::string in : { "ab", "  ab cd  ", "a ( b  c ) d" }) {
+		check_build_shaping(g, in, inlined(g, none, { { "word" } }));
+		check_build_shaping(g, in, inlined(g, none, { { "words" } }));
+		check_build_shaping(g, in, inlined(g, terminals, { { "words" } }));
+		check_build_shaping(g, in, inlined(g, shaping_of(g, {}, {},
+			{ "start", "word" }), { { "words" }, { "_" } }));
+		check_build_shaping(g, in, classes);
+	}
+}
+
+TEST_CASE("the build shaping trims the terminals of a root to inline") {
+	nonterminals<char> nts;
+	auto g = load(nts, spaced);
+	auto root = inlined(g, shaping_of(g, {}, {}, { "start" }),
+		{ { "start" }, { "words" } });
+	for (const std::string in : { "ab", "  ab cd  " })
+		check_build_shaping(g, in, root);
+}
+
+TEST_CASE("the build shaping keeps the children of an ambiguity") {
+	nonterminals<char> nts;
+	auto g = load(nts, listed_list);
+	const auto none = shaping_of(g, {}, {}, {});
+	for (const std::string in : { "abc;", "abc;abc;", "abc;abc;abc;" }) {
+		check_build_shaping(g, in, inlined(g, none, { { "list" } }));
+		check_build_shaping(g, in, inlined(g, none, { { "item" } }));
+		check_build_shaping(g, in, inlined(g, shaping_of(g, {}, {},
+			{ "list", "item" }), { { "list" } }));
+		check_build_shaping(g, in, inlined(g, shaping_of(g, {}, {},
+			{ "list" }), { { "item" } }));
+	}
+	nonterminals<char> lifted_nts;
+	auto lifted = load(lifted_nts, "@ambiguous list.\n"
+		"start => list.\n"
+		"list => item+.\n"
+		"item => \"abc;\" | \"abc\" | ';'.\n");
+	const auto lifted_none = shaping_of(lifted, {}, {}, {});
+	for (const std::string in : { "abc;", "abc;abc;" }) {
+		check_build_shaping(lifted, in, inlined(lifted, lifted_none,
+			{ { "item" } }));
+		check_build_shaping(lifted, in, inlined(lifted, shaping_of(lifted,
+			{}, {}, { "list", "item" }), { { "list" } }));
+	}
+}
+
+TEST_CASE("the build shaping inlines below a cycle cut") {
+	nonterminals<char> nts;
+	auto g = load(nts, "@ambiguous start.\n"
+		"start => a | b.\n"
+		"a => b | 'x'.\n"
+		"b => a | 'x'.\n");
+	const auto none = shaping_of(g, {}, {}, {});
+	check_build_shaping(g, "x", inlined(g, none, { { "a" } }));
+	check_build_shaping(g, "x", inlined(g, none, { { "start" } }));
+	check_build_shaping(g, "x", inlined(g, shaping_of(g, {}, {}, { "b" }),
+		{ { "a" } }));
+}
+
+TEST_CASE("the build shaping with a tree path applies only the trim") {
+	nonterminals<char> nts;
+	auto g = load(nts, spaced);
+	auto path = inlined(g, shaping_of(g, { "_", "__" }, {}, {}),
+		{ { "words", "word" }, { "word" } });
+	REQUIRE(path.has_inline_path());
+	for (const std::string in : { "ab", "  ab cd  ", "a ( b  c ) d" })
+		check_build_shaping(g, in, path);
 }
 
 TEST_CASE("the inline table gives the decision of node_to_inline") {

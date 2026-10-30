@@ -502,6 +502,12 @@ struct shaping_options {
 	 * `@inline char classes.`
 	 */
 	bool inline_char_classes = false;
+	/// True when to_inline holds a tree path of two or more nonterminals.
+	bool has_inline_path() const {
+		for (const auto& path : to_inline)
+			if (path.size() > 1) return true;
+		return false;
+	}
 };
 
 
@@ -1524,9 +1530,9 @@ public:
 		/// Keep the first-set result of each nonterminal and character
 		/// for the parse, so a prediction checks each conjunct once.
 		bool predict_index = true;
-		/// The shaping that the build applies, on the bintree path. The
-		/// build does not make a node that the trim of these options
-		/// drops. Null builds the full tree.
+		/// Shaping in the bintree build (only the trim if to_inline has a tree
+		/// path). Null: full tree. It must outlive the result. A raw-tree
+		/// reader, such as an ambiguity print, must not set it.
 		const shaping_options* build_shaping = nullptr;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
@@ -1797,6 +1803,9 @@ public:
 			const std::set<std::basic_string<C>>& prefixes) const;
 		// if ambiguous, this is __AMB__ node lit used in a shaped tree
 		lit<C, T> amb_node{};
+		/// The options that the build applied in full, or null. Then
+		/// the built tree is already shaped with them.
+		const shaping_options* shaped_by = nullptr;
 		tref shape_tree2_impl(tref t, const shaping_options& opts);
 	};
 
