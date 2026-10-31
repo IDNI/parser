@@ -1229,6 +1229,7 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 
 template <typename C, typename T>
 trefs parser<C, T>::span_trees(const pnode& n) {
+	if (span_failed_) return {};
 	const size_t from = n.second[0], to = n.second[1];
 	std::vector<T> span;
 	for (size_t p = from; p != to; ++p) span.push_back(in_->tat(p));
@@ -1256,11 +1257,16 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 		MC(count(cnt.regular_span_us, static_cast<size_t>(
 			std::chrono::duration_cast<std::chrono::microseconds>(
 				std::chrono::steady_clock::now() - t0).count()));)
-		// the DFA found the span, so a failed parse is a defect: a leaf
-		if (!r.found) {
+		if (!r.found || r.has_error()) {
 			MC(count(cnt.regular_span_failures);)
+			span_failed_ = true;
+			report_.error(idni::diagnostics::code::internal_error,
+				messages::regular_span_failed,
+				{{ label::name, to_std_string(g.nts.get(n.first.n())) },
+				 { label::from, from }, { label::to, to }});
+			report_.append(r.report());
 			span_cache_.erase(cached);
-			return { tree::get(n) };
+			return {};
 		}
 		cached->second = sp.span_result_;
 		// an __AMB__ node of the span tree is in this tree too
@@ -1945,6 +1951,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	if (po.tree_path == parse_tree_path::bintree_path) {
 		// bintree is always built post-parse; incr_gen_forest is ignored.
 		fr = build_bintree(start_lit, po);
+		if (span_failed_) fr = nullptr, fnd = false, err = {};
 	} else {
 		if (!o.incr_gen_forest) init_forest(*f, start_lit, po);
 		else f->root(pnode(start_lit, { 0, in_->tpos() }));
@@ -2525,6 +2532,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	[[maybe_unused]] const parse_options& opts)
 {
 	span_cache_.clear();
+	span_result_.clear();
+	span_failed_ = false;
 	bin_tnt.clear();
 	sorted_citem.clear();
 	rsorted_citem.clear();

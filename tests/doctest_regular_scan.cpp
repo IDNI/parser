@@ -517,6 +517,39 @@ TEST_SUITE("regular scan: garbage collection") {
 
 TEST_SUITE("regular scan: the span parse") {
 
+	TEST_CASE("a failed span build returns an error without a leaf") {
+		nonterminals<char> nts;
+		auto start = nts("start"), word = nts("word"), letter = nts("letter");
+		prods<char> ps;
+		ps(start, word);
+		ps(word, prods<char>(letter) + prods<char>(letter));
+		bool accepts = true;
+		char_class_fns<char> cc;
+		cc(letter.n(), [&accepts](char ch) { return accepts && ch == 'a'; });
+		grammar<char>::options go;
+		go.regular_scan = true;
+		go.derive_char_classes = false;
+		grammar<char> g(nts, ps, start, cc, go);
+		parser<char> p(g);
+		parser<char>::parse_options po;
+		// A changed predicate makes the saved DFA disagree with the span parse.
+		po.on_recognition_end = [&accepts](const parser<char>&) {
+			accepts = false;
+		};
+		auto bad = p.parse("aa", 2, po);
+		CHECK_FALSE(bad.found);
+		CHECK(bad.has_error());
+		CHECK(bad.get_bintree() == nullptr);
+		bool internal = false;
+		for (const auto& node : bad.report().nodes())
+			internal |= node.tag == diagnostics::code::internal_error;
+		CHECK(internal);
+		accepts = true;
+		auto good = p.parse("aa", 2);
+		CHECK(good.found);
+		CHECK_FALSE(good.has_error());
+	}
+
 	TEST_CASE("a span parse sees the terminals around the span") {
 		nonterminals<char> nts;
 		auto gr = tgf<char>::from_string(nts, "start => w v.\n"

@@ -2304,6 +2304,7 @@ private:
 	/// A span parse keeps all trees of its root, so the root of a helper
 	/// gives its children.
 	bool span_root_ = false;
+	bool span_failed_ = false;
 	trefs span_result_ = {};
 	/// The trees of each span parse of one build, at span 0, by the
 	/// nonterminal, the terminals around the span and the span.
