@@ -1593,6 +1593,9 @@ public:
 		/// Scan the regular nonterminals when the grammar option
 		/// regular-scan is on. A span parse of the build turns it off.
 		bool regular_scan = true;
+		/// Advance a waiter past a scanned end only when the next
+		/// character can start the rest of its rule.
+		bool regular_end_filter = true;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -2263,10 +2266,10 @@ private:
 	/// Predict the productions of the nonterminal after the dot of `i`.
 	/// A first-character check avoids predictions that cannot match here.
 	void predict(const item& i, container_t& t, T ch, bool at_end);
-	/// true iff conjunct `c` of production `p` may start with `ch`, or
-	/// with the end of the input when `at_end`.
+	/// true iff conjunct `c` of production `p`, from literal `from`, may
+	/// start with `ch`, or with the end of the input when `at_end`.
 	bool first_can_match(size_t p, size_t c, size_t pos, T ch,
-		bool at_end) const;
+		bool at_end, size_t from = 0) const;
 	/// True when the lookahead class nt holds at pos, before ch.
 	bool look_holds(size_t nt, size_t pos, T ch, bool at_end) const;
 	/// A conjunct that can start with a character. A conjunct with a
@@ -2316,7 +2319,13 @@ private:
 	/// The first-set check of first_can_match for a character that is not
 	/// the end of the input, without the position.
 	enum class first_fit : uint8_t { no, yes, at_position };
-	first_fit first_fit_of(size_t p, size_t c, T ch) const;
+	first_fit first_fit_of(size_t p, size_t c, T ch, size_t from = 0) const;
+	/// The first_fit_of the rest of a rule, by production, conjunct, dot
+	/// and first character index.
+	ankerl::unordered_dense::map<std::uint64_t, first_fit> rest_fits_ = {};
+	/// True when the advanced waiter j of a scanned end can go on at the
+	/// current position.
+	bool end_can_advance(const item& j);
 	/// Predict, without lookahead, everything predictable at set `n`,
 	/// so an error report lists every alternative the lookahead skipped.
 	void predict_all_at(size_t n);
