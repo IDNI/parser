@@ -86,10 +86,12 @@ TEST_CASE("a closed set keeps only its completed items, by head and start") {
 TEST_CASE("a run with first sets off keeps the incomplete items") {
 	nonterminals<char> nts;
 	auto g = load(nts, "start => a b. a => 'x' 'y'. b => 'z'.");
-	auto packed = run(g, "xyz");
-	auto full = run(g, "xyz", {}, { .first_sets = false });
+	// Earley supplies the interior items that this chart check needs.
+	auto packed = run(g, "xyz", {}, { .regular_scan = false });
+	auto full = run(g, "xyz", {}, { .first_sets = false,
+		.regular_scan = false });
 	CHECK_FALSE(full.packed);
-	CHECK(full.sets[1].size() == 1);
+	REQUIRE(full.sets[1].size() == 1);
 	CHECK_FALSE(completed(g, full.sets[1][0]));
 	CHECK(full.snap == packed.snap);
 }
