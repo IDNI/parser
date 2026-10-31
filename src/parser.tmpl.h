@@ -4,6 +4,7 @@
 #include <climits>
 
 #include "parser.h"
+#include "utility/text_position.h"
 
 #if defined(TAU_PARSER_MEASURE_SCOPES) \
 	|| defined(TAU_PARSER_MEASURE_COUNTERS)
@@ -1919,11 +1920,10 @@ void parser<C, T>::locate(error& err) {
 		err.invalid_input = true, err.input_pos = in.invalid_pos();
 	err.line = 1;
 	if (err.loc != SIZE_MAX) {
-		size_t line_loc = 0;
-		for (size_t j = 0; j != err.loc; ++j)
-			if (in.tat(j) == (T)'\n') err.line++, line_loc = j;
-		err.col = err.loc - line_loc + 1;
-		err.ctxt = near_ctxt(line_loc, err.loc + 1);
+		const text_position at = position_at(
+			[&in](size_t j) { return in.tat(j); }, err.loc);
+		err.line = at.line, err.col = at.col;
+		err.ctxt = near_ctxt(at.line_start, err.loc + 1);
 	} else
 		err.ctxt = near_ctxt(0, 0);
 }
