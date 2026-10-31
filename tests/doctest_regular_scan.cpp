@@ -42,6 +42,13 @@ string tree_text(tref t) {
 	return t ? parser<char, Tt>::tree::get(t).print_to_str() : string();
 }
 
+// A scan that accepts a span its rule rejects fails in the build.
+bool internal_error(const diagnostics::report& rep) {
+	for (const auto& node : rep.nodes())
+		if (node.tag == diagnostics::code::internal_error) return true;
+	return false;
+}
+
 string text(tref t) {
 	return tree_text<char>(t);
 }
@@ -100,6 +107,7 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 			"regular end filter dropped advances");
 		t.found += off.found;
 		if ((off.found != on.found || off_raw != on_raw
+			|| internal_error(on.report()) || internal_error(all.report())
 			|| off_shaped != on_shaped || all.found != on.found
 			|| all_raw != on_raw || all_shaped != on_shaped) && !t.bad++)
 		{
@@ -407,6 +415,84 @@ TEST_SUITE("regular scan: the cases") {
 		compare<char>(g, words("ab -", 4), ts, true);
 		check(t);
 		check(ts, false);
+	}
+}
+
+// True when a parse with the scan on gives w a DFA scan.
+static bool scans_w(const string& src) {
+	options_repository repo;
+	options_scope scope(repo);
+	nonterminals<char> nts;
+	auto gr = tgf<char>::from_string(nts, src);
+	REQUIRE(gr.has_value());
+	grammar<char> g(std::move(gr).value());
+	REQUIRE(g.bind_options().has_value());
+	REQUIRE(repo.set("regular-scan", option_value(true)).has_value());
+	parser<char> p(g);
+	// the error replay of a failed parse turns the scan off
+	REQUIRE(p.parse(";", 1).found);
+	const bool scans = p.regular_scans(g.nt("w").n());
+	g.unbind_options();
+	return scans;
+}
+
+TEST_SUITE("regular scan: the complement guard") {
+
+	static void guard_case(const string& w, bool scanned) {
+		const string g = "@use char class alpha.\n"
+			"@regular except kw.\n"
+			"start => w ';' | ';'.\n"
+			"w => " + w + ".\n"
+			"kw => \"if\" | \"do\".\n"
+			"nb => ~'b'.\n";
+		CAPTURE(w);
+		CHECK(scans_w(g) == scanned);
+		tally t, ts;
+		compare(g, words("ifdab;", 3), t);
+		compare(g, words("ifdab;", 3), ts, true);
+		check(t, false);
+		check(ts, false);
+	}
+
+	TEST_CASE("a complement alone goes to Earley") {
+		guard_case("~'b'", false);
+	}
+
+	TEST_CASE("a complement with a positive operand uses its DFA") {
+		guard_case("alpha+ & ~kw", true);
+	}
+
+	TEST_CASE("two complements without a positive operand go to Earley") {
+		guard_case("~kw & ~'a'", false);
+	}
+
+	TEST_CASE("a complement inside a sequence goes to Earley") {
+		guard_case("'a' nb", false);
+		guard_case("(alpha+ & ~kw) nb", false);
+	}
+
+	TEST_CASE("a complement under a star goes to Earley") {
+		guard_case("(~'b')+", false);
+	}
+
+	TEST_CASE("a conjunction under a star uses its DFA") {
+		guard_case("(alpha & ~'d')+", true);
+	}
+
+	TEST_CASE("a nested conjunction with a positive operand uses its DFA") {
+		guard_case("(alpha+ & ~kw) & ~\"ab\"", true);
+	}
+
+	TEST_CASE("a group of complements inside a conjunction goes to Earley") {
+		guard_case("alpha+ & (~kw & ~\"ab\")", false);
+	}
+
+	TEST_CASE("a nested conjunction of complements goes to Earley") {
+		guard_case("(~kw & ~\"ab\") & ~'i'", false);
+	}
+
+	TEST_CASE("a complement of a complement in a sequence goes to Earley") {
+		guard_case("alpha+ & ~('a' nb)", false);
 	}
 }
 
