@@ -368,8 +368,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	};
 	auto gen_prods = [&g, &gi, &ts]() {
 		std::stringstream os;
-		// every cached A => ch production is synthetic, whatever class
-		// made it, so keep it out of the generated source
+		// Runtime class matches and DFA leaves are not source alternatives.
 		std::set<size_t> cc_prods = gi.cc_char_prod_ids();
 		for (const auto& ps_nt : gi.cc_fns().ps)
 			for (const auto& ps_ch : ps_nt.second)
@@ -381,7 +380,8 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			return ts.size() - 1;
 		};
 		for (size_t i = 0; i != gi.G().size(); ++i) {
-			if (cc_prods.count(i)) continue;
+			if (cc_prods.count(i) || gi.regular_leaf_prod_ids().count(i))
+				continue;
 			const auto& p = gi.G()[i];
 			g.print_production(os << "//", i, true) << "\n";
 			os << "\tp(NT(" << p.first.n() << "), ";

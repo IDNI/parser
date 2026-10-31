@@ -398,6 +398,29 @@ TEST_SUITE("regular scan: streams") {
 	}
 }
 
+TEST_SUITE("regular scan: grammar views") {
+
+	TEST_CASE("DFA leaf rules are not unreachable rules") {
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, "@use char class digit.\n"
+			"start => num '+' num.\n"
+			"num => digit+.\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		REQUIRE(g.bind_options().has_value());
+		REQUIRE(repo.set("regular-scan", option_value(true)).has_value());
+		REQUIRE(g.unreachable_productions(g.nt("start")).empty());
+		parser<char> p(g);
+		REQUIRE(p.parse("1+2", 3).found);
+		REQUIRE_FALSE(grammar_inspector<char, char>(g)
+			.regular_leaf_prod_ids().empty());
+		CHECK(g.unreachable_productions(g.nt("start")).empty());
+		g.unbind_options();
+	}
+}
+
 TEST_SUITE("regular scan: dynamic rules") {
 
 	TEST_CASE("a new dynamic head invalidates the cached DFA") {

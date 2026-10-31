@@ -2376,7 +2376,9 @@ std::set<size_t> grammar<C, T>::unreachable_productions(const lit<C, T>& l)
 {
 	std::set<size_t> ids = reachable_productions(l);
 	std::set<size_t> every;
-	for (size_t i = 0; i != G.size(); ++i) every.insert(i);
+	// A DFA leaf marks a scan in the chart, it is no rule of the source.
+	for (size_t i = 0; i != G.size(); ++i)
+		if (!regular_leaf_prod_ids_.contains(i)) every.insert(i);
 	std::set<size_t> diff;
 	std::set_difference(every.begin(), every.end(), ids.begin(), ids.end(),
 		std::inserter(diff, diff.begin()));
