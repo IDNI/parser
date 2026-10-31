@@ -56,6 +56,8 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 	auto& rs = ri.store;
 	auto name = [this](size_t n) { return to_std_string(nts.get(n)); };
 	auto prods_of = [this](size_t n) -> const std::set<size_t>* {
+		// Cached class matches do not define the language of the class.
+		if (cc_fns.is_fn(n) && !cc_fns.is_derived(n)) return nullptr;
 		return n < ntsm_by_nt.size() && !ntsm_by_nt[n].empty()
 			? &ntsm_by_nt[n] : nullptr;
 	};
@@ -105,6 +107,8 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 	std::set<size_t> dynamic;
 	for (const auto& [n, values] : opt_.dynamic)
 		if (auto id = nts.find(n)) dynamic.insert(*id);
+	for (const auto& [p, entry] : dynamic_)
+		if (entry.l.nt()) dynamic.insert(entry.l.n());
 
 	std::map<size_t, regular::char_set> class_sets;
 	// a range class gives its bounds, another class is a predicate
