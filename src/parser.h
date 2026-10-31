@@ -1910,6 +1910,9 @@ public:
 #endif
 	grammar<C, T>& get_grammar() { return g; }
 	const grammar<C, T>& get_grammar() const { return g; }
+	/// True when the last parse gave the nonterminal @p nt a DFA scan.
+	/// A failed parse replays its error without the scan.
+	bool regular_scans(size_t nt) const { return regular_leaf(nt); }
 	/**
 	 * Sets the dynamic grow hook (options::on_dynamic_grow and
 	 * options::dynamic_grow_nts) on a parser already constructed, such
