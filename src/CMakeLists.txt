@@ -87,6 +87,7 @@ set(TAU_PARSER_HEADERS
 	utility/term.impl.h
 	utility/term_colors.h
 	utility/terminal_traits.h
+	utility/text_position.h
 	utility/tree.h
 	utility/tree.tmpl.h
 	utility/tree_options.h

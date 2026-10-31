@@ -583,16 +583,6 @@ inline std::string basic_syntax_highlighting<T>::get_nt_type(
 	return names[ty];
 }
 
-template <typename T>
-inline void basic_syntax_highlighting<T>::build_line_offsets(
-	const std::string& src, std::vector<size_t>& offsets)
-{
-	offsets.clear();
-	offsets.push_back(0);
-	for (size_t i = 0; i < src.size(); ++i)
-		if (src[i] == '\n') offsets.push_back(i + 1);
-}
-
 // The steps of utf8_to_u32_conv: the lead byte gives the length, and only
 // continuation bytes follow it, so a bad byte is one terminal.
 template <typename T>
@@ -649,20 +639,13 @@ inline std::vector<highlight_token>
 	basic_syntax_highlighting<T>::split_runs(const std::string& src,
 		const std::vector<run>& runs)
 {
-	std::vector<size_t> line_offsets;
-	build_line_offsets(src, line_offsets);
+	const std::vector<size_t> line_offsets = line_starts(
+		[&src](size_t i) { return src[i]; }, src.size());
 	std::vector<highlight_token> out;
 	for (const run& r : runs) {
 		if (r.start >= r.end || r.type == token_legend::no_type)
 			continue;
-		// Find line by binary search on the byte line-offset table.
-		size_t lo = 0, hi = line_offsets.size();
-		while (lo + 1 < hi) {
-			size_t mid = (lo + hi) / 2;
-			if (line_offsets[mid] <= r.start) lo = mid;
-			else hi = mid;
-		}
-		size_t line = lo;
+		size_t line = position_in(line_offsets, r.start).line - 1;
 		// A token never spans a line: split at every line end and drop
 		// it, "\n" or "\r\n".
 		size_t pos = r.start;
@@ -976,8 +959,8 @@ inline std::vector<uint32_t> basic_syntax_highlighting<T>::get_tokens(
 	const std::vector<highlight_token> tokens = collect(src);
 
 	// Delta-encode into the VS Code wire format, with UTF-16 columns.
-	std::vector<size_t> line_offsets;
-	build_line_offsets(src, line_offsets);
+	const std::vector<size_t> line_offsets = line_starts(
+		[&src](size_t i) { return src[i]; }, src.size());
 	std::vector<uint32_t> data;
 	uint32_t prev_line = 0, prev_col = 0;
 	for (const auto& t : tokens) {
