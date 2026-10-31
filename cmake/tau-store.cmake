@@ -10,6 +10,7 @@
 #   <prefix>/store/<dep>/<input-id>/prefix/
 #   <prefix>/store/<dep>/<input-id>.lock
 #   <prefix>/store/<dep>/<input-id>.lease-<token>
+#   <prefix>/roots/<sha256 of the build dir>.json
 #
 # The prefix is a function argument, not an environment read. Nothing here
 # touches $HOME or ~/.tau.
@@ -36,15 +37,8 @@
 #     tau_store_prefix(<out> <prefix> <dep> <input-id>)
 #     tau_store_lookup(<prefix> <dep> <input-id> <out-found> <out-prefix>)
 #     tau_store_publish(<out-prefix> <prefix> <dep> <input-id> <staging>)
-#   cmake -P tau-store.cmake run-with-lease <prefix> <dep>/<input-id>...
-#         -- <command> [args...]
-#     Each argument after '--' is one argv of the command, also when it holds
-#     a semicolon.
-#
-# A build that uses an entry runs under run-with-lease. Each lease is a file
-# that the process keeps locked, so the lock ends with the process, also after
-# a crash. Eviction keeps an entry with a locked lease and removes a lease
-# that is not locked.
+#     tau_store_register_root(<prefix> <build-dir> <entry>...)
+#     tau_store_evict(<prefix> <keep> <entry>...)
 
 if(CMAKE_VERSION VERSION_LESS 3.22.1)
 	message(FATAL_ERROR "tau-store requires CMake 3.22.1 or newer")
@@ -305,10 +299,164 @@ function(_tau_store_leased dep_dir input_id out)
 	set(${out} "${_leased}" PARENT_SCOPE)
 endfunction()
 
-# A parent can need children that only another producer resolved.
-# Each protected entry counts in its own dependency and variant.
-# Locked, leased, claimed, staging, incomplete or unreadable entries are not
-# removed.
+# Record the entries a build tree links, so an eviction in another tree keeps
+# them. Each tree has one root file, so a new registration replaces the
+# entries the tree named before.
+function(tau_store_register_root prefix build_dir)
+	if("${build_dir}" STREQUAL "")
+		message(FATAL_ERROR "tau-store: empty root build dir")
+	endif()
+	get_filename_component(_prefix "${prefix}" ABSOLUTE)
+	get_filename_component(_dir "${build_dir}" REALPATH)
+	string(SHA256 _hash "${_dir}")
+	set(_base "${_prefix}/roots/${_hash}")
+	_tau_manifest_json_string("${_dir}" _dir_literal)
+	set(_items "")
+	foreach(_entry IN LISTS ARGN)
+		if(_entry STREQUAL "")
+			continue()
+		endif()
+		get_filename_component(_entry "${_entry}" ABSOLUTE)
+		_tau_manifest_json_string("${_entry}" _literal)
+		list(APPEND _items "${_literal}")
+	endforeach()
+	list(REMOVE_DUPLICATES _items)
+	set(_array "[]")
+	if(_items)
+		string(JOIN ",\n\t\t" _array ${_items})
+		set(_array "[\n\t\t${_array}\n\t]")
+	endif()
+	set(_json "{\n\t\"build_dir\": ${_dir_literal},\n\t\"entries\": ${_array}\n}\n")
+	file(MAKE_DIRECTORY "${_prefix}/roots")
+	file(LOCK "${_base}.lock" RESULT_VARIABLE _lock_rc TIMEOUT 60)
+	if(NOT _lock_rc EQUAL 0)
+		message(FATAL_ERROR "tau-store: could not lock '${_base}.lock': "
+			"${_lock_rc}")
+	endif()
+	string(RANDOM LENGTH 16 _token)
+	set(_staging "${_base}.json.staging-${_token}")
+	file(WRITE "${_staging}" "${_json}")
+	file(RENAME "${_staging}" "${_base}.json" RESULT _rename_rc)
+	if(NOT _rename_rc EQUAL 0)
+		file(REMOVE "${_staging}")
+		file(LOCK "${_base}.lock" RELEASE)
+		message(FATAL_ERROR "tau-store: could not write root '${_base}.json': "
+			"${_rename_rc}")
+	endif()
+	file(LOCK "${_base}.lock" RELEASE)
+endfunction()
+
+# Read a root file. <out-ok> is false when the file is not an object with an
+# absolute "build_dir" string and an "entries" array of strings.
+function(_tau_store_read_root root out_dir out_entries out_ok)
+	set(${out_ok} FALSE PARENT_SCOPE)
+	if(IS_DIRECTORY "${root}")
+		return()
+	endif()
+	file(READ "${root}" _json)
+	string(JSON _type ERROR_VARIABLE _err TYPE "${_json}" "build_dir")
+	if(_err OR NOT _type STREQUAL "STRING")
+		return()
+	endif()
+	string(JSON _dir GET "${_json}" "build_dir")
+	if(NOT IS_ABSOLUTE "${_dir}")
+		return()
+	endif()
+	string(JSON _type ERROR_VARIABLE _err TYPE "${_json}" "entries")
+	if(_err OR NOT _type STREQUAL "ARRAY")
+		return()
+	endif()
+	string(JSON _count LENGTH "${_json}" "entries")
+	set(_entries "")
+	if(_count GREATER 0)
+		math(EXPR _last "${_count} - 1")
+		foreach(_i RANGE 0 ${_last})
+			string(JSON _type TYPE "${_json}" "entries" ${_i})
+			if(NOT _type STREQUAL "STRING")
+				return()
+			endif()
+			string(JSON _entry GET "${_json}" "entries" ${_i})
+			list(APPEND _entries "${_entry}")
+		endforeach()
+	endif()
+	set(${out_dir} "${_dir}" PARENT_SCOPE)
+	set(${out_entries} "${_entries}" PARENT_SCOPE)
+	set(${out_ok} TRUE PARENT_SCOPE)
+endfunction()
+
+# A first or fresh configure writes CMakeCache.txt only at its end, so a tree
+# that is configuring right now counts as live through its CMakeFiles/.
+function(_tau_store_root_live dir out)
+	if(EXISTS "${dir}/CMakeCache.txt" OR IS_DIRECTORY "${dir}/CMakeFiles")
+		set(${out} TRUE PARENT_SCOPE)
+	else()
+		set(${out} FALSE PARENT_SCOPE)
+	endif()
+endfunction()
+
+# Remove a dead root file. The lock and the second check keep a root that its
+# tree registers again at the same time.
+function(_tau_store_drop_root root dir)
+	string(REGEX REPLACE "\\.json$" ".lock" _lock "${root}")
+	file(LOCK "${_lock}" RESULT_VARIABLE _lock_rc TIMEOUT 0)
+	if(NOT _lock_rc EQUAL 0)
+		return()
+	endif()
+	_tau_store_root_live("${dir}" _live)
+	if(NOT _live)
+		file(REMOVE "${root}")
+		message(STATUS "tau-store: removed the dead root of '${dir}'")
+	endif()
+	file(LOCK "${_lock}" RELEASE)
+endfunction()
+
+# The entries of every live root, as paths under <store>. A dead root is
+# removed. A root file that does not parse is kept and protects nothing.
+function(_tau_store_root_entries prefix store out)
+	set(_protected "")
+	get_filename_component(_store_real "${store}" REALPATH)
+	file(GLOB _roots "${prefix}/roots/*.json")
+	foreach(_root IN LISTS _roots)
+		_tau_store_read_root("${_root}" _dir _entries _ok)
+		if(NOT _ok)
+			message(WARNING "tau-store: root file does not parse and protects "
+				"nothing: '${_root}'")
+			continue()
+		endif()
+		_tau_store_root_live("${_dir}" _live)
+		if(NOT _live)
+			_tau_store_drop_root("${_root}" "${_dir}")
+			continue()
+		endif()
+		foreach(_entry IN LISTS _entries)
+			# A tree can name the store through another path, such as a
+			# symlinked prefix, so the entry is matched by the real store path.
+			get_filename_component(_id "${_entry}" NAME)
+			get_filename_component(_dep_dir "${_entry}" DIRECTORY)
+			get_filename_component(_dep "${_dep_dir}" NAME)
+			get_filename_component(_entry_store "${_dep_dir}" DIRECTORY)
+			get_filename_component(_entry_store "${_entry_store}" REALPATH)
+			_tau_store_id_valid("${_id}" _is_id)
+			if(NOT _is_id OR NOT _entry_store STREQUAL "${_store_real}")
+				continue()
+			endif()
+			set(_mapped "${store}/${_dep}/${_id}")
+			# The in-use walk stops on a symlinked entry, and the root of
+			# another tree must not stop every eviction.
+			if(IS_SYMLINK "${_mapped}")
+				message(WARNING "tau-store: root '${_root}' names a symbolic "
+					"link and does not protect it: '${_mapped}'")
+				continue()
+			endif()
+			list(APPEND _protected "${_mapped}")
+		endforeach()
+	endforeach()
+	set(${out} "${_protected}" PARENT_SCOPE)
+endfunction()
+
+# A parent can need children that only another producer resolved. Each kept
+# entry counts in its own dependency and variant. The entries of live roots
+# and locked, leased, claimed, staging, incomplete or unreadable entries stay.
 function(tau_store_evict prefix keep)
 	if(NOT keep MATCHES "^[0-9]+$" OR keep LESS 1)
 		return()
@@ -323,6 +471,8 @@ function(tau_store_evict prefix keep)
 		get_filename_component(_entry "${_entry}" ABSOLUTE)
 		list(APPEND _in_use "${_entry}")
 	endforeach()
+	_tau_store_root_entries("${_prefix}" "${_store}" _root_entries)
+	list(APPEND _in_use ${_root_entries})
 	list(REMOVE_DUPLICATES _in_use)
 	set(_pending "${_in_use}")
 	while(_pending)
@@ -567,6 +717,9 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 			"${CMAKE_ARGV6}" "${CMAKE_ARGV7}")
 		execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "${_prefix}")
 	elseif(CMAKE_ARGV3 STREQUAL "run-with-lease")
+		# Each lease is a file that this process keeps locked, so the lock ends
+		# with the process, also after a crash. Eviction keeps an entry with a
+		# locked lease and removes a lease that is not locked.
 		set(_usage "usage: cmake -P tau-store.cmake run-with-lease <prefix> "
 			"<dep>/<id>... -- <command> [args...]")
 		if(CMAKE_ARGC LESS 5)
@@ -581,6 +734,7 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 				if(NOT _dashes AND CMAKE_ARGV${_i} STREQUAL "--")
 					set(_dashes TRUE)
 				elseif(_dashes)
+					# an argument with a semicolon stays one argv
 					string(REPLACE ";" "\\;" _arg "${CMAKE_ARGV${_i}}")
 					list(APPEND _command "${_arg}")
 				else()
