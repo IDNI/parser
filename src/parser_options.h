@@ -21,6 +21,8 @@ inline const option_set& parser_option_set() {
 			"skip predictions with a first-character set that cannot match" },
 		{ "regular-end-filter", "parse", true,
 			"advance past a scanned end only when the next character fits" },
+		{ "regular-longest-end", "parse", true,
+			"give only the longest end of a scan that the grammar proves" },
 		{ "build-shaping", "parse", false,
 			"apply the trim of the grammar shaping during the tree build" },
 		{ "gc", "parse", bool(DEFAULT_ENABLE_GC),

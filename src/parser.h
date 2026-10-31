@@ -529,19 +529,29 @@ template <typename C, typename T> struct grammar_inspector;
 template <typename C, typename T> class parser;
 
 /// The regular nonterminals of a grammar and their expressions. The test
-/// covers the enabled productions reachable from the start.
+/// covers all enabled productions, so it holds for each parse start.
 template <typename T = char>
 struct regular_info {
 	regular::store<T> store;
-	/// Nonterminals with productions, reachable from the start
-	std::set<size_t> reachable = {};
+	/// Nonterminals with productions, other than lookarounds
+	std::set<size_t> rules = {};
 	/// The expression of each regular nonterminal
 	std::map<size_t, regular::expr> exprs = {};
-	/// The reason of each reachable nonterminal that is not regular
+	/// The reason of each rule that is not regular
 	std::map<size_t, std::string> reasons = {};
 	/// Each regular nonterminal that a nonterminal that is not regular
 	/// references, with these references
 	std::map<size_t, std::set<size_t>> predicted = {};
+	/// The regular nonterminals whose shorter ends no complete parse uses,
+	/// so a scan gives only the longest end
+	std::set<size_t> longest = {};
+	/// The first reason of each other regular nonterminal
+	std::map<size_t, std::string> all_ends = {};
+	/// The rules that the walk of their DFA decides on first use: the
+	/// characters that can follow each, and the ones that its alphabet
+	/// shares with them
+	std::map<size_t, std::pair<regular::char_set, regular::char_set>>
+		undecided = {};
 	bool is_regular(size_t n) const { return exprs.contains(n); }
 };
 
@@ -806,6 +816,9 @@ public:
 	/// The regular test of the enabled productions, computed on first use
 	/// and kept until the productions change.
 	regular_info<T>& regular() const;
+	/// True when a scan of the regular nonterminal nt can give its longest
+	/// end only. The first call for a rule may walk its DFA.
+	bool regular_longest(size_t nt) const;
 	/// An error for each nonterminal of the option regular that is not
 	/// regular, with the reason.
 	[[nodiscard]] idni::diagnostics::result<void> check_regular() const;
@@ -1109,6 +1122,11 @@ private:
 	/// The result of regular(), null until its first use.
 	mutable std::unique_ptr<regular_info<T>> regular_ = {};
 	void compute_regular(regular_info<T>& ri) const;
+	/// Proves the regular nonterminals whose scan can give the longest end
+	/// only, with the lookaround sets and the class sets of compute_regular.
+	template <typename L, typename S>
+	void compute_longest(regular_info<T>& ri, L& look_set, S& chars_of)
+		const;
 	/// The repository of the bound options, or null when none is bound.
 	options_repository* options_repo_ = nullptr;
 };
@@ -1596,6 +1614,9 @@ public:
 		/// Advance a waiter past a scanned end only when the next
 		/// character can start the rest of its rule.
 		bool regular_end_filter = true;
+		/// Give only the longest end of a scan whose grammar proves that
+		/// no complete parse uses a shorter one.
+		bool regular_longest_end = true;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -2295,6 +2316,8 @@ private:
 		regular::dfa<T>* d = nullptr;
 		size_t prod = 0;
 		bool earley = false;
+		// the longest end only: 0 when not asked, 1 yes, 2 no
+		std::uint8_t longest = 2;
 	};
 	std::vector<regular_scan_entry> regular_scan_ = {};
 	/// The (nonterminal, position) pairs that the scan ran for.

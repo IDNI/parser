@@ -169,7 +169,8 @@ inline const option_set& tgf_option_set() {
 				"[tgf://]<host>[:<port>], localhost:4000 by default", true },
 			{ "test", "run tester (with provided tgf.test file)" },
 			{ "regular", "show the regular nonterminals, the reasons of "
-				"the others, and the expressions of the named ones",
+				"the others, the longest-end proof, and the expressions "
+				"of the named ones",
 				true },
 		},
 	};
@@ -261,6 +262,7 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "tree-path", { "parse" }, 'P' },
 		{ "first-sets", { "parse" } },
 		{ "regular-end-filter", { "parse" } },
+		{ "regular-longest-end", { "parse", "repl" } },
 		{ "build-shaping", { "parse" } },
 		{ "print-terminals", { "parse" }, 't' },
 		{ "print-ambiguity", { "parse", "repl" }, 'a' },

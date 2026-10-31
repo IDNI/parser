@@ -203,7 +203,16 @@ TEST_SUITE("regular grammar: the test") {
 		auto& ri = L.g->regular();
 		CHECK(ri.predicted.size() == 1);
 		CHECK(ri.predicted.contains(id(L, "w")));
-		CHECK(ri.reachable.size() == 4);
+		CHECK(ri.rules.size() == 4);
+	}
+
+	TEST_CASE("a rule that the start does not reach") {
+		auto L = load("start => 'a'.\n"
+			"other => w ';'.\n"
+			"w => 'b'+.\n");
+		REQUIRE(L.g.has_value());
+		CHECK(L.g->regular().rules.contains(id(L, "other")));
+		CHECK(is_regular(L, "w"));
 	}
 }
 

@@ -475,6 +475,7 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	auto sync = [this] { po = o.parse_opts; };
 	r.merge(repo.bind("first-sets", f.first_sets, sync));
 	r.merge(repo.bind("regular-end-filter", f.regular_end_filter, sync));
+	r.merge(repo.bind("regular-longest-end", f.regular_longest_end, sync));
 	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
 		o.parse_opts.build_shaping = build_grammar_shaping
 			? &g.opt().shaping : nullptr;
@@ -1226,7 +1227,11 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 		if (e == ri.store.all() || !fixed[nt]) continue;
 		auto& d = ri.store.automaton(e);
 		if (regular_scan_.size() <= nt) regular_scan_.resize(nt + 1);
-		regular_scan_[nt] = { &d, g.regular_leaf_production(nt) };
+		const std::uint8_t longest = !po.regular_longest_end ? 2
+			: ri.longest.contains(nt) ? 1 : ri.undecided.contains(nt) ? 0 : 2;
+		regular_scan_[nt] = { &d, g.regular_leaf_production(nt), false,
+			longest };
+		MC(if (longest == 1) count(cnt.regular_longest_rules);)
 	}
 }
 
@@ -1258,6 +1263,14 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	// Earley handles every continuation without a scan of the whole suffix.
 	if (universal) { r.earley = true; return false; }
 	cache_insert(nt, n, i);
+	if (!r.longest) {
+		r.longest = g.regular_longest(nt) ? 1 : 2;
+		MC(if (r.longest == 1) count(cnt.regular_longest_rules);)
+	}
+	if (r.longest == 1 && ends.size() > 1) {
+		MC(count(cnt.regular_longest_dropped, ends.size() - 1);)
+		ends.erase(ends.begin(), ends.end() - 1);
+	}
 	for (size_t k : ends) {
 		MC(count(cnt.regular_scan_ends);)
 		const item j(n + k, r.prod, 0, n, 1);
