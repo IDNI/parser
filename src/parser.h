@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__PARSER_H__
 #include <array>
 #include <bitset>
+#include <deque>
 #include <concepts>
 #include <type_traits>
 #include <exception>
@@ -531,6 +532,7 @@ struct dynamic_context {
 
 template <typename C, typename T> struct grammar_inspector;
 template <typename C, typename T> class parser;
+template <typename C, typename T> struct lr0_recognizer;
 
 /// The regular nonterminals of a grammar and their expressions. The test
 /// covers all enabled productions, so it holds for each parse start.
@@ -568,6 +570,7 @@ template <typename C = char, typename T = C>
 struct grammar {
 	friend struct grammar_inspector<C, T>;
 	template <typename, typename> friend class parser;
+	template <typename, typename> friend struct lr0_recognizer;
 	typedef std::pair<lit<C, T>, std::vector<lits<C, T>>> production;
 	struct options {
 		/**
@@ -1551,6 +1554,8 @@ public:
 		}
 		/// True at the start of the input, also outside of a span.
 		bool at_start(size_t p) const { return p == 0 && !before; }
+		/// Moves back to the first terminal. Not for a stream.
+		void rewind();
 		bool teof();
 		/// Reads value at tpos
 		T tat(size_t p);
@@ -1701,6 +1706,10 @@ public:
 		/// Give only the longest end of a scan whose grammar proves that
 		/// no complete parse uses a shorter one.
 		bool regular_longest_end = true;
+		/// Run the recognizer with LR(0) states before the item engine,
+		/// on the bintree path. The item engine still gives the result,
+		/// the tree and the error, and a different accept is an error.
+		bool lr0_states = false;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -2039,6 +2048,7 @@ public:
 	}
 	// the move constructor lists every data member: a new member goes there
 	bool debug = false;
+	template <typename, typename> friend struct lr0_recognizer;
 	std::pair<size_t, size_t> debug_at = { DEBUG_POS_FROM, DEBUG_POS_TO };
 private:
 	/// Moves @p other, whose options @p repo held, and binds them here.
@@ -2128,6 +2138,8 @@ private:
 	/// the nonterminals, and the production and conjunct of each
 	/// conjunct, that can still match the span the solver decides
 	std::vector<bool> possible_nt_;
+	/// The nonterminals of possible_nt_, in the order of their marks.
+	std::vector<size_t> possible_list_;
 	ankerl::unordered_dense::set<std::pair<size_t, size_t>> possible_conj_;
 	/// completed conjuncts that a scan ends at the next position
 	container_t parked_next_;
@@ -2330,6 +2342,10 @@ private:
 	void gc_free_dead_rules();
 	// parsing
 	result _parse();
+	bool lr0_applies() const;
+	/// The accept of the recognizer with LR(0) states, null when it does
+	/// not run. The input moves back to its start.
+	std::optional<bool> lr0_recognize();
 	std::pair<container_iter, bool> add(container_t& t, const item& i);
 	bool nullable(const item& i) const;
 	/// Parks a completed conjunct until its group is decided, or drops
@@ -2357,9 +2373,18 @@ private:
 	/// An accepted group goes to @p t, so the closure runs before the
 	/// next decision. A span that stays undecided is a cycle.
 	void decide_spans(container_t& t);
+	/// @p possible_at fills the possible sets of a start. @p accept and
+	/// @p reject take the conjuncts of a decided group.
+	template <typename Possible, typename Accept, typename Reject>
+	void decide_spans(Possible&& possible_at, Accept&& accept,
+		Reject&& reject);
 	/// The nonterminals and the conjuncts that can still match the span
 	/// [from, pos_].
 	void possible_sets(size_t from);
+	/// @p waiters calls its argument with each waiting item at @p from
+	/// and the nonterminal that the item waits for.
+	template <typename Waiters>
+	void possible_sets(size_t from, Waiters&& waiters);
 	bool possible(size_t nt) const;
 	/// The value of production @p p over [from, pos_]. @p grp is its
 	/// group, or null when it has no completed conjunct.

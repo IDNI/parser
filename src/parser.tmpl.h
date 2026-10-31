@@ -326,6 +326,12 @@ bool parser<C, T>::input::tnext() {
 	return ++tp, true;
 }
 template <typename C, typename T>
+void parser<C, T>::input::rewind() {
+	DBG(assert(!isstream());)
+	tp = 0;
+	if (!decoder) n = cn = 0;
+}
+template <typename C, typename T>
 size_t parser<C, T>::input::known_length() const {
 	if (max_l) return max_l;
 	if (isstream()) return 0;
@@ -416,6 +422,7 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  groups_(std::move(other.groups_)),
 	  done_nts_(std::move(other.done_nts_)),
 	  possible_nt_(std::move(other.possible_nt_)),
+	  possible_list_(std::move(other.possible_list_)),
 	  possible_conj_(std::move(other.possible_conj_)),
 	  parked_next_(std::move(other.parked_next_)), pos_(other.pos_),
 	  pos_ch_(other.pos_ch_), pos_at_end_(other.pos_at_end_),
@@ -476,6 +483,7 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	r.merge(repo.bind("first-sets", f.first_sets, sync));
 	r.merge(repo.bind("regular-end-filter", f.regular_end_filter, sync));
 	r.merge(repo.bind("regular-longest-end", f.regular_longest_end, sync));
+	r.merge(repo.bind("lr0-states", f.lr0_states, sync));
 	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
 		o.parse_opts.build_shaping = build_grammar_shaping
 			? &g.opt().shaping : nullptr;
@@ -843,15 +851,25 @@ typename parser<C, T>::conj_value parser<C, T>::group_value(size_t p,
 	}
 	return v;
 }
+template <typename C, typename T>
+void parser<C, T>::possible_sets(size_t from) {
+	possible_sets(from, [this, from](auto&& visit) {
+		if (from < cache.size())
+			for (const wait_entry& e : cache[from])
+				if (e.nt != dead_wait) visit(e.it, e.nt);
+	});
+}
 // Every span inside [from, pos_] is decided, so only an item that waits at
 // from, with its other literals empty, can still complete over the span.
 template <typename C, typename T>
-void parser<C, T>::possible_sets(size_t from) {
-	possible_nt_.clear(), possible_conj_.clear();
+template <typename Waiters>
+void parser<C, T>::possible_sets(size_t from, Waiters&& waiters) {
+	possible_nt_.clear(), possible_conj_.clear(), possible_list_.clear();
 	auto mark = [this](size_t nt) {
 		if (possible(nt)) return false;
 		if (possible_nt_.size() <= nt) possible_nt_.resize(nt + 1);
 		possible_nt_[nt] = true;
+		possible_list_.push_back(nt);
 		return true;
 	};
 	auto rest_empty = [this](const item& w) {
@@ -867,29 +885,36 @@ void parser<C, T>::possible_sets(size_t from) {
 				&& group_value(key.first, from, &grp)
 					!= conj_value::no)
 				changed |= mark(g(key.first).n());
-		if (from >= cache.size()) continue;
-		for (const wait_entry& e : cache[from]) {
-			const item& w = e.it;
-			if (e.nt == dead_wait || w.from != from || !possible(e.nt)
-				|| !rest_empty(w)) continue;
+		waiters([&](const item& w, size_t nt) {
+			if (w.from != from || !possible(nt) || !rest_empty(w))
+				return;
 			if (!g.conjunctive(w.prod)) {
 				changed |= mark(g(w.prod).n());
-				continue;
+				return;
 			}
 			changed |= possible_conj_.insert({ w.prod, w.con }).second;
 			auto it = groups_.find({ w.prod, from });
 			const conj_group* grp = it == groups_.end() ? nullptr
 				: &it->second;
-			if (grp && grp->value == conj_value::no) continue;
+			if (grp && grp->value == conj_value::no) return;
 			if (group_value(w.prod, from, grp) != conj_value::no)
 				changed |= mark(g(w.prod).n());
-		}
+		});
 	}
+}
+template <typename C, typename T>
+void parser<C, T>::decide_spans(container_t& t) {
+	decide_spans([this](size_t from) { possible_sets(from); },
+		[&t](const item& x) { t.insert(x); },
+		[this](const item& x) { gc_uncount(x); });
 }
 // Each span is decided once. A span of a higher start is shorter, so it is
 // decided first, and a group never changes its value after it.
 template <typename C, typename T>
-void parser<C, T>::decide_spans(container_t& t) {
+template <typename Possible, typename Accept, typename Reject>
+void parser<C, T>::decide_spans(Possible&& possible_at, Accept&& accept,
+	Reject&& reject)
+{
 	for (;;) {
 		size_t from = SIZE_MAX;
 		for (const auto& [key, grp] : groups_)
@@ -898,7 +923,7 @@ void parser<C, T>::decide_spans(container_t& t) {
 				from = key.second;
 		if (from == SIZE_MAX) return;
 		MC(count(cnt.conjunction_attempts);)
-		possible_sets(from);
+		possible_at(from);
 		bool changed = false, accepted = false;
 		for (auto& [key, grp] : groups_) {
 			if (key.second != from || grp.value != conj_value::unknown)
@@ -907,11 +932,11 @@ void parser<C, T>::decide_spans(container_t& t) {
 			if (v == conj_value::unknown) continue;
 			grp.value = v, changed = true;
 			if (v == conj_value::yes) {
-				for (const item& x : grp.items) t.insert(x);
+				for (const item& x : grp.items) accept(x);
 				accepted = true;
 			} else {
 				MC(count(cnt.conjunction_failures);)
-				for (const item& x : grp.items) gc_uncount(x);
+				for (const item& x : grp.items) reject(x);
 			}
 			grp.items.clear();
 		}
@@ -1305,6 +1330,8 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 		parser& sp = *span_parser_;
 		parse_options spo = po;
 		spo.regular_scan = false;
+		// the item engine gives the tree of a span
+		spo.lr0_states = false;
 		spo.measure = spo.measure_each_pos = spo.measure_forest
 			= spo.measure_preprocess = spo.measure_scopes
 			= spo.measure_counters = false;
@@ -1933,6 +1960,12 @@ parser<C, T>::result parser<C, T>::_parse() {
 	} while (error_replay ? replay_pos++ < in_->tpos() : in_->tnext());
 	};
 
+	// The item engine still gives the result, the tree and the error.
+	std::optional<bool> lr0_found;
+	if (lr0_applies()) {
+		auto _ = report_.open_if(po.measure_scopes, label::lr0_recognizer);
+		lr0_found = lr0_recognize();
+	}
 	{
 		auto _ = report_.open_if(po.measure_scopes, label::parsing);
 		#ifdef TAU_PARSER_MEASURE_COUNTERS
@@ -1984,6 +2017,12 @@ parser<C, T>::result parser<C, T>::_parse() {
 	if (debug) debug = false;
 
 	bool fnd = found(po.start);
+	if (lr0_found && *lr0_found != fnd)
+		report_.error(idni::diagnostics::code::internal_error,
+			messages::lr0_accept_differs,
+			{{ label::expected, std::string(fnd ? "accept" : "reject") },
+			 { label::actual, std::string(*lr0_found ? "accept"
+				: "reject") }});
 	error err;
 	if (!fnd && (po.first_sets || !regular_scan_.empty())
 		&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty())) {
@@ -2095,8 +2134,8 @@ void parser<C, T>::release_recognition() {
 	drop(cache), drop(cache_nt), drop(waiting_), drop(live_count),
 	drop(live_items), drop(dead_rules),
 	drop(gcready), drop(complete_memo), drop(dyn_child_span), drop(groups_),
-	drop(done_nts_), drop(possible_nt_), drop(possible_conj_),
-	drop(parked_next_);
+	drop(done_nts_), drop(possible_nt_), drop(possible_list_),
+	drop(possible_conj_), drop(parked_next_);
 }
 // The tree and the error report are built. The chart and the binarization
 // temporaries the tree builders read go back to the allocator instead of
