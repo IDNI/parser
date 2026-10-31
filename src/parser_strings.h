@@ -262,6 +262,8 @@ struct messages {
 		"A lookahead argument must match exactly one character";
 	static constexpr sv not_regular =
 		"A nonterminal of @regular is not regular";
+	static constexpr sv regular_span_failed =
+		"The scanned span does not parse with its original rule";
 	static constexpr sv lookahead_negated =
 		"A negation of a lookahead is not allowed";
 	static constexpr sv lookahead_no_effect =
