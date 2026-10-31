@@ -1192,27 +1192,38 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 		|| !o.dynamic_grow_nts.empty()
 		|| po.tree_path != parse_tree_path::bintree_path) return;
 	auto& ri = g.regular();
-	std::vector<bool> bounded(ri.store.size()), complement(ri.store.size());
-	for (size_t x = 0; x != ri.store.size(); ++x) {
-		const auto& node = ri.store[static_cast<regular::expr>(x)];
-		using regular::kind;
-		bool bound = node.k != kind::neg && node.k != kind::star;
-		bool neg = node.k == kind::neg && x != ri.store.all();
-		if (node.k == kind::conj) bound = false;
-		for (auto a : node.args) {
-			if (node.k == kind::conj) bound = bound || bounded[a];
-			else bound = bound && bounded[a];
-			neg = neg || complement[a];
+	// Earley and the DFA give a rule with complements only other spans, so
+	// a rule that uses one, also in a group or a complement, stays with Earley.
+	std::vector<bool> fixed(g.nts.size());
+	for (const auto& [nt, e] : ri.exprs) fixed[nt] = true;
+	auto fixed_lit = [&](const lit<C, T>& l) {
+		return !l.nt() || g.nt_kinds(l.n())
+			|| (l.n() < fixed.size() && fixed[l.n()]);
+	};
+	auto fixed_rule = [&](size_t nt) {
+		for (size_t p : g.prod_ids_of_literal(g.nt(nt))) {
+			bool positive = false;
+			for (size_t c = 0; c != g.n_conjs(p); ++c) {
+				const auto& conj = g[p][c];
+				positive = positive || !conj.neg;
+				for (const auto& l : conj) if (!fixed_lit(l)) return false;
+			}
+			if (!positive) return false;
 		}
-		bounded[x] = bound;
-		complement[x] = !bound && neg;
+		return true;
+	};
+	// a repetition helper uses itself, so the flags shrink to a fixpoint
+	for (bool changed = true; changed; ) {
+		changed = false;
+		for (const auto& [nt, e] : ri.exprs)
+			if (fixed[nt] && !fixed_rule(nt))
+				fixed[nt] = false, changed = true;
 	}
 	for (const auto& [nt, e] : ri.exprs) {
 		// the parser scans a class itself
 		if ((start_lit.nt() && nt == start_lit.n()) || g.nt_kinds(nt)
 			|| g.opt().regular_except.contains(nt)) continue;
-		// An unbounded complement needs Earley's span context.
-		if (e == ri.store.all() || complement[e]) continue;
+		if (e == ri.store.all() || !fixed[nt]) continue;
 		auto& d = ri.store.automaton(e);
 		if (regular_scan_.size() <= nt) regular_scan_.resize(nt + 1);
 		regular_scan_[nt] = { &d, g.regular_leaf_production(nt) };
