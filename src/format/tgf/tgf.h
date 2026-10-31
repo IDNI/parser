@@ -19,6 +19,7 @@
 #include "utility/devhelpers.h"
 #include "utility/diagnostics.h"
 #include "utility/escapes.h"
+#include "utility/text_position.h"
 
 namespace idni {
 
@@ -157,7 +158,8 @@ struct tgf {
 		R.report().reset(label::grammar_load);
 		grammar_builder b(nts_);
 		auto c = s.c_str();
-		size_t line = 0;
+		const std::vector<size_t> starts = line_starts(
+			[c](size_t i) { return c[i]; }, s.size());
 		size_t last = 0;
 		auto l = s.size();
 		bool in_string = false;
@@ -192,19 +194,16 @@ struct tgf {
 			else if (c[i] == '.') {
 				const char* nc = c + last;
 				size_t nl = i - last + 1;
-				last = i + 1;
-				size_t line_start = line;
-				for (size_t j = 0; j < nl; ++j)
-					if (nc[j] == '\n') --line_start;
+				const text_position at = position_in(starts, last);
 				// a statement can start inside a line, after another one
 				size_t col_start = 0;
-				for (size_t j = i + 1 - nl; j && c[j - 1] != '\n'; --j)
-					if ((c[j - 1] & 0xC0) != 0x80) ++col_start;
-				int ret = b.parse(nc, nl, line_start, R, po, col_start,
-					static_cast<size_t>(nc - c));
+				for (size_t j = at.line_start; j != last; ++j)
+					if ((c[j] & 0xC0) != 0x80) ++col_start;
+				last = i + 1;
+				int ret = b.parse(nc, nl, at.line - 1, R, po,
+					col_start, static_cast<size_t>(nc - c));
 				if (ret == 1) { had_parse_error = true; break; }
 			}
-			if (c[i] == '\n') ++line;
 		}
 		// a statement with a semantic error, a bad range for example,
 		// fails the load as a parse error does
@@ -1075,11 +1074,11 @@ private:
 		std::pair<size_t, size_t> position(const trv& t) {
 			const size_t at = std::min<size_t>(
 				t.value_tree().value.second[0], source_.size());
-			size_t line = line_base_ + 1, col = col_base_ + 1;
-			for (size_t i = 0; i != at; ++i)
-				if (source_[i] == U'\n') ++line, col = 1;
-				else ++col;
-			return { line, col };
+			const text_position p = position_at(
+				[this](size_t i) { return source_[i]; }, at);
+			// the statement starts at col_base_ of its first line only
+			return { line_base_ + p.line,
+				p.line == 1 ? col_base_ + p.col : p.col };
 		}
 		// A range is a class of the stable name, so the same range in two
 		// rules is one nonterminal, and the char-classes option keeps it.
