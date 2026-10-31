@@ -23,6 +23,9 @@ struct grammar_inspector {
 	/// Production indices of the derived class `A => ch` productions.
 	const std::set<size_t>& cc_char_prod_ids() const
 		{ return g.cc_char_prod_ids_; }
+	/// Production indices of the internal DFA leaf rules.
+	const std::set<size_t>& regular_leaf_prod_ids() const
+		{ return g.regular_leaf_prod_ids_; }
 	/// The repository the options are bound to, null when unbound.
 	const options_repository* options_repo() const
 		{ return g.options_repo_; }

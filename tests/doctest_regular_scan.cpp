@@ -8,6 +8,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "parser.h"
+#include "grammar_inspector.h"
 
 #include <fstream>
 #include <regex>
@@ -288,6 +289,32 @@ TEST_SUITE("regular scan: the cases") {
 		check(ts, false);
 	}
 
+	TEST_CASE("cached alpha matches do not restrict later conjunctions") {
+		tally t, ts;
+		const string g = "@use char classes alpha, any.\n"
+			"start => (id & ew) \"+\".\n"
+			"id => alpha+.\n"
+			"ew => any* alpha.\n";
+		compare(g, { "ab+", "if+" }, t);
+		compare(g, { "ab+", "if+" }, ts, true);
+		check(t);
+		check(ts);
+	}
+
+	TEST_CASE("cached digit matches do not restrict later nested lists") {
+		tally t, ts;
+		const string g = "@use char class digit, space.\n"
+			"start => list.\n"
+			"list => item (_ ',' _ item)*.\n"
+			"item => digit+ | '(' _ list _ ')'.\n"
+			"_ => space*.\n";
+		const vector<string> inputs{ "1", "1,2", "12 , (3, 4), 5", "((1))" };
+		compare(g, inputs, t);
+		compare(g, inputs, ts, true);
+		check(t);
+		check(ts);
+	}
+
 	TEST_CASE("a scanned nonterminal inside another") {
 		tally t, ts;
 		const string g = "start => x (' ' x)*.\n"
@@ -297,6 +324,58 @@ TEST_SUITE("regular scan: the cases") {
 		compare(g, words("ab -", 4), ts, true);
 		check(t);
 		check(ts, false);
+	}
+}
+
+TEST_SUITE("regular scan: dynamic rules") {
+
+	TEST_CASE("a new dynamic head invalidates the cached DFA") {
+		nonterminals<char> nts;
+		auto start = nts("start"), group = nts("group"), word = nts("word");
+		prods<char> ps;
+		ps(start, group);
+		ps(group, word);
+		ps(word, prods<char>(string("bb")));
+		grammar<char> g(nts, ps, start, {});
+		parser<char> p(g);
+		REQUIRE(p.parse("bb", 2).found);
+		REQUIRE(g.regular().is_regular(word.n()));
+		REQUIRE(g.add_dynamic_production_from(word, "aa").has_value());
+		for (const string input : { "aa", "bb" }) {
+			INFO(input);
+			auto r = p.parse(input.data(), input.size());
+			ostringstream report;
+			r.report().print(report);
+			INFO(report.str());
+			CHECK(r.found);
+			CHECK_FALSE(r.has_error());
+		}
+		CHECK_FALSE(g.regular().is_regular(word.n()));
+	}
+
+	TEST_CASE("a host value after a scan keeps the leaf rule of the scan") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"start => w k. w => 'a' 'b'. k => 'k'.");
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		parser<char> p(g);
+		REQUIRE(p.parse("abk", 3).found);
+		REQUIRE_FALSE(grammar_inspector<char, char>(g)
+			.regular_leaf_prod_ids().empty());
+		REQUIRE(g.add_dynamic("k", { "z" }).has_value());
+		auto baseline = p.parse("abz", 3, { .regular_scan = false });
+		REQUIRE(baseline.found);
+		auto r = p.parse("abz", 3);
+		CHECK(r.found);
+		CHECK_FALSE(r.has_error());
+		CHECK(text(r.get_bintree()) == text(baseline.get_bintree()));
+		for (size_t id : grammar_inspector<char, char>(g)
+			.regular_leaf_prod_ids())
+		{
+			REQUIRE(id < g.size());
+			CHECK(g(id) == g.nt("w"));
+		}
 	}
 }
 

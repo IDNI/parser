@@ -1712,6 +1712,7 @@ bool grammar<C, T>::is_retired(size_t idx) const {
 }
 template <typename C, typename T>
 void grammar<C, T>::link(size_t idx) {
+	regular_.reset();
 	auto& l = dynamic_[idx].l;
 	// A new dynamic head can change every set that depends on it.
 	if (l.nt() && !first_sets_.empty() && (l.n() >= first_sets_.size()
