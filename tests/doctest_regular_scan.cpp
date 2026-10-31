@@ -75,7 +75,14 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 		t.found += off.found;
 		if ((off.found != on.found || off_raw != on_raw
 			|| off_shaped != on_shaped) && !t.bad++)
-				t.first = "\"" + in + "\" in " + src.substr(0, 80);
+		{
+			ostringstream detail;
+			detail << '"' << in << "\" in " << src.substr(0, 80)
+				<< "\noff found " << off.found << ", on found " << on.found
+				<< "\noff tree:\n" << off_raw << "\non tree:\n" << on_raw;
+			on.report().print(detail);
+			t.first = detail.str();
+		}
 	}
 	p.unbind_options();
 	g.unbind_options();
@@ -290,6 +297,45 @@ TEST_SUITE("regular scan: the cases") {
 		compare(g, words("ab -", 4), ts, true);
 		check(t);
 		check(ts, false);
+	}
+}
+
+TEST_SUITE("regular scan: garbage collection") {
+
+	TEST_CASE("future scan ends keep their waiting rules alive") {
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"@use char class alpha.\n"
+			"start => _ words _.\n"
+			"words => word (__ word)*.\n"
+			"word => alpha+ | '(' _ words _ ')'.\n"
+			"__ => ' '+.\n"
+			"_ => ' '*.\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		REQUIRE(g.bind_options().has_value());
+		parser<char> p(g);
+		const string input = " ab  ( cd ) ";
+		string expected;
+		for (bool scan : { false, true }) {
+			REQUIRE(repo.set("regular-scan", option_value(scan)).has_value());
+			for (bool gc : { false, true })
+			for (size_t lag : { 0u, 1u })
+			for (bool first : { false, true }) {
+				INFO("scan " << scan << ", gc " << gc << ", lag "
+					<< lag << ", first sets " << first);
+				auto r = p.parse(input.data(), input.size(),
+					{ .enable_gc = gc, .gc_lag = lag,
+					  .first_sets = first });
+				REQUIRE(r.found);
+				const string raw = text(r.get_bintree());
+				if (expected.empty()) expected = raw;
+				CHECK(raw == expected);
+			}
+		}
+		g.unbind_options();
 	}
 }
 
