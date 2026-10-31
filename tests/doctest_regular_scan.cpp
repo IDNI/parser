@@ -360,8 +360,9 @@ TEST_SUITE("regular scan: the cases") {
 	TEST_CASE("unbounded complements keep the Earley span context") {
 		tally t, ts;
 		const string g = "start => x '|' w.\n"
-			"x => 'a'.\n"
-			"w => 'a' | 'b' ~'c'.\n";
+			"x => 'a'+.\n"
+			"w => 'a' | 'b' nc.\n"
+			"nc => ~'c'.\n";
 		auto inputs = words("abc|", 4);
 		inputs.push_back("a|bxx");
 		inputs.push_back("a|bc");
