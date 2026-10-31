@@ -112,6 +112,7 @@ uint32_t lr0_automaton<C, T>::intern(std::vector<std::uint64_t> v,
 			const uint32_t h = static_cast<uint32_t>(g(prod_of(x)).n());
 			if (std::find(s.done.begin(), s.done.end(), h) == s.done.end())
 				s.done.push_back(h);
+			s.ends.push_back({ h, static_cast<uint32_t>(prod_of(x)) });
 			continue;
 		}
 		const lit<C, T>& l = b[d];
@@ -241,6 +242,13 @@ struct lr0_recognizer {
 	size_t start_nt;
 	std::vector<std::vector<entry>> E;
 	std::vector<std::vector<item>> I;
+	// the completed items that the item engine keeps in S: the items that
+	// complete, the accepted conjuncts and the scanned ends
+	std::vector<std::vector<item>> D;
+	// the completed items of a set by head and origin, as parser::pack_set
+	// sorts them, made when the build first reads the set
+	std::vector<std::vector<item>> packed;
+	std::vector<bool> packed_known;
 	// the sets of the positions from n on, so a closed set frees its own
 	std::deque<open_set> open;
 	ankerl::unordered_dense::map<std::uint64_t, targets> memo;
@@ -250,6 +258,7 @@ struct lr0_recognizer {
 	ankerl::unordered_dense::set<uint32_t> done_set;
 	ankerl::unordered_dense::set<std::uint64_t> predicted_here;
 	ankerl::unordered_dense::map<size_t, std::vector<uint32_t>> ends_here;
+	ankerl::unordered_dense::set<size_t> kept_here;
 	ankerl::unordered_dense::map<std::uint64_t, std::vector<uint32_t>>
 		step_cache;
 	std::vector<uint32_t> step_scratch;
@@ -269,6 +278,7 @@ struct lr0_recognizer {
 	}
 	void grow(size_t at) {
 		if (E.size() <= at) E.resize(at + 1), I.resize(at + 1);
+		if (D.size() <= at) D.resize(at + 1);
 		reach = std::max(reach, at);
 	}
 	void add_entry(size_t at, uint32_t s, size_t from) {
@@ -346,7 +356,20 @@ struct lr0_recognizer {
 			ends.push_back(static_cast<uint32_t>(k)); }, &universal);
 		// as in regular_predict: Earley takes every continuation
 		if (universal) { r.earley = true; return nullptr; }
+		for (const uint32_t k : ends)
+			if (!last || k == 0) {
+				// an end alone reaches no set, so reach stays
+				if (D.size() <= n + k) D.resize(n + k + 1);
+				D[n + k].push_back(item(n + k, r.prod, 0, n, 1));
+			}
 		return &(ends_here[x] = std::move(ends));
+	}
+	// The item engine keeps a completed item for a step over a class, eof
+	// or a lookaround, and the build reads it.
+	void keep_step(size_t x, size_t at, size_t prod) {
+		if ((last && at > n) || !kept_here.insert(x).second) return;
+		if (D.size() <= at) D.resize(at + 1);
+		D[at].push_back(item(at, prod, 0, n, 1));
 	}
 	// as parser::predict, with its index of the first characters
 	void predict_items(size_t x, bool groups_only, bool filter = true) {
@@ -378,13 +401,24 @@ struct lr0_recognizer {
 			if (!at_end && ch == l.t()) advance(n + 1);
 			break;
 		case kind::char_class:
-			if (!at_end && g.get_char_class_production(l, ch)
-				!= static_cast<size_t>(-1)) advance(n + 1);
+			if (at_end) break;
+			if (const size_t q = g.get_char_class_production(l, ch);
+				q != static_cast<size_t>(-1))
+					keep_step(l.n(), n + 1, q), advance(n + 1);
 			break;
-		case kind::null:
-		case kind::eof: if (at_end) advance(n); break;
+		case kind::null: if (at_end) advance(n); break;
+		case kind::eof:
+			if (!at_end) break;
+			// the production of eof as parser::scan_cc_function finds it
+			if (const auto& ps = g.prod_ids_of_literal(l); ps.size() == 1)
+				keep_step(l.n(), n, *ps.begin());
+			else keep_step(l.n(), n, g.add_char_class_production(l, ch));
+			advance(n);
+			break;
 		case kind::lookaround:
-			if (p.look_holds(l.n(), n, ch, at_end)) advance(n);
+			if (!p.look_holds(l.n(), n, ch, at_end)) break;
+			keep_step(l.n(), n, g.lookahead_production(l.n()));
+			advance(n);
 			break;
 		case kind::scanned:
 			if (const auto* ends = scanned_ends(l.n()))
@@ -479,6 +513,7 @@ struct lr0_recognizer {
 		const lits<C, T>& b = g[it.prod][it.con];
 		if (it.dot == b.size()) {
 			if (p.any_conj && g.conjunctive(it.prod) && divert(it)) return;
+			D[n].push_back(it);
 			complete(g(it.prod).n(), it.from);
 			return;
 		}
@@ -551,7 +586,7 @@ struct lr0_recognizer {
 			p.pos_ = n, p.pos_ch_ = ch, p.pos_at_end_ = at_end;
 			p.groups_.clear(), p.done_nts_.clear();
 			done_here.clear(), done_set.clear(), predicted_here.clear();
-			ends_here.clear();
+			ends_here.clear(), kept_here.clear();
 			if (n == 0) start();
 			size_t se = 0, si = 0;
 			for (;;) {
@@ -563,7 +598,7 @@ struct lr0_recognizer {
 				decide();
 				if (p.cycle_.hit || accepted_items.empty()) break;
 				for (const item& x : accepted_items)
-					complete(g(x.prod).n(), x.from);
+					D[n].push_back(x), complete(g(x.prod).n(), x.from);
 			}
 			if (p.cycle_.hit) return false;
 			open.pop_front();
@@ -573,27 +608,87 @@ struct lr0_recognizer {
 		}
 		return accepted;
 	}
+	// The build reads only the entries, their states and D.
+	void finish() {
+		auto drop = [](auto& c) {
+			std::decay_t<decltype(c)> e;
+			std::swap(c, e);
+		};
+		drop(I), drop(open), drop(memo), drop(memo_entries),
+		drop(memo_items), drop(done_here), drop(done_set),
+		drop(predicted_here), drop(ends_here), drop(kept_here),
+		drop(step_cache), drop(step_scratch), drop(accepted_items);
+	}
+	size_t head(const item& x) const { return g(x.prod).n(); }
+	const std::vector<item>& pack(size_t set) {
+		if (packed.size() <= set)
+			packed.resize(set + 1), packed_known.resize(set + 1);
+		std::vector<item>& v = packed[set];
+		if (packed_known[set]) return v;
+		packed_known[set] = true;
+		if (set < E.size())
+			for (const entry& e : E[set])
+				for (const auto& [h, q] : a[e.s].ends)
+					v.push_back(item(set, q, 0, e.from, g.len(q, 0)));
+		if (set < D.size())
+			v.insert(v.end(), D[set].begin(), D[set].end());
+		auto key = [this](const item& x) {
+			return std::tuple<size_t, uint32_t, uint32_t, uint16_t>(
+				head(x), x.from, x.prod, x.con);
+		};
+		std::sort(v.begin(), v.end(),
+			[&key](const item& x, const item& y) { return key(x) < key(y); });
+		// two states of one origin can hold the same item
+		v.erase(std::unique(v.begin(), v.end()), v.end());
+		v.shrink_to_fit();
+		// only the pack of this set reads its entries
+		auto drop = [](auto& c) {
+			std::decay_t<decltype(c)> e;
+			std::swap(c, e);
+		};
+		if (set < E.size()) drop(E[set]);
+		if (set < D.size()) drop(D[set]);
+		return v;
+	}
+	// The completed items of nt in a set with an origin in [lo, hi], as
+	// parser::packed_items gives them.
+	std::span<const item> completed(size_t set, size_t nt, size_t lo,
+		size_t hi)
+	{
+		const std::vector<item>& v = pack(set);
+		auto b = std::partition_point(v.begin(), v.end(),
+			[&](const item& x) {
+				const size_t h = head(x);
+				return h < nt || (h == nt && x.from < lo);
+			});
+		auto e = std::partition_point(b, v.end(), [&](const item& x) {
+			return head(x) == nt && x.from <= hi;
+		});
+		return { b, e };
+	}
 	size_t chart_bytes() const {
 		size_t b = memo.size() * (sizeof(std::uint64_t) + sizeof(targets))
 			+ memo_entries.capacity() * sizeof(entry)
 			+ memo_items.capacity() * sizeof(item);
 		for (const auto& v : E) b += v.capacity() * sizeof(entry);
 		for (const auto& v : I) b += v.capacity() * sizeof(item);
+		for (const auto& v : D) b += v.capacity() * sizeof(item);
 		return b;
 	}
 };
 
+// The build of a binarized tree reads the incomplete items.
 template <typename C, typename T>
 bool parser<C, T>::lr0_applies() const {
 	return po.lr0_states && po.tree_path == parse_tree_path::bintree_path
-		&& o.dynamic_grow_nts.empty() && !in_->isstream();
+		&& o.dynamic_grow_nts.empty() && !in_->isstream() && !o.binarize;
 }
 template <typename C, typename T>
 std::optional<bool> parser<C, T>::lr0_recognize() {
 	const lit<C, T> start_lit = po.start != SIZE_MAX ? g.nt(po.start)
 		: g.start_literal();
 	if (!start_lit.nt()) return std::nullopt;
-	// the decisions of the groups count in the counters of the item engine
+	// a later run of the item engine counts the decisions of the groups
 	MC(const counters saved = cnt;)
 	MC(if (po.measure_counters)
 		report_.kb(label::lr0_rss_before, measures::current_rss_kb());)
@@ -601,28 +696,28 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 	// a variant or a grown rule changes the productions between parses
 	predictions_by_first.clear(), rest_fits_.clear();
 	cycle_ = {};
-	std::optional<bool> r;
-	{
-		lr0_recognizer<C, T> lr(*this, start_lit.n());
-		r = lr.run();
+	auto lr = std::make_unique<lr0_recognizer<C, T>>(*this, start_lit.n());
+	const std::optional<bool> r = lr->run();
+	const bool tree = r && *r && !po.lr0_check;
 #ifdef TAU_PARSER_MEASURE_COUNTERS
-		cnt = saved;
-		if (r && po.measure_counters) {
-			cnt.lr0_runs = 1;
-			cnt.lr0_accepts = *r ? 1 : 0;
-			cnt.lr0_entries = lr.entries;
-			cnt.lr0_entry_items = lr.entry_items;
-			cnt.lr0_items = lr.items;
-			cnt.lr0_states = lr.a.size();
-			cnt.lr0_transitions = lr.a.transitions();
-			cnt.lr0_chart_kb = lr.chart_bytes() / 1024;
-		}
-#endif
+	if (!tree) cnt = saved;
+	if (r && po.measure_counters) {
+		cnt.lr0_runs = 1;
+		cnt.lr0_accepts = *r ? 1 : 0;
+		cnt.lr0_entries = lr->entries;
+		cnt.lr0_entry_items = lr->entry_items;
+		cnt.lr0_items = lr->items;
+		cnt.lr0_states = lr->a.size();
+		cnt.lr0_transitions = lr->a.transitions();
+		cnt.lr0_chart_kb = lr->chart_bytes() / 1024;
 	}
+#endif
+	if (tree) lr->finish(), lr0_ = std::move(lr);
+	else lr.reset(), in_->rewind();
 	MC(if (po.measure_counters)
 		report_.kb(label::lr0_peak_rss_after, measures::peak_rss_kb());)
-	groups_.clear(), done_nts_.clear(), cycle_ = {};
-	in_->rewind();
+	// the caller reads the cycle, and the item engine clears it
+	groups_.clear(), done_nts_.clear();
 	return r;
 }
 
