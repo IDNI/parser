@@ -9,6 +9,7 @@
 #   <prefix>/store/<dep>/<input-id>/manifest.json
 #   <prefix>/store/<dep>/<input-id>/prefix/
 #   <prefix>/store/<dep>/<input-id>.lock
+#   <prefix>/store/<dep>/<input-id>.lease-<token>
 #
 # The prefix is a function argument, not an environment read. Nothing here
 # touches $HOME or ~/.tau.
@@ -35,6 +36,15 @@
 #     tau_store_prefix(<out> <prefix> <dep> <input-id>)
 #     tau_store_lookup(<prefix> <dep> <input-id> <out-found> <out-prefix>)
 #     tau_store_publish(<out-prefix> <prefix> <dep> <input-id> <staging>)
+#   cmake -P tau-store.cmake run-with-lease <prefix> <dep>/<input-id>...
+#         -- <command> [args...]
+#     Each argument after '--' is one argv of the command, also when it holds
+#     a semicolon.
+#
+# A build that uses an entry runs under run-with-lease. Each lease is a file
+# that the process keeps locked, so the lock ends with the process, also after
+# a crash. Eviction keeps an entry with a locked lease and removes a lease
+# that is not locked.
 
 if(CMAKE_VERSION VERSION_LESS 3.22.1)
 	message(FATAL_ERROR "tau-store requires CMake 3.22.1 or newer")
@@ -277,9 +287,28 @@ function(_tau_store_variant entry out_key out_ok)
 	set(${out_ok} TRUE PARENT_SCOPE)
 endfunction()
 
+# True in <out> when an entry has a lease that a live process holds. A lease
+# that is not locked lost its holder, so it is removed. The caller holds the
+# lock of the entry, which a new lease also takes.
+function(_tau_store_leased dep_dir input_id out)
+	set(_leased FALSE)
+	file(GLOB _leases "${dep_dir}/${input_id}.lease-*")
+	foreach(_lease IN LISTS _leases)
+		file(LOCK "${_lease}" RESULT_VARIABLE _rc TIMEOUT 0)
+		if(_rc EQUAL 0)
+			file(LOCK "${_lease}" RELEASE)
+			file(REMOVE "${_lease}")
+		else()
+			set(_leased TRUE)
+		endif()
+	endforeach()
+	set(${out} "${_leased}" PARENT_SCOPE)
+endfunction()
+
 # A parent can need children that only another producer resolved.
 # Each protected entry counts in its own dependency and variant.
-# Locked, claimed, staging, incomplete or unreadable entries are not removed.
+# Locked, leased, claimed, staging, incomplete or unreadable entries are not
+# removed.
 function(tau_store_evict prefix keep)
 	if(NOT keep MATCHES "^[0-9]+$" OR keep LESS 1)
 		return()
@@ -443,6 +472,11 @@ function(tau_store_evict prefix keep)
 			if(NOT _lock_rc EQUAL 0)
 				continue()
 			endif()
+			_tau_store_leased("${_dep_dir}" "${_id}" _leased)
+			if(_leased)
+				file(LOCK "${_dep_dir}/${_id}.lock" RELEASE)
+				continue()
+			endif()
 			file(REMOVE_RECURSE "${_entry}")
 			# The step log sits beside the entry, so it goes with it.
 			file(REMOVE "${_dep_dir}/${_id}.log")
@@ -467,6 +501,8 @@ endfunction()
 #     removes the block file on a hit
 #   publish <prefix> <dep> <input id> <staging>
 #     prints the final prefix
+#   run-with-lease <prefix> <dep>/<input id>... -- <command> [args...]
+#     runs the command with a lease on each entry and exits with its code
 #
 # Stdout carries only the requested value. Diagnostics go to stderr.
 if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
@@ -481,7 +517,7 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 
 	if(CMAKE_ARGC LESS 4)
 		message(FATAL_ERROR "usage: cmake -P tau-store.cmake "
-			"<staging|lookup|id-lookup|publish> ...")
+			"<staging|lookup|id-lookup|publish|run-with-lease> ...")
 	endif()
 	if(CMAKE_ARGV3 STREQUAL "staging")
 		if(CMAKE_ARGC LESS 7)
@@ -530,6 +566,100 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 		tau_store_publish(_prefix "${CMAKE_ARGV4}" "${CMAKE_ARGV5}"
 			"${CMAKE_ARGV6}" "${CMAKE_ARGV7}")
 		execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "${_prefix}")
+	elseif(CMAKE_ARGV3 STREQUAL "run-with-lease")
+		set(_usage "usage: cmake -P tau-store.cmake run-with-lease <prefix> "
+			"<dep>/<id>... -- <command> [args...]")
+		if(CMAKE_ARGC LESS 5)
+			message(FATAL_ERROR ${_usage})
+		endif()
+		set(_entries "")
+		set(_command "")
+		set(_dashes FALSE)
+		math(EXPR _last "${CMAKE_ARGC} - 1")
+		if(_last GREATER_EQUAL 5)
+			foreach(_i RANGE 5 ${_last})
+				if(NOT _dashes AND CMAKE_ARGV${_i} STREQUAL "--")
+					set(_dashes TRUE)
+				elseif(_dashes)
+					string(REPLACE ";" "\\;" _arg "${CMAKE_ARGV${_i}}")
+					list(APPEND _command "${_arg}")
+				else()
+					list(APPEND _entries "${CMAKE_ARGV${_i}}")
+				endif()
+			endforeach()
+		endif()
+		if(NOT _dashes)
+			message(FATAL_ERROR "tau-store: run-with-lease needs '--' "
+				"before the command\n" ${_usage})
+		endif()
+		if(_command STREQUAL "")
+			message(FATAL_ERROR "tau-store: run-with-lease has no command "
+				"after '--'\n" ${_usage})
+		endif()
+		if(_entries STREQUAL "")
+			message(FATAL_ERROR "tau-store: run-with-lease has no entry\n"
+				${_usage})
+		endif()
+		set(_leases "")
+		macro(_tau_store_drop_leases)
+			foreach(_lease IN LISTS _leases)
+				file(LOCK "${_lease}" RELEASE)
+				file(REMOVE "${_lease}")
+			endforeach()
+		endmacro()
+		foreach(_spec IN LISTS _entries)
+			if(NOT _spec MATCHES "^([^/]+)/([^/]+)$")
+				_tau_store_drop_leases()
+				message(FATAL_ERROR "tau-store: an entry is <dep>/<id>, "
+					"not '${_spec}'")
+			endif()
+			set(_dep "${CMAKE_MATCH_1}")
+			set(_id "${CMAKE_MATCH_2}")
+			_tau_store_check_id("${_id}")
+			tau_store_entry(_entry "${CMAKE_ARGV4}" "${_dep}" "${_id}")
+			get_filename_component(_dep_dir "${_entry}" DIRECTORY)
+			if(NOT IS_DIRECTORY "${_dep_dir}")
+				_tau_store_drop_leases()
+				message(FATAL_ERROR
+					"tau-store: no store entry ${_dep}/${_id}")
+			endif()
+			# eviction checks the leases under this lock, so it never sees a
+			# lease file before the lock of its lease
+			file(LOCK "${_dep_dir}/${_id}.lock")
+			if(NOT IS_DIRECTORY "${_entry}"
+					OR NOT EXISTS "${_entry}/manifest.json")
+				file(LOCK "${_dep_dir}/${_id}.lock" RELEASE)
+				_tau_store_drop_leases()
+				message(FATAL_ERROR
+					"tau-store: no store entry ${_dep}/${_id}")
+			endif()
+			string(RANDOM LENGTH 16 _token)
+			while(EXISTS "${_dep_dir}/${_id}.lease-${_token}")
+				string(RANDOM LENGTH 16 _token)
+			endwhile()
+			set(_lease "${_dep_dir}/${_id}.lease-${_token}")
+			file(LOCK "${_lease}" RESULT_VARIABLE _lease_rc TIMEOUT 0)
+			file(LOCK "${_dep_dir}/${_id}.lock" RELEASE)
+			if(NOT _lease_rc EQUAL 0)
+				_tau_store_drop_leases()
+				message(FATAL_ERROR
+					"tau-store: cannot lock the lease ${_lease}: ${_lease_rc}")
+			endif()
+			list(APPEND _leases "${_lease}")
+		endforeach()
+		execute_process(COMMAND ${_command} RESULT_VARIABLE _rc)
+		_tau_store_drop_leases()
+		if(NOT _rc MATCHES "^[0-9]+$")
+			message(FATAL_ERROR "tau-store: the command failed: ${_rc}")
+		endif()
+		if(NOT _rc EQUAL 0)
+			# cmake_language(EXIT) is new in CMake 3.29, so an older CMake
+			# exits with 1 instead of the code of the command
+			if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.29)
+				cmake_language(EXIT ${_rc})
+			endif()
+			message(FATAL_ERROR "tau-store: the command exited with ${_rc}")
+		endif()
 	else()
 		message(FATAL_ERROR "tau-store: unknown command '${CMAKE_ARGV3}'")
 	endif()
