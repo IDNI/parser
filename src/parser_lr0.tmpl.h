@@ -1,9 +1,9 @@
 // To view the license please visit
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
-// The LR(0) states of an Earley recognizer: the split epsilon DFA of
-// J. Aycock and R. N. Horspool, "Practical Earley Parsing", The Computer
-// Journal 45(6), 2002.
+// An Earley recognizer with the split epsilon DFA states of Aycock and
+// Horspool, "Practical Earley Parsing", Comput. J. 45(6), 2002. A conjunction
+// or a negation runs as items of the item engine, in the same chart.
 #ifndef __IDNI__PARSER__PARSER_LR0_TMPL_H__
 #define __IDNI__PARSER__PARSER_LR0_TMPL_H__
 #include "parser.h"
@@ -212,6 +212,417 @@ template <typename C, typename T>
 std::vector<std::string> lr0_automaton<C, T>::state_text(uint32_t s) const {
 	std::vector<std::string> r;
 	for (const std::uint64_t x : states[s].items) r.push_back(item_text(x));
+	return r;
+}
+
+// One Earley set holds entries, a state and an origin, and the items of the
+// nonterminals that the states do not hold. The group decisions are those
+// of the item engine: parser::decide_spans with parser::possible_sets.
+template <typename C, typename T>
+struct lr0_recognizer {
+	using parser_type = parser<C, T>;
+	using automaton = lr0_automaton<C, T>;
+	using kind = typename automaton::kind;
+	using item = typename parser_type::item;
+	using item_hash = typename parser_type::item_hash;
+	using conj_value = typename parser_type::conj_value;
+	static constexpr uint32_t none = automaton::none;
+	struct entry { uint32_t s, from; };
+	// the waiters of one nonterminal at a closed origin
+	struct targets { uint32_t entries, n_entries, items, n_items; };
+	struct open_set {
+		ankerl::unordered_dense::set<std::uint64_t> entries;
+		ankerl::unordered_dense::set<item, item_hash> items;
+	};
+
+	parser_type& p;
+	grammar<C, T>& g;
+	automaton a;
+	size_t start_nt;
+	std::vector<std::vector<entry>> E;
+	std::vector<std::vector<item>> I;
+	// the sets of the positions from n on, so a closed set frees its own
+	std::deque<open_set> open;
+	ankerl::unordered_dense::map<std::uint64_t, targets> memo;
+	std::vector<entry> memo_entries;
+	std::vector<item> memo_items;
+	std::vector<uint32_t> done_here;
+	ankerl::unordered_dense::set<uint32_t> done_set;
+	ankerl::unordered_dense::set<std::uint64_t> predicted_here;
+	ankerl::unordered_dense::map<size_t, std::vector<uint32_t>> ends_here;
+	ankerl::unordered_dense::map<std::uint64_t, std::vector<uint32_t>>
+		step_cache;
+	std::vector<uint32_t> step_scratch;
+	std::vector<item> accepted_items;
+	size_t n = 0, reach = 0;
+	T ch{};
+	bool at_end = false, last = false, accepted = false;
+	size_t entries = 0, entry_items = 0, items = 0;
+
+	lr0_recognizer(parser_type& p, size_t start_nt) : p(p), g(p.g),
+		a(p.g, [&p](size_t x) { return p.regular_leaf(x); }),
+		start_nt(start_nt) {}
+
+	open_set& open_at(size_t at) {
+		while (open.size() <= at - n) open.emplace_back();
+		return open[at - n];
+	}
+	void grow(size_t at) {
+		if (E.size() <= at) E.resize(at + 1), I.resize(at + 1);
+		reach = std::max(reach, at);
+	}
+	void add_entry(size_t at, uint32_t s, size_t from) {
+		// a span parse sees the terminal after its span, but no set there
+		if (s == none || (last && at > n)) return;
+		if (!open_at(at).entries.insert(std::uint64_t(s) << 32 | from).second)
+			return;
+		grow(at);
+		E[at].push_back({ s, static_cast<uint32_t>(from) });
+		++entries, entry_items += a[s].items.size();
+	}
+	// as parser::add, which a scan of a terminal does not call
+	void add_item(size_t at, item it, bool close = true) {
+		if (last && at > n) return;
+		grow(at);
+		open_set& o = open_at(at);
+		for (;;) {
+			if (!o.items.insert(it).second) return;
+			I[at].push_back(it), ++items;
+			if (!close) return;
+			const lits<C, T>& b = g[it.prod][it.con];
+			if (it.dot >= b.size() || !g.nullable(b[it.dot])) return;
+			++it.dot;
+		}
+	}
+	bool first_ok(size_t x) const {
+		if (!p.po.first_sets || x >= g.first_sets_.size()) return true;
+		const auto& f = g.first_sets_[x];
+		const size_t k = g.first_char_index(ch);
+		return f.unknown || f.can_be_empty
+			|| (!at_end && (k == SIZE_MAX || f.chars[k]));
+	}
+	// Steps that cannot hold at this character are dropped. A class and a
+	// lookaround keep their check in step().
+	bool can_step(const typename automaton::symbol& y) const {
+		switch (y.k) {
+		case kind::terminal: return !at_end && y.l.t() == ch;
+		case kind::char_class: return !at_end;
+		case kind::null:
+		case kind::eof: return at_end;
+		case kind::lookaround: return true;
+		default: return first_ok(y.l.n());
+		}
+	}
+	const std::vector<uint32_t>& steps_of(uint32_t s) {
+		auto fill = [&](std::vector<uint32_t>& out) {
+			const auto& st = a[s].steps;
+			for (size_t k = 0; k != st.size(); ++k)
+				if (can_step(st[k])) out.push_back(static_cast<uint32_t>(k));
+		};
+		const size_t k = g.first_char_index(ch);
+		if (at_end || k >= 256) {
+			step_scratch.clear(), fill(step_scratch);
+			return step_scratch;
+		}
+		auto [it, fresh] = step_cache.try_emplace(std::uint64_t(s) << 8 | k);
+		if (fresh) fill(it->second);
+		return it->second;
+	}
+	// the ends of a scanned nonterminal, null when the scan gives them all
+	const std::vector<uint32_t>* scanned_ends(size_t x) {
+		auto& r = p.regular_scan_[x];
+		if (r.earley) return nullptr;
+		if (auto it = ends_here.find(x); it != ends_here.end())
+			return &it->second;
+		const std::optional<T> prev = n ? std::optional<T>(p.in_->tat(n - 1))
+			: p.in_->before;
+		auto next = [&](size_t k) -> std::optional<T> {
+			if (!p.in_->tavail(n + k)) return std::nullopt;
+			return p.in_->tat(n + k);
+		};
+		bool universal = false;
+		std::vector<uint32_t> ends;
+		r.d->ends_from(prev, next, [&](size_t k) {
+			ends.push_back(static_cast<uint32_t>(k)); }, &universal);
+		// as in regular_predict: Earley takes every continuation
+		if (universal) { r.earley = true; return nullptr; }
+		return &(ends_here[x] = std::move(ends));
+	}
+	// as parser::predict, with its index of the first characters
+	void predict_items(size_t x, bool groups_only, bool filter = true) {
+		if (!predicted_here.insert(std::uint64_t(x) << 1 | groups_only)
+			.second) return;
+		if (filter && p.po.first_sets && p.po.predict_index && !at_end
+			&& g.first_char_index(ch) < 256)
+		{
+			for (const auto& e : p.predict_candidates(x, ch))
+				if ((!groups_only || a.group_production(e.prod))
+					&& (!e.check || p.first_can_match(e.prod, e.con, n,
+						ch, at_end)))
+					add_item(n, item(n, e.prod, e.con, n, 0));
+			return;
+		}
+		for (size_t q : g.prod_ids_of_literal(g.nt(x))) {
+			if (groups_only && !a.group_production(q)) continue;
+			for (size_t c = 0; c != g.n_conjs(q); ++c)
+				if (!filter || p.first_can_match(q, c, n, ch, at_end))
+					add_item(n, item(n, q, c, n, 0));
+		}
+	}
+	// A symbol that no closure holds: a terminal, a zero-width test, the
+	// scan, or the items of a nonterminal.
+	template <typename Advance>
+	void step(const lit<C, T>& l, kind k, Advance advance) {
+		switch (k) {
+		case kind::terminal:
+			if (!at_end && ch == l.t()) advance(n + 1);
+			break;
+		case kind::char_class:
+			if (!at_end && g.get_char_class_production(l, ch)
+				!= static_cast<size_t>(-1)) advance(n + 1);
+			break;
+		case kind::null:
+		case kind::eof: if (at_end) advance(n); break;
+		case kind::lookaround:
+			if (p.look_holds(l.n(), n, ch, at_end)) advance(n);
+			break;
+		case kind::scanned:
+			if (const auto* ends = scanned_ends(l.n()))
+				for (const uint32_t e : *ends) advance(n + e);
+			else predict_items(l.n(), false);
+			break;
+		case kind::items: predict_items(l.n(), false); break;
+		case kind::mixed: predict_items(l.n(), true); break;
+		default: break;
+		}
+	}
+	void complete(size_t x, size_t from) {
+		if (p.any_conj) p.done_nts_.insert({ x, from });
+		if (x == start_nt && from == 0 && last) accepted = true;
+		if (from == n) {
+			if (!done_set.insert(static_cast<uint32_t>(x)).second) return;
+			// a later waiter reads done_here
+			done_here.push_back(static_cast<uint32_t>(x));
+			for (size_t k = 0; k < E[n].size(); ++k) {
+				const entry e = E[n][k];
+				if (a.waits_on(e.s, x))
+					add_entry(n, a.go(e.s, x), e.from);
+			}
+			for (size_t k = 0; k < I[n].size(); ++k) {
+				const item it = I[n][k];
+				const lits<C, T>& b = g[it.prod][it.con];
+				if (it.dot < b.size() && b[it.dot].nt()
+					&& b[it.dot].n() == x)
+					add_item(n, item(n, it.prod, it.con, it.from,
+						it.dot + 1u));
+			}
+			return;
+		}
+		auto [mit, fresh] = memo.try_emplace(std::uint64_t(from) << 32 | x);
+		if (fresh) {
+			targets t{ static_cast<uint32_t>(memo_entries.size()), 0,
+				static_cast<uint32_t>(memo_items.size()), 0 };
+			for (const entry& e : E[from])
+				if (a.waits_on(e.s, x))
+					memo_entries.push_back({ a.go(e.s, x), e.from });
+			for (const item& it : I[from]) {
+				const lits<C, T>& b = g[it.prod][it.con];
+				if (it.dot < b.size() && b[it.dot].nt()
+					&& b[it.dot].n() == x)
+					memo_items.push_back(item(0, it.prod, it.con,
+						it.from, it.dot + 1u));
+			}
+			t.n_entries = static_cast<uint32_t>(memo_entries.size())
+				- t.entries;
+			t.n_items = static_cast<uint32_t>(memo_items.size()) - t.items;
+			mit->second = t;
+		}
+		const targets t = mit->second;
+		for (uint32_t k = t.entries; k != t.entries + t.n_entries; ++k)
+			add_entry(n, memo_entries[k].s, memo_entries[k].from);
+		for (uint32_t k = t.items; k != t.items + t.n_items; ++k) {
+			item j = memo_items[k];
+			j.set = static_cast<uint32_t>(n);
+			add_item(n, j);
+		}
+	}
+	void on_entry(const entry e) {
+		const uint32_t s = e.s;
+		if (const uint32_t ps = a.predicted(s); ps != none)
+			add_entry(n, ps, n);
+		for (size_t k = 0; k != a[s].done.size(); ++k)
+			complete(a[s].done[k], e.from);
+		const std::vector<uint32_t>& tl = steps_of(s);
+		for (const uint32_t k : tl) {
+			const typename automaton::symbol y = a[s].steps[k];
+			step(y.l, y.k, [&](size_t at) {
+				add_entry(at, a.go(s, y.key), e.from); });
+		}
+		for (size_t k = 0; k != done_here.size(); ++k)
+			if (a.waits_on(s, done_here[k]))
+				add_entry(n, a.go(s, done_here[k]), e.from);
+	}
+	// parser::divert without the gc and without the parked items, which
+	// wait here in the set of their own position
+	bool divert(const item& x) {
+		auto [it, fresh] = p.groups_.try_emplace({ x.prod, x.from });
+		auto& grp = it->second;
+		if (fresh && x.from == n) grp.value = p.conjuncts_empty_here(x.prod)
+			? conj_value::yes : conj_value::no;
+		if (grp.value == conj_value::yes) return false;
+		if (grp.value == conj_value::no) return true;
+		if (std::find(grp.items.begin(), grp.items.end(), x)
+			== grp.items.end()) grp.items.push_back(x);
+		return true;
+	}
+	void on_item(const item it) {
+		const lits<C, T>& b = g[it.prod][it.con];
+		if (it.dot == b.size()) {
+			if (p.any_conj && g.conjunctive(it.prod) && divert(it)) return;
+			complete(g(it.prod).n(), it.from);
+			return;
+		}
+		// a class step can add a production, so the body is not read later
+		const lit<C, T> l = b[it.dot];
+		const kind k = a.kind_of(l);
+		const bool close = l.nt();
+		auto advance = [&](size_t at) {
+			add_item(at, item(at, it.prod, it.con, it.from, it.dot + 1u),
+				close);
+		};
+		if (k == kind::states || k == kind::mixed)
+			add_entry(n, a.start(l.n()), n);
+		step(l, k, advance);
+		if (l.nt() && done_set.contains(static_cast<uint32_t>(l.n())))
+			advance(n);
+	}
+	// The waiters at from that start at from, for parser::possible_sets. A
+	// wait counts only where the item engine predicts it, as a state has no
+	// first sets. A wait marks its head only: one visit per possible_sets call.
+	void possible_at(size_t from) {
+		const T fch = from == n ? ch : p.in_->tat(from);
+		const bool fend = from == n && at_end;
+		std::vector<uint32_t> here;
+		for (const entry& e : E[from]) if (e.from == from) here.push_back(e.s);
+		size_t seen = 0;
+		p.possible_sets(from, [&](auto&& visit) {
+			for (const item& it : I[from]) {
+				const lits<C, T>& b = g[it.prod][it.con];
+				if (it.from == from && it.dot < b.size() && b[it.dot].nt())
+					visit(it, b[it.dot].n());
+			}
+			// a visit can mark a nonterminal, so the list can grow
+			for (; seen < p.possible_list_.size(); ++seen)
+				for (const uint32_t s : here)
+					for (const auto& w : a.waits_of(s,
+						p.possible_list_[seen]))
+						if (p.first_can_match(w.prod, 0, from, fch, fend))
+							visit(item(from, w.prod, 0, from, w.dot),
+								w.nt);
+		});
+	}
+	void decide() {
+		accepted_items.clear();
+		p.decide_spans([this](size_t from) { possible_at(from); },
+			[this](const item& x) { accepted_items.push_back(x); },
+			[](const item&) {});
+	}
+	void start() {
+		const kind k = a.nt_kind(start_nt);
+		if (k == kind::states || k == kind::mixed)
+			add_entry(0, a.start(start_nt), 0);
+		// the item engine predicts the start without the first sets
+		if (k == kind::mixed || k == kind::items)
+			predict_items(start_nt, k == kind::mixed, false);
+	}
+	// The input is read as the item engine reads it. Null when the start
+	// is not a nonterminal with productions.
+	std::optional<bool> run() {
+		const kind sk = a.nt_kind(start_nt);
+		if (sk != kind::states && sk != kind::mixed && sk != kind::items)
+			return std::nullopt;
+		auto& in = *p.in_;
+		for (n = 0;; ++n) {
+			ch = in.tcur(), at_end = last = in.teof();
+			// a span parse sees the terminal after its span
+			if (at_end && in.after) at_end = false, ch = *in.after;
+			grow(n), open_at(n);
+			p.pos_prev_ = n && n == p.pos_ + 1 ? p.pos_ch_ : in.prev(n);
+			p.pos_ = n, p.pos_ch_ = ch, p.pos_at_end_ = at_end;
+			p.groups_.clear(), p.done_nts_.clear();
+			done_here.clear(), done_set.clear(), predicted_here.clear();
+			ends_here.clear();
+			if (n == 0) start();
+			size_t se = 0, si = 0;
+			for (;;) {
+				while (se < E[n].size() || si < I[n].size()) {
+					while (se < E[n].size()) on_entry(E[n][se++]);
+					while (si < I[n].size()) on_item(I[n][si++]);
+				}
+				if (!p.any_conj) break;
+				decide();
+				if (p.cycle_.hit || accepted_items.empty()) break;
+				for (const item& x : accepted_items)
+					complete(g(x.prod).n(), x.from);
+			}
+			if (p.cycle_.hit) return false;
+			open.pop_front();
+			E[n].shrink_to_fit(), I[n].shrink_to_fit();
+			// no later set can be reached from a closed one
+			if (last || reach == n || !in.tnext()) break;
+		}
+		return accepted;
+	}
+	size_t chart_bytes() const {
+		size_t b = memo.size() * (sizeof(std::uint64_t) + sizeof(targets))
+			+ memo_entries.capacity() * sizeof(entry)
+			+ memo_items.capacity() * sizeof(item);
+		for (const auto& v : E) b += v.capacity() * sizeof(entry);
+		for (const auto& v : I) b += v.capacity() * sizeof(item);
+		return b;
+	}
+};
+
+template <typename C, typename T>
+bool parser<C, T>::lr0_applies() const {
+	return po.lr0_states && po.tree_path == parse_tree_path::bintree_path
+		&& o.dynamic_grow_nts.empty() && !in_->isstream();
+}
+template <typename C, typename T>
+std::optional<bool> parser<C, T>::lr0_recognize() {
+	const lit<C, T> start_lit = po.start != SIZE_MAX ? g.nt(po.start)
+		: g.start_literal();
+	if (!start_lit.nt()) return std::nullopt;
+	// the decisions of the groups count in the counters of the item engine
+	MC(const counters saved = cnt;)
+	MC(if (po.measure_counters)
+		report_.kb(label::lr0_rss_before, measures::current_rss_kb());)
+	regular_scan_init(start_lit);
+	// a variant or a grown rule changes the productions between parses
+	predictions_by_first.clear(), rest_fits_.clear();
+	cycle_ = {};
+	std::optional<bool> r;
+	{
+		lr0_recognizer<C, T> lr(*this, start_lit.n());
+		r = lr.run();
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+		cnt = saved;
+		if (r && po.measure_counters) {
+			cnt.lr0_runs = 1;
+			cnt.lr0_accepts = *r ? 1 : 0;
+			cnt.lr0_entries = lr.entries;
+			cnt.lr0_entry_items = lr.entry_items;
+			cnt.lr0_items = lr.items;
+			cnt.lr0_states = lr.a.size();
+			cnt.lr0_transitions = lr.a.transitions();
+			cnt.lr0_chart_kb = lr.chart_bytes() / 1024;
+		}
+#endif
+	}
+	MC(if (po.measure_counters)
+		report_.kb(label::lr0_peak_rss_after, measures::peak_rss_kb());)
+	groups_.clear(), done_nts_.clear(), cycle_ = {};
+	in_->rewind();
 	return r;
 }
 
