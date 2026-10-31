@@ -194,7 +194,17 @@ template <typename C, typename T>
 parser<C, T>::input::input(std::basic_istream<C>& is, size_t max_l,
 	decoder_type decoder, int_type eof) : itype(STREAM), e(eof),
 	decoder(decoder), mm(), l(0), max_l(max_l), d(0), sb(is.rdbuf()),
-	sgood(sb != nullptr) {}
+	sgood(sb != nullptr)
+{
+	// A byte stream keeps its terminals so lookahead cannot move its cursor.
+	if constexpr (std::is_same_v<C, T>) if (!this->decoder)
+		this->decoder = [](input& in) -> std::vector<T> {
+			if (in.eof()) return {};
+			const T ch = in.cur();
+			in.next();
+			return { ch };
+		};
+}
 template <typename C, typename T>
 parser<C, T>::input::input(const std::string& filename, size_t max_l,
 	decoder_type decoder, int_type eof,
@@ -258,13 +268,14 @@ template <typename C, typename T>
 void parser<C, T>::input::clear() { if (isstream()) sgood = sb != nullptr; }
 template <typename C, typename T>
 C parser<C, T>::input::cur() {
-	if (isstream()) return static_cast<C>(sgood ? sb->sgetc() : e);
+	if (isstream()) return static_cast<C>(sgood && (!max_l || cn < max_l)
+		? sb->sgetc() : e);
 	return static_cast<C>(n < l && (max_l == 0 || n < max_l) ? d[n] : e);
 }
 template <typename C, typename T>
 bool parser<C, T>::input::next() {
 	if (isstream()) {
-		if (!sgood) return false;
+		if (!sgood || (max_l && cn >= max_l)) return false;
 		const std::streamoff off = sb->pubseekoff(0, std::ios_base::cur,
 							std::ios_base::in);
 		n = off == -1 ? 0 : static_cast<size_t>(off);
@@ -284,7 +295,7 @@ bool parser<C, T>::input::eof() {
 	// The end is a position. A character whose value casts to e is input,
 	// unless the caller set e to a character value.
 	if (isstream()) {
-		if (!sgood) return true;
+		if (!sgood || (max_l && cn >= max_l)) return true;
 		const int_type c = sb->sgetc();
 		return traits_type::eq_int_type(c, traits_type::eof())
 			|| traits_type::eq_int_type(c, e);
@@ -339,7 +350,11 @@ T parser<C, T>::input::tat(size_t p) {
 }
 template <typename C, typename T>
 bool parser<C, T>::input::tavail(size_t p) {
-	if (!decoder) return isstream() ? at(p) != static_cast<C>(e) : p < l;
+	if (!decoder) {
+		if (max_l && p >= max_l) return false;
+		return isstream() ? at(p) != static_cast<C>(e) : p < l
+			&& !traits_type::eq_int_type(traits_type::to_int_type(d[p]), e);
+	}
 	while (p >= ts.size() && !eof()) decode();
 	return p < ts.size();
 }
