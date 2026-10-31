@@ -834,5 +834,219 @@ if(NOT _inherited_rc EQUAL 0 OR NOT _inherited_err MATCHES "lease ok")
 		"${_inherited_err}")
 endif()
 
+# Set <out> to the path of the root file of <tree> under <prefix>.
+function(tau_root_file out prefix tree)
+	get_filename_component(_real "${tree}" REALPATH)
+	string(SHA256 _hash "${_real}")
+	set(${out} "${prefix}/roots/${_hash}.json" PARENT_SCOPE)
+endfunction()
+
+# Two live roots in two trees: keep 1 still keeps both named entries.
+set(_cross_prefix "${_root}/evict-cross-tree")
+set(_cross_tree_a "${_root}/cross-a")
+set(_cross_tree_b "${_root}/cross-b")
+file(MAKE_DIRECTORY "${_cross_tree_a}" "${_cross_tree_b}")
+file(WRITE "${_cross_tree_a}/CMakeCache.txt" "")
+file(WRITE "${_cross_tree_b}/CMakeCache.txt" "")
+tau_evict_entry(_cross_old "${_cross_prefix}" cross "n=old" 1)
+tau_evict_entry(_cross_new "${_cross_prefix}" cross "n=new" 2)
+tau_store_register_root("${_cross_prefix}" "${_cross_tree_a}" "${_cross_old}")
+tau_store_register_root("${_cross_prefix}" "${_cross_tree_b}" "${_cross_new}")
+tau_store_evict("${_cross_prefix}" 1)
+if(NOT IS_DIRECTORY "${_cross_old}" OR NOT IS_DIRECTORY "${_cross_new}")
+	tau_fail("eviction with keep 1 removed an entry that a live root names")
+endif()
+
+# A live root names an entry that has a dead lease file; the entry stays.
+set(_rl_prefix "${_root}/evict-root-dead-lease")
+set(_rl_tree "${_root}/tree-root-dead-lease")
+file(MAKE_DIRECTORY "${_rl_tree}")
+file(WRITE "${_rl_tree}/CMakeCache.txt" "")
+tau_evict_entry(_rl_old "${_rl_prefix}" rl "n=old" 1)
+tau_evict_entry(_rl_new "${_rl_prefix}" rl "n=new" 2)
+get_filename_component(_rl_id "${_rl_old}" NAME)
+file(WRITE "${_rl_prefix}/store/rl/${_rl_id}.lease-dead" "")
+tau_store_register_root("${_rl_prefix}" "${_rl_tree}" "${_rl_old}")
+tau_store_evict("${_rl_prefix}" 1)
+if(NOT IS_DIRECTORY "${_rl_old}")
+	tau_fail("eviction removed an entry that a live root names")
+endif()
+if(IS_DIRECTORY "${_rl_new}")
+	tau_fail("eviction with keep 1 kept an entry that no root names")
+endif()
+if(NOT EXISTS "${_rl_prefix}/store/rl/${_rl_id}.lease-dead")
+	tau_fail("eviction removed a dead lease file on a root entry")
+endif()
+
+# A locked lease and a live root protect two different entries at once.
+set(_mix_prefix "${_root}/evict-root-lease-mix")
+set(_mix_tree "${_root}/tree-root-lease-mix")
+file(MAKE_DIRECTORY "${_mix_tree}")
+file(WRITE "${_mix_tree}/CMakeCache.txt" "")
+tau_evict_entry(_mix_leased "${_mix_prefix}" mix "n=leased" 2)
+tau_evict_entry(_mix_rooted "${_mix_prefix}" mix "n=rooted" 1)
+get_filename_component(_mix_lease_id "${_mix_leased}" NAME)
+tau_store_register_root("${_mix_prefix}" "${_mix_tree}" "${_mix_rooted}")
+file(WRITE "${_sync}/mix-held.cmake"
+	"include(\"${_sync}/wait.cmake\")\n"
+	"file(WRITE \"${_sync}/mix-ready\" \"\")\n"
+	"wait_for(\"${_sync}/mix-go\")\n")
+file(WRITE "${_sync}/mix-evictor.cmake"
+	"include(\"${_sync}/wait.cmake\")\n"
+	"include(\"${_module}\")\n"
+	"wait_for(\"${_sync}/mix-ready\")\n"
+	"tau_store_evict(\"${_mix_prefix}\" 1)\n"
+	"if(IS_DIRECTORY \"${_mix_leased}\" AND IS_DIRECTORY \"${_mix_rooted}\")\n"
+	"	file(WRITE \"${_sync}/mix-kept\" \"\")\n"
+	"endif()\n"
+	"file(WRITE \"${_sync}/mix-go\" \"\")\n")
+execute_process(
+	COMMAND "${CMAKE_COMMAND}" -P "${_module}" run-with-lease
+		"${_mix_prefix}" "mix/${_mix_lease_id}" --
+		"${CMAKE_COMMAND}" -P "${_sync}/mix-held.cmake"
+	COMMAND "${CMAKE_COMMAND}" -P "${_sync}/mix-evictor.cmake"
+	RESULTS_VARIABLE _mix_rcs OUTPUT_VARIABLE _mix_out
+	ERROR_VARIABLE _mix_err TIMEOUT 120)
+if(NOT _mix_rcs STREQUAL "0;0")
+	tau_fail("the root and lease mix run failed: ${_mix_rcs} ${_mix_err}")
+endif()
+if(NOT EXISTS "${_sync}/mix-kept")
+	tau_fail("eviction removed an entry with a live lease or a live root")
+endif()
+
+# A live root of another tree protects its entry, also the oldest one, and the
+# children of that entry. A dead root is removed and protects nothing. A tree
+# in its first configure has CMakeFiles/ but no CMakeCache.txt, and is live.
+set(_sr_prefix "${_root}/evict-roots")
+set(_sr_live "${_root}/tree-live")
+set(_sr_dead "${_root}/tree-dead")
+set(_sr_conf "${_root}/tree-configuring")
+file(MAKE_DIRECTORY "${_sr_live}" "${_sr_dead}" "${_sr_conf}/CMakeFiles")
+file(WRITE "${_sr_live}/CMakeCache.txt" "")
+tau_evict_entry(_sr_child "${_sr_prefix}" boost "n=child" 1)
+get_filename_component(_sr_child_id "${_sr_child}" NAME)
+tau_evict_entry(_sr_child_older "${_sr_prefix}" boost "n=older" 0)
+tau_evict_entry(_sr_child_newer "${_sr_prefix}" boost "n=newer" 5)
+tau_evict_entry(_sr_old "${_sr_prefix}" cvc5
+	"n=old\nboost_package_id=${_sr_child_id}" 1)
+tau_evict_entry(_sr_mid "${_sr_prefix}" cvc5 "n=mid" 2)
+tau_evict_entry(_sr_new "${_sr_prefix}" cvc5 "n=new" 3)
+tau_evict_entry(_sr_conf_old "${_sr_prefix}" spot "n=old" 1)
+tau_evict_entry(_sr_conf_a "${_sr_prefix}" spot "n=a" 2)
+tau_evict_entry(_sr_conf_b "${_sr_prefix}" spot "n=b" 3)
+tau_store_register_root("${_sr_prefix}" "${_sr_live}" "${_sr_old}")
+tau_store_register_root("${_sr_prefix}" "${_sr_dead}" "${_sr_mid}")
+tau_store_register_root("${_sr_prefix}" "${_sr_conf}" "${_sr_conf_old}")
+tau_root_file(_sr_live_root "${_sr_prefix}" "${_sr_live}")
+tau_root_file(_sr_dead_root "${_sr_prefix}" "${_sr_dead}")
+tau_root_file(_sr_conf_root "${_sr_prefix}" "${_sr_conf}")
+if(NOT EXISTS "${_sr_live_root}" OR NOT EXISTS "${_sr_dead_root}")
+	tau_fail("tau_store_register_root wrote no root file")
+endif()
+tau_store_evict("${_sr_prefix}" 2)
+if(NOT IS_DIRECTORY "${_sr_old}")
+	tau_fail("eviction removed the oldest entry of a live root")
+endif()
+if(NOT EXISTS "${_sr_live_root}")
+	tau_fail("eviction removed a live root")
+endif()
+if(NOT IS_DIRECTORY "${_sr_new}" OR IS_DIRECTORY "${_sr_mid}")
+	tau_fail("a dead root protected its entry, or a live root entry did not "
+		"count toward its budget")
+endif()
+if(EXISTS "${_sr_dead_root}")
+	tau_fail("eviction kept a root whose build dir is gone")
+endif()
+if(NOT IS_DIRECTORY "${_sr_child}" OR NOT IS_DIRECTORY "${_sr_child_newer}"
+		OR IS_DIRECTORY "${_sr_child_older}")
+	tau_fail("a live root did not protect the child of its entry")
+endif()
+if(NOT EXISTS "${_sr_conf_root}" OR NOT IS_DIRECTORY "${_sr_conf_old}"
+		OR NOT IS_DIRECTORY "${_sr_conf_b}" OR IS_DIRECTORY "${_sr_conf_a}")
+	tau_fail("a tree in its first configure did not count as live")
+endif()
+
+# A root file that does not parse protects nothing, stays, and gives a warning,
+# and the eviction goes on.
+set(_bad_prefix "${_root}/evict-bad-root")
+tau_evict_entry(_bad_old "${_bad_prefix}" ftxui "n=old" 1)
+tau_evict_entry(_bad_a "${_bad_prefix}" ftxui "n=a" 2)
+tau_evict_entry(_bad_b "${_bad_prefix}" ftxui "n=b" 3)
+string(SHA256 _bad_hash_1 "bad root 1")
+string(SHA256 _bad_hash_2 "bad root 2")
+set(_bad_root_1 "${_bad_prefix}/roots/${_bad_hash_1}.json")
+set(_bad_root_2 "${_bad_prefix}/roots/${_bad_hash_2}.json")
+file(WRITE "${_bad_root_1}" "not json")
+file(WRITE "${_bad_root_2}"
+	"{\"build_dir\": \"${_sr_live}\", \"entries\": \"${_bad_old}\"}\n")
+file(WRITE "${_root}/bad-root-child.cmake"
+	"include(\"${_module}\")\n"
+	"tau_store_evict(\"${_bad_prefix}\" 2)\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" -P "${_root}/bad-root-child.cmake"
+	RESULT_VARIABLE _bad_rc OUTPUT_VARIABLE _bad_out ERROR_VARIABLE _bad_err)
+if(NOT _bad_rc EQUAL 0)
+	tau_fail("a bad root file stopped the eviction: ${_bad_err}")
+endif()
+if(NOT _bad_err MATCHES "root file does not parse")
+	tau_fail("a bad root file gave no warning")
+endif()
+if(IS_DIRECTORY "${_bad_old}" OR NOT IS_DIRECTORY "${_bad_a}"
+		OR NOT IS_DIRECTORY "${_bad_b}")
+	tau_fail("a bad root file protected an entry")
+endif()
+if(NOT EXISTS "${_bad_root_1}" OR NOT EXISTS "${_bad_root_2}")
+	tau_fail("eviction removed a root file that does not parse")
+endif()
+
+# The hand script writes a root that eviction reads, and a new registration of
+# the same tree replaces its entries.
+set(_hand_prefix "${_root}/evict-hand-root")
+tau_evict_entry(_hand_old "${_hand_prefix}" cvc5 "n=old" 1)
+tau_evict_entry(_hand_new "${_hand_prefix}" cvc5 "n=new" 2)
+get_filename_component(_module_dir "${_module}" DIRECTORY)
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DPREFIX=${_hand_prefix}"
+		"-DBUILD_DIR=${_sr_live}" "-DENTRIES=${_hand_old}"
+		-P "${_module_dir}/tau-store-root.cmake"
+	RESULT_VARIABLE _hand_rc OUTPUT_VARIABLE _hand_out ERROR_VARIABLE _hand_err)
+if(NOT _hand_rc EQUAL 0)
+	tau_fail("the hand root script failed: ${_hand_err}")
+endif()
+tau_root_file(_hand_root "${_hand_prefix}" "${_sr_live}")
+_tau_store_read_root("${_hand_root}" _hand_dir _hand_entries _hand_ok)
+get_filename_component(_sr_live_real "${_sr_live}" REALPATH)
+if(NOT _hand_ok OR NOT _hand_dir STREQUAL "${_sr_live_real}"
+		OR NOT _hand_entries STREQUAL "${_hand_old}")
+	tau_fail("the hand root script wrote a wrong root file")
+endif()
+tau_store_evict("${_hand_prefix}" 1)
+if(NOT IS_DIRECTORY "${_hand_old}" OR IS_DIRECTORY "${_hand_new}")
+	tau_fail("eviction did not keep the entry of a hand root")
+endif()
+tau_evict_entry(_hand_next "${_hand_prefix}" cvc5 "n=next" 3)
+tau_store_register_root("${_hand_prefix}" "${_sr_live}" "${_hand_next}")
+tau_store_evict("${_hand_prefix}" 1)
+if(IS_DIRECTORY "${_hand_old}" OR NOT IS_DIRECTORY "${_hand_next}")
+	tau_fail("a new registration did not replace the entries of its tree")
+endif()
+tau_expect_fatal("${_root}" "the hand root script without entries"
+	"${CMAKE_COMMAND}" "-DPREFIX=${_hand_prefix}" "-DBUILD_DIR=${_sr_live}"
+	-P "${_module_dir}/tau-store-root.cmake")
+
+if(UNIX)
+	# A root that names the store through a symlinked prefix still protects.
+	set(_link_root_prefix "${_root}/evict-link-root")
+	tau_evict_entry(_link_old "${_link_root_prefix}" cvc5 "n=old" 1)
+	tau_evict_entry(_link_new "${_link_root_prefix}" cvc5 "n=new" 2)
+	get_filename_component(_link_old_id "${_link_old}" NAME)
+	file(CREATE_LINK "${_link_root_prefix}" "${_root}/evict-link-alias"
+		SYMBOLIC)
+	tau_store_register_root("${_root}/evict-link-alias" "${_sr_live}"
+		"${_root}/evict-link-alias/store/cvc5/${_link_old_id}")
+	tau_store_evict("${_link_root_prefix}" 1)
+	if(NOT IS_DIRECTORY "${_link_old}" OR IS_DIRECTORY "${_link_new}")
+		tau_fail("a root through a symlinked prefix did not protect its entry")
+	endif()
+endif()
+
 # remove only the random scratch content this self-check created
 file(REMOVE_RECURSE "${_root}")
