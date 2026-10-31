@@ -23,6 +23,8 @@ inline const option_set& parser_option_set() {
 			"advance past a scanned end only when the next character fits" },
 		{ "regular-longest-end", "parse", true,
 			"give only the longest end of a scan that the grammar proves" },
+		{ "lr0-states", "parse", false,
+			"run the recognizer with LR(0) states before the item engine" },
 		{ "build-shaping", "parse", false,
 			"apply the trim of the grammar shaping during the tree build" },
 		{ "gc", "parse", bool(DEFAULT_ENABLE_GC),

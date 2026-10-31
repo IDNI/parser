@@ -58,7 +58,15 @@ using id_t = idni::int_t;
 	X(bintree_nodes,              "bintree nodes, global across all parsers") \
 	X(replace_nodes,              "replace_nodes") \
 	X(replacing_nodes,            "replacing nodes") \
-	X(total_replacements,         "Total replaced count")
+	X(total_replacements,         "Total replaced count") \
+	X(lr0_runs,                   "lr0 runs") \
+	X(lr0_accepts,                "lr0 accepts") \
+	X(lr0_entries,                "lr0 entries") \
+	X(lr0_entry_items,            "lr0 items of the entries") \
+	X(lr0_items,                  "lr0 fallback items") \
+	X(lr0_states,                 "lr0 states") \
+	X(lr0_transitions,            "lr0 transitions") \
+	X(lr0_chart_kb,               "lr0 chart kb")
 
 // Well-known diagnostic label strings. Positive ids are O(1) lookups via
 // str(label). Unknown/dynamic labels are stored per-report with negative ids.
@@ -96,6 +104,9 @@ using id_t = idni::int_t;
 	X(rss_after,          "rss after") \
 	X(peak_rss_before,    "peak rss before") \
 	X(peak_rss_after,     "peak rss after") \
+	X(lr0_recognizer,     "lr0 recognizer") \
+	X(lr0_rss_before,     "lr0 rss before") \
+	X(lr0_peak_rss_after, "lr0 peak rss after") \
 	X(input_length,       "input length") \
 	X(position_count,     "position count") \
 	X(shaped_tree,        "shaped tree") \
@@ -260,6 +271,8 @@ struct messages {
 		"Negations form a cycle on the empty string";
 	static constexpr sv negation_cycle_span =
 		"Negations form a cycle on one span of the input";
+	static constexpr sv lr0_accept_differs =
+		"The recognizer with LR(0) states and the item engine differ";
 	// lookahead errors
 	static constexpr sv lookahead_shape =
 		"A lookahead must be the one conjunct of its own production";
