@@ -684,5 +684,155 @@ if(NOT IS_DIRECTORY "${_duplicate_child}"
 	tau_fail("an ambiguous child id triggered an eviction")
 endif()
 
+# A lease. The old entry of two is out of a budget of 1, so only a lease keeps
+# it. A second process holds the lease while this one evicts; the two meet
+# through files, never through a fixed wait.
+set(_lease_prefix "${_root}/evict-lease")
+tau_evict_entry(_lease_old "${_lease_prefix}" lease "n=old" 1)
+tau_evict_entry(_lease_new "${_lease_prefix}" lease "n=new" 2)
+get_filename_component(_lease_id "${_lease_old}" NAME)
+set(_lease_dir "${_lease_prefix}/store/lease")
+set(_sync "${_root}/lease-sync")
+file(MAKE_DIRECTORY "${_sync}")
+# Waits until <file> exists, up to about 60 seconds.
+file(WRITE "${_sync}/wait.cmake" "
+macro(wait_for f)
+	foreach(_i RANGE 1200)
+		if(EXISTS \"\${f}\")
+			break()
+		endif()
+		execute_process(COMMAND \"\${CMAKE_COMMAND}\" -E sleep 0.05)
+	endforeach()
+	if(NOT EXISTS \"\${f}\")
+		message(FATAL_ERROR \"no \${f}\")
+	endif()
+endmacro()
+")
+file(WRITE "${_sync}/held.cmake"
+	"include(\"${_sync}/wait.cmake\")\n"
+	"file(WRITE \"${_sync}/ready\" \"\")\n"
+	"wait_for(\"${_sync}/go\")\n")
+file(WRITE "${_sync}/evictor.cmake"
+	"include(\"${_sync}/wait.cmake\")\n"
+	"include(\"${_module}\")\n"
+	"wait_for(\"${_sync}/ready\")\n"
+	"tau_store_evict(\"${_lease_prefix}\" 1)\n"
+	"if(IS_DIRECTORY \"${_lease_old}\")\n"
+	"	file(WRITE \"${_sync}/kept\" \"\")\n"
+	"endif()\n"
+	"file(WRITE \"${_sync}/go\" \"\")\n")
+# the two commands of one execute_process run at the same time
+execute_process(
+	COMMAND "${CMAKE_COMMAND}" -P "${_module}" run-with-lease
+		"${_lease_prefix}" "lease/${_lease_id}" --
+		"${CMAKE_COMMAND}" -P "${_sync}/held.cmake"
+	COMMAND "${CMAKE_COMMAND}" -P "${_sync}/evictor.cmake"
+	RESULTS_VARIABLE _lease_rcs OUTPUT_VARIABLE _lease_out
+	ERROR_VARIABLE _lease_err TIMEOUT 120)
+if(NOT _lease_rcs STREQUAL "0;0")
+	tau_fail("the lease run failed: ${_lease_rcs} ${_lease_err}")
+endif()
+if(NOT EXISTS "${_sync}/kept")
+	tau_fail("eviction removed an entry with a live lease")
+endif()
+file(GLOB _lease_left "${_lease_dir}/${_lease_id}.lease-*")
+if(_lease_left)
+	tau_fail("run-with-lease left its lease file: ${_lease_left}")
+endif()
+tau_store_evict("${_lease_prefix}" 1)
+if(IS_DIRECTORY "${_lease_old}" OR NOT IS_DIRECTORY "${_lease_new}")
+	tau_fail("eviction kept an entry after its lease ended")
+endif()
+
+# A lease file that no process locks lost its holder: it blocks nothing, and
+# eviction removes it.
+set(_stale_prefix "${_root}/evict-stale")
+tau_evict_entry(_stale_old "${_stale_prefix}" stale "n=old" 1)
+tau_evict_entry(_stale_new "${_stale_prefix}" stale "n=new" 2)
+get_filename_component(_stale_id "${_stale_old}" NAME)
+set(_stale_lease "${_stale_prefix}/store/stale/${_stale_id}.lease-dead")
+file(WRITE "${_stale_lease}" "")
+tau_store_evict("${_stale_prefix}" 1)
+if(IS_DIRECTORY "${_stale_old}")
+	tau_fail("a stale lease blocked eviction")
+endif()
+if(EXISTS "${_stale_lease}")
+	tau_fail("eviction kept a stale lease file")
+endif()
+
+# run-with-lease passes the output through and exits with the code of the
+# command. CMake before 3.29 has no exit code of its own for a script.
+file(WRITE "${_sync}/code.cmake"
+	"message(\"lease output\")\n"
+	"cmake_language(EXIT 3)\n")
+file(WRITE "${_sync}/ok.cmake" "message(\"lease ok\")\n")
+get_filename_component(_lease_new_id "${_lease_new}" NAME)
+execute_process(COMMAND "${CMAKE_COMMAND}" -P "${_module}" run-with-lease
+		"${_lease_prefix}" "lease/${_lease_new_id}" -- "${CMAKE_COMMAND}"
+		-P "${_sync}/ok.cmake"
+	RESULT_VARIABLE _code_rc OUTPUT_VARIABLE _code_out ERROR_VARIABLE _code_err)
+if(NOT _code_rc EQUAL 0 OR NOT _code_err MATCHES "lease ok")
+	tau_fail("run-with-lease did not run its command: ${_code_rc} ${_code_err}")
+endif()
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.29)
+	execute_process(COMMAND "${CMAKE_COMMAND}" -P "${_module}" run-with-lease
+			"${_lease_prefix}" "lease/${_lease_new_id}" -- "${CMAKE_COMMAND}"
+			-P "${_sync}/code.cmake"
+		RESULT_VARIABLE _code_rc OUTPUT_VARIABLE _code_out
+		ERROR_VARIABLE _code_err)
+	if(NOT _code_rc EQUAL 3 OR NOT _code_err MATCHES "lease output")
+		tau_fail("run-with-lease did not exit with 3: ${_code_rc}")
+	endif()
+endif()
+file(GLOB _lease_left "${_lease_dir}/${_lease_new_id}.lease-*")
+if(_lease_left)
+	tau_fail("run-with-lease left a lease file after its command")
+endif()
+
+# usage errors
+tau_expect_fatal("${_root}" "run-with-lease without --"
+	"${CMAKE_COMMAND}" -P "${_module}" run-with-lease "${_lease_prefix}"
+	"lease/${_lease_new_id}" "${CMAKE_COMMAND}" -E true)
+tau_expect_fatal("${_root}" "run-with-lease without a command"
+	"${CMAKE_COMMAND}" -P "${_module}" run-with-lease "${_lease_prefix}"
+	"lease/${_lease_new_id}" --)
+tau_expect_fatal("${_root}" "run-with-lease of a missing entry"
+	"${CMAKE_COMMAND}" -P "${_module}" run-with-lease "${_lease_prefix}"
+	"lease/${_lease_id}" -- "${CMAKE_COMMAND}" -E true)
+tau_expect_fatal("${_root}" "run-with-lease of an entry that is no <dep>/<id>"
+	"${CMAKE_COMMAND}" -P "${_module}" run-with-lease "${_lease_prefix}"
+	"${_lease_new_id}" -- "${CMAKE_COMMAND}" -E true)
+
+# Each special argument must reach the command as one argument.
+file(WRITE "${_sync}/semi.cmake" [=[
+if(NOT CMAKE_ARGC EQUAL 7 OR NOT CMAKE_ARGV3 STREQUAL "a;b"
+	OR NOT CMAKE_ARGV4 STREQUAL [[c\d]] OR NOT CMAKE_ARGV5 STREQUAL "x y"
+	OR NOT CMAKE_ARGV6 STREQUAL "é ü")
+	message(FATAL_ERROR "run-with-lease changed the command arguments")
+endif()
+]=])
+execute_process(COMMAND "${CMAKE_COMMAND}" -P "${_module}" run-with-lease
+		"${_lease_prefix}" "lease/${_lease_new_id}" -- "${CMAKE_COMMAND}"
+		-P "${_sync}/semi.cmake" "a;b" "c\\d" "x y" "é ü"
+	RESULT_VARIABLE _semi_rc ERROR_VARIABLE _semi_err)
+if(NOT _semi_rc EQUAL 0)
+	tau_fail("run-with-lease changed a command argument: ${_semi_rc} "
+		"${_semi_err}")
+endif()
+
+# Caller variables must not become part of the child command.
+file(WRITE "${_sync}/inherited.cmake"
+	"set(_command \"${CMAKE_COMMAND};-E;false\")\n"
+	"set(CMAKE_SCRIPT_MODE_FILE \"${_module}\")\n"
+	"include(\"${_module}\")\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" -P "${_sync}/inherited.cmake"
+		run-with-lease "${_lease_prefix}" "lease/${_lease_new_id}" --
+		"${CMAKE_COMMAND}" -P "${_sync}/ok.cmake"
+	RESULT_VARIABLE _inherited_rc ERROR_VARIABLE _inherited_err)
+if(NOT _inherited_rc EQUAL 0 OR NOT _inherited_err MATCHES "lease ok")
+	tau_fail("run-with-lease used an inherited command: ${_inherited_rc} "
+		"${_inherited_err}")
+endif()
+
 # remove only the random scratch content this self-check created
 file(REMOVE_RECURSE "${_root}")
