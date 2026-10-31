@@ -204,6 +204,9 @@ struct lits : public std::vector<lit<C, T>> {
 	/// conjs set orders its conjuncts by value, so this keeps the text
 	/// order. It is not part of the comparison.
 	size_t ord = 0;
+	/// A negated sequence inside a longer sequence has no span of its
+	/// own, so the grammar rejects it. It is not part of the comparison.
+	bool neg_in_sequence = false;
 	/// A lookahead holds one literal for one character and has zero width.
 	/// ahead and not_ahead check that the next character matches or does not
 	/// match the literal. behind and not_behind check the previous character.

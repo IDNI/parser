@@ -1268,7 +1268,9 @@ private:
 			ps(nt, factor(sym, f));
 			return nt;
 		}
-		prods_t factor(const prods_t& sym, const trv& t) {
+		prods_t factor(const prods_t& sym, const trv& t,
+			bool in_sequence = false)
+		{
 			//print_node(std::cout << "factor: ", t.value()) << "\n";
 			auto f = t | trv::only_child;
 			auto nt = f | trv::nonterminal;
@@ -1283,6 +1285,16 @@ private:
 					idni::diagnostics::code::invalid_argument,
 					messages::lookahead_negated,
 					{{ label::name, sym.to_lit().to_std_string() }});
+				return trm;
+			}
+			if (in_sequence && nt == tgf_parser::neg) {
+				if (diag) {
+					auto [line, col] = position(f);
+					diag->error(code::invalid_argument,
+						messages::negation_in_sequence, {
+						{ label::name, sym.to_lit().to_std_string() },
+						{ label::line, line }, { label::col, col } });
+				}
 				return trm;
 			}
 			if (zero_width && nt != tgf_parser::not_ahead
@@ -1364,9 +1376,9 @@ private:
 		}
 		prods_t concatenation(const prods_t& sym, const trv& t){
 			//print_node(std::cout << "concatenation: ", t.value()) << "\n";
+			auto fs = (t || tgf_parser::factor)();
 			prods_t r{};
-			for (auto& f : (t || tgf_parser::factor)())
-				r = r + factor(sym, f);
+			for (auto& f : fs) r = r + factor(sym, f, fs.size() > 1);
 			return r;
 		}
 		prods_t conjunction(const prods_t& sym,	const trv& t) {
