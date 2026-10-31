@@ -260,6 +260,7 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "error-verbosity", { "parse", "repl" }, 'v' },
 		{ "tree-path", { "parse" }, 'P' },
 		{ "first-sets", { "parse" } },
+		{ "regular-end-filter", { "parse" } },
 		{ "build-shaping", { "parse" } },
 		{ "print-terminals", { "parse" }, 't' },
 		{ "print-ambiguity", { "parse", "repl" }, 'a' },
