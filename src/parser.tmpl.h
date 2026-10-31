@@ -1140,21 +1140,31 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 		|| !o.dynamic_grow_nts.empty()
 		|| po.tree_path != parse_tree_path::bintree_path) return;
 	auto& ri = g.regular();
-	size_t states = 0;
+	std::vector<bool> bounded(ri.store.size()), complement(ri.store.size());
+	for (size_t x = 0; x != ri.store.size(); ++x) {
+		const auto& node = ri.store[static_cast<regular::expr>(x)];
+		using regular::kind;
+		bool bound = node.k != kind::neg && node.k != kind::star;
+		bool neg = node.k == kind::neg && x != ri.store.all();
+		if (node.k == kind::conj) bound = false;
+		for (auto a : node.args) {
+			if (node.k == kind::conj) bound = bound || bounded[a];
+			else bound = bound && bounded[a];
+			neg = neg || complement[a];
+		}
+		bounded[x] = bound;
+		complement[x] = !bound && neg;
+	}
 	for (const auto& [nt, e] : ri.exprs) {
 		// the parser scans a class itself
 		if ((start_lit.nt() && nt == start_lit.n()) || g.nt_kinds(nt)
 			|| g.opt().regular_except.contains(nt)) continue;
+		// An unbounded complement needs Earley's span context.
+		if (e == ri.store.all() || complement[e]) continue;
 		auto& d = ri.store.automaton(e);
-		d.complete();
-		// a state that accepts every continuation never ends the scan
-		if (d.has_state(ri.store.all())) continue;
 		if (regular_scan_.size() <= nt) regular_scan_.resize(nt + 1);
 		regular_scan_[nt] = { &d, g.regular_leaf_production(nt) };
-		states += d.states();
 	}
-	MC(count(cnt.regular_scan_states, states);)
-	(void) states;
 }
 
 template <typename C, typename T>
@@ -1162,37 +1172,43 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	const lit<C, T> parl = get_lit(i);
 	if (!regular_leaf(parl.n())) return false;
 	const size_t nt = parl.n(), n = i.set;
-	cache_insert(nt, n, i);
+	regular_scan_entry& r = regular_scan_[nt];
+	if (r.earley) return false;
 	if (!regular_done_.insert(std::uint64_t(nt) << 32 | n).second) {
+		cache_insert(nt, n, i);
 		MC(count(cnt.regular_scan_repeats);)
 		return true;
 	}
 	MC(count(cnt.regular_scan_runs);)
-	const regular_scan_entry& r = regular_scan_[nt];
 	const std::optional<T> prev = n ? std::optional<T>(in_->tat(n - 1))
 		: in_->before;
 	auto next = [&](size_t k) -> std::optional<T> {
 		if (!in_->tavail(n + k)) return std::nullopt;
 		return in_->tat(n + k);
 	};
-	bool ended = false;
-	const size_t steps = r.d->ends_from(prev, next, [&](size_t k) {
-		ended = true;
+	bool universal = false;
+	std::vector<size_t> ends;
+	const size_t steps = r.d->ends_from(prev, next,
+		[&](size_t k) { ends.push_back(k); }, &universal);
+	MC(count(cnt.regular_scan_steps, steps);)
+	(void) steps;
+	// Earley handles every continuation without a scan of the whole suffix.
+	if (universal) { r.earley = true; return false; }
+	cache_insert(nt, n, i);
+	for (size_t k : ends) {
 		MC(count(cnt.regular_scan_ends);)
 		const item j(n + k, r.prod, 0, n, 1);
 		// an empty match completes in this set, as a null rule does
 		if (k == 0) {
 			add(t, j);
-			return;
+			continue;
 		}
 		if (S.size() <= n + k) S.resize(n + k + 1);
 		// Each future end keeps the rule alive until its completion set closes.
 		if (S[n + k].insert(j).second) gc_count(j);
 		if (need_fromS) fromS[n].insert(n + k);
-	});
-	MC(count(cnt.regular_scan_steps, steps);)
-	(void) steps;
-	if (po.enable_gc && !ended) dead_rules.push_back({ nt, n });
+	}
+	if (po.enable_gc && ends.empty()) dead_rules.push_back({ nt, n });
 	return true;
 }
 
@@ -1596,6 +1612,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 		f = std::make_unique<pforest>();
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 	auto flush_parsing_counters = [&]() {
+		for (const auto& r : regular_scan_)
+			if (r.d) count(cnt.regular_scan_states, r.d->states());
 		flush_counters(report_, cnt);
 		report_.kb(label::rss_after,
 			measures::current_rss_kb());
@@ -1884,10 +1902,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 
 	bool fnd = found(po.start);
 	error err;
-	if (!fnd && po.first_sets
+	if (!fnd && (po.first_sets || !regular_scan_.empty())
 		&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty())) {
-		// A failed conjunction can hide a longer partial prefix.
+		// First sets and a failed DFA scan can hide a longer partial prefix.
 		const auto saved = po;
+		po.regular_scan = false;
 		po.first_sets = po.measure_counters = po.measure_scopes
 			= po.measure_each_pos = false;
 		error_replay = true;

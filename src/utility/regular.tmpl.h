@@ -645,13 +645,18 @@ void dfa<C>::ends(std::basic_string_view<C> in, std::size_t start, F&& on_end)
 
 template <typename C>
 template <typename N, typename F>
-std::size_t dfa<C>::ends_from(std::optional<C> prev, N&& next, F&& on_end) {
+std::size_t dfa<C>::ends_from(std::optional<C> prev, N&& next, F&& on_end,
+	bool* universal)
+{
+	if (universal) *universal = false;
 	const std::uint32_t at_edge = nclass_;
 	const state_id dead = dead_;
 	const size_t n = stride();
 	state_id s = start(prev ? class_of(*prev) : at_edge);
 	for (size_t k = 0; ; ++k) {
 		if (s == dead) return k;
+		if (universal && states_[static_cast<size_t>(s)].r == rs_.all())
+			return *universal = true, k;
 		const std::optional<C> ch = next(k);
 		const std::uint32_t c = ch ? class_of(*ch) : at_edge;
 		const size_t i = static_cast<size_t>(s);

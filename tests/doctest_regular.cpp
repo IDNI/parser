@@ -14,6 +14,25 @@
 using namespace std;
 using namespace idni::regular;
 
+TEST_CASE("a universal state stops a bounded scan before the next read") {
+	store<char> rs;
+	auto& d = rs.automaton(rs.neg(rs.word("x")));
+	bool universal = false;
+	size_t reads = 0;
+	vector<size_t> ends;
+	const size_t steps = d.ends_from({}, [&](size_t k) -> optional<char> {
+		++reads;
+		return k < 3 ? optional<char>('a') : nullopt;
+	}, [&](size_t k) { ends.push_back(k); }, &universal);
+	CHECK(universal);
+	CHECK(steps == 1);
+	CHECK(reads == 1);
+	CHECK(ends == vector<size_t>{ 0 });
+	ends.clear();
+	d.ends({}, string_view("aaa"), [&](size_t k) { ends.push_back(k); });
+	CHECK(ends == vector<size_t>{ 0, 1, 2, 3 });
+}
+
 namespace {
 
 // An expression tree of the test, apart from the store, so that the naive

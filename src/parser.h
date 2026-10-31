@@ -2288,6 +2288,7 @@ private:
 	struct regular_scan_entry {
 		regular::dfa<T>* d = nullptr;
 		size_t prod = 0;
+		bool earley = false;
 	};
 	std::vector<regular_scan_entry> regular_scan_ = {};
 	/// The (nonterminal, position) pairs that the scan ran for.
