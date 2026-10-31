@@ -615,7 +615,7 @@ struct grammar {
 		/// Scan the regular nonterminals with their DFA. The tree is the
 		/// same: the build parses the span of a scanned node again, unless
 		/// the build shaping drops its children.
-		bool regular_scan = false;
+		bool regular_scan = true;
 	};
 private:
 	// private, so a write runs the codec and the hook of its option

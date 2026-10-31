@@ -54,7 +54,7 @@ inline const option_set& grammar_option_set() {
 			"nonterminals that must be regular" },
 		{ "regular-except", "grammar", option_list{},
 			"regular nonterminals that the DFA scan skips" },
-		{ "regular-scan", "grammar", false,
+		{ "regular-scan", "grammar", true,
 			"scan the regular nonterminals with their DFA" },
 		{ "highlight-auto", "grammar", false,
 			"highlight by name and content heuristics" },
