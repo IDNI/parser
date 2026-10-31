@@ -102,6 +102,7 @@
 				"regular-end-filter",
 				"regular-longest-end",
 				"lr0-states",
+				"lr0-check",
 				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",
@@ -152,6 +153,7 @@
 				"regular-end-filter",
 				"regular-longest-end",
 				"lr0-states",
+				"lr0-check",
 				"build-shaping",
 				"auto-disambiguate",
 				"trim-terminals",
@@ -207,6 +209,9 @@
 					"type": "boolean"
 				},
 				"lr0-states": {
+					"type": "boolean"
+				},
+				"lr0-check": {
 					"type": "boolean"
 				},
 				"build-shaping": {
@@ -348,6 +353,7 @@
 				"regular-end-filter",
 				"regular-longest-end",
 				"lr0-states",
+				"lr0-check",
 				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",
