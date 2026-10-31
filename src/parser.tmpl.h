@@ -1175,7 +1175,9 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 		if (!in_->tavail(n + k)) return std::nullopt;
 		return in_->tat(n + k);
 	};
+	bool ended = false;
 	const size_t steps = r.d->ends_from(prev, next, [&](size_t k) {
+		ended = true;
 		MC(count(cnt.regular_scan_ends);)
 		const item j(n + k, r.prod, 0, n, 1);
 		// an empty match completes in this set, as a null rule does
@@ -1184,11 +1186,13 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 			return;
 		}
 		if (S.size() <= n + k) S.resize(n + k + 1);
-		S[n + k].insert(j);
+		// Each future end keeps the rule alive until its completion set closes.
+		if (S[n + k].insert(j).second) gc_count(j);
 		if (need_fromS) fromS[n].insert(n + k);
 	});
 	MC(count(cnt.regular_scan_steps, steps);)
 	(void) steps;
+	if (po.enable_gc && !ended) dead_rules.push_back({ nt, n });
 	return true;
 }
 
