@@ -5,6 +5,9 @@
 // expressions. A recursive part is a system of linear equations, solved with
 //   D. N. Arden, "Delayed-logic and finite-state machines", 1961.
 
+#include <optional>
+#include <sstream>
+
 #include "parser.h"
 
 namespace idni {
@@ -33,7 +36,7 @@ idni::diagnostics::result<void> grammar<C, T>::check_regular() const {
 			ps::messages::not_regular,
 			{ { ps::label::name, to_std_string(nts.get(n)) },
 			  { ps::label::value, it != ri.reasons.end() ? it->second
-				: std::string("not reachable from the start") } });
+				: std::string("not a rule with productions") } });
 	}
 	if (!ok) return r;
 	return r.with_value();
@@ -76,27 +79,23 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 		return n;
 	};
 
-	// the reference graph of the nonterminals reachable from the start
+	// the reference graph of all rules, because a parse can start at each
 	std::vector<size_t> nodes;
 	std::map<size_t, size_t> index;
-	if (start.nt() && prods_of(start.n()))
-		index.emplace(start.n(), 0), nodes.push_back(start.n());
+	for (size_t n = 0; n != ntsm_by_nt.size(); ++n)
+		if (!is_look(n) && prods_of(n))
+			index.emplace(n, nodes.size()), nodes.push_back(n);
 	std::vector<std::vector<graph_edge>> out;
-	for (size_t i = 0; i < nodes.size(); ++i) {
+	for (size_t n : nodes) {
 		std::vector<graph_edge> edges;
-		for (size_t p : *prods_of(nodes[i]))
+		for (size_t p : *prods_of(n))
 			for (const lits<C, T>& c : G[p].second)
-				for (const lit<C, T>& l : c) {
-					auto t = target(l);
-					if (!t) continue;
-					auto [it, fresh] = index.try_emplace(*t,
-						nodes.size());
-					if (fresh) nodes.push_back(*t);
-					edges.push_back({ it->second, false });
-				}
+				for (const lit<C, T>& l : c)
+					if (auto t = target(l))
+						edges.push_back({ index.at(*t), false });
 		out.push_back(std::move(edges));
 	}
-	ri.reachable.insert(nodes.begin(), nodes.end());
+	ri.rules.insert(nodes.begin(), nodes.end());
 	const std::vector<size_t> comp = components(out);
 	size_t ncomp = 0;
 	for (size_t c : comp) ncomp = std::max(ncomp, c + 1);
@@ -138,21 +137,26 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 		if (open) it->second.ranges.push_back({ lo, top });
 		return it->second;
 	};
+	// the characters that a lookaround lets through
+	auto look_set = [&](size_t n) {
+		const auto& [k, lp] = lookahead_prods_.at(n);
+		const lit<C, T>& a = G[lp].second[0][0];
+		// many lookarounds share an argument, so its set is made once
+		regular::char_set s = !a.nt() ? regular::char_set::of(
+				regular::store<T>::to_code(a.t()))
+			: cc_fns.is_fn(a.n()) && !is_look(a.n())
+				? chars_of(a.n()) : chars_of(n);
+		if (k == lookahead::not_ahead || k == lookahead::not_behind)
+			s = s.complement(regular::store<T>::max_code);
+		return std::pair{ k, std::move(s) };
+	};
 	auto lit_expr = [&](const lit<C, T>& l) -> expr {
 		if (l.is_null()) return rs.epsilon();
 		if (!l.nt()) return rs.set(regular::char_set::of(
 			regular::store<T>::to_code(l.t())));
 		const size_t n = l.n();
 		if (is_look(n)) {
-			const auto& [k, lp] = lookahead_prods_.at(n);
-			const lit<C, T>& a = G[lp].second[0][0];
-			// many lookarounds share an argument, so its set is made once
-			regular::char_set s = !a.nt() ? regular::char_set::of(
-					regular::store<T>::to_code(a.t()))
-				: cc_fns.is_fn(a.n()) && !is_look(a.n())
-					? chars_of(a.n()) : chars_of(n);
-			if (k == lookahead::not_ahead || k == lookahead::not_behind)
-				s = s.complement(regular::store<T>::max_code);
+			auto [k, s] = look_set(n);
 			return k == lookahead::ahead || k == lookahead::not_ahead
 				? rs.ahead(std::move(s)) : rs.behind(std::move(s));
 		}
@@ -311,6 +315,213 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 					if (auto t = target(l); t && ri.is_regular(*t))
 						ri.predicted[*t].insert(n);
 	}
+	compute_longest(ri, look_set, chars_of);
+}
+
+// A scan of R can give only its longest end when no complete parse uses a
+// shorter one. After a shorter end comes a character that continues R, and the
+// proof shows that no such character can follow R at any place of the grammar.
+template <typename C, typename T>
+template <typename L, typename S>
+void grammar<C, T>::compute_longest(regular_info<T>& ri, L& look_set,
+	S& chars_of) const
+{
+	using regular::char_set;
+	auto& rs = ri.store;
+	constexpr regular::code top = regular::store<T>::max_code;
+	const char_set every = char_set::range(0, top);
+	const size_t n_nts = nts.size();
+	auto name = [this](size_t n) { return to_std_string(nts.get(n)); };
+	auto is_look = [this](size_t n) { return lookahead_prods_.contains(n); };
+	auto is_class = [this](size_t n) {
+		return cc_fns.is_fn(n) && !lookahead_prods_.contains(n);
+	};
+	// the characters that can occur in a match, a superset of the ones that
+	// continue a match
+	std::vector<char_set> alpha(rs.size());
+	for (size_t x = 0; x != rs.size(); ++x) {
+		const auto& node = rs[static_cast<regular::expr>(x)];
+		using regular::kind;
+		switch (node.k) {
+		case kind::set: alpha[x] = rs.set_of(node.set); break;
+		case kind::neg: alpha[x] = every; break;
+		case kind::conj: {
+			char_set a = every;
+			for (auto y : node.args)
+				if (rs[y].k != kind::neg) a = a.intersect(alpha[y]);
+			alpha[x] = std::move(a);
+			break;
+		}
+		case kind::cat: case kind::star: case kind::alt:
+			for (auto y : node.args) alpha[x] = alpha[x].unite(alpha[y]);
+			break;
+		default: break;
+		}
+	}
+	// The set of an expression of one character, so that the predicate of a
+	// derived class or a lookaround need not run at each code point. A
+	// superset would weaken a !> lookahead, so only an exact set counts.
+	std::vector<std::optional<char_set>> one(rs.size());
+	for (size_t x = 0; x != rs.size(); ++x) {
+		const auto& node = rs[static_cast<regular::expr>(x)];
+		using regular::kind;
+		if (node.k == kind::set) { one[x] = rs.set_of(node.set); continue; }
+		if (node.k == kind::alt) {
+			char_set u;
+			bool all = true;
+			for (auto y : node.args)
+				if (one[y]) u = u.unite(*one[y]); else all = false;
+			if (all) one[x] = std::move(u);
+			continue;
+		}
+		if (node.k != kind::conj) continue;
+		char_set u = every;
+		bool all = true, positive = false;
+		for (auto y : node.args) {
+			const auto& arg = rs[y];
+			if (arg.k == kind::neg && one[arg.args[0]])
+				u = u.intersect(one[arg.args[0]]->complement(top));
+			else if (one[y]) u = u.intersect(*one[y]), positive = true;
+			else all = false;
+		}
+		if (all && positive) one[x] = std::move(u);
+	}
+	auto exact = [&](size_t n) -> const char_set* {
+		auto it = ri.exprs.find(n);
+		return it != ri.exprs.end() && one[it->second]
+			? &*one[it->second] : nullptr;
+	};
+	auto class_set = [&](size_t n) {
+		const char_set* s = exact(n);
+		return s ? *s : chars_of(n);
+	};
+	auto look = [&](size_t n) {
+		const auto& [k, lp] = lookahead_prods_.at(n);
+		const lit<C, T>& a = G[lp].second[0][0];
+		const char_set* s = a.nt() ? exact(a.n()) : nullptr;
+		if (!s) return look_set(n);
+		return std::pair{ k, k == lookahead::not_ahead
+			|| k == lookahead::not_behind ? s->complement(top) : *s };
+	};
+	// The productions of the parse: no lookaround, class or DFA leaf rule.
+	// All of them count, so that the proof holds for each parse start.
+	std::vector<std::pair<size_t, size_t>> prods;
+	for (size_t h = 0; h != n_nts && h < ntsm_by_nt.size(); ++h) {
+		if (is_look(h) || cc_fns.is_fn(h)) continue;
+		for (size_t p : ntsm_by_nt[h]) prods.push_back({ h, p });
+	}
+
+	// The characters that can start the literals of c from i, under the
+	// lookaheads before them. `end` tells that all of them can be empty.
+	std::vector<char_set> first(n_nts);
+	struct run { char_set chars, mask; bool end; };
+	auto from = [&](const lits<C, T>& c, size_t i) {
+		run r{ {}, every, false };
+		for (; i < c.size(); ++i) {
+			const lit<C, T>& l = c[i];
+			if (l.is_null()) continue;
+			if (!l.nt()) {
+				r.chars = r.chars.unite(char_set::of(
+					regular::store<T>::to_code(l.t())).intersect(r.mask));
+				return r;
+			}
+			const size_t n = l.n();
+			if (is_look(n)) {
+				auto [k, s] = look(n);
+				if (k == lookahead::ahead || k == lookahead::not_ahead)
+					r.mask = r.mask.intersect(s);
+				continue;
+			}
+			// a shorter end has a next character, so eof never follows it
+			if (cc_fns.is_eof_fn(n)) return r;
+			if (is_class(n)) {
+				r.chars = r.chars.unite(class_set(n).intersect(r.mask));
+				return r;
+			}
+			r.chars = r.chars.unite(first[n].intersect(r.mask));
+			if (!nullable(l)) return r;
+		}
+		r.end = true;
+		return r;
+	};
+	for (bool grown = true; grown; ) {
+		grown = false;
+		for (const auto& [h, p] : prods) {
+			// a match of all positive conjuncts starts in each of them
+			char_set f = every;
+			bool positive = false;
+			for (const lits<C, T>& c : G[p].second)
+				if (!c.neg) f = f.intersect(from(c, 0).chars),
+					positive = true;
+			if (!positive) f = every;
+			char_set u = first[h].unite(f);
+			if (!(u == first[h])) first[h] = std::move(u), grown = true;
+		}
+	}
+
+	// The place of each use: the characters after it, its mask and whether
+	// the rule can end there.
+	struct use { size_t nt, head; run after; bool neg; };
+	std::vector<use> uses;
+	for (const auto& [h, p] : prods)
+		for (const lits<C, T>& c : G[p].second)
+			for (size_t i = 0; i != c.size(); ++i)
+				if (c[i].nt() && !is_look(c[i].n()) && !is_class(c[i].n()))
+					uses.push_back({ c[i].n(), h, from(c, i + 1), c.neg });
+	std::vector<char_set> follow(n_nts);
+	// the first reason of a failed proof, and its rule
+	std::vector<std::string> fails(n_nts), fail_at(n_nts);
+	for (bool grown = true; grown; ) {
+		grown = false;
+		for (const use& u : uses) {
+			char_set f = u.after.chars;
+			if (u.after.end) {
+				// a complement decides its span, so any end of R counts
+				if (u.neg && fails[u.nt].empty())
+					fails[u.nt] = "a complement can end after it",
+					fail_at[u.nt] = name(u.head), grown = true;
+				f = f.unite(follow[u.head].intersect(u.after.mask));
+				if (!fails[u.head].empty() && fails[u.nt].empty())
+					fails[u.nt] = fails[u.head],
+					fail_at[u.nt] = fail_at[u.head], grown = true;
+			}
+			char_set grow = follow[u.nt].unite(f);
+			if (!(grow == follow[u.nt]))
+				follow[u.nt] = std::move(grow), grown = true;
+		}
+	}
+
+	for (const auto& [n, e] : ri.exprs) {
+		if (cc_fns.is_fn(n)) continue;
+		if (!fails[n].empty()) {
+			ri.all_ends[n] = fails[n] + " in " + fail_at[n];
+			continue;
+		}
+		char_set both = alpha[e].intersect(follow[n]);
+		if (both.none()) { ri.longest.insert(n); continue; }
+		// the alphabet is a cheap bound, and the DFA of a rule that a parse
+		// uses gives the exact characters
+		ri.undecided[n] = { std::move(follow[n]), std::move(both) };
+	}
+}
+
+template <typename C, typename T>
+bool grammar<C, T>::regular_longest(size_t nt) const {
+	auto& ri = regular();
+	if (ri.longest.contains(nt)) return true;
+	auto it = ri.undecided.find(nt);
+	if (it == ri.undecided.end()) return false;
+	auto [follow, both] = std::move(it->second);
+	ri.undecided.erase(it);
+	std::size_t steps = 1 << 16;
+	if (auto cont = ri.store.automaton(ri.exprs.at(nt)).continuations(steps))
+		both = cont->intersect(follow);
+	if (both.none()) return ri.longest.insert(nt), true;
+	std::ostringstream os;
+	os << "U+" << std::hex << std::uppercase << both.ranges[0].first;
+	ri.all_ends[nt] = "a character that continues it can follow it: "
+		+ os.str();
+	return false;
 }
 
 } // namespace idni

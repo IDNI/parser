@@ -2,6 +2,7 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 
 #include "hashing.h"
@@ -45,9 +46,11 @@ inline bool char_set::full(code max) const {
 }
 
 inline char_set char_set::unite(const char_set& o) const {
-	std::vector<std::pair<code, code>> all(ranges);
-	all.insert(all.end(), o.ranges.begin(), o.ranges.end());
-	std::sort(all.begin(), all.end());
+	// both lists are sorted, so a merge keeps the order without a sort
+	std::vector<std::pair<code, code>> all;
+	all.reserve(ranges.size() + o.ranges.size());
+	std::merge(ranges.begin(), ranges.end(), o.ranges.begin(), o.ranges.end(),
+		std::back_inserter(all));
 	char_set r;
 	r.edge = edge || o.edge;
 	for (const auto& [lo, hi] : all) {
@@ -702,6 +705,69 @@ std::size_t dfa<C>::complete() {
 		}
 	}
 	return states_.size();
+}
+
+template <typename C>
+std::optional<char_set> dfa<C>::continuations(std::size_t& steps) {
+	// A byte DFA has a class for each byte. Bytes in the same sets step
+	// alike, so one byte of each such group is enough.
+	std::vector<std::uint32_t> reps, group(nclass_);
+	if constexpr (sizeof(C) == 1) {
+		std::vector<std::uint32_t> sets, behind;
+		rs_.sets_of(root_, sets, behind);
+		sets.insert(sets.end(), behind.begin(), behind.end());
+		std::map<std::vector<bool>, std::uint32_t> sig;
+		for (std::uint32_t c = 0; c != nclass_; ++c) {
+			std::vector<bool> key(sets.size());
+			for (size_t j = 0; j != sets.size(); ++j)
+				key[j] = rs_.set_of(sets[j]).contains(c);
+			auto [it, fresh] = sig.try_emplace(std::move(key), c);
+			if (fresh) reps.push_back(c);
+			group[c] = it->second;
+		}
+	} else for (std::uint32_t c = 0; c != nclass_; ++c)
+		reps.push_back(c), group[c] = c;
+	std::vector<state_id> todo;
+	for (std::uint32_t p = 0; p <= nclass_; ++p) todo.push_back(start(p));
+	std::vector<bool> done, cont(nclass_);
+	while (!todo.empty()) {
+		const state_id s = todo.back();
+		todo.pop_back();
+		const size_t i = static_cast<size_t>(s);
+		if (done.size() <= i) done.resize(i + 1, false);
+		if (done[i]) continue;
+		done[i] = true;
+		if (s == dead_) continue;
+		for (std::uint32_t c : reps) {
+			state_id t = next_[i * stride() + c];
+			if (t < 0) {
+				if (!steps) return std::nullopt;
+				--steps, t = step(s, c);
+			}
+			// a step to the dead state continues nothing
+			if (t == dead_) continue;
+			todo.push_back(t);
+			std::uint8_t a = acc_[i * (stride() + 1) + c];
+			if (a > 1) {
+				if (!steps) return std::nullopt;
+				--steps, a = accepts(s, c);
+			}
+			if (a) cont[c] = true;
+		}
+	}
+	char_set r;
+	auto add = [&r](code lo, code hi) {
+		if (!r.ranges.empty() && r.ranges.back().second + 1 == lo)
+			r.ranges.back().second = hi;
+		else r.ranges.push_back({ lo, hi });
+	};
+	if constexpr (sizeof(C) == 1) {
+		for (code x = 0; x <= store<C>::max_code; ++x)
+			if (cont[group[class_of(static_cast<C>(x))]]) add(x, x);
+	} else for (size_t i = 0; i != bounds_.size(); ++i)
+		if (cont[bound_class_[i]]) add(bounds_[i], i + 1 < bounds_.size()
+			? bounds_[i + 1] - 1 : store<C>::max_code);
+	return r;
 }
 
 template <typename C>
