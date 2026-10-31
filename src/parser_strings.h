@@ -31,6 +31,8 @@ using id_t = idni::int_t;
 	X(regular_end_drops,          "regular end filter dropped ends") \
 	X(regular_end_dropped,        "regular end filter dropped advances") \
 	X(regular_end_kept,           "regular end filter kept advances") \
+	X(regular_longest_rules,      "regular longest end rules") \
+	X(regular_longest_dropped,    "regular longest end dropped ends") \
 	X(regular_span_parses,        "regular span parses") \
 	X(regular_span_failures,      "regular span parse failures") \
 	X(regular_span_us,            "regular span parse microseconds") \

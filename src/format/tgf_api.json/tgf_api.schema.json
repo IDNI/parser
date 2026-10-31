@@ -100,6 +100,7 @@
 			"enum": [
 				"first-sets",
 				"regular-end-filter",
+				"regular-longest-end",
 				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",
@@ -148,6 +149,7 @@
 			"enum": [
 				"first-sets",
 				"regular-end-filter",
+				"regular-longest-end",
 				"build-shaping",
 				"auto-disambiguate",
 				"trim-terminals",
@@ -197,6 +199,9 @@
 					"type": "boolean"
 				},
 				"regular-end-filter": {
+					"type": "boolean"
+				},
+				"regular-longest-end": {
 					"type": "boolean"
 				},
 				"build-shaping": {
@@ -336,6 +341,7 @@
 			"required": [
 				"first-sets",
 				"regular-end-filter",
+				"regular-longest-end",
 				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",
