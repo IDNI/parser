@@ -262,6 +262,20 @@ TEST_SUITE("regular scan: the cases") {
 		check(ts, false);
 	}
 
+	TEST_CASE("unbounded complements keep the Earley span context") {
+		tally t, ts;
+		const string g = "start => x '|' w.\n"
+			"x => 'a'.\n"
+			"w => 'a' | 'b' ~'c'.\n";
+		auto inputs = words("abc|", 4);
+		inputs.push_back("a|bxx");
+		inputs.push_back("a|bc");
+		compare(g, inputs, t);
+		compare(g, inputs, ts, true);
+		check(t);
+		check(ts);
+	}
+
 	TEST_CASE("@inline and the helpers of groups, options and repetitions") {
 		tally t, ts;
 		const string g = "@inline w.\n"
@@ -375,6 +389,32 @@ TEST_SUITE("regular scan: dynamic rules") {
 		{
 			REQUIRE(id < g.size());
 			CHECK(g(id) == g.nt("w"));
+		}
+	}
+}
+
+TEST_SUITE("regular scan: errors") {
+
+	TEST_CASE("a rejected scan reports the original partial prefix") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"start => w 'z'. w => 'a' 'b'.");
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		parser<char> p(g);
+		for (const string in : { "aq", "abq", "" })
+		for (bool first : { false, true }) {
+			auto off = p.parse(in.data(), in.size(),
+				{ .first_sets = first, .regular_scan = false });
+			REQUIRE_FALSE(off.found);
+			const string expected = off.parse_error.to_str(
+				parser<char>::error::INFO_ROOT_CAUSE);
+			auto on = p.parse(in.data(), in.size(),
+				{ .first_sets = first });
+			CHECK_FALSE(on.found);
+			CHECK(on.parse_error.loc == off.parse_error.loc);
+			CHECK(on.parse_error.to_str(parser<char>::error::INFO_ROOT_CAUSE)
+				== expected);
 		}
 	}
 }

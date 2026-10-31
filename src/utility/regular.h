@@ -203,8 +203,10 @@ public:
 		std::size_t start);
 	/// Calls on_end(k) for each match of the first k characters that
 	/// next(k) gives, nullopt at the end of the input. Gives the steps.
+	/// With universal set, stop at a state that accepts every continuation.
 	template <typename N, typename F>
-	std::size_t ends_from(std::optional<C> prev, N&& next, F&& on_end);
+	std::size_t ends_from(std::optional<C> prev, N&& next, F&& on_end,
+		bool* universal = nullptr);
 	/// True when a built state has the expression r.
 	bool has_state(expr r) const;
 
