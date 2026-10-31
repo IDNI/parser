@@ -341,6 +341,63 @@ TEST_SUITE("regular scan: the cases") {
 	}
 }
 
+TEST_SUITE("regular scan: streams") {
+
+	TEST_CASE("scan lookahead stops at the input limit") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"@use char class eof. start => w. w => 'a'+ eof.");
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		parser<char> p(g);
+		for (bool scan : { false, true }) {
+			parser<char>::parse_options po{ .max_length = 2 };
+			po.regular_scan = scan;
+			CHECK(p.parse("aax", 3, po).found);
+			istringstream input("aax");
+			CHECK(p.parse(input, po).found);
+			po.max_length = 0;
+			po.eof = '#';
+			CHECK(p.parse("aa#x", 4, po).found);
+			istringstream stopped("aa#x");
+			CHECK(p.parse(stopped, po).found);
+		}
+	}
+
+	TEST_CASE("scan lookahead keeps the stream position") {
+		struct stream_buffer : stringbuf {
+			bool seekable;
+			stream_buffer(const string& input, bool seekable)
+				: stringbuf(input), seekable(seekable) {}
+			pos_type seekoff(off_type off, ios_base::seekdir dir,
+				ios_base::openmode mode) override {
+				return seekable ? stringbuf::seekoff(off, dir, mode)
+					: pos_type(-1);
+			}
+			pos_type seekpos(pos_type pos, ios_base::openmode mode) override {
+				return seekable ? stringbuf::seekpos(pos, mode) : pos_type(-1);
+			}
+		};
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"start => w 'd'. w => 'a' 'b' 'c'.");
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		parser<char> p(g);
+		auto baseline = p.parse("abcd", 4, { .regular_scan = false });
+		REQUIRE(baseline.found);
+		const string expected = text(baseline.get_bintree());
+		for (bool seekable : { false, true })
+		for (bool scan : { false, true }) {
+			stream_buffer buffer("abcd", seekable);
+			istream input(&buffer);
+			auto r = p.parse(input, { .regular_scan = scan });
+			CHECK(r.found);
+			CHECK(text(r.get_bintree()) == expected);
+		}
+	}
+}
+
 TEST_SUITE("regular scan: dynamic rules") {
 
 	TEST_CASE("a new dynamic head invalidates the cached DFA") {
