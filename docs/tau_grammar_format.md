@@ -132,6 +132,8 @@ identifier => chars & ~keyword.
 
 A negation is a conjunct of a production. A negation inside a sequence, as in `a => 'b' ~'c'.`, has no span of its own, so the grammar load gives an error. Put the negation into its own production or group, as in `a => 'b' c. c => d & ~'c'.`.
 
+The positive conjunct of a production gives the span that its negations check. A production with negations only, as in `a => ~b & ~c.`, has no such span, so it matches almost no span of the input. The grammar load gives a warning for it.
+
 A negation must not depend on itself over one span of the input, as in `a => d & ~b. b => d & ~a.`. If an input reaches such a cycle, the parse fails. Its error names the span and the nonterminals of the cycle.
 
 ### lookahead and lookbehind

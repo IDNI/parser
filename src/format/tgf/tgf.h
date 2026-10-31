@@ -1381,11 +1381,31 @@ private:
 			for (auto& f : fs) r = r + factor(sym, f, fs.size() > 1);
 			return r;
 		}
+		/// True when @p t, a concatenation, is one negation of a term
+		/// that matches characters.
+		bool lone_negation(const trv& t) {
+			auto fs = (t || tgf_parser::factor)();
+			if (fs.size() != 1) return false;
+			auto f = fs[0] | trv::only_child;
+			return (f | trv::nonterminal) == tgf_parser::neg
+				&& !lookahead_only(f | tgf_parser::term
+							| trv::only_child);
+		}
 		prods_t conjunction(const prods_t& sym,	const trv& t) {
 			//print_node(std::cout << "conjunction: ", t.value()) << "\n";
 			prods_t r{};
-			for (auto& c : (t || tgf_parser::concatenation)())
+			bool negations_only = true;
+			for (auto& c : (t || tgf_parser::concatenation)()) {
+				negations_only = negations_only && lone_negation(c);
 				r = r & concatenation(sym, c);
+			}
+			// the positive conjunct gives the span the negations check
+			if (negations_only && diag) {
+				auto [line, col] = position(t);
+				diag->warning(messages::negation_only, {
+					{ label::name, sym.to_lit().to_std_string() },
+					{ label::line, line }, { label::col, col } });
+			}
 			return r;
 		}
 		prods_t get_new_name(const prods_t& sym,
