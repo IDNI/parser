@@ -1259,6 +1259,8 @@ struct lr0_automaton {
 		std::vector<std::uint64_t> items;
 		/// the heads of the completed items
 		std::vector<uint32_t> done;
+		/// the head and the production of each completed item
+		std::vector<std::pair<uint32_t, uint32_t>> ends;
 		std::vector<symbol> steps;
 		/// sorted by the nonterminal
 		std::vector<wait> waits;
@@ -1706,10 +1708,13 @@ public:
 		/// Give only the longest end of a scan whose grammar proves that
 		/// no complete parse uses a shorter one.
 		bool regular_longest_end = true;
-		/// Run the recognizer with LR(0) states before the item engine,
-		/// on the bintree path. The item engine still gives the result,
-		/// the tree and the error, and a different accept is an error.
+		/// Recognize with LR(0) states on the bintree path, with no binarize.
+		/// A rejected input runs the item engine for the error. An accept has
+		/// no item chart: chart_set, packs_chart, live_item_count give nothing.
 		bool lr0_states = false;
+		/// A test mode of lr0_states: the item engine also runs and gives
+		/// the result, and a different accept is an error.
+		bool lr0_check = false;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -2344,7 +2349,8 @@ private:
 	result _parse();
 	bool lr0_applies() const;
 	/// The accept of the recognizer with LR(0) states, null when it does
-	/// not run. The input moves back to its start.
+	/// not run. When it gives the tree, lr0_ keeps its chart. Else the
+	/// input moves back to its start.
 	std::optional<bool> lr0_recognize();
 	std::pair<container_iter, bool> add(container_t& t, const item& i);
 	bool nullable(const item& i) const;
@@ -2439,6 +2445,9 @@ private:
 	}
 	/// The parser of the span parses of the build, made on first use.
 	std::unique_ptr<parser> span_parser_ = {};
+	/// The chart of the recognizer with LR(0) states, which the build
+	/// reads in place of S.
+	std::unique_ptr<lr0_recognizer<C, T>> lr0_ = {};
 	/// A span parse keeps all trees of its root, so the root of a helper
 	/// gives its children.
 	bool span_root_ = false;
