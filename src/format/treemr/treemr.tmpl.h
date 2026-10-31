@@ -445,6 +445,8 @@ struct capture_state {
 	std::vector<tref>                 ends;      // exclusive end, parallel to v
 	std::vector<std::pair<size_t, tref>> trail;      // (index, previous v)
 	std::vector<std::pair<size_t, tref>> end_trail;  // (index, previous end)
+	// the nodes that capture 1 must not bind again, for search_each()
+	const std::unordered_set<tref>* taken = nullptr;
 
 	explicit capture_state(int n)
 		: v(static_cast<size_t>(n < 0 ? 0 : n), nullptr)
@@ -671,6 +673,9 @@ bool matcher<NodeT>::match_node(tref n,
 			}
 			caps.rollback(m);
 		}
+		if (atom_ok && p.capture_idx == 0 && !zero_width && caps.taken
+			&& caps.taken->contains(n))
+			atom_ok = false;
 		// A zero-width match has no node to point at: record
 		// nullptr instead of the group's anchor position.
 		if (atom_ok && p.capture_idx >= 0
@@ -915,6 +920,46 @@ auto matcher<NodeT>::search_all(tref root,
 				matches.push_back(std::move(m));
 			}
 		}
+		return true;
+	};
+	pre_order<NodeT>(root).search(visit);
+	return matches;
+}
+
+template <typename NodeT>
+auto matcher<NodeT>::search_each(tref root,
+	ambig_mode mode) const -> std::vector<match_result>
+{
+	std::vector<match_result> matches;
+	if (!root) return matches;
+	std::unordered_map<tref, bool> amb_seen;
+	// each new match binds capture 1 to a node no earlier match bound
+	auto each_at = [&](tref candidate, bool at_root) {
+		std::unordered_set<tref> taken;
+		while (true) {
+			capture_state caps(pat_.num_captures);
+			caps.taken = &taken;
+			if (!try_at_root(candidate, caps, mode, at_root)
+				|| (mode == ambig_mode::FORBID
+					&& subtree_has_amb(candidate, amb_seen)))
+				return;
+			match_result m;
+			m.root = candidate;
+			m.captures = std::move(caps.v);
+			m.capture_ends = std::move(caps.ends);
+			const tref first = m.captures.empty()
+				? nullptr : m.captures.front();
+			matches.push_back(std::move(m));
+			if (!first || !taken.insert(first).second) return;
+		}
+	};
+	if (pat_.root_anchored) {
+		each_at(root, true);
+		return matches;
+	}
+	// ANY/ALL also visit nodes below an __AMB__ alternative.
+	auto visit = [&](tref candidate, tref parent) -> bool {
+		if (!is_amb(parent)) each_at(candidate, candidate == root);
 		return true;
 	};
 	pre_order<NodeT>(root).search(visit);

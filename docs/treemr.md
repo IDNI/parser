@@ -12,7 +12,7 @@ treemr (tree match and replace) matches a text pattern against a parse tree. It 
 | Operation | Question | Calls |
 |---|---|---|
 | match | Does the root itself match the pattern? | `match` |
-| search | Does the pattern match at a node below the root? | `search`, `search_all` |
+| search | Does the pattern match at a node below the root? | `search`, `search_all`, `search_each` |
 | replace | Change each match into a new node | `replace`, `replace_if`, `replace_until`, `replace_fixpoint`, `trim`, `trim_top` |
 
 A pattern compiles into a `compiled_pattern`, which does not depend on a tree type. A `matcher` runs it on a tree through a `node_adapter`.
@@ -148,17 +148,20 @@ bool match(tref root, match_result& m, ambig_mode mode = ambig_mode::FORBID) con
 Is `true` when `root` itself is the match root. The second form also fills `m`.
 
 
-## search and search_all
+## search, search_all and search_each
 
 ```
 bool search(tref root, ambig_mode mode = ambig_mode::FORBID) const;
 bool search(tref root, match_result& m, ambig_mode mode = ambig_mode::FORBID) const;
 std::vector<match_result> search_all(tref root, ambig_mode mode = ambig_mode::FORBID) const;
+std::vector<match_result> search_each(tref root, ambig_mode mode = ambig_mode::FORBID) const;
 ```
 
 `search` is `true` when the pattern matches at a node of the tree below `root`, or at `root`.
 
 `search_all` gives the first match of each match root.
+
+`search_each` gives one match for each node that capture 1 can bind at a match root. For example, `row > (',')` on the text `1,2,3` gives one match with `search_all`, and two matches with `search_each`. A pattern with no capture gives the same matches as `search_all`.
 
 
 ## replace
@@ -257,7 +260,7 @@ A `matcher<NodeT>` asks the adapter about the nodes:
 auto m = matcher<my_node>(std::move(compiled), std::move(adapter));
 ```
 
-`lcrs_tree<T>` in `utility/tree.h` has eight of these operations as members: `match`, `search`, `search_all`, `replace`, `replace_if`, `replace_until`, `trim` and `trim_top`. For example, `t.search(m)` and `t.replace(m, fn)`. It has no `replace_fixpoint`.
+`lcrs_tree<T>` in `utility/tree.h` has eight of these operations as members: `match`, `search`, `search_all`, `replace`, `replace_if`, `replace_until`, `trim` and `trim_top`. For example, `t.search(m)` and `t.replace(m, fn)`. It has no `search_each` and no `replace_fixpoint`.
 
 
 ## Example
@@ -283,12 +286,13 @@ int main() {
 	auto m = matcher_for<char, char>(nts, "row > (cell)");
 	if (!m.has_value()) return 1;
 	std::cout << m.value().search(root) << ' '
-		<< m.value().search_all(root).size() << '\n';
+		<< m.value().search_all(root).size() << ' '
+		<< m.value().search_each(root).size() << '\n';
 }
 ```
 
 The program prints:
 
 ```
-1 1
+1 1 3
 ```
