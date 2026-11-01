@@ -1039,7 +1039,7 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	// a guard change can open or close a cycle, and each grammar change
 	// ends here
 	check_negation_cycles();
-	regular_.reset();
+	regular_.clear();
 }
 template <typename C, typename T>
 void grammar<C, T>::derive_char_classes(bool on) {
@@ -1728,7 +1728,7 @@ bool grammar<C, T>::is_retired(size_t idx) const {
 }
 template <typename C, typename T>
 void grammar<C, T>::link(size_t idx) {
-	regular_.reset();
+	regular_.clear();
 	auto& l = dynamic_[idx].l;
 	// A new dynamic head can change every set that depends on it.
 	if (l.nt() && !first_sets_.empty() && (l.n() >= first_sets_.size()

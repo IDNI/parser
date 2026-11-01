@@ -13,12 +13,13 @@
 namespace idni {
 
 template <typename C, typename T>
-regular_info<T>& grammar<C, T>::regular() const {
-	if (!regular_) {
-		regular_ = std::make_unique<regular_info<T>>();
-		compute_regular(*regular_);
-	}
-	return *regular_;
+regular_info<T>& grammar<C, T>::regular() const { return regular(start); }
+
+template <typename C, typename T>
+regular_info<T>& grammar<C, T>::regular(const lit<C, T>& from) const {
+	auto [it, fresh] = regular_.try_emplace(from.nt() ? from.n() : SIZE_MAX);
+	if (fresh) compute_regular(it->second, from);
+	return it->second;
 }
 
 template <typename C, typename T>
@@ -36,7 +37,7 @@ idni::diagnostics::result<void> grammar<C, T>::check_regular() const {
 			ps::messages::not_regular,
 			{ { ps::label::name, to_std_string(nts.get(n)) },
 			  { ps::label::value, it != ri.reasons.end() ? it->second
-				: std::string("not a rule with productions") } });
+				: std::string("not reachable from the start") } });
 	}
 	if (!ok) return r;
 	return r.with_value();
@@ -54,7 +55,9 @@ size_t grammar<C, T>::regular_leaf_production(size_t nt) {
 }
 
 template <typename C, typename T>
-void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
+void grammar<C, T>::compute_regular(regular_info<T>& ri,
+	const lit<C, T>& from) const
+{
 	using regular::expr;
 	auto& rs = ri.store;
 	auto name = [this](size_t n) { return to_std_string(nts.get(n)); };
@@ -79,23 +82,27 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 		return n;
 	};
 
-	// the reference graph of all rules, because a parse can start at each
+	// the reference graph of the nonterminals reachable from the start
 	std::vector<size_t> nodes;
 	std::map<size_t, size_t> index;
-	for (size_t n = 0; n != ntsm_by_nt.size(); ++n)
-		if (!is_look(n) && prods_of(n))
-			index.emplace(n, nodes.size()), nodes.push_back(n);
+	if (from.nt() && prods_of(from.n()))
+		index.emplace(from.n(), 0), nodes.push_back(from.n());
 	std::vector<std::vector<graph_edge>> out;
-	for (size_t n : nodes) {
+	for (size_t i = 0; i < nodes.size(); ++i) {
 		std::vector<graph_edge> edges;
-		for (size_t p : *prods_of(n))
+		for (size_t p : *prods_of(nodes[i]))
 			for (const lits<C, T>& c : G[p].second)
-				for (const lit<C, T>& l : c)
-					if (auto t = target(l))
-						edges.push_back({ index.at(*t), false });
+				for (const lit<C, T>& l : c) {
+					auto t = target(l);
+					if (!t) continue;
+					auto [it, fresh] = index.try_emplace(*t,
+						nodes.size());
+					if (fresh) nodes.push_back(*t);
+					edges.push_back({ it->second, false });
+				}
 		out.push_back(std::move(edges));
 	}
-	ri.rules.insert(nodes.begin(), nodes.end());
+	ri.reachable.insert(nodes.begin(), nodes.end());
 	const std::vector<size_t> comp = components(out);
 	size_t ncomp = 0;
 	for (size_t c : comp) ncomp = std::max(ncomp, c + 1);
@@ -403,11 +410,11 @@ void grammar<C, T>::compute_longest(regular_info<T>& ri, L& look_set,
 		return std::pair{ k, k == lookahead::not_ahead
 			|| k == lookahead::not_behind ? s->complement(top) : *s };
 	};
-	// The productions of the parse: no lookaround, class or DFA leaf rule.
-	// All of them count, so that the proof holds for each parse start.
+	// the productions of the parse: no lookaround, class or DFA leaf rule
 	std::vector<std::pair<size_t, size_t>> prods;
 	for (size_t h = 0; h != n_nts && h < ntsm_by_nt.size(); ++h) {
-		if (is_look(h) || cc_fns.is_fn(h)) continue;
+		if (is_look(h) || cc_fns.is_fn(h) || !ri.reachable.contains(h))
+			continue;
 		for (size_t p : ntsm_by_nt[h]) prods.push_back({ h, p });
 	}
 
@@ -507,7 +514,12 @@ void grammar<C, T>::compute_longest(regular_info<T>& ri, L& look_set,
 
 template <typename C, typename T>
 bool grammar<C, T>::regular_longest(size_t nt) const {
-	auto& ri = regular();
+	return regular_longest(start, nt);
+}
+
+template <typename C, typename T>
+bool grammar<C, T>::regular_longest(const lit<C, T>& from, size_t nt) const {
+	auto& ri = regular(from);
 	if (ri.longest.contains(nt)) return true;
 	auto it = ri.undecided.find(nt);
 	if (it == ri.undecided.end()) return false;
