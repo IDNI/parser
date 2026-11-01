@@ -13,7 +13,7 @@ namespace idni {
 /// The defaults of the parse options that a program can set before its
 /// first parse. A parse_options value and the option set read them.
 struct parse_defaults_t {
-	bool lr0_states = false;
+	bool lr0_states = true;
 };
 inline parse_defaults_t& parse_defaults() {
 	static parse_defaults_t d;
