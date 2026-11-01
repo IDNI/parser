@@ -332,7 +332,7 @@ struct lr0_recognizer {
 
 	parser_type& p;
 	grammar<C, T>& g;
-	automaton a;
+	automaton& a;
 	size_t start_nt;
 	// the closed sets: the entries and the items that wait for a
 	// nonterminal, and the completed items by head and origin, as
@@ -366,8 +366,7 @@ struct lr0_recognizer {
 	size_t entries = 0, entry_items = 0, items = 0;
 
 	lr0_recognizer(parser_type& p, size_t start_nt) : p(p), g(p.g),
-		a(p.g, [&p](size_t x) { return p.regular_leaf(x); }),
-		start_nt(start_nt) {}
+		a(p.lr0_automaton_of(start_nt)), start_nt(start_nt) {}
 
 	open_set& open_at(size_t at) {
 		while (open.size() <= at - n) open.emplace_back();
@@ -877,6 +876,22 @@ struct lr0_recognizer {
 	}
 };
 
+// The automaton reads the grammar and the regular scan of the parse only.
+template <typename C, typename T>
+lr0_automaton<C, T>& parser<C, T>::lr0_automaton_of(size_t start) {
+	if (lr0_changes_ != g.changes())
+		lr0_automata_.clear(), lr0_changes_ = g.changes();
+	std::vector<bool> scanned(regular_scan_.size());
+	for (size_t x = 0; x != scanned.size(); ++x) scanned[x] = regular_leaf(x);
+	lr0_kept& k = lr0_automata_[start];
+	if (!k.a || k.scanned != scanned) {
+		k.scanned = scanned;
+		k.a = std::make_unique<lr0_automaton<C, T>>(g,
+			[scanned = std::move(scanned)](size_t x) {
+				return x < scanned.size() && scanned[x]; });
+	}
+	return *k.a;
+}
 // The build of a binarized tree reads the incomplete items.
 template <typename C, typename T>
 bool parser<C, T>::lr0_applies() const {
@@ -897,6 +912,7 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 	predictions_by_first.clear(), rest_fits_.clear();
 	cycle_ = {};
 	auto lr = std::make_unique<lr0_recognizer<C, T>>(*this, start_lit.n());
+	MC(const size_t kept_states = lr->a.size();)
 	const std::optional<bool> r = lr->run();
 	const bool tree = r && *r && !po.lr0_check;
 #ifdef TAU_PARSER_MEASURE_COUNTERS
@@ -908,6 +924,7 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 		cnt.lr0_entry_items = lr->entry_items;
 		cnt.lr0_items = lr->items;
 		cnt.lr0_states = lr->a.size();
+		cnt.lr0_new_states = lr->a.size() - kept_states;
 		cnt.lr0_transitions = lr->a.transitions();
 		cnt.lr0_chart_kb = lr->chart_bytes() / 1024;
 		cnt.lr0_chart_peak_kb = lr->peak_bytes / 1024;

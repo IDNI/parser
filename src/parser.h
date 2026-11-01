@@ -842,6 +842,9 @@ public:
 		std::ostream& os) const;
 	/// Guard name of production @p p, or nullptr when it is not guarded.
 	const std::string* production_guard(size_t p) const;
+	/// The count of the changes of the enabled productions. A parser keeps
+	/// what it derives from them while the count stays the same.
+	size_t changes() const { return changes_; }
 	/// Prints a production rule with index p into ostream os.
 	std::ostream& print_production(std::ostream& os,
 		size_t p, bool print_ids = false,
@@ -1020,6 +1023,7 @@ private:
 	/// The names that a parse adds, apart from the shared table nts. Made
 	/// on first use, so a grammar whose parses add no name makes no table.
 	std::unique_ptr<nonterminals<C, T>> runtime_nts_;
+	size_t changes_ = 0;
 	/// One cached `A => ch` production per derived class and character,
 	/// shared by every guard state. Keyed by nonterminal then character.
 	std::map<size_t, std::map<T, size_t>> cc_char_prods_ = {};
@@ -2472,6 +2476,17 @@ private:
 	/// The chart of the recognizer with LR(0) states, which the build
 	/// reads in place of S.
 	std::unique_ptr<lr0_recognizer<C, T>> lr0_ = {};
+	/// The LR(0) automaton of a start and the regular scan that it reads.
+	struct lr0_kept {
+		std::vector<bool> scanned;
+		std::unique_ptr<lr0_automaton<C, T>> a;
+	};
+	/// The automata of the starts for the grammar changes lr0_changes_.
+	/// A parse makes only the states that it reads, so the next parse
+	/// reads them again.
+	ankerl::unordered_dense::map<size_t, lr0_kept> lr0_automata_ = {};
+	size_t lr0_changes_ = 0;
+	lr0_automaton<C, T>& lr0_automaton_of(size_t start);
 	/// A span parse keeps all trees of its root, so the root of a helper
 	/// gives its children.
 	bool span_root_ = false;

@@ -401,6 +401,49 @@ TEST_SUITE("lr0 states: the cases") {
 		CHECK(t.dead > text.size());
 	}
 
+	TEST_CASE("a kept automaton gives the trees and the errors of a new one") {
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, "start => line+.\n"
+			"line => w (' ' w)* '\\n'.\n"
+			"w => 'a' 'b' | 'a' w 'b'.\n"
+			"w[g] => 'c'.\n"
+			"w[h] => 'd' w.\n");
+		g.productions_disable("g"), g.productions_disable("h");
+		parser<char> kept(g);
+		auto parse = [&g](parser<char>& p, const string& in, const char* s) {
+			return p.parse(in.data(), in.size(), { .start = g.nt(s).n(),
+				.measure_counters = true, .lr0_states = true });
+		};
+		// the new states of the kept parser
+		auto same = [&](const string& in, const char* s) {
+			auto k = parse(kept, in, s);
+			const string kt = text(k.found ? k.get_bintree() : nullptr);
+			const string ke = error_text(k);
+			CHECK(counter(k.report(), "lr0 runs") == 1);
+			parser<char> fresh(g);
+			auto f = parse(fresh, in, s);
+			INFO(in);
+			CHECK(k.found == f.found);
+			CHECK(kt == text(f.found ? f.get_bintree() : nullptr));
+			CHECK(ke == error_text(f));
+			return counter(k.report(), "lr0 new states");
+		};
+		CHECK(same("ab aabb\n", "start") > 0);
+		CHECK(same("ab aabb\n", "start") == 0);
+		CHECK(same("aabb", "w") > 0);
+		CHECK(same("ab aabb\n", "start") == 0);
+		CHECK(same("aabb", "w") == 0);
+		same("aab ab\n", "start");
+		same("c ab\n", "start");
+		// a guard change drops the automata
+		g.productions_enable("g");
+		CHECK(same("c ab\n", "start") > 0);
+		CHECK(same("acb", "w") > 0);
+		g.productions_disable("g"), g.productions_enable("h");
+		CHECK(same("dab ddab\n", "start") > 0);
+		same("c ab\n", "start");
+	}
+
 	TEST_CASE("a conjunct that completes another group at its origin") {
 		tally t;
 		compare("start => r.\n"
