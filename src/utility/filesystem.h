@@ -90,13 +90,9 @@ result<size_t> size(const path& p);
  */
 result<bool> unlink(const path& p);
 
-/**
- * @brief Writes content to a file, creating or overwriting it.
- * @param p the path to the file.
- * @param content the bytes to write.
- * @return on success, true. On failure, an error with code::io_error
- * and the failing path in label::path.
- */
+/// Writes @p content to a file, creating or overwriting it. A failure is
+/// code::io_error with label::path. An open error also gives the system
+/// error number in label::error_number.
 result<bool> write(const path& p, std::string_view content);
 
 /**
@@ -152,20 +148,14 @@ class file_ostream;
  */
 result<file_ostream> open_private_append(const path& p);
 
-/**
- * @brief Reads a whole file.
- * @param p the path to the file.
- * @return on success, the bytes of the file. On failure, an error with
- * code::io_error and the failing path in label::path.
- */
+/// The bytes of a whole file. A failure is code::io_error with label::path.
+/// An open error, and a read error when the system sets one, also gives
+/// the system error number in label::error_number.
 result<std::string> read(const path& p);
 
-/**
- * @brief Opens a C stream on a file.
- * @param p the path to the file.
- * @param mode the fopen mode, for example "rb" or "wb".
- * @return the stream, or null when the file does not open.
- */
+/// Opens a C stream with the fopen mode @p mode, for example "rb" or "wb".
+/// The stream is null when the file does not open. On null, errno holds
+/// the system error number.
 FILE* open_stream(const path& p, const char* mode);
 
 /**
