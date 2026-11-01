@@ -47,6 +47,7 @@
 #define DEFAULT_INCR_GEN_FOREST false
 #define DEFAULT_ENABLE_GC false
 #define DEFAULT_GC_LAG 1
+#define DEFAULT_LR0_COMPACT_MIN 65536
 
 namespace idni {
 
@@ -1728,6 +1729,8 @@ public:
 		/// A test mode of lr0_states: the item engine also runs and gives
 		/// the result, and a different accept is an error.
 		bool lr0_check = false;
+		/// A test sets it lower, so a short input reaches the LR(0) compaction.
+		size_t lr0_compact_min = DEFAULT_LR0_COMPACT_MIN;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>

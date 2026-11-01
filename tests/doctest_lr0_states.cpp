@@ -76,7 +76,7 @@ string error_text(const R& r) {
 
 struct tally {
 	size_t inputs = 0, found = 0, failed = 0, bad = 0, runs = 0,
-		fallback = 0, other_failures = 0;
+		fallback = 0, other_failures = 0, dead = 0;
 	string first;
 };
 
@@ -129,6 +129,7 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 		REQUIRE(repo.set("lr0-check", option_value(false)).has_value());
 		t.runs += runs, t.found += off.found, t.failed += !off.found;
 		t.fallback += counter(on.report(), "lr0 fallback items");
+		t.dead += counter(on.report(), "lr0 dead origins");
 		// a rejected input takes its error from the replay, which counts
 		// no group
 		t.other_failures += off.found
@@ -386,6 +387,18 @@ TEST_SUITE("lr0 states: the cases") {
 			to_std_string(cps[100]) }, t);
 		check(t);
 		CHECK(t.found == t.inputs);
+	}
+
+	TEST_CASE("the waiters of a dead origin go") {
+		tally t;
+		// a line completes all rules that start inside it
+		string text;
+		for (size_t k = 0; k != 300; ++k) text += "ab aabb\n";
+		compare("start => line*.\n"
+			"line => w (' ' w)* '\\n'.\n"
+			"w => 'a' 'b' | 'a' w 'b'.\n", { text, "ab a\n" }, t);
+		check(t);
+		CHECK(t.dead > text.size());
 	}
 
 	TEST_CASE("a conjunct that completes another group at its origin") {

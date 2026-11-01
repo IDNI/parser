@@ -66,7 +66,9 @@ using id_t = idni::int_t;
 	X(lr0_items,                  "lr0 fallback items") \
 	X(lr0_states,                 "lr0 states") \
 	X(lr0_transitions,            "lr0 transitions") \
-	X(lr0_chart_kb,               "lr0 chart kb")
+	X(lr0_chart_kb,               "lr0 chart kb") \
+	X(lr0_chart_peak_kb,          "lr0 chart peak kb") \
+	X(lr0_dead_origins,           "lr0 dead origins")
 
 // Well-known diagnostic label strings. Positive ids are O(1) lookups via
 // str(label). Unknown/dynamic labels are stored per-report with negative ids.
