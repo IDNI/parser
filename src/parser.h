@@ -1884,6 +1884,21 @@ private:
 	static_assert(alignof(cc_index_align_probe) == 64,
 		"the chart index must start on a cache line");
 	alignas(64) cc_index_t sorted_citem, rsorted_citem;
+	/// The tree builders read the index with this, because operator[]
+	/// adds an empty entry for each missing key.
+	static const std::vector<item>& citems(const cc_index_t& index,
+		size_t nt, size_t pos)
+	{
+		static const std::vector<item> none;
+		auto it = index.find({ nt, pos });
+		return it == index.end() ? none : it->second;
+	}
+	/// A debug parse reports the index size after the preprocess and
+	/// again after the tree build, so a test sees a build that grows it.
+	void report_citem_sizes() {
+		report_.info("sorted_citem", {{label::size, sorted_citem.size()}});
+		report_.info("rsorted_citem", {{label::size, rsorted_citem.size()}});
+	}
 
 	/// child scans read the item indexes instead of S
 	bool use_citem_index = false;

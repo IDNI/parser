@@ -13,6 +13,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <random>
 #include <sstream>
 
@@ -3505,5 +3506,72 @@ TEST_SUITE("parser tree: terminal collection") {
 		REQUIRE(r.found);
 		CHECK(parser<char>::tree::get(r.get_bintree()).get_terminals()
 			== input);
+	}
+}
+
+TEST_SUITE("parser tree: chart index") {
+	// Each debug parse reports the index sizes after the preprocess and
+	// again after the tree build. The two pairs must be equal.
+	void check_index_kept(grammar<char>& g, const std::string& input) {
+		for (bool bin : { false, true })
+		for (auto tp : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+		{
+			INFO("binarize " << bin << ", tree path "
+				<< static_cast<int>(tp));
+			parser<char>::options o;
+			o.binarize = bin;
+			parser<char> p(g, o);
+			// a debug parse prints its trace to stdout
+			std::ostringstream trace;
+			auto* out = std::cout.rdbuf(trace.rdbuf());
+			auto r = p.parse(input.data(), input.size(),
+				{ .debug = true, .tree_path = tp });
+			std::cout.rdbuf(out);
+			REQUIRE(r.found);
+			// the bintree path without binarization reads S, not the index
+			if (!bin && tp == parse_tree_path::bintree_path) continue;
+			const auto& rep = r.report();
+			for (std::string_view name : { "sorted_citem",
+				"rsorted_citem" })
+			{
+				INFO("index " << name);
+				std::vector<int64_t> sizes;
+				for (size_t i = 0; i != rep.nodes().size(); ++i)
+					if (rep.str(rep.nodes()[i].key) == name)
+						sizes.push_back(rep.num_attr(i,
+							parser<char>::label::size).value());
+				REQUIRE(sizes.size() == 2);
+				CHECK(sizes[0] > 0);
+				CHECK(sizes[0] == sizes[1]);
+			}
+		}
+	}
+
+	TEST_CASE("a tree build does not grow the chart index") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		auto X     = nts("X");
+		prods<char> ps, a('a'), b('b'), c('c'), nll(lit<char>{});
+		ps(start, (a + prods<char>(X) + prods<char>(X) + c)
+			| (prods<char>(start) + prods<char>(start)));
+		ps(X, (prods<char>(X) + b) | nll);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		check_index_kept(g, "abbcacabc");
+	}
+
+	// The child walk of start => A B reaches position 0 for A, where
+	// no A ends.
+	TEST_CASE("a child walk to a key with no item keeps the index") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		auto A     = nts("A");
+		auto B     = nts("B");
+		prods<char> ps, a('a'), b('b');
+		ps(start, (prods<char>(A) + prods<char>(B)) | prods<char>(B));
+		ps(A, a);
+		ps(B, b | (a + b));
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		check_index_kept(g, "ab");
 	}
 }
