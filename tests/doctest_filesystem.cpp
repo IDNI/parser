@@ -8,6 +8,7 @@
 #include "utility/filesystem.h"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -563,6 +564,17 @@ TEST_CASE("size and unlink of a missing file give errno, not an exit code") {
 	REQUIRE_FALSE(rm.has_value());
 	CHECK(printed(rm.report()).find("errno=") != std::string::npos);
 	CHECK(printed(rm.report()).find("exit code=") == std::string::npos);
+}
+
+TEST_CASE("read of a missing file and write into a missing folder give ENOENT") {
+	using label = idni::parser_strings::label;
+	temp_folder t("fs_errno_read_write");
+	auto rd = fs::read(t.file("missing.txt"));
+	REQUIRE_FALSE(rd.has_value());
+	CHECK(rd.report().error_attr(label::error_number) == ENOENT);
+	auto wr = fs::write(t.file("no_folder/x.txt"), "x");
+	REQUIRE_FALSE(wr.has_value());
+	CHECK(wr.report().error_attr(label::error_number) == ENOENT);
 }
 
 TEST_CASE("open of a missing file gives errno, not an exit code") {
