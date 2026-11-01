@@ -537,7 +537,7 @@ template <typename C, typename T> class parser;
 template <typename C, typename T> struct lr0_recognizer;
 
 /// The regular nonterminals of a grammar and their expressions. The test
-/// covers all enabled productions, so it holds for each parse start.
+/// covers the enabled productions reachable from one parse start.
 template <typename T = char>
 struct regular_info {
 	regular_info() = default;
@@ -547,11 +547,11 @@ struct regular_info {
 	regular_info& operator=(const regular_info&) = delete;
 
 	regular::store<T> store;
-	/// Nonterminals with productions, other than lookarounds
-	std::set<size_t> rules = {};
+	/// Nonterminals with productions, reachable from the start
+	std::set<size_t> reachable = {};
 	/// The expression of each regular nonterminal
 	std::map<size_t, regular::expr> exprs = {};
-	/// The reason of each rule that is not regular
+	/// The reason of each reachable nonterminal that is not regular
 	std::map<size_t, std::string> reasons = {};
 	/// Each regular nonterminal that a nonterminal that is not regular
 	/// references, with these references
@@ -831,11 +831,14 @@ public:
 	/// symbol and the index of the production that recurses.
 	std::vector<std::pair<lit<C, T>, size_t>>
 		nullable_recursive_productions() const;
-	/// The regular test of the enabled productions, computed on first use
-	/// and kept until the productions change.
+	/// The regular test of the enabled productions reachable from the start,
+	/// computed on first use and kept until the productions change.
 	regular_info<T>& regular() const;
-	/// Takes the kept regular analysis of a grammar with the same
-	/// productions, so the first parse computes no analysis.
+	/// The regular test from the start @p from of a parse, which can reach
+	/// other rules than the start of the grammar.
+	regular_info<T>& regular(const lit<C, T>& from) const;
+	/// Takes each kept regular analysis of a grammar with the same
+	/// productions, so the first parse from that start computes no analysis.
 	void adopt_regular(const grammar& prototype);
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 	/// The number of regular analyses that this grammar computed.
@@ -844,6 +847,8 @@ public:
 	/// True when a scan of the regular nonterminal nt can give its longest
 	/// end only. The first call for a rule may walk its DFA.
 	bool regular_longest(size_t nt) const;
+	/// The same test for a parse from the start @p from.
+	bool regular_longest(const lit<C, T>& from, size_t nt) const;
 	/// An error for each nonterminal of the option regular that is not
 	/// regular, with the reason.
 	[[nodiscard]] idni::diagnostics::result<void> check_regular() const;
@@ -1144,12 +1149,13 @@ private:
 		{ static_cast<size_t>(-1), static_cast<size_t>(-1) };
 	/// The errors and the warnings that check_negation_cycles() keeps.
 	idni::diagnostics::report cycle_report_ = {};
-	/// The result of regular(), null until its first use.
-	mutable std::unique_ptr<regular_info<T>> regular_ = {};
+	/// The results of regular() by the start nonterminal, SIZE_MAX for a
+	/// start that is not a nonterminal. A node of the map does not move.
+	mutable std::map<size_t, regular_info<T>> regular_ = {};
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 	mutable size_t regular_analyses_ = 0;
 #endif
-	void compute_regular(regular_info<T>& ri) const;
+	void compute_regular(regular_info<T>& ri, const lit<C, T>& from) const;
 	/// Proves the regular nonterminals whose scan can give the longest end
 	/// only, with the lookaround sets and the class sets of compute_regular.
 	template <typename L, typename S>
@@ -2473,6 +2479,8 @@ private:
 		std::uint8_t longest = 2;
 	};
 	std::vector<regular_scan_entry> regular_scan_ = {};
+	/// The start of the regular test that regular_scan_ reads.
+	lit<C, T> regular_start_ = {};
 	/// The (nonterminal, position) pairs that the scan ran for.
 	ankerl::unordered_dense::set<std::uint64_t> regular_done_ = {};
 	void regular_scan_init(const lit<C, T>& start_lit);

@@ -288,21 +288,21 @@ See [`TGF test files`](tgf.test.md) for the `.tgf.test` file format that this co
 
 ## regular
 
-`regular` shows the regular test of the grammar (see [`@regular`](tau_grammar_format.md#regular)). The test covers all rules, so its result is the same for each start.
+`regular` shows the regular test of the grammar (see [`@regular`](tau_grammar_format.md#regular)). The test covers the rules that the start reaches. `--start` selects the start. A parse from another start gets its own test.
 
 ```
 tgf <tgf file> regular [ <name> ... ] [ <options> ]
 ```
 
-The first line gives four counts: the rules, the regular rules, the rules that are not regular and the regular rules that a rule that is not regular uses. With no name, the command then prints four lists:
+The first line gives four counts: the rules that the start reaches, the regular rules, the rules that are not regular and the regular rules that a rule that is not regular uses. With no name, the command then prints four lists:
 - `predicted`: these regular rules, with the size of the expression, the DFA states, the count of references and the name.
 - `not regular`: each rule that is not regular, with its reason.
 - `longest end`: each regular rule whose scan gives only its longest end.
 - `all ends`: each other regular rule, with the reason why its scan keeps all ends.
 
-With names, the command prints the expression of each named rule, or its reason when it is not regular. A regular rule also gets the line `longest end` or the line `all ends` with its reason.
+With names, the command prints the expression of each named rule, or its reason when it is not regular, or `not reachable` when the start does not reach it. A regular rule also gets the line `longest end` or the line `all ends` with its reason.
 
-The scan gives only the longest end of a rule when the grammar proves that no parse uses a shorter end. The proof fails when a character that continues the rule can come after a use of the rule, or when a complement can end after the rule.
+The scan gives only the longest end of a rule when the grammar proves that no parse from the start uses a shorter end. The proof fails when a character that continues the rule can come after a use of the rule, or when a complement can end after the rule.
 
 Two parse options control the ends of a scan. Both are `true` by default.
 - `--regular-end-filter` (command `parse`): a rule that waits for the scanned rule continues only when the next character can start the rest of that rule.

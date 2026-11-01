@@ -30,7 +30,7 @@ struct grammar_inspector {
 	const options_repository* options_repo() const
 		{ return g.options_repo_; }
 	/// True when the grammar keeps a regular analysis.
-	bool has_regular() const { return g.regular_ != nullptr; }
+	bool has_regular() const { return !g.regular_.empty(); }
 };
 
 } // namespace idni

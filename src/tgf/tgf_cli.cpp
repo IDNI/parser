@@ -1385,7 +1385,7 @@ static int regular_command(const parsed_args& args, tgf_repl_evaluator& re) {
 	auto name = [&](size_t n) { return to_std_string(g.get_nts().get(n)); };
 	// a parse decides a rule on first use, so decide the others here
 	for (const auto& [n, e] : ri.exprs) g.regular_longest(n);
-	cout << "rules " << ri.rules.size() << ", regular "
+	cout << "reachable " << ri.reachable.size() << ", regular "
 		<< ri.exprs.size() << ", not regular " << ri.reasons.size()
 		<< ", predicted " << ri.predicted.size() << "\n";
 	if (args.inputs.empty()) {
@@ -1425,10 +1425,10 @@ static int regular_command(const parsed_args& args, tgf_repl_evaluator& re) {
 			cout << "\t" << n << ": " << why << "\n";
 	}
 	for (const auto& s : args.inputs) {
-		auto it = find_if(ri.rules.begin(), ri.rules.end(),
+		auto it = find_if(ri.reachable.begin(), ri.reachable.end(),
 			[&](size_t n) { return name(n) == s; });
-		if (it == ri.rules.end()) {
-			cout << s << ": not a rule\n";
+		if (it == ri.reachable.end()) {
+			cout << s << ": not reachable\n";
 			continue;
 		}
 		if (auto r = ri.reasons.find(*it); r != ri.reasons.end()) {
