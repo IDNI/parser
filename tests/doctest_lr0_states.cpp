@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <iomanip>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -75,7 +76,7 @@ string error_text(const R& r) {
 
 struct tally {
 	size_t inputs = 0, found = 0, failed = 0, bad = 0, runs = 0,
-		fallback = 0;
+		fallback = 0, other_failures = 0;
 	string first;
 };
 
@@ -128,6 +129,11 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 		REQUIRE(repo.set("lr0-check", option_value(false)).has_value());
 		t.runs += runs, t.found += off.found, t.failed += !off.found;
 		t.fallback += counter(on.report(), "lr0 fallback items");
+		// a rejected input takes its error from the replay, which counts
+		// no group
+		t.other_failures += off.found
+			&& counter(on.report(), "conjunction failures")
+				!= counter(off.report(), "conjunction failures");
 		if ((off.found != on.found || off_tree != on_tree || runs != 1
 			|| accepts != (off.found ? 1u : 0u) || on.has_error()
 				!= off.has_error() || on_error != off_error
@@ -349,6 +355,37 @@ TEST_SUITE("lr0 states: the cases") {
 			"id => ('a' | 'b' | 'c')+.\n"
 			"kw => \"ab\" | 'c'.\n", words("abc ", 4), t);
 		check(t);
+	}
+
+	TEST_CASE("a group starts only where the item engine predicts it") {
+		tally t;
+		// the first set of the prefix group holds only 'u', so the item
+		// engine predicts it only before a 'u'
+		compare("start => t (' ' t)*.\n"
+			"t => (id & q) '\"' | id | (id & q) id.\n"
+			"id => ('a' | 'b' | 'u')+.\n"
+			"q => 'u'.\n", words("abu\" ", 4), t);
+		check(t);
+		CHECK(t.other_failures == 0);
+	}
+
+	TEST_CASE("a state with more than 32767 steps keeps each step index") {
+		// one state steps over each of 33000 code point terminals
+		vector<char32_t> cps;
+		for (char32_t c = 0x3400; c <= 0x4DBF; ++c) cps.push_back(c);
+		for (char32_t c = 0x4E00; c <= 0x9FFF; ++c) cps.push_back(c);
+		for (char32_t c = 0xAC00; cps.size() != 33000; ++c) cps.push_back(c);
+		ostringstream src;
+		src << "start => x+.\nx => ";
+		for (size_t i = 0; i != cps.size(); ++i)
+			src << (i ? " | " : "") << "'\\U" << hex << setw(8)
+				<< setfill('0') << uint32_t(cps[i]) << "'";
+		src << ".\n";
+		tally t;
+		compare<char32_t>(src.str(), { to_std_string(cps[32995]),
+			to_std_string(cps[100]) }, t);
+		check(t);
+		CHECK(t.found == t.inputs);
 	}
 
 	TEST_CASE("a conjunct that completes another group at its origin") {

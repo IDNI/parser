@@ -95,7 +95,7 @@ void lr0_automaton<C, T>::close_nullable(std::vector<std::uint64_t>& v) {
 }
 template <typename C, typename T>
 uint32_t lr0_automaton<C, T>::intern(std::vector<std::uint64_t> v,
-	bool close)
+	bool close, bool predicted)
 {
 	if (v.empty()) return none;
 	if (close) close_nullable(v);
@@ -125,6 +125,15 @@ uint32_t lr0_automaton<C, T>::intern(std::vector<std::uint64_t> v,
 	}
 	std::stable_sort(s.waits.begin(), s.waits.end(),
 		[](const wait& a, const wait& b) { return a.nt < b.nt; });
+	if (predicted) for (symbol& y : s.steps) {
+		if (y.k != kind::items && y.k != kind::mixed) continue;
+		y.guard_lo = static_cast<uint32_t>(s.guards.size());
+		for (const std::uint64_t x : v)
+			if (dot_of(x) < body(x).size()
+				&& key_of(body(x)[dot_of(x)]) == y.key)
+					s.guards.push_back(static_cast<uint32_t>(prod_of(x)));
+		y.guard_n = static_cast<uint32_t>(s.guards.size()) - y.guard_lo;
+	}
 	s.items = std::move(v);
 	states.push_back(std::move(s));
 	return it->second;
@@ -170,7 +179,7 @@ uint32_t lr0_automaton<C, T>::closure(std::vector<size_t> todo) {
 			}
 		}
 	}
-	const uint32_t r = intern(std::move(v), true);
+	const uint32_t r = intern(std::move(v), true, true);
 	// a closure holds its own predictions
 	if (r != none) states[r].predicted_known = true;
 	return r;
@@ -348,6 +357,36 @@ struct lr0_recognizer {
 		return f.unknown || f.can_be_empty
 			|| (!at_end && (k == SIZE_MAX || f.chars[k]));
 	}
+	// The item engine predicts a group from an advanced item, and from a
+	// guard only where the guard can start here. It predicts the start
+	// without the first sets.
+	bool guard_holds(uint32_t s, const typename automaton::symbol& y) const {
+		if (!y.guard_n) return true;
+		for (const uint32_t q : a.guards_of(s, y))
+			if ((n == 0 && g(q).n() == start_nt)
+				|| p.first_can_match(q, 0, n, ch, at_end)) return true;
+		return false;
+	}
+	// A guard that starts with a lookaround needs the position, so the
+	// cache of the character keeps its step with the flag.
+	static constexpr uint32_t at_position = 0x80000000u,
+		no_step = UINT32_MAX;
+	uint32_t guard_fit(uint32_t s, const typename automaton::symbol& y,
+		uint32_t k) const
+	{
+		if (!y.guard_n) return k;
+		// first_can_match checks one literal without the first sets
+		if (!p.po.first_sets) return k | at_position;
+		bool position = false;
+		for (const uint32_t q : a.guards_of(s, y))
+			switch (p.first_fit_of(q, 0, ch)) {
+			case parser_type::first_fit::yes: return k;
+			case parser_type::first_fit::at_position: position = true;
+				break;
+			default: break;
+			}
+		return position ? k | at_position : no_step;
+	}
 	// Steps that cannot hold at this character are dropped. A class and a
 	// lookaround keep their check in step().
 	bool can_step(const typename automaton::symbol& y) const {
@@ -356,27 +395,32 @@ struct lr0_recognizer {
 		case kind::char_class: return !at_end;
 		case kind::null:
 		case kind::eof: return at_end;
-		case kind::lookaround: return true;
-		// as parser::predict, which filters each conjunct, so a group whose
-		// conjuncts cannot all start here still reaches its decision
+		case kind::lookaround:
 		case kind::items:
 		case kind::mixed: return true;
 		default: return first_ok(y.l.n());
 		}
 	}
+	// The steps of s at this character. A step with the flag at_position
+	// still needs guard_holds.
 	const std::vector<uint32_t>& steps_of(uint32_t s) {
-		auto fill = [&](std::vector<uint32_t>& out) {
-			const auto& st = a[s].steps;
-			for (size_t k = 0; k != st.size(); ++k)
-				if (can_step(st[k])) out.push_back(static_cast<uint32_t>(k));
-		};
+		const auto& st = a[s].steps;
+		assert(st.size() <= at_position);
 		const size_t k = g.first_char_index(ch);
-		if (at_end || k >= 256) {
-			step_scratch.clear(), fill(step_scratch);
+		// the start and the end of the input are no entry of the cache
+		if (n == 0 || at_end || k >= 256) {
+			step_scratch.clear();
+			for (size_t j = 0; j != st.size(); ++j)
+				if (can_step(st[j]) && guard_holds(s, st[j]))
+					step_scratch.push_back(static_cast<uint32_t>(j));
 			return step_scratch;
 		}
 		auto [it, fresh] = step_cache.try_emplace(std::uint64_t(s) << 8 | k);
-		if (fresh) fill(it->second);
+		if (fresh) for (size_t j = 0; j != st.size(); ++j) {
+			if (!can_step(st[j])) continue;
+			const uint32_t f = guard_fit(s, st[j], static_cast<uint32_t>(j));
+			if (f != no_step) it->second.push_back(f);
+		}
 		return it->second;
 	}
 	// the ends of a scanned nonterminal, null when the scan gives them all
@@ -526,7 +570,11 @@ struct lr0_recognizer {
 		for (size_t k = 0; k != a[s].done.size(); ++k)
 			complete(a[s].done[k], e.from);
 		const std::vector<uint32_t>& tl = steps_of(s);
-		for (const uint32_t k : tl) {
+		for (uint32_t k : tl) {
+			if (k & at_position) {
+				k &= ~at_position;
+				if (!guard_holds(s, a[s].steps[k])) continue;
+			}
 			const typename automaton::symbol y = a[s].steps[k];
 			step(y.l, y.k, [&](size_t at) {
 				add_entry(at, a.go(s, y.key), e.from); });

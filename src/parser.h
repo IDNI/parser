@@ -1251,8 +1251,15 @@ struct lr0_automaton {
 	/// (states), both (mixed), or the items of the item engine (items).
 	enum class kind : uint8_t { terminal, null, char_class, eof, lookaround,
 		scanned, states, mixed, items, empty };
-	/// A symbol after a dot that a state steps over without a closure.
-	struct symbol { std::uint64_t key; lit<C, T> l; kind k; };
+	/// A symbol after a dot that a state steps over without a closure. In a
+	/// predicted state, the guards of a group step are the productions that
+	/// wait on it, and the item engine predicts the group only from them.
+	struct symbol {
+		std::uint64_t key;
+		lit<C, T> l;
+		kind k;
+		uint32_t guard_lo = 0, guard_n = 0;
+	};
 	/// An item of a state before a nonterminal.
 	struct wait { uint32_t nt, prod, dot; };
 	struct state {
@@ -1263,6 +1270,7 @@ struct lr0_automaton {
 		/// the head and the production of each completed item
 		std::vector<std::pair<uint32_t, uint32_t>> ends;
 		std::vector<symbol> steps;
+		std::vector<uint32_t> guards;
 		/// sorted by the nonterminal
 		std::vector<wait> waits;
 		ankerl::unordered_dense::map<std::uint64_t, uint32_t> go = {};
@@ -1284,6 +1292,9 @@ struct lr0_automaton {
 	uint32_t predicted(uint32_t s);
 	bool waits_on(uint32_t s, size_t nt) const;
 	std::span<const wait> waits_of(uint32_t s, size_t nt) const;
+	std::span<const uint32_t> guards_of(uint32_t s, const symbol& y) const {
+		return { states[s].guards.data() + y.guard_lo, y.guard_n };
+	}
 	const state& operator[](uint32_t s) const { return states[s]; }
 	size_t size() const { return states.size(); }
 	size_t transitions() const { return n_transitions; }
@@ -1310,7 +1321,8 @@ private:
 	const lits<C, T>& body(std::uint64_t x) const { return g[prod_of(x)][0]; }
 	static bool closes(std::uint64_t key);
 	void close_nullable(std::vector<std::uint64_t>& v);
-	uint32_t intern(std::vector<std::uint64_t> v, bool close);
+	uint32_t intern(std::vector<std::uint64_t> v, bool close,
+		bool predicted = false);
 	uint32_t closure(std::vector<size_t> todo);
 	grammar<C, T>& g;
 	std::function<bool(size_t)> scanned;
