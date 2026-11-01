@@ -457,8 +457,9 @@ TEST_SUITE("json tree: the grammar variant nonfinite") {
 	// The tree of a text that the nonfinite grammar must parse.
 	static tref nonfinite_parsed(std::string_view text) {
 		json_parser::parse_options po{ .start = json_parser::start };
-		auto r = idni::format::json::detail::nonfinite_parser().parse(text.data(), text.size(),
-			po);
+		auto np = idni::format::json::detail::nonfinite_parser();
+		REQUIRE(np.has_value());
+		auto r = np.value()->parse(text.data(), text.size(), po);
 		auto t = jt::get(r);
 		REQUIRE(t.has_value());
 		return t.value();
@@ -500,6 +501,25 @@ TEST_SUITE("json tree: the grammar variant nonfinite") {
 			CHECK_FALSE(jt::get(std::string_view(text)).has_value());
 		}
 		CHECK(parsed("[1,-2.5]") != nullptr);
+	}
+
+	TEST_CASE("a failed switch to a variant gives its report") {
+		idni::format::json::detail::variant_parser v("no_such_variant");
+		auto r = v.get();
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == code::not_found);
+		CHECK(v.g.opt().variant == "standard");
+		idni::format::json::detail::variant_parser good("nonfinite");
+		auto ok = good.get();
+		REQUIRE(ok.has_value());
+		CHECK(ok.value() != nullptr);
+	}
+
+	TEST_CASE("a read with nonfinite reads NaN") {
+		auto r = jt::get(std::string_view("[NaN]"),
+			read_options{ .nonfinite = true });
+		REQUIRE(r.has_value());
+		CHECK(std::isnan(jt::get(r.value())[0].get_number()));
 	}
 }
 
@@ -1650,8 +1670,9 @@ TEST_SUITE("json tree: the print field nonfinite of a parse") {
 	// The tree of a text that the nonfinite grammar parses.
 	static tref nonfinite_tree(std::string_view text) {
 		json_parser::parse_options po{ .start = json_parser::start };
-		auto r = idni::format::json::detail::nonfinite_parser().parse(
-			text.data(), text.size(), po);
+		auto np = idni::format::json::detail::nonfinite_parser();
+		REQUIRE(np.has_value());
+		auto r = np.value()->parse(text.data(), text.size(), po);
 		auto t = jt::get(r);
 		REQUIRE(t.has_value());
 		return t.value();
