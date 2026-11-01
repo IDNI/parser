@@ -133,7 +133,8 @@ inline FILE* open_stream(const path& p, const char* mode) {
 	const std::wstring m(mode, mode + std::strlen(mode));
 #ifdef _MSC_VER
 	FILE* f = nullptr;
-	::_wfopen_s(&f, p.c_str(), m.c_str());
+	// the callers read errno, and _wfopen_s gives its error as the result
+	if (const errno_t e = ::_wfopen_s(&f, p.c_str(), m.c_str())) errno = e;
 	return f;
 #else
 	return ::_wfopen(p.c_str(), m.c_str());
@@ -148,17 +149,28 @@ inline result<std::string> read(const path& p) {
 	result<std::string> r;
 	FILE* f = open_stream(p, "rb");
 	if (!f) {
+		const int open_errno = errno;
 		return r.with_error(diagnostics::code::io_error,
 			idni::parser_strings::messages::cannot_open_file,
-			{{label::path, to_utf8(p)}});
+			{{label::path, to_utf8(p)},
+				{label::error_number, static_cast<int_t>(open_errno)}});
 	}
 	std::string text;
 	// a wasm stack holds 64 KB by default, so the buffer goes on the heap
 	std::vector<char> buf(1 << 16);
+	// fread need not set errno, so a zero means no number
+	errno = 0;
 	for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), f)) != 0; )
 		text.append(buf.data(), n);
 	const bool failed = std::ferror(f) != 0;
+	const int read_errno = errno;
 	std::fclose(f);
+	if (failed && read_errno != 0) {
+		return r.with_error(diagnostics::code::io_error,
+			"failed to read the file",
+			{{label::path, to_utf8(p)},
+				{label::error_number, static_cast<int_t>(read_errno)}});
+	}
 	if (failed) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to read the file", {{label::path, to_utf8(p)}});
@@ -171,9 +183,11 @@ inline result<bool> write(const path& p, std::string_view content) {
 	result<bool> r;
 	FILE* f = open_stream(p, "wb");
 	if (!f) {
+		const int open_errno = errno;
 		return r.with_error(diagnostics::code::io_error,
 			"failed to open the file for writing",
-			{{label::path, to_utf8(p)}});
+			{{label::path, to_utf8(p)},
+				{label::error_number, static_cast<int_t>(open_errno)}});
 	}
 	size_t written = std::fwrite(content.data(), 1, content.size(), f);
 	bool short_write = written != content.size();
