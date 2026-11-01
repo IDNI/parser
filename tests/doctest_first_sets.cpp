@@ -202,11 +202,11 @@ TEST_CASE("the first-set option reduces prediction inserts") {
 	auto g = std::move(loaded).value();
 	g.derive_char_classes(false);
 	idni::parser<char> p(g);
-	// This check compares Earley predictions, not DFA scans.
+	// This check compares the predictions of the item engine, not DFA scans.
 	auto off = p.parse("ax", 2, { .measure_counters = true,
-		.first_sets = false, .regular_scan = false });
+		.first_sets = false, .regular_scan = false, .lr0_states = false });
 	auto on = p.parse("ax", 2, { .measure_counters = true,
-		.first_sets = true, .regular_scan = false });
+		.first_sets = true, .regular_scan = false, .lr0_states = false });
 	REQUIRE(off.found);
 	REQUIRE(on.found);
 	CHECK(predictions(on) < predictions(off));

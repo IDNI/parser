@@ -443,6 +443,9 @@ TEST_SUITE("lr0 states: the cases") {
 		// a cycle of negations on one span
 		compare("start => a | 'q'.\na => d & ~b.\nb => d & ~a.\n"
 			"d => \"x\".\n", { "x", "q", "y" }, t);
+		// a conjunction that cannot start here still reaches the cycle of a
+		compare("start => d.\na => 'y' & ~(a) & ~('x').\n"
+			"d => a & 'x' a.\n", { "y", "x", "yx" }, t);
 		check(t);
 		CHECK(t.failed > 0);
 	}
