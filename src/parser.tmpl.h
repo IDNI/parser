@@ -2018,8 +2018,11 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	use_citem_index = o.binarize;
 	if (use_citem_index) {
 		int preprocess_count = do_preprocess();
-		if (opts.debug) report_.info(messages::preprocess,
-			{{label::size, preprocess_count}});
+		if (opts.debug) {
+			report_.info(messages::preprocess,
+				{{label::size, preprocess_count}});
+			report_citem_sizes();
+		}
 	}
 
 	auto check_allowed = [this](const pnode& n) {
@@ -2070,7 +2073,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		const bool temp = use_citem_index
 			&& g.nts.get(nt).starts_with(bin_prefix);
 		if (temp)
-			for (const item& cur : sorted_citem[{ nt, from }])
+			for (const item& cur : citems(sorted_citem, nt, from))
 				if (cur.set == set) bin_items.push_back(cur);
 		const auto& cands = temp ? bin_items : S[set].values();
 		const auto leads = any_conj ? lead_conjuncts(cands, nt, from, set)
@@ -2298,6 +2301,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 
 	tref ret = report_.step(opts.measure_scopes && opts.measure_forest,
 		label::build_bintree, [&] { return build(root); });
+	if (opts.debug && use_citem_index) report_citem_sizes();
 
 	return ret;
 }
@@ -2321,12 +2325,12 @@ bool parser<C, T>::init_forest(pforest& f, const lit<C, T>& start_lit,
 	int preprocess_count = do_preprocess();
 	if (opts.debug) {
 		report_.info(messages::preprocess, {{label::size, preprocess_count}});
-		report_.info("sorted_citem", {{label::size, sorted_citem.size()}});
-		report_.info("rsorted_citem", {{label::size, rsorted_citem.size()}});
+		report_citem_sizes();
 	}
 
 	ret = report_.step(opts.measure_scopes && opts.measure_forest,
 		label::build_forest, [&] { return build_forest(f, root); });
+	if (opts.debug) report_citem_sizes();
 	// f.print_data(std::cout) << "\n";
 
 	return ret;
@@ -2366,7 +2370,7 @@ void parser<C, T>::sbl_chd_forest(const item& eitem,
 			curchd.resize(lastpos);
 		};
 		if (use_citem_index) {
-			for (auto& v : rsorted_citem[{ nxtlit.n(), xto }])
+			for (auto& v : citems(rsorted_citem, nxtlit.n(), xto))
 				try_item(v);
 		} else if (xto < S.size()) {
 			for (auto& v : S[xto])
@@ -2391,7 +2395,8 @@ bool parser<C, T>::binarize_comb(const item& eitem,
 		else return false;
 		rcomb.emplace_back(rightlit, std::array<size_t, 2>{ rfrom, rto });
 	} else {
-		auto &rightit = rsorted_citem[{ rightlit.n(), eitem.set }];
+		const auto& rightit = citems(rsorted_citem, rightlit.n(),
+			eitem.set);
 		for (auto& it : rightit) {
 			if (eitem.from <= it.from)
 				rcomb.emplace_back(rightlit,
@@ -2407,7 +2412,8 @@ bool parser<C, T>::binarize_comb(const item& eitem,
 		auto tnt = bin_tnt.find(v);
 		if (tnt == bin_tnt.end()) return false;
 		const lit<C, T>& leftlit = tnt->second;
-		auto &leftit = sorted_citem[{ leftlit.n(), eitem.from }];
+		const auto& leftit = citems(sorted_citem, leftlit.n(),
+			eitem.from);
 		// doing left right optimization
 		for (auto& it : leftit) for (auto& rit : rcomb) {
 			if (it.set == rit.second[0])
@@ -2431,7 +2437,7 @@ bool parser<C, T>::binarize_comb(const item& eitem,
 						{ lfrom, lto }), rit });
 		}
 		else {
-			auto &leftit = sorted_citem[{ l.n(), eitem.from }];
+			const auto& leftit = citems(sorted_citem, l.n(), eitem.from);
 			for (auto& it : leftit) for (auto& rit : rcomb) {
 				if (it.set == rit.second[0])
 					ambset.insert({ pnode(l,
@@ -2535,7 +2541,8 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 			&& !g.is_lookahead_fn(root.first.n());
 		bool fallback = false;
 		if (!recipe && cc_free) {
-			auto &ccset = sorted_citem[{ root.first.n(), root.second[0] }];
+			const auto& ccset = citems(sorted_citem, root.first.n(),
+				root.second[0]);
 			bool has = false;
 			for (auto& cur : ccset)
 				if (cur.set == root.second[1]) { has = true; break; }
@@ -2553,7 +2560,8 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 			snodes.insert(root);
 			f[root] = ambset;
 		} else {
-			auto &nxtset = sorted_citem[{ root.first.n(), root.second[0] }];
+			const auto& nxtset = citems(sorted_citem, root.first.n(),
+				root.second[0]);
 			const auto leads = any_conj ? lead_conjuncts(nxtset,
 				root.first.n(), root.second[0], root.second[1])
 				: std::map<size_t, size_t>{};
