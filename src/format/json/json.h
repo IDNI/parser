@@ -278,7 +278,8 @@ struct tree : public lcrs_tree<node> {
 	/// carries no value.
 	static diagnostics::result<tref> get(std::string_view text);
 	/// Parse a JSON text with the options @p o. With nonfinite the
-	/// parser of detail::nonfinite_grammar() reads the text.
+	/// parser of detail::nonfinite_grammar() reads the text, and a failed
+	/// switch to the variant nonfinite fails the read.
 	static diagnostics::result<tref> get(std::string_view text,
 		const read_options& o);
 
@@ -377,12 +378,29 @@ using tt = tree::traverser;
 
 namespace detail {
 
+/// The json.tgf grammar in the variant @p variant, its parser, and the
+/// report of the switch to that variant. It is a grammar object of its own,
+/// so the grammar of json_parser::instance() stays on the variant standard.
+struct variant_parser {
+	explicit variant_parser(const std::string& variant);
+	// p refers to g, so a copy or a move would leave p on the old grammar.
+	variant_parser(const variant_parser&) = delete;
+	variant_parser& operator=(const variant_parser&) = delete;
+	variant_parser(variant_parser&&) = delete;
+	variant_parser& operator=(variant_parser&&) = delete;
+	/// The parser, or no value and the report of a failed switch.
+	diagnostics::result<parser<char, char32_t>*> get();
+	grammar<char, char32_t> g;
+	diagnostics::report switched;
+	// The parser reads the productions of g, so it comes after the switch.
+	parser<char, char32_t> p;
+};
 /// The json.tgf grammar with the variant nonfinite: NaN, Infinity and
-/// -Infinity are values. It is a grammar object of its own, so the grammar
-/// of json_parser::instance() stays on the variant standard.
+/// -Infinity are values.
 grammar<char, char32_t>& nonfinite_grammar();
-/// The parser of nonfinite_grammar().
-parser<char, char32_t>& nonfinite_parser();
+/// The parser of nonfinite_grammar(), or the report of a failed switch to
+/// the variant nonfinite.
+diagnostics::result<parser<char, char32_t>*> nonfinite_parser();
 
 } // namespace detail
 
