@@ -269,7 +269,8 @@ TEST_SUITE("regular scan: the grammar test files") {
 			true);
 		check(t, false);
 		check(ts, false);
-		CHECK(t.end_drops > 0);
+		// the end filter is a step of the item engine
+		if (!parse_defaults().lr0_states) CHECK(t.end_drops > 0);
 	}
 }
 #endif // PROJECT_SOURCE_DIR
@@ -701,6 +702,8 @@ TEST_SUITE("regular scan: the end filter") {
 		// a proven id gives no shorter end to filter
 		REQUIRE(repo.set("regular-longest-end", option_value(false))
 			.has_value());
+		// the counters belong to the end filter of the item engine
+		REQUIRE(repo.set("lr0-states", option_value(false)).has_value());
 		string expected;
 		for (bool filter : { false, true }) {
 			REQUIRE(repo.set("regular-end-filter", option_value(filter))
