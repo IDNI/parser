@@ -231,25 +231,57 @@ struct lr0_recognizer {
 	struct entry { uint32_t s, from; };
 	// the waiters of one nonterminal at a closed origin
 	struct targets { uint32_t entries, n_entries, items, n_items; };
+	// The entries and items of an open position. The completed items are
+	// those that the item engine keeps in S: the items that complete, the
+	// accepted conjuncts, the scanned ends and the steps over a class.
 	struct open_set {
-		ankerl::unordered_dense::set<std::uint64_t> entries;
-		ankerl::unordered_dense::set<item, item_hash> items;
+		ankerl::unordered_dense::set<std::uint64_t> entry_keys;
+		ankerl::unordered_dense::set<item, item_hash> item_keys;
+		std::vector<entry> entries;
+		std::vector<item> items, done;
+	};
+	// The closed sets of one kind, in large blocks. A set stays in one
+	// block, so it is one span, and no block moves when the arena grows.
+	template <typename X>
+	struct arena {
+		static constexpr size_t block = size_t(1) << 16;
+		std::vector<std::vector<X>> blocks;
+		std::vector<const X*> begins;
+		std::vector<uint32_t> sizes;
+		void close(std::span<const X> set) {
+			if (blocks.empty() || blocks.back().size() + set.size()
+				> blocks.back().capacity())
+			{
+				blocks.emplace_back();
+				blocks.back().reserve(std::max(block, set.size()));
+			}
+			auto& b = blocks.back();
+			begins.push_back(b.data() + b.size());
+			sizes.push_back(static_cast<uint32_t>(set.size()));
+			b.insert(b.end(), set.begin(), set.end());
+		}
+		std::span<const X> at(size_t k) const {
+			if (k >= begins.size()) return {};
+			return { begins[k], sizes[k] };
+		}
+		size_t bytes() const {
+			size_t r = begins.capacity() * sizeof(const X*)
+				+ sizes.capacity() * sizeof(uint32_t);
+			for (const auto& b : blocks) r += b.capacity() * sizeof(X);
+			return r;
+		}
 	};
 
 	parser_type& p;
 	grammar<C, T>& g;
 	automaton a;
 	size_t start_nt;
-	std::vector<std::vector<entry>> E;
-	std::vector<std::vector<item>> I;
-	// the completed items that the item engine keeps in S: the items that
-	// complete, the accepted conjuncts and the scanned ends
-	std::vector<std::vector<item>> D;
-	// the completed items of a set by head and origin, as parser::pack_set
-	// sorts them, made when the build first reads the set
-	std::vector<std::vector<item>> packed;
-	std::vector<bool> packed_known;
-	// the sets of the positions from n on, so a closed set frees its own
+	// the closed sets: the entries and the items that wait for a
+	// nonterminal, and the completed items by head and origin, as
+	// parser::pack_set sorts them
+	arena<entry> waiting;
+	arena<item> waiting_items, done;
+	// the sets of the positions from n on
 	std::deque<open_set> open;
 	ankerl::unordered_dense::map<std::uint64_t, targets> memo;
 	std::vector<entry> memo_entries;
@@ -276,28 +308,33 @@ struct lr0_recognizer {
 		while (open.size() <= at - n) open.emplace_back();
 		return open[at - n];
 	}
-	void grow(size_t at) {
-		if (E.size() <= at) E.resize(at + 1), I.resize(at + 1);
-		if (D.size() <= at) D.resize(at + 1);
-		reach = std::max(reach, at);
+	open_set& cur() { return open.front(); }
+	std::span<const entry> entries_at(size_t at) {
+		return at == n ? std::span<const entry>(cur().entries)
+			: waiting.at(at);
+	}
+	std::span<const item> items_at(size_t at) {
+		return at == n ? std::span<const item>(cur().items)
+			: waiting_items.at(at);
 	}
 	void add_entry(size_t at, uint32_t s, size_t from) {
 		// a span parse sees the terminal after its span, but no set there
 		if (s == none || (last && at > n)) return;
-		if (!open_at(at).entries.insert(std::uint64_t(s) << 32 | from).second)
+		open_set& o = open_at(at);
+		if (!o.entry_keys.insert(std::uint64_t(s) << 32 | from).second)
 			return;
-		grow(at);
-		E[at].push_back({ s, static_cast<uint32_t>(from) });
+		reach = std::max(reach, at);
+		o.entries.push_back({ s, static_cast<uint32_t>(from) });
 		++entries, entry_items += a[s].items.size();
 	}
 	// as parser::add, which a scan of a terminal does not call
 	void add_item(size_t at, item it, bool close = true) {
 		if (last && at > n) return;
-		grow(at);
+		reach = std::max(reach, at);
 		open_set& o = open_at(at);
 		for (;;) {
-			if (!o.items.insert(it).second) return;
-			I[at].push_back(it), ++items;
+			if (!o.item_keys.insert(it).second) return;
+			o.items.push_back(it), ++items;
 			if (!close) return;
 			const lits<C, T>& b = g[it.prod][it.con];
 			if (it.dot >= b.size() || !g.nullable(b[it.dot])) return;
@@ -320,6 +357,10 @@ struct lr0_recognizer {
 		case kind::null:
 		case kind::eof: return at_end;
 		case kind::lookaround: return true;
+		// as parser::predict, which filters each conjunct, so a group whose
+		// conjuncts cannot all start here still reaches its decision
+		case kind::items:
+		case kind::mixed: return true;
 		default: return first_ok(y.l.n());
 		}
 	}
@@ -356,20 +397,18 @@ struct lr0_recognizer {
 			ends.push_back(static_cast<uint32_t>(k)); }, &universal);
 		// as in regular_predict: Earley takes every continuation
 		if (universal) { r.earley = true; return nullptr; }
+		p.keep_longest_end(x, r, ends);
 		for (const uint32_t k : ends)
-			if (!last || k == 0) {
-				// an end alone reaches no set, so reach stays
-				if (D.size() <= n + k) D.resize(n + k + 1);
-				D[n + k].push_back(item(n + k, r.prod, 0, n, 1));
-			}
+			// an end alone reaches no set, so reach stays
+			if (!last || k == 0)
+				open_at(n + k).done.push_back(item(n + k, r.prod, 0, n, 1));
 		return &(ends_here[x] = std::move(ends));
 	}
 	// The item engine keeps a completed item for a step over a class, eof
 	// or a lookaround, and the build reads it.
 	void keep_step(size_t x, size_t at, size_t prod) {
 		if ((last && at > n) || !kept_here.insert(x).second) return;
-		if (D.size() <= at) D.resize(at + 1);
-		D[at].push_back(item(at, prod, 0, n, 1));
+		open_at(at).done.push_back(item(at, prod, 0, n, 1));
 	}
 	// as parser::predict, with its index of the first characters
 	void predict_items(size_t x, bool groups_only, bool filter = true) {
@@ -437,13 +476,13 @@ struct lr0_recognizer {
 			if (!done_set.insert(static_cast<uint32_t>(x)).second) return;
 			// a later waiter reads done_here
 			done_here.push_back(static_cast<uint32_t>(x));
-			for (size_t k = 0; k < E[n].size(); ++k) {
-				const entry e = E[n][k];
+			for (size_t k = 0; k < cur().entries.size(); ++k) {
+				const entry e = cur().entries[k];
 				if (a.waits_on(e.s, x))
 					add_entry(n, a.go(e.s, x), e.from);
 			}
-			for (size_t k = 0; k < I[n].size(); ++k) {
-				const item it = I[n][k];
+			for (size_t k = 0; k < cur().items.size(); ++k) {
+				const item it = cur().items[k];
 				const lits<C, T>& b = g[it.prod][it.con];
 				if (it.dot < b.size() && b[it.dot].nt()
 					&& b[it.dot].n() == x)
@@ -456,10 +495,10 @@ struct lr0_recognizer {
 		if (fresh) {
 			targets t{ static_cast<uint32_t>(memo_entries.size()), 0,
 				static_cast<uint32_t>(memo_items.size()), 0 };
-			for (const entry& e : E[from])
+			for (const entry& e : waiting.at(from))
 				if (a.waits_on(e.s, x))
 					memo_entries.push_back({ a.go(e.s, x), e.from });
-			for (const item& it : I[from]) {
+			for (const item& it : waiting_items.at(from)) {
 				const lits<C, T>& b = g[it.prod][it.con];
 				if (it.dot < b.size() && b[it.dot].nt()
 					&& b[it.dot].n() == x)
@@ -513,7 +552,7 @@ struct lr0_recognizer {
 		const lits<C, T>& b = g[it.prod][it.con];
 		if (it.dot == b.size()) {
 			if (p.any_conj && g.conjunctive(it.prod) && divert(it)) return;
-			D[n].push_back(it);
+			cur().done.push_back(it);
 			complete(g(it.prod).n(), it.from);
 			return;
 		}
@@ -538,10 +577,11 @@ struct lr0_recognizer {
 		const T fch = from == n ? ch : p.in_->tat(from);
 		const bool fend = from == n && at_end;
 		std::vector<uint32_t> here;
-		for (const entry& e : E[from]) if (e.from == from) here.push_back(e.s);
+		for (const entry& e : entries_at(from))
+			if (e.from == from) here.push_back(e.s);
 		size_t seen = 0;
 		p.possible_sets(from, [&](auto&& visit) {
-			for (const item& it : I[from]) {
+			for (const item& it : items_at(from)) {
 				const lits<C, T>& b = g[it.prod][it.con];
 				if (it.from == from && it.dot < b.size() && b[it.dot].nt())
 					visit(it, b[it.dot].n());
@@ -581,7 +621,7 @@ struct lr0_recognizer {
 			ch = in.tcur(), at_end = last = in.teof();
 			// a span parse sees the terminal after its span
 			if (at_end && in.after) at_end = false, ch = *in.after;
-			grow(n), open_at(n);
+			open_at(n);
 			p.pos_prev_ = n && n == p.pos_ + 1 ? p.pos_ch_ : in.prev(n);
 			p.pos_ = n, p.pos_ch_ = ch, p.pos_at_end_ = at_end;
 			p.groups_.clear(), p.done_nts_.clear();
@@ -590,72 +630,71 @@ struct lr0_recognizer {
 			if (n == 0) start();
 			size_t se = 0, si = 0;
 			for (;;) {
-				while (se < E[n].size() || si < I[n].size()) {
-					while (se < E[n].size()) on_entry(E[n][se++]);
-					while (si < I[n].size()) on_item(I[n][si++]);
+				while (se < cur().entries.size() || si < cur().items.size()) {
+					while (se < cur().entries.size())
+						on_entry(cur().entries[se++]);
+					while (si < cur().items.size()) on_item(cur().items[si++]);
 				}
 				if (!p.any_conj) break;
 				decide();
 				if (p.cycle_.hit || accepted_items.empty()) break;
 				for (const item& x : accepted_items)
-					D[n].push_back(x), complete(g(x.prod).n(), x.from);
+					cur().done.push_back(x), complete(g(x.prod).n(), x.from);
 			}
 			if (p.cycle_.hit) return false;
-			open.pop_front();
-			E[n].shrink_to_fit(), I[n].shrink_to_fit();
+			close_set();
 			// no later set can be reached from a closed one
 			if (last || reach == n || !in.tnext()) break;
 		}
 		return accepted;
 	}
-	// The build reads only the entries, their states and D.
+	size_t head(const item& x) const { return g(x.prod).n(); }
+	// The gc of a closed set, as parser::pack_set: a later completion reads
+	// only the waiters, and the build reads only the completed items.
+	void close_set() {
+		open_set& o = cur();
+		std::vector<entry> w;
+		for (const entry& e : o.entries) {
+			if (!a[e.s].waits.empty()) w.push_back(e);
+			for (const auto& [h, q] : a[e.s].ends)
+				o.done.push_back(item(n, q, 0, e.from, g.len(q, 0)));
+		}
+		waiting.close(w);
+		std::erase_if(o.items, [this](const item& it) {
+			const lits<C, T>& b = g[it.prod][it.con];
+			return it.dot >= b.size() || !b[it.dot].nt();
+		});
+		waiting_items.close(o.items);
+		auto key = [this](const item& x) {
+			return std::tuple<size_t, uint32_t, uint32_t, uint16_t>(
+				head(x), x.from, x.prod, x.con);
+		};
+		std::sort(o.done.begin(), o.done.end(),
+			[&key](const item& x, const item& y) { return key(x) < key(y); });
+		// two states of one origin can hold the same item
+		o.done.erase(std::unique(o.done.begin(), o.done.end()),
+			o.done.end());
+		done.close(o.done);
+		open.pop_front();
+	}
+	// The build reads only the completed items and the automaton.
 	void finish() {
 		auto drop = [](auto& c) {
 			std::decay_t<decltype(c)> e;
 			std::swap(c, e);
 		};
-		drop(I), drop(open), drop(memo), drop(memo_entries),
-		drop(memo_items), drop(done_here), drop(done_set),
-		drop(predicted_here), drop(ends_here), drop(kept_here),
-		drop(step_cache), drop(step_scratch), drop(accepted_items);
-	}
-	size_t head(const item& x) const { return g(x.prod).n(); }
-	const std::vector<item>& pack(size_t set) {
-		if (packed.size() <= set)
-			packed.resize(set + 1), packed_known.resize(set + 1);
-		std::vector<item>& v = packed[set];
-		if (packed_known[set]) return v;
-		packed_known[set] = true;
-		if (set < E.size())
-			for (const entry& e : E[set])
-				for (const auto& [h, q] : a[e.s].ends)
-					v.push_back(item(set, q, 0, e.from, g.len(q, 0)));
-		if (set < D.size())
-			v.insert(v.end(), D[set].begin(), D[set].end());
-		auto key = [this](const item& x) {
-			return std::tuple<size_t, uint32_t, uint32_t, uint16_t>(
-				head(x), x.from, x.prod, x.con);
-		};
-		std::sort(v.begin(), v.end(),
-			[&key](const item& x, const item& y) { return key(x) < key(y); });
-		// two states of one origin can hold the same item
-		v.erase(std::unique(v.begin(), v.end()), v.end());
-		v.shrink_to_fit();
-		// only the pack of this set reads its entries
-		auto drop = [](auto& c) {
-			std::decay_t<decltype(c)> e;
-			std::swap(c, e);
-		};
-		if (set < E.size()) drop(E[set]);
-		if (set < D.size()) drop(D[set]);
-		return v;
+		drop(waiting), drop(waiting_items), drop(open), drop(memo),
+		drop(memo_entries), drop(memo_items), drop(done_here),
+		drop(done_set), drop(predicted_here), drop(ends_here),
+		drop(kept_here), drop(step_cache), drop(step_scratch),
+		drop(accepted_items);
 	}
 	// The completed items of nt in a set with an origin in [lo, hi], as
 	// parser::packed_items gives them.
 	std::span<const item> completed(size_t set, size_t nt, size_t lo,
-		size_t hi)
+		size_t hi) const
 	{
-		const std::vector<item>& v = pack(set);
+		const std::span<const item> v = done.at(set);
 		auto b = std::partition_point(v.begin(), v.end(),
 			[&](const item& x) {
 				const size_t h = head(x);
@@ -669,10 +708,11 @@ struct lr0_recognizer {
 	size_t chart_bytes() const {
 		size_t b = memo.size() * (sizeof(std::uint64_t) + sizeof(targets))
 			+ memo_entries.capacity() * sizeof(entry)
-			+ memo_items.capacity() * sizeof(item);
-		for (const auto& v : E) b += v.capacity() * sizeof(entry);
-		for (const auto& v : I) b += v.capacity() * sizeof(item);
-		for (const auto& v : D) b += v.capacity() * sizeof(item);
+			+ memo_items.capacity() * sizeof(item)
+			+ waiting.bytes() + waiting_items.bytes() + done.bytes();
+		for (const auto& o : open)
+			b += o.entries.capacity() * sizeof(entry)
+				+ (o.items.capacity() + o.done.capacity()) * sizeof(item);
 		return b;
 	}
 };

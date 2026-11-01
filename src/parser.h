@@ -28,6 +28,7 @@
 #include "ankerl/unordered_dense.h"
 
 #include "defs.h"
+#include "parse_defaults.h"
 #include "utility/memory_map.h"
 #include "utility/string_out.h"
 #include "utility/characters.h"
@@ -1711,7 +1712,7 @@ public:
 		/// Recognize with LR(0) states on the bintree path, with no binarize.
 		/// A rejected input runs the item engine for the error. An accept has
 		/// no item chart: chart_set, packs_chart, live_item_count give nothing.
-		bool lr0_states = false;
+		bool lr0_states = parse_defaults().lr0_states;
 		/// A test mode of lr0_states: the item engine also runs and gives
 		/// the result, and a different accept is an error.
 		bool lr0_check = false;
@@ -2438,6 +2439,9 @@ private:
 	/// The (nonterminal, position) pairs that the scan ran for.
 	ankerl::unordered_dense::set<std::uint64_t> regular_done_ = {};
 	void regular_scan_init(const lit<C, T>& start_lit);
+	/// Drops the shorter ends of a scan that the grammar proves.
+	template <typename Ends>
+	void keep_longest_end(size_t nt, regular_scan_entry& r, Ends& ends);
 	/// Scans a predicted regular nonterminal, false when it has no scan.
 	bool regular_predict(const item& i, container_t& t);
 	bool regular_leaf(size_t nt) const {

@@ -1262,6 +1262,20 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 }
 
 template <typename C, typename T>
+template <typename Ends>
+void parser<C, T>::keep_longest_end(size_t nt, regular_scan_entry& r,
+	Ends& ends)
+{
+	if (!r.longest) {
+		r.longest = g.regular_longest(nt) ? 1 : 2;
+		MC(if (r.longest == 1) count(cnt.regular_longest_rules);)
+	}
+	if (r.longest == 1 && ends.size() > 1) {
+		MC(count(cnt.regular_longest_dropped, ends.size() - 1);)
+		ends.erase(ends.begin(), ends.end() - 1);
+	}
+}
+template <typename C, typename T>
 bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	const lit<C, T> parl = get_lit(i);
 	if (!regular_leaf(parl.n())) return false;
@@ -1289,14 +1303,7 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	// Earley handles every continuation without a scan of the whole suffix.
 	if (universal) { r.earley = true; return false; }
 	cache_insert(nt, n, i);
-	if (!r.longest) {
-		r.longest = g.regular_longest(nt) ? 1 : 2;
-		MC(if (r.longest == 1) count(cnt.regular_longest_rules);)
-	}
-	if (r.longest == 1 && ends.size() > 1) {
-		MC(count(cnt.regular_longest_dropped, ends.size() - 1);)
-		ends.erase(ends.begin(), ends.end() - 1);
-	}
+	keep_longest_end(nt, r, ends);
 	for (size_t k : ends) {
 		MC(count(cnt.regular_scan_ends);)
 		const item j(n + k, r.prod, 0, n, 1);

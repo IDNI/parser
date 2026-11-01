@@ -37,6 +37,8 @@ chart_run run(grammar<char>& g, const std::string& in,
 	idni::parser<char>::parse_options po = {})
 {
 	chart_run cr;
+	// the suite reads the chart of the item engine
+	po.lr0_states = false;
 	po.on_recognition_end = [&cr, &in](const idni::parser<char>& p) {
 		cr.packed = p.packs_chart();
 		for (size_t n = 0; n <= in.size(); ++n)

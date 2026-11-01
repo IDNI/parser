@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <string>
 
+#include "parse_defaults.h"
 #include "utility/options.h"
 
 namespace idni {
@@ -23,7 +24,7 @@ inline const option_set& parser_option_set() {
 			"advance past a scanned end only when the next character fits" },
 		{ "regular-longest-end", "parse", true,
 			"give only the longest end of a scan that the grammar proves" },
-		{ "lr0-states", "parse", false,
+		{ "lr0-states", "parse", parse_defaults().lr0_states,
 			"recognize with LR(0) states and build the tree from them" },
 		{ "lr0-check", "parse", false,
 			"with lr0-states, also run the item engine and compare" },
