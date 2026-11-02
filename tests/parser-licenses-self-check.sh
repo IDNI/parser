@@ -1,7 +1,8 @@
 #!/bin/bash
 # Hermetic self-check for the license texts of the parser packages. A fake
 # cmake and a fake compiler drive the real producer functions, so nothing is
-# built, downloaded or put into a store.
+# compiled, downloaded or put into a store.
+# Usage: parser-licenses-self-check.sh [<cmake> [<generator>]]
 
 set -u
 unset TAU_STORE_REMOTE
@@ -16,6 +17,10 @@ LICENSES_RECIPE="$PARSER_ROOT/scripts/dep/common/parser-licenses.sh"
 source "$PARSER_ROOT/scripts/devrc"
 # shellcheck source=/dev/null
 source "$LICENSES_RECIPE"
+
+REAL_CMAKE="${1:-cmake}"
+GENERATOR_ARGS=()
+[ -z "${2:-}" ] || GENERATOR_ARGS=(-G "$2")
 
 fail() {
 	echo "parser-licenses self-check: $*" >&2
@@ -131,14 +136,68 @@ for package in sdk:parser-sdk tgf:tgf; do
 		|| fail "the $DEP_PARSER_NAME producer left its work tree"
 done
 
+# --- the licenses folder of the wasm build ------------------------------------
+
+# A project with no language and a fake emsdk drives the real target, so the
+# test needs no emcc and no wasm build.
+WASM_BUILD="$SCRATCH/wasm-build"
+FAKE_EMSDK="$SCRATCH/fake-emscripten"
+FAKE_DENSE="$SCRATCH/fake-dense"
+for file in LICENSE system/lib/libc/musl/COPYRIGHT \
+	system/lib/{libcxx,libcxxabi,libunwind,compiler-rt,llvm-libc}/LICENSE.TXT; do
+	mkdir -p "$(dirname "$FAKE_EMSDK/$file")"
+	printf '%s\n' "$file" > "$FAKE_EMSDK/$file"
+done
+mkdir -p "$FAKE_DENSE/share/licenses/unordered_dense"
+printf 'dense\n' > "$FAKE_DENSE/share/licenses/unordered_dense/LICENSE"
+mkdir -p "$SCRATCH/wasm-licenses"
+cat > "$SCRATCH/wasm-licenses/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.17...3.31)
+project(wasm_licenses_fixture NONE)
+include("${TREE}/cmake/tauparser-licenses.cmake")
+tauparser_wasm_licenses(wasm_licenses "${OUT}" "${CMAKE_BINARY_DIR}/node_modules")
+EOF
+
+configure_wasm_licenses() {
+	local tree="$1" build="$2"
+	"$REAL_CMAKE" -S "$SCRATCH/wasm-licenses" -B "$build" ${GENERATOR_ARGS[@]+"${GENERATOR_ARGS[@]}"} \
+		"-DTREE=$tree" "-DOUT=$WASM_BUILD/licenses" \
+		"-DEMSCRIPTEN_ROOT_PATH=$FAKE_EMSDK" \
+		"-DTAU_PARSER_UNORDERED_DENSE_PREFIX=$FAKE_DENSE" > "$SCRATCH/out" 2>&1
+}
+
+configure_wasm_licenses "$PARSER_ROOT" "$SCRATCH/wasm-licenses-build" \
+	|| fail "the licenses target does not configure: $(cat "$SCRATCH/out")"
+"$REAL_CMAKE" --build "$SCRATCH/wasm-licenses-build" --target wasm_licenses \
+	> "$SCRATCH/out" 2>&1 \
+	|| fail "the licenses target does not build: $(cat "$SCRATCH/out")"
+for file in LICENSE.md NOTICE.txt; do
+	cmp "$PARSER_ROOT/$file" "$WASM_BUILD/licenses/tauparser/$file" \
+		|| fail "licenses/tauparser/$file of the wasm build is missing or differs"
+done
+
+for missing in LICENSE.md NOTICE.txt; do
+	tree="$SCRATCH/wasm-tree-no-$missing"
+	mkdir -p "$tree/cmake" "$tree/src/utility/unicode"
+	cp "$PARSER_ROOT/cmake/tauparser-licenses.cmake" "$tree/cmake/"
+	cp "$PARSER_ROOT/src/utility/unicode/LICENSE" "$tree/src/utility/unicode/"
+	for file in LICENSE.md NOTICE.txt; do
+		[ "$file" = "$missing" ] || cp "$PARSER_ROOT/$file" "$tree/"
+	done
+	if configure_wasm_licenses "$tree" "$tree/build"; then
+		fail "the licenses target accepted a source with no $missing"
+	fi
+	# CMake wraps the message, so match only the path.
+	grep -q "/$missing'" "$SCRATCH/out" \
+		|| fail "the licenses target did not name the missing $missing"
+done
+
 # --- the parser-wasm producer -------------------------------------------------
 
 load_function "$WASM_RECIPE" _dep_parser_wasm_producer
 
 # Each run names one missing file of the build directory, so the producer
 # itself gives the file list.
-WASM_BUILD="$SCRATCH/wasm-build"
-mkdir -p "$WASM_BUILD"
 TAU_PARSER_WASM_TREE="$PARSER_ROOT"
 wasm_prefix="$SCRATCH/wasm/prefix"
 for _ in $(seq 1 100); do
@@ -153,6 +212,9 @@ for _ in $(seq 1 100); do
 	printf '%s\n' "$rel" > "$WASM_BUILD/$rel"
 done
 expect_licenses "$wasm_prefix" parser-wasm
+expect_licenses "$wasm_prefix" tauparser
+cmp "$PARSER_ROOT/NOTICE.txt" "$wasm_prefix/licenses/tauparser/NOTICE.txt" \
+	|| fail "the npm layout of parser-wasm has no NOTICE.txt of the parser"
 
 TAU_PARSER_WASM_TREE="$NO_NOTICE"
 rm -rf "$SCRATCH/wasm"

@@ -34,7 +34,8 @@
 		"tauparser.node.mjs",
 		"tgf.js",
 		"tgf.wasm",
-		"LICENSE.md"
+		"LICENSE.md",
+		"licenses"
 	],
 	"scripts": {
 		"test:smoke": "node tauparser.node.js",
