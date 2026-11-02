@@ -23,12 +23,17 @@ struct line_limits {
 	size_t max_line = 16u * 1024 * 1024;
 	/// Read and write timeout. 0 waits without end.
 	size_t timeout_seconds = 0;
-	/// The time of the name lookup, the connect and the WebSocket
-	/// handshake. 0 waits without end.
+	/// The time of the name lookup and the connect. The TLS handshake and
+	/// the WebSocket handshake each get this time again, so a secure
+	/// connect can take three times this value. 0 waits without end.
 	size_t connect_timeout_seconds = 30;
 	/// The time that a WebSocket close waits for the close frame of the
 	/// peer.
 	size_t close_timeout_seconds = 5;
+	/// PEM file of trusted CA certificates for a secure WebSocket
+	/// target. Empty uses SSL_CERT_FILE or SSL_CERT_DIR, else the system CA
+	/// store. Plain transports and the browser ignore it.
+	std::string ca_file{};
 };
 
 /// One line connection on any transport. A line is UTF-8 text. On a

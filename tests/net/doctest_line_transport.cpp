@@ -4,6 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "net/line_transport.h"
+#include "parser_strings.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -86,6 +87,61 @@ template <typename Socket>
 static void peer_write(Socket& sock, std::string_view text) {
 	error_code ec;
 	ba::write(sock, ba::buffer(text.data(), text.size()), ec);
+}
+
+TEST_SUITE("line transport: secure targets") {
+	TEST_CASE("a secure WebSocket fails the TLS handshake on a plain peer") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		std::string first;
+		p->start([&first](tcp::socket& s) {
+			error_code ec;
+			ba::streambuf buf;
+			ba::read(s, buf, ba::transfer_at_least(1), ec);
+			if (!ec && buf.size() > 0) {
+				first.assign(ba::buffers_begin(buf.data()),
+					ba::buffers_begin(buf.data())
+						+ static_cast<std::ptrdiff_t>(buf.size()));
+			}
+		});
+		auto r = line_connect({ .kind = line_transport_kind::websocket,
+			.host = "127.0.0.1",
+			.port = p->acceptor.local_endpoint().port(), .secure = true },
+			{ .connect_timeout_seconds = 1, .close_timeout_seconds = 1 });
+		REQUIRE_FALSE(r.has_value());
+		const auto& rep = r.report();
+		REQUIRE(rep.nodes().size() == 1);
+		CHECK(rep.nodes()[0].tag == diagnostics::code::io_error);
+		CHECK(rep.str(rep.nodes()[0].key)
+			== parser_strings::messages::net_tls_handshake_failed);
+		p.reset();
+		CHECK_FALSE(first.empty());
+		// A TLS handshake record, not an HTTP request of a plain upgrade.
+		CHECK(static_cast<unsigned char>(first[0]) == 0x16);
+	}
+	TEST_CASE("a secure WebSocket with no host is invalid") {
+		auto r = line_connect({ .kind = line_transport_kind::websocket,
+			.secure = true });
+		REQUIRE_FALSE(r.has_value());
+		const auto& rep = r.report();
+		REQUIRE(rep.nodes().size() == 1);
+		CHECK(rep.nodes()[0].tag == diagnostics::code::invalid_argument);
+		CHECK(rep.str(rep.nodes()[0].key)
+			== parser_strings::messages::net_bad_address);
+	}
+	TEST_CASE("secure TCP and local socket targets are invalid") {
+		for (auto kind : { line_transport_kind::tcp,
+			line_transport_kind::local_socket })
+		{
+			CAPTURE(kind_name(kind));
+			auto r = line_connect({ .kind = kind, .secure = true });
+			REQUIRE_FALSE(r.has_value());
+			const auto& rep = r.report();
+			REQUIRE(rep.nodes().size() == 1);
+			CHECK(rep.nodes()[0].tag == diagnostics::code::invalid_argument);
+			CHECK(rep.str(rep.nodes()[0].key)
+				== parser_strings::messages::net_bad_address);
+		}
+	}
 }
 
 TEST_SUITE("line transport: tcp") {
@@ -303,6 +359,15 @@ TEST_SUITE("line transport: local socket") {
 #endif
 
 TEST_SUITE("line transport: websocket") {
+	TEST_CASE("a WebSocket with no host is invalid") {
+		auto r = line_connect({ .kind = line_transport_kind::websocket });
+		REQUIRE_FALSE(r.has_value());
+		const auto& rep = r.report();
+		REQUIRE(rep.nodes().size() == 1);
+		CHECK(rep.nodes()[0].tag == diagnostics::code::invalid_argument);
+		CHECK(rep.str(rep.nodes()[0].key)
+			== parser_strings::messages::net_bad_address);
+	}
 	TEST_CASE("an echo server round trips two lines") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		p->start([](tcp::socket& s) {

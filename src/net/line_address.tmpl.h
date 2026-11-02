@@ -84,6 +84,15 @@ inline bool parse_host_port(std::string_view rest, connect_target& t) {
 
 } // namespace line_address_detail
 
+inline std::string_view kind_name(line_transport_kind k) {
+	switch (k) {
+	case line_transport_kind::local_socket: return "local_socket";
+	case line_transport_kind::tcp: return "tcp";
+	case line_transport_kind::websocket: return "websocket";
+	}
+	return "";
+}
+
 inline diagnostics::result<connect_target> parse_connect_address(
 	std::string_view text, const connect_address_rules& rules)
 {
@@ -116,8 +125,9 @@ inline diagnostics::result<connect_target> parse_connect_address(
 		rest.remove_prefix(sep + 3);
 		if (scheme == std::string(rules.scheme) + "+unix")
 			return local(rest);
-		if (scheme == "ws") {
+		if (scheme == "ws" || scheme == "wss") {
 			t.kind = line_transport_kind::websocket;
+			t.secure = scheme == "wss";
 			if (auto slash = rest.find('/');
 					slash != std::string_view::npos) {
 				const auto path = rest.substr(slash);
