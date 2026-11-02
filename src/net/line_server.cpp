@@ -104,15 +104,6 @@ inline constexpr bool is_ws_v = std::is_same_v<std::decay_t<S>, ws_stream>;
 // The idle timer ticks at this interval.
 inline constexpr int tick_ms = 200;
 
-std::string_view kind_name(line_transport_kind k) {
-	switch (k) {
-	case line_transport_kind::local_socket: return "local_socket";
-	case line_transport_kind::tcp: return "tcp";
-	case line_transport_kind::websocket: return "websocket";
-	}
-	return "";
-}
-
 // A login event of the transport @p kind. A connection in the wait time
 // has no session yet, so @p session can be empty.
 tref login_event(std::string_view event, line_transport_kind kind,

@@ -73,6 +73,9 @@ std::string to_utf8(const path& p);
  */
 bool exists(const path& p);
 
+/// True when @p p names an existing folder, false for a file or no path.
+bool is_directory(const path& p);
+
 /**
  * @brief Reads the size of a file.
  * @param p the path to the file.

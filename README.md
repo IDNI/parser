@@ -215,6 +215,7 @@ Click on the type name in the following list to see more detailed documentation 
 - [`measure`](docs/measure.md) - simple struct for measuring time
 - [`idni::fs`](docs/filesystem.md) - portable file layer, with `temp_file` for an RAII temporary file and `memory_map` for a memory-mapped file
 - [line server](docs/line_server.md) - the rules of the raw lines of `line_server_options`
+- [line address](docs/line_address.md) - the address forms that a line client reads
 - [Secrets](docs/secrets.md) - `secret_bytes` and the limits of the secret protection
 
 ### Classes and structs usable for building command line interfaces
