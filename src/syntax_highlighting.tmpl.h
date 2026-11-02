@@ -8,22 +8,48 @@
 #include <cstring>
 #include <cctype>
 #include <algorithm>
+#include <array>
 
 #include "grammar_inspector.h"
 #include "utility/charclasses.h"
 
 namespace idni {
 
+namespace detail {
+
+// A byte for char terminals, a code point for wider terminals.
+template <typename T>
+uint32_t terminal_code(T t) {
+	if constexpr (std::is_same_v<T, char>)
+		return static_cast<unsigned char>(t);
+	else return static_cast<uint32_t>(t);
+}
+
+// A code point above ASCII is a letter, so it never reads as an operator.
+// A byte above ASCII keeps the C locale rules of the char grammar.
+template <typename T>
+bool terminal_is_word(uint32_t c) {
+	if (c < 0x80) return std::isalnum(static_cast<int>(c)) || c == '_';
+	return !std::is_same_v<T, char>;
+}
+template <typename T>
+bool terminal_is_alpha(uint32_t c) {
+	if (c < 0x80) return std::isalpha(static_cast<int>(c));
+	return !std::is_same_v<T, char>;
+}
+
+} // namespace detail
+
 // --- token_classifier ---
 
-inline const std::vector<std::string>& token_classifier::token_type_names() {
+inline const std::vector<std::string>& token_legend::token_type_names() {
 	static const std::vector<std::string> names(
 		highlight_token_types.begin(), highlight_token_types.end());
 	return names;
 }
 
 inline const std::vector<std::string>&
-	token_classifier::token_modifier_names()
+	token_legend::token_modifier_names()
 {
 	static const std::vector<std::string> names = {
 		"declaration",
@@ -33,33 +59,63 @@ inline const std::vector<std::string>&
 	return names;
 }
 
-inline uint32_t token_classifier::type_index(const std::string& name) {
+inline uint32_t token_legend::type_index(const std::string& name) {
 	const auto& names = token_type_names();
 	for (size_t i = 0; i < names.size(); ++i)
 		if (names[i] == name) return static_cast<uint32_t>(i);
 	return no_type;
 }
 
-inline uint32_t token_classifier::default_type() {
+// one color for each type of highlight_token_types, in its order
+inline term::color token_legend::type_color(uint32_t type) {
+	static constexpr std::array<term::color, 8> by_type = {
+		term::MAGENTA, term::YELLOW, term::GREEN, term::DARK_GRAY,
+		term::CYAN, term::BLUE, term::DEFAULT, term::LIGHT_GRAY };
+	static_assert(by_type.size() == highlight_token_types.size());
+	return type < by_type.size() ? by_type[type] : term::DEFAULT;
+}
+
+inline std::string colored_text(const std::string& src,
+	const std::vector<highlight_token>& tokens, const term::colors& tc)
+{
+	std::string out;
+	size_t at = 0;
+	for (const auto& t : tokens) {
+		if (t.start < at || t.end > src.size()) continue;
+		out.append(src, at, t.start - at);
+		out += tc(token_legend::type_color(t.type));
+		out.append(src, t.start, t.end - t.start);
+		out += tc.CLEAR();
+		at = t.end;
+	}
+	out.append(src, at, std::string::npos);
+	return out;
+}
+
+inline uint32_t token_legend::default_type() {
 	// Neutral default: unclassified nonterminals map to "variable".
 	return type_index("variable");
 }
 
-inline uint32_t token_classifier::classify(size_t nt_id) const {
+template <typename T>
+inline uint32_t basic_token_classifier<T>::classify(size_t nt_id) const {
 	auto it = nt_to_type_.find(nt_id);
 	return it != nt_to_type_.end() ? it->second : no_type;
 }
 
-inline bool token_classifier::is_char_class_nt(size_t nt_id) const {
+template <typename T>
+inline bool basic_token_classifier<T>::is_char_class_nt(size_t nt_id) const {
 	return char_class_nts_.count(nt_id) != 0;
 }
 
-inline bool token_classifier::is_transparent_nt(size_t nt_id) const {
+template <typename T>
+inline bool basic_token_classifier<T>::is_transparent_nt(size_t nt_id) const {
 	return transparent_nts_.count(nt_id) != 0;
 }
 
 // Anchors the first and last literal segments of pat unless they border a '*'.
-inline bool token_classifier::glob_match(const std::string& pat,
+template <typename T>
+inline bool basic_token_classifier<T>::glob_match(const std::string& pat,
 	const std::string& name)
 {
 	if (pat.find('*') == std::string::npos) return pat == name;
@@ -96,12 +152,13 @@ inline bool token_classifier::glob_match(const std::string& pat,
 	return true;
 }
 
-inline bool token_classifier::produces_digit_class(
-	const grammar<char, char>& g, size_t nt_id,
+template <typename T>
+inline bool basic_token_classifier<T>::produces_digit_class(
+	const grammar<char, T>& g, size_t nt_id,
 	std::set<size_t>& visited) const
 {
 	if (!visited.insert(nt_id).second) return false;
-	grammar_inspector<char, char> gi(g);
+	grammar_inspector<char, T> gi(g);
 	const auto& prods = gi.G();
 	for (const auto& pr : prods) {
 		if (!pr.first.nt() || pr.first.n() != nt_id) continue;
@@ -120,17 +177,18 @@ inline bool token_classifier::produces_digit_class(
 	return false;
 }
 
-inline char token_classifier::boundary_quote(
-	const grammar<char, char>& g, const lit<char, char>& l) const
+template <typename T>
+inline char basic_token_classifier<T>::boundary_quote(
+	const grammar<char, T>& g, const lit<char, T>& l) const
 {
 	if (!l.nt()) {
 		if (l.is_null()) return 0;
-		char c = static_cast<char>(l.t());
-		return (c == '"' || c == '\'') ? c : 0;
+		const uint32_t c = detail::terminal_code(l.t());
+		return (c == '"' || c == '\'') ? static_cast<char>(c) : 0;
 	}
 	// A nonterminal is a quote boundary only if every production is a
 	// single quote terminal.
-	grammar_inspector<char, char> gi(g);
+	grammar_inspector<char, T> gi(g);
 	const auto& prods = gi.G();
 	char found = 0;
 	bool any = false;
@@ -142,7 +200,7 @@ inline char token_classifier::boundary_quote(
 		if (seq.size() != 1) return 0;
 		const auto& t = seq[0];
 		if (t.nt() || t.is_null()) return 0;
-		char c = static_cast<char>(t.t());
+		const char c = static_cast<char>(detail::terminal_code(t.t()));
 		if (c != '"' && c != '\'') return 0;
 		if (any && c != found) return 0;
 		found = c;
@@ -153,10 +211,11 @@ inline char token_classifier::boundary_quote(
 
 // Classifies a nonterminal by its productions: quoted bodies, literal
 // words or punctuation, digit classes.
-inline uint32_t token_classifier::classify_by_content(
-	const grammar<char, char>& g, size_t nt_id) const
+template <typename T>
+inline uint32_t basic_token_classifier<T>::classify_by_content(
+	const grammar<char, T>& g, size_t nt_id) const
 {
-	grammar_inspector<char, char> gi(g);
+	grammar_inspector<char, T> gi(g);
 	const auto& prods = gi.G();
 
 	bool has_alt = false;
@@ -182,22 +241,21 @@ inline uint32_t token_classifier::classify_by_content(
 				if (fc && fc == bc) string_wrapped = true;
 			}
 			bool pure = !seq.empty();
-			std::string chars;
+			std::vector<uint32_t> codes;
 			for (const auto& l : seq) {
 				if (l.nt() || l.is_null()) { pure = false; break; }
-				chars += static_cast<char>(l.t());
+				codes.push_back(detail::terminal_code(l.t()));
 			}
 			if (pure) {
 				any_literal_alt = true;
 				bool alt_all_punct = true, alt_all_word = true,
 					alt_all_quote = true, alt_any_alpha = false;
-				for (char c : chars) {
-					const unsigned char ch =
-						static_cast<unsigned char>(c);
-					bool word = std::isalnum(ch) || ch == '_';
+				for (uint32_t ch : codes) {
+					bool word = detail::terminal_is_word<T>(ch);
 					if (!word) alt_all_word = false;
 					else alt_all_punct = false;
-					if (std::isalpha(ch)) alt_any_alpha = true;
+					if (detail::terminal_is_alpha<T>(ch))
+						alt_any_alpha = true;
 					if (ch != '"' && ch != '\'')
 						alt_all_quote = false;
 				}
@@ -205,7 +263,7 @@ inline uint32_t token_classifier::classify_by_content(
 				if (alt_all_quote) alt_type = type_index("string");
 				else if (alt_all_punct) alt_type = type_index("operator");
 				else if (alt_any_alpha && alt_all_word
-					&& chars.size() >= 2)
+					&& codes.size() >= 2)
 					alt_type = type_index("keyword");
 				if (first_lit_type == no_type)
 					first_lit_type = alt_type;
@@ -228,7 +286,8 @@ inline uint32_t token_classifier::classify_by_content(
 }
 
 // Matches a nonterminal name against known heuristic patterns, or no_type.
-inline uint32_t token_classifier::classify_by_name(
+template <typename T>
+inline uint32_t basic_token_classifier<T>::classify_by_name(
 	const std::string& name) const
 {
 	// Suffix matches (checked first -- more specific).
@@ -339,8 +398,9 @@ inline uint32_t token_classifier::classify_by_name(
 	return no_type;
 }
 
-inline void token_classifier::init(const grammar<char, char>& g,
-	const nonterminals<char, char>& nts, bool heuristics,
+template <typename T>
+inline void basic_token_classifier<T>::init(const grammar<char, T>& g,
+	const nonterminals<char, T>& nts, bool heuristics,
 	std::string& diagnostics)
 {
 	nt_to_type_.clear();
@@ -415,7 +475,7 @@ inline void token_classifier::init(const grammar<char, char>& g,
 				}
 				continue;
 			}
-			auto m = treemr::matcher_for<char, char>(nts, pat);
+			auto m = treemr::matcher_for<char, T>(nts, pat);
 			if (!m.has_value()) {
 				diagnostics += "invalid treemr pattern: "
 					+ pat + "\n";
@@ -427,7 +487,8 @@ inline void token_classifier::init(const grammar<char, char>& g,
 	}
 }
 
-inline void token_classifier::apply_patterns(tref root,
+template <typename T>
+inline void basic_token_classifier<T>::apply_patterns(tref root,
 	std::unordered_map<tref, uint32_t>& overrides) const
 {
 	if (!root) return;
@@ -439,8 +500,8 @@ inline void token_classifier::apply_patterns(tref root,
 				continue;
 			}
 			for (size_t i = 1; i <= m.captures.size(); ++i)
-				for (tref n : m.capture_nodes<
-					pnode_type<char, char>>(i))
+				for (tref n : m.template capture_nodes<
+					pnode_type<char, T>>(i))
 					overrides[n] = pm.second;
 		}
 	}
@@ -448,28 +509,46 @@ inline void token_classifier::apply_patterns(tref root,
 
 // --- syntax_highlighting ---
 
-inline syntax_highlighting::syntax_highlighting(const std::string& grammar_src,
-	std::optional<bool> heuristics)
+template <typename T>
+inline basic_syntax_highlighting<T>::basic_syntax_highlighting(
+	const std::string& grammar_src, std::optional<bool> heuristics)
 {
-	nts_ = std::make_unique<nonterminals<char, char>>();
+	own_nts_ = std::make_unique<nonterminals<char, T>>();
 
-	auto gr = tgf<char, char>::from_string(*nts_, grammar_src);
+	auto gr = tgf<char, T>::from_string(*own_nts_, grammar_src);
 	std::ostringstream ss;
 	gr.report().print(ss);
 	diagnostics_ = ss.str();
 	if (!gr.has_value()) return;
-	g_ = std::make_unique<grammar<char, char>>(std::move(gr).value());
-	g_->negation_cycles().print(ss);
+	own_g_ = std::make_unique<grammar<char, T>>(std::move(gr).value());
+	own_g_->negation_cycles().print(ss);
 	diagnostics_ = ss.str();
-	p_ = std::make_unique<parser<char, char>>(*g_,
-		default_parser_options<char, char>());
+	own_p_ = std::make_unique<parser_type>(*own_g_,
+		default_parser_options<char, T>());
+	p_ = own_p_.get();
+	nts_ = own_nts_.get();
+	setup(heuristics);
+}
 
+template <typename T>
+inline basic_syntax_highlighting<T>::basic_syntax_highlighting(
+	parser_type& p, std::optional<bool> heuristics)
+	: p_(&p), nts_(&p.get_grammar().get_nts())
+{
+	setup(heuristics);
+}
+
+template <typename T>
+inline void basic_syntax_highlighting<T>::setup(
+	std::optional<bool> heuristics)
+{
+	const grammar<char, T>& g = p_->get_grammar();
 	heuristics_ = heuristics.has_value()
-		? *heuristics : g_->opt().highlight_heuristics;
-	classifier_.init(*g_, *nts_, heuristics_, diagnostics_);
+		? *heuristics : g.opt().highlight_heuristics;
+	classifier_.init(g, *nts_, heuristics_, diagnostics_);
 
 	// Highlighting shaping disables all trimming and all user inlining.
-	highlight_shaping_ = g_->opt().shaping;
+	highlight_shaping_ = g.opt().shaping;
 	highlight_shaping_.trim_terminals = false;
 	highlight_shaping_.to_trim.clear();
 	highlight_shaping_.to_trim_children.clear();
@@ -480,25 +559,33 @@ inline syntax_highlighting::syntax_highlighting(const std::string& grammar_src,
 	good_ = true;
 }
 
-inline size_t syntax_highlighting::nt_count() const {
+template <typename T>
+inline size_t basic_syntax_highlighting<T>::nt_count() const {
 	return nts_ ? nts_->size() : 0;
 }
 
-inline std::string syntax_highlighting::get_nt_name(size_t id) const {
+template <typename T>
+inline std::string basic_syntax_highlighting<T>::get_nt_name(
+	size_t id) const
+{
 	if (!nts_ || id >= nts_->size()) return "";
 	return nts_->get(id);
 }
 
-inline std::string syntax_highlighting::get_nt_type(size_t id) const {
+template <typename T>
+inline std::string basic_syntax_highlighting<T>::get_nt_type(
+	size_t id) const
+{
 	if (!nts_ || id >= nts_->size()) return "";
 	uint32_t ty = classifier_.classify(id);
-	const auto& names = token_classifier::token_type_names();
-	if (ty == token_classifier::no_type || ty >= names.size()) return "";
+	const auto& names = token_legend::token_type_names();
+	if (ty == token_legend::no_type || ty >= names.size()) return "";
 	return names[ty];
 }
 
-inline void syntax_highlighting::build_line_offsets(const std::string& src,
-	std::vector<size_t>& offsets) const
+template <typename T>
+inline void basic_syntax_highlighting<T>::build_line_offsets(
+	const std::string& src, std::vector<size_t>& offsets)
 {
 	offsets.clear();
 	offsets.push_back(0);
@@ -506,12 +593,38 @@ inline void syntax_highlighting::build_line_offsets(const std::string& src,
 		if (src[i] == '\n') offsets.push_back(i + 1);
 }
 
-inline bool syntax_highlighting::is_delimiter_char(char ch) {
+// The steps of utf8_to_u32_conv: the lead byte gives the length, and only
+// continuation bytes follow it, so a bad byte is one terminal.
+template <typename T>
+inline std::vector<size_t> basic_syntax_highlighting<T>::terminal_offsets(
+	const std::string& src)
+{
+	std::vector<size_t> offsets;
+	if constexpr (!std::is_same_v<T, char>) {
+		offsets.reserve(src.size() + 1);
+		size_t i = 0;
+		while (i < src.size()) {
+			offsets.push_back(i);
+			const size_t len = utf8_sequence_length(
+				static_cast<utf8char>(src[i]));
+			++i;
+			for (size_t k = 1; k < len && i < src.size()
+				&& (static_cast<unsigned char>(src[i]) & 0xC0)
+					== 0x80; ++k) ++i;
+		}
+		offsets.push_back(src.size());
+	}
+	return offsets;
+}
+
+template <typename T>
+inline bool basic_syntax_highlighting<T>::is_delimiter_char(char ch) {
 	return ch != 0 && std::strchr(".,;:()[]{}", ch) != nullptr;
 }
 
-inline uint32_t syntax_highlighting::utf16_units(const std::string& src,
-	size_t a, size_t b) const
+template <typename T>
+inline uint32_t basic_syntax_highlighting<T>::utf16_units(
+	const std::string& src, size_t a, size_t b)
 {
 	uint32_t units = 0;
 	size_t i = a, n = src.size();
@@ -531,59 +644,71 @@ inline uint32_t syntax_highlighting::utf16_units(const std::string& src,
 	return units;
 }
 
-inline void syntax_highlighting::flush_run(uint32_t type,
-	size_t start, size_t end,
-	const std::string& src,
-	const std::vector<size_t>& line_offsets,
-	std::vector<extracted_token>& out) const
+template <typename T>
+inline std::vector<highlight_token>
+	basic_syntax_highlighting<T>::split_runs(const std::string& src,
+		const std::vector<run>& runs)
 {
-	if (start >= end) return;
-	if (type == token_classifier::no_type) return;
-
-	// Find line by binary search on the byte line-offset table.
-	size_t lo = 0, hi = line_offsets.size();
-	while (lo + 1 < hi) {
-		size_t mid = (lo + hi) / 2;
-		if (line_offsets[mid] <= start) lo = mid;
-		else hi = mid;
-	}
-	size_t line = lo;
-
-	// A token never spans a line: split at every line end and drop it,
-	// "\n" or "\r\n".
-	size_t pos = start;
-	while (pos < end) {
-		size_t line_end = src.size();
-		if (line + 1 < line_offsets.size()) {
-			line_end = line_offsets[line + 1] - 1;
-			if (line_end > line_offsets[line]
-				&& src[line_end - 1] == '\r')
-				--line_end;
+	std::vector<size_t> line_offsets;
+	build_line_offsets(src, line_offsets);
+	std::vector<highlight_token> out;
+	for (const run& r : runs) {
+		if (r.start >= r.end || r.type == token_legend::no_type)
+			continue;
+		// Find line by binary search on the byte line-offset table.
+		size_t lo = 0, hi = line_offsets.size();
+		while (lo + 1 < hi) {
+			size_t mid = (lo + hi) / 2;
+			if (line_offsets[mid] <= r.start) lo = mid;
+			else hi = mid;
 		}
-		size_t seg_end = std::min(end, line_end);
-		if (seg_end > pos) {
-			uint32_t col = utf16_units(src, line_offsets[line], pos);
-			uint32_t len = utf16_units(src, pos, seg_end);
-			out.push_back({static_cast<uint32_t>(line), col, len,
-				type, 0});
+		size_t line = lo;
+		// A token never spans a line: split at every line end and drop
+		// it, "\n" or "\r\n".
+		size_t pos = r.start;
+		while (pos < r.end) {
+			size_t line_end = src.size();
+			if (line + 1 < line_offsets.size()) {
+				line_end = line_offsets[line + 1] - 1;
+				if (line_end > line_offsets[line]
+					&& src[line_end - 1] == '\r')
+					--line_end;
+			}
+			const size_t seg_end = std::min(r.end, line_end);
+			if (seg_end > pos) {
+				const uint32_t col = static_cast<uint32_t>(
+					pos - line_offsets[line]);
+				// Adjacent runs of one type on one line join.
+				if (!out.empty() && out.back().type == r.type
+					&& out.back().line == line
+					&& out.back().end == pos)
+					out.back().end = seg_end;
+				else out.push_back({ pos, seg_end,
+					static_cast<uint32_t>(line), col, r.type });
+			}
+			if (seg_end >= r.end) break;
+			pos = line_offsets[line + 1]; // skip the line end
+			++line;
 		}
-		if (seg_end >= end) break;
-		pos = line_offsets[line + 1]; // skip the line end, "\n" or "\r\n"
-		++line;
 	}
+	return out;
 }
 
-inline void syntax_highlighting::extract_tokens(tref root,
-	const std::string& src,
-	std::vector<extracted_token>& out,
+template <typename T>
+inline void basic_syntax_highlighting<T>::extract_runs(tref root,
+	const std::string& src, const std::vector<size_t>& offsets,
+	std::vector<run>& out,
 	const std::unordered_map<tref, uint32_t>& overrides) const
 {
-	using tree = parser<char, char>::tree;
+	using tree = typename parser_type::tree;
 
 	if (!root) return;
 
-	std::vector<size_t> line_offsets;
-	build_line_offsets(src, line_offsets);
+	// A tree position counts terminals, a token counts bytes.
+	auto byte_of = [&](size_t tpos) -> size_t {
+		if (offsets.empty()) return tpos;
+		return tpos < offsets.size() ? offsets[tpos] : src.size();
+	};
 
 	// Non-skipped ancestors with their type; the top types the next leaf.
 	struct ctx_entry { tref node; uint32_t type; };
@@ -595,13 +720,13 @@ inline void syntax_highlighting::extract_tokens(tref root,
 		size_t parent_nt; bool active = false; } cur;
 
 	// Strings and comments are opaque: every terminal inside one takes that type.
-	const uint32_t string_idx  = token_classifier::type_index("string");
-	const uint32_t comment_idx = token_classifier::type_index("comment");
+	const uint32_t string_idx  = token_legend::type_index("string");
+	const uint32_t comment_idx = token_legend::type_index("comment");
 	int opaque_string = 0, opaque_comment = 0;
 	auto eff_type = [&]() -> uint32_t {
 		if (opaque_string  > 0) return string_idx;
 		if (opaque_comment > 0) return comment_idx;
-		if (ctx.empty()) return token_classifier::no_type;
+		if (ctx.empty()) return token_legend::no_type;
 		return ctx.back().type;
 	};
 	auto parent_nt = [&]() -> size_t {
@@ -611,8 +736,7 @@ inline void syntax_highlighting::extract_tokens(tref root,
 
 	auto flush = [&]() {
 		if (!cur.active) return;
-		flush_run(cur.type, cur.start, cur.end,
-			src, line_offsets, out);
+		out.push_back({ cur.type, cur.start, cur.end });
 		cur.active = false;
 	};
 
@@ -629,15 +753,18 @@ inline void syntax_highlighting::extract_tokens(tref root,
 	};
 
 	// An unassigned character: bracket/separator punctuation is a
-	// delimiter, else an operator.
-	auto infer_from_char = [](char ch) -> uint32_t {
+	// delimiter, else an operator. A code point above ASCII is a letter.
+	auto infer = [](uint32_t c) -> uint32_t {
+		if (c >= 0x80 && !std::is_same_v<T, char>)
+			return token_legend::no_type;
+		const char ch = static_cast<char>(c);
 		if (is_delimiter_char(ch))
-			return token_classifier::type_index("delimiter");
+			return token_legend::type_index("delimiter");
 		if (!charclasses::isspace<char>(ch)
 			&& !std::isalnum(static_cast<unsigned char>(ch))
 			&& ch != '_')
-			return token_classifier::type_index("operator");
-		return token_classifier::no_type;
+			return token_legend::type_index("operator");
+		return token_legend::no_type;
 	};
 
 	auto enter = [&](tref node, tref /*parent*/) -> bool {
@@ -659,14 +786,15 @@ inline void syntax_highlighting::extract_tokens(tref root,
 			// A childless nonterminal (e.g. a char class match)
 			// emits a token for its own span.
 			if (n.children_size() == 0) {
-				size_t s = n.value.second[0];
-				size_t e = n.value.second[1];
+				size_t s = byte_of(n.value.second[0]);
+				size_t e = byte_of(n.value.second[1]);
 				if (s < e) {
 					size_t pnt = parent_nt();
 					uint32_t t = eff_type();
-					if (t == token_classifier::no_type
+					if (t == token_legend::no_type
 						&& heuristics_)
-						t = infer_from_char(src[s]);
+						t = infer(static_cast<unsigned char>(
+							src[s]));
 					merge_or_start(t, s, e, pnt);
 				}
 			}
@@ -674,29 +802,25 @@ inline void syntax_highlighting::extract_tokens(tref root,
 		}
 
 		// Terminal leaf.
-		size_t s = n.value.second[0];
-		size_t e = n.value.second[1];
+		size_t s = byte_of(n.value.second[0]);
+		size_t e = byte_of(n.value.second[1]);
 		if (s >= e) return true; // skip null/epsilon
 
+		const uint32_t code = detail::terminal_code(n.value.first.t());
 		// Whitespace is not a token, except as content inside a string/comment.
-		{
-			char ch = static_cast<char>(
-				n.value.first.t());
-			if (charclasses::isspace<char>(ch)
-				&& opaque_string == 0 && opaque_comment == 0)
-				return true;
-		}
+		if (code < 0x80
+			&& charclasses::isspace<char>(static_cast<char>(code))
+			&& opaque_string == 0 && opaque_comment == 0)
+			return true;
 
 		size_t pnt = parent_nt();
-		uint32_t ty = token_classifier::no_type;
+		uint32_t ty = token_legend::no_type;
 		auto oit = overrides.find(node);
 		if (oit != overrides.end()) ty = oit->second;
 		else ty = eff_type();
 
 		// With heuristics on and no ancestor type, infer from the character itself.
-		if (ty == token_classifier::no_type && heuristics_)
-			ty = infer_from_char(
-				static_cast<char>(n.value.first.t()));
+		if (ty == token_legend::no_type && heuristics_) ty = infer(code);
 
 		merge_or_start(ty, s, e, pnt);
 		return true;
@@ -727,15 +851,14 @@ inline void syntax_highlighting::extract_tokens(tref root,
 	auto all_pass = [](tref) { return true; };
 	auto noop     = [](tref, tref) {};
 
-	pre_order<pnode_type<char, char>>(root).visit(
+	pre_order<pnode_type<char, T>>(root).visit(
 		enter, all_pass, leave, noop);
 	flush();
 }
 
-inline void syntax_highlighting::fallback_tokens(const std::string& src,
-	size_t offset,
-	const std::vector<size_t>& line_offsets,
-	std::vector<extracted_token>& out) const
+template <typename T>
+inline void basic_syntax_highlighting<T>::fallback_runs(
+	const std::string& src, size_t offset, std::vector<run>& out)
 {
 	size_t i = offset;
 	size_t n = src.size();
@@ -761,8 +884,8 @@ inline void syntax_highlighting::fallback_tokens(const std::string& src,
 				++i;
 			}
 			if (i < n && src[i] == q) ++i; // closing quote
-			flush_run(token_classifier::type_index("string"),
-				start, i, src, line_offsets, out);
+			out.push_back({ token_legend::type_index("string"),
+				start, i });
 			continue;
 		}
 
@@ -771,8 +894,8 @@ inline void syntax_highlighting::fallback_tokens(const std::string& src,
 			size_t start = i;
 			while (i < n && std::isdigit(
 				static_cast<unsigned char>(src[i]))) ++i;
-			flush_run(token_classifier::type_index("number"), start, i,
-				src, line_offsets, out);
+			out.push_back({ token_legend::type_index("number"),
+				start, i });
 			continue;
 		}
 
@@ -782,8 +905,7 @@ inline void syntax_highlighting::fallback_tokens(const std::string& src,
 			while (i < n && (std::isalnum(
 				static_cast<unsigned char>(src[i]))
 				|| src[i] == '_')) ++i;
-			flush_run(token_classifier::default_type(), start, i,
-				src, line_offsets, out);
+			out.push_back({ token_legend::default_type(), start, i });
 			continue;
 		}
 
@@ -791,88 +913,86 @@ inline void syntax_highlighting::fallback_tokens(const std::string& src,
 		size_t start = i;
 		char pc = static_cast<char>(c);
 		++i;
-		flush_run(token_classifier::type_index(
+		out.push_back({ token_legend::type_index(
 			is_delimiter_char(pc) ? "delimiter" : "operator"),
-			start, i, src, line_offsets, out);
+			start, i });
 	}
 }
 
-inline std::vector<uint32_t> syntax_highlighting::get_tokens(
+template <typename T>
+inline std::vector<highlight_token> basic_syntax_highlighting<T>::collect(
 	const std::string& src)
 {
-	std::vector<extracted_token> tokens;
-
-	if (!good_ || src.empty()) return {};
-
-	// Merge adjacent same-type, same-modifiers tokens on the same line
-	// with no gap.
-	auto merge_pass = [](std::vector<extracted_token>& toks) {
-		if (toks.empty()) return;
-		std::vector<extracted_token> merged;
-		merged.push_back(toks[0]);
-		for (size_t i = 1; i < toks.size(); ++i) {
-			auto& last = merged.back();
-			auto& cur = toks[i];
-			if (last.token_type == cur.token_type
-				&& last.modifiers == cur.modifiers
-				&& last.line == cur.line
-				&& last.col + last.length == cur.col)
-			{
-				last.length += cur.length;
-			} else {
-				merged.push_back(cur);
-			}
-		}
-		toks = std::move(merged);
+	std::vector<run> runs;
+	const std::vector<size_t> offsets = terminal_offsets(src);
+	auto byte_of = [&](size_t tpos) -> size_t {
+		if (offsets.empty()) return tpos;
+		return tpos < offsets.size() ? offsets[tpos] : src.size();
+	};
+	auto tree_runs = [&](typename parser_type::result& r) {
+		tref tree = r.get_shaped_tree2(highlight_shaping_);
+		std::unordered_map<tref, uint32_t> overrides;
+		classifier_.apply_patterns(tree, overrides);
+		extract_runs(tree, src, offsets, runs, overrides);
 	};
 
 	auto result = p_->parse(src.c_str(), src.size());
-
 	if (!result.found) {
 		// Only advance the fallback start past a prefix that actually parsed.
 		const size_t err_loc = result.parse_error.loc;
+		const size_t err_byte = err_loc == SIZE_MAX ? 0
+			: byte_of(err_loc);
 		size_t suffix_start = 0;
 		// An error at the end of the input would just repeat the failed parse.
-		if (err_loc > 0 && err_loc < src.size()) {
-			auto prefix_result = p_->parse(src.c_str(), err_loc);
+		if (err_byte > 0 && err_byte < src.size()) {
+			auto prefix_result = p_->parse(src.c_str(), err_byte);
 			if (prefix_result.found) {
-				tref tree = prefix_result.get_shaped_tree2(
-					highlight_shaping_);
-				std::unordered_map<tref, uint32_t> overrides;
-				classifier_.apply_patterns(tree, overrides);
-				extract_tokens(tree, src, tokens, overrides);
-				suffix_start = err_loc;
+				tree_runs(prefix_result);
+				suffix_start = err_byte;
 			}
 		}
 		// Fallback for everything past the parsed prefix.
-		std::vector<size_t> line_offsets;
-		build_line_offsets(src, line_offsets);
-		fallback_tokens(src, suffix_start,
-			line_offsets, tokens);
-	} else {
-		tref tree = result.get_shaped_tree2(highlight_shaping_);
-		std::unordered_map<tref, uint32_t> overrides;
-		classifier_.apply_patterns(tree, overrides);
-		extract_tokens(tree, src, tokens, overrides);
-	}
+		fallback_runs(src, suffix_start, runs);
+	} else tree_runs(result);
 
-	// Post-extraction: merge adjacent same-type tokens.
-	merge_pass(tokens);
+	return split_runs(src, runs);
+}
 
-	// Delta-encode into the VS Code wire format.
+template <typename T>
+inline diagnostics::result<std::vector<highlight_token>>
+	basic_syntax_highlighting<T>::byte_tokens(const std::string& src)
+{
+	diagnostics::result<std::vector<highlight_token>> r;
+	if (!good_) return r.with_error(diagnostics::code::no_grammar);
+	if (src.empty()) return r.with_value(std::vector<highlight_token>{});
+	return r.with_value(collect(src));
+}
+
+template <typename T>
+inline std::vector<uint32_t> basic_syntax_highlighting<T>::get_tokens(
+	const std::string& src)
+{
+	if (!good_ || src.empty()) return {};
+	const std::vector<highlight_token> tokens = collect(src);
+
+	// Delta-encode into the VS Code wire format, with UTF-16 columns.
+	std::vector<size_t> line_offsets;
+	build_line_offsets(src, line_offsets);
 	std::vector<uint32_t> data;
 	uint32_t prev_line = 0, prev_col = 0;
-	for (auto& t : tokens) {
+	for (const auto& t : tokens) {
+		const size_t line_start = line_offsets[t.line];
+		const uint32_t col = utf16_units(src, line_start, t.start);
+		const uint32_t len = utf16_units(src, t.start, t.end);
 		uint32_t dline = t.line - prev_line;
-		uint32_t dcol  = (dline == 0)
-			? (t.col - prev_col) : t.col;
+		uint32_t dcol  = (dline == 0) ? (col - prev_col) : col;
 		data.push_back(dline);
 		data.push_back(dcol);
-		data.push_back(t.length);
-		data.push_back(t.token_type);
-		data.push_back(t.modifiers);
+		data.push_back(len);
+		data.push_back(t.type);
+		data.push_back(0);
 		prev_line = t.line;
-		prev_col  = t.col;
+		prev_col  = col;
 	}
 	return data;
 }

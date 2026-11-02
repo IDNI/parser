@@ -15,7 +15,10 @@
 #include <unordered_map>
 
 #include "parser.h"
+#include "recoders.h"
 #include "format/treemr/treemr.h"
+#include "utility/diagnostics.h"
+#include "utility/term_colors.h"
 
 namespace idni {
 
@@ -29,12 +32,49 @@ struct extracted_token
 	uint32_t modifiers;    // bitmask, currently 0
 };
 
+/// A token in bytes of the source: [start, end), its 0-based line, its
+/// column in bytes from the start of the line, and its type index in the
+/// legend. A token never spans a line end.
+struct highlight_token
+{
+	size_t start;
+	size_t end;
+	uint32_t line;
+	uint32_t col;
+	uint32_t type;
+};
+
+// The token types and modifiers in legend order, for every terminal type.
+struct token_legend
+{
+	// Look up a token type index by name (e.g. "keyword" -> 0), or no_type.
+	static uint32_t type_index(const std::string& name);
+	// The neutral fallback type index ("variable").
+	static uint32_t default_type();
+
+	// Sentinel returned when nothing classified the nonterminal.
+	static constexpr uint32_t no_type = 0xffffffffu;
+
+	// Token type names in legend order (index -> name).
+	static const std::vector<std::string>& token_type_names();
+	static const std::vector<std::string>& token_modifier_names();
+
+	/// The terminal color of the token type @p type, DEFAULT for no_type.
+	static term::color type_color(uint32_t type);
+};
+
+/// @p src with the terminal color of each token of @p tokens, which are in
+/// the order of the source. The bytes between tokens keep no color.
+std::string colored_text(const std::string& src,
+	const std::vector<highlight_token>& tokens, const term::colors& tc);
+
 // Maps nonterminal ids to token type indices via structure, heuristics and @highlight.
-struct token_classifier
+template <typename T = char>
+struct basic_token_classifier : token_legend
 {
 	// Build the classifier from a compiled grammar and its nonterminals.
-	void init(const grammar<char, char>& g,
-		const nonterminals<char, char>& nts, bool heuristics,
+	void init(const grammar<char, T>& g,
+		const nonterminals<char, T>& nts, bool heuristics,
 		std::string& diagnostics);
 
 	// Return the token type index for a nonterminal id, or no_type.
@@ -58,18 +98,6 @@ struct token_classifier
 	// True if name matches pat, where pat may contain '*' wildcards.
 	static bool glob_match(const std::string& pat, const std::string& name);
 
-	// Look up a token type index by name (e.g. "keyword" -> 0), or no_type.
-	static uint32_t type_index(const std::string& name);
-	// The neutral fallback type index ("variable").
-	static uint32_t default_type();
-
-	// Sentinel returned when nothing classified the nonterminal.
-	static constexpr uint32_t no_type = 0xffffffffu;
-
-	// Token type names in legend order (index -> name).
-	static const std::vector<std::string>& token_type_names();
-	static const std::vector<std::string>& token_modifier_names();
-
 private:
 	std::map<size_t, uint32_t> nt_to_type_;
 	std::set<size_t> char_class_nts_;
@@ -77,30 +105,41 @@ private:
 	std::set<size_t> transparent_nts_;
 
 	// Compiled treemr patterns in declaration order, each with its type.
-	std::vector<std::pair<treemr::matcher<pnode_type<char, char>>,
+	std::vector<std::pair<treemr::matcher<pnode_type<char, T>>,
 		uint32_t>> patterns_;
 
 	// Classify by nonterminal name (suffix/prefix/exact patterns), or no_type.
 	uint32_t classify_by_name(const std::string& name) const;
 
 	// Classify by what the nonterminal's productions actually produce, or no_type.
-	uint32_t classify_by_content(const grammar<char, char>& g,
+	uint32_t classify_by_content(const grammar<char, T>& g,
 		size_t nt_id) const;
 
 	// True if nt_id produces a digit/xdigit character class.
-	bool produces_digit_class(const grammar<char, char>& g,
+	bool produces_digit_class(const grammar<char, T>& g,
 		size_t nt_id, std::set<size_t>& visited) const;
 
 	// Quote char that delimits l, if l is a quote terminal or an all-quote nonterminal, else 0.
-	char boundary_quote(const grammar<char, char>& g,
-		const lit<char, char>& l) const;
+	char boundary_quote(const grammar<char, T>& g,
+		const lit<char, T>& l) const;
 };
 
-// Owns a compiled TGF grammar and parser and extracts semantic tokens from source text.
-struct syntax_highlighting
+using token_classifier = basic_token_classifier<char>;
+
+// Extracts semantic tokens from source text with a TGF grammar and its parser.
+template <typename T = char>
+struct basic_syntax_highlighting
 {
+	using parser_type = parser<char, T>;
+	using classifier_type = basic_token_classifier<T>;
+
 	// Compile a TGF grammar; heuristics overrides the grammar's own @highlight auto setting.
-	explicit syntax_highlighting(const std::string& grammar_src,
+	explicit basic_syntax_highlighting(const std::string& grammar_src,
+		std::optional<bool> heuristics = std::nullopt);
+
+	/// Use @p p and its grammar, with no second compile. @p p must live
+	/// as long as this object.
+	explicit basic_syntax_highlighting(parser_type& p,
 		std::optional<bool> heuristics = std::nullopt);
 
 	bool good() const { return good_; }
@@ -109,11 +148,17 @@ struct syntax_highlighting
 	// Parse source text and return delta-encoded semantic tokens (VS Code wire format).
 	std::vector<uint32_t> get_tokens(const std::string& src);
 
+	/// The tokens of @p src in bytes, in the order of the source. An input
+	/// that does not parse gives the tokens of its parsed part and the
+	/// fallback tokens. A highlighter with no grammar gives an error.
+	diagnostics::result<std::vector<highlight_token>> byte_tokens(
+		const std::string& src);
+
 	// Legend-defining ordered lists.
 	static const std::vector<std::string>& get_token_types()
-		{ return token_classifier::token_type_names(); }
+		{ return token_legend::token_type_names(); }
 	static const std::vector<std::string>& get_token_modifiers()
-		{ return token_classifier::token_modifier_names(); }
+		{ return token_legend::token_modifier_names(); }
 
 	// Number of nonterminals in the compiled grammar.
 	size_t nt_count() const;
@@ -125,10 +170,15 @@ struct syntax_highlighting
 	std::string get_nt_type(size_t id) const;
 
 private:
-	std::unique_ptr<nonterminals<char, char>> nts_;
-	std::unique_ptr<grammar<char, char>> g_;
-	std::unique_ptr<parser<char, char>> p_;
-	token_classifier classifier_;
+	// a run of one type in bytes, before the split at line ends
+	struct run { uint32_t type; size_t start; size_t end; };
+
+	std::unique_ptr<nonterminals<char, T>> own_nts_;
+	std::unique_ptr<grammar<char, T>> own_g_;
+	std::unique_ptr<parser_type> own_p_;
+	parser_type* p_ = nullptr;
+	const nonterminals<char, T>* nts_ = nullptr;
+	classifier_type classifier_;
 	std::string diagnostics_;
 	bool good_ = false;
 	bool heuristics_ = false;
@@ -136,33 +186,44 @@ private:
 	// Shaping for highlighting: all trimming and all inlining are disabled.
 	shaping_options highlight_shaping_;
 
+	// The classifier and the shaping of the grammar of p_.
+	void setup(std::optional<bool> heuristics);
+
+	// The one walk of both token forms: the runs of src in bytes, split
+	// at each line end and merged, in the order of the source.
+	std::vector<highlight_token> collect(const std::string& src);
+
 	// Build a line-start offset table (byte offsets) over the source.
-	void build_line_offsets(const std::string& src,
-		std::vector<size_t>& offsets) const;
+	static void build_line_offsets(const std::string& src,
+		std::vector<size_t>& offsets);
+
+	// The byte offset of each terminal of src, and the size of src at
+	// the end. Empty for char terminals, which are the bytes.
+	static std::vector<size_t> terminal_offsets(const std::string& src);
 
 	// Count UTF-16 code units in the byte range src[a, b).
-	uint32_t utf16_units(const std::string& src,
-		size_t a, size_t b) const;
+	static uint32_t utf16_units(const std::string& src,
+		size_t a, size_t b);
 
-	// Append a token for a byte span, converted to line/col/length; drops a no_type run.
-	void flush_run(uint32_t type, size_t start, size_t end,
-		const std::string& src,
-		const std::vector<size_t>& line_offsets,
-		std::vector<extracted_token>& out) const;
+	// Split the runs at each line end, drop a no_type run and merge
+	// adjacent runs of one type on one line.
+	static std::vector<highlight_token> split_runs(
+		const std::string& src, const std::vector<run>& runs);
 
-	// Walk the shaped parse tree and extract tokens, honoring overrides.
-	void extract_tokens(tref root, const std::string& src,
-		std::vector<extracted_token>& out,
+	// Walk the shaped parse tree and extract runs, honoring overrides.
+	void extract_runs(tref root, const std::string& src,
+		const std::vector<size_t>& offsets, std::vector<run>& out,
 		const std::unordered_map<tref, uint32_t>& overrides) const;
 
 	// Character-class-based tokenization for an unparsed suffix.
-	void fallback_tokens(const std::string& src, size_t offset,
-		const std::vector<size_t>& line_offsets,
-		std::vector<extracted_token>& out) const;
+	static void fallback_runs(const std::string& src, size_t offset,
+		std::vector<run>& out);
 
 	// True for one of the delimiter punctuation characters .,;:()[]{}.
 	static bool is_delimiter_char(char ch);
 };
+
+using syntax_highlighting = basic_syntax_highlighting<char>;
 
 } // namespace idni
 

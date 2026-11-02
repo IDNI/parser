@@ -28,7 +28,8 @@ inline constexpr const char* tgf_default_host = "localhost";
 inline constexpr uint16_t tgf_default_port = 4000;
 
 /// The commands of the tool, in the order of tgf_option_set().commands.
-enum class tgf_command { grammar, parse, gen, repl, serve, connect, test };
+enum class tgf_command { grammar, parse, highlight, gen, repl, serve, connect,
+	test };
 
 /// The commands of the tool and the options that only the tool declares.
 inline const option_set& tgf_option_set() {
@@ -37,7 +38,7 @@ inline const option_set& tgf_option_set() {
 			{ "help", "global", false,
 				"detailed information about options",
 				{ { "", 'h' }, { "grammar", 'h' }, { "parse", 'h' },
-				  { "gen", 'h' }, { "repl", 'h' }, { "serve", 'h' },
+				  { "highlight", 'h' }, { "gen", 'h' }, { "repl", 'h' }, { "serve", 'h' },
 				  { "connect", 'h' }, { "test", 'h' } }, false },
 			{ "version", "global", false, "print version and exit",
 				{ { "", 'v' } }, false },
@@ -55,10 +56,10 @@ inline const option_set& tgf_option_set() {
 				{ { "grammar", 'N' } } },
 			{ "input", "cli", std::string(),
 				"parse input from a file or STDIN if -",
-				{ { "parse", 'i' } } },
+				{ { "parse", 'i' }, { "highlight", 'i' } } },
 			{ "input-expression", "cli", std::string(),
 				"parse input from a provided string",
-				{ { "parse", 'e' } }, true, true },
+				{ { "parse", 'e' }, { "highlight", 'e' } }, true, true },
 			{ "evaluate", "cli", std::string(),
 				"run a REPL command and quit", { { "repl", 'e' } }, true,
 				true },
@@ -158,6 +159,9 @@ inline const option_set& tgf_option_set() {
 			{ "grammar", "show information about grammar" },
 			{ "parse", "parse an input string, file or stdin, exit with 1 "
 				"when it does not parse" },
+			{ "highlight", "print the highlight tokens of an input, one JSON "
+				"line for each token, or the input in colors with "
+				"--colors" },
 			{ "gen", "generate a parser code" },
 			{ "repl", "run TGF repl" },
 			{ "serve", "serve TGF sessions on a TCP port" },
@@ -206,7 +210,8 @@ inline const std::array<std::string_view, 4> tgf_session_owners = {
 /// The commands that read a grammar, so each grammar option shows on them.
 inline const std::vector<std::string_view>& tgf_grammar_commands() {
 	static const std::vector<std::string_view> v = {
-		"grammar", "parse", "gen", "repl", "serve", "test" };
+		"grammar", "parse", "highlight", "gen", "repl", "serve",
+		"test" };
 	return v;
 }
 
@@ -217,6 +222,8 @@ struct tgf_surface_row {
 	std::vector<std::string_view> commands;
 	char letter = '\0';
 	std::vector<std::string_view> lettered = {};
+	/// The default of the option on a command, in place of its own.
+	std::vector<std::pair<std::string_view, option_value>> defaults = {};
 };
 
 /// The commands of the options that the grammar, the parser and the
@@ -235,7 +242,7 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "inline", tgf_grammar_commands() },
 		{ "enabled-productions", tgf_grammar_commands(), 'G' },
 		{ "start", tgf_grammar_commands(), 's',
-			{ "grammar", "parse", "gen", "repl", "serve" } },
+			{ "grammar", "parse", "highlight", "gen", "repl", "serve" } },
 		{ "char-classes", tgf_grammar_commands() },
 		{ "highlight-auto", tgf_grammar_commands() },
 		{ "highlight", tgf_grammar_commands() },
@@ -252,7 +259,9 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "print-tml-rules", { "parse", "repl" } },
 		{ "print-tml-facts", { "parse", "repl" } },
 		{ "print-input", { "parse" }, 'I' },
-		{ "colors", { "grammar", "parse", "repl", "connect" }, 'c' },
+		// the token lines are for a program, so highlight has no colors
+		{ "colors", { "grammar", "parse", "highlight", "repl", "connect" },
+			'c', {}, { { "highlight", false } } },
 		{ "json", { "grammar", "parse", "gen", "repl", "serve", "connect",
 			"test" }, 'J' },
 		{ "stop-on-error", { "repl" } },
@@ -272,8 +281,11 @@ inline const std::vector<std::pair<std::string_view, option_surface>>&
 			for (const auto& cmd : row.commands) {
 				const bool on = row.lettered.empty() || std::ranges::find(
 					row.lettered, cmd) != row.lettered.end();
-				out.push_back({ row.name,
-					{ std::string(cmd), on ? row.letter : '\0' } });
+				std::optional<option_value> fallback;
+				for (const auto& [c, v] : row.defaults)
+					if (c == cmd) fallback = v;
+				out.push_back({ row.name, { std::string(cmd),
+					on ? row.letter : '\0', std::move(fallback) } });
 			}
 		return out;
 	}();

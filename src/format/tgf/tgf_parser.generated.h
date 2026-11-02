@@ -90,6 +90,16 @@ inline ::idni::grammar<char_type, terminal_type>::options
 			{ 80 }
 		},
 		.inline_char_classes = true
+	},
+	.highlights = {
+		{ "type", { "directive_name", "directive_token", "directive_cmd" } },
+		{ "operator", { "alternation", "conjunction", "optional", "repeat", "none_or_repeat", "neg", "not_ahead", "ahead", "not_behind", "behind", "tree_path", "production > (\"=>\")" } },
+		{ "string", { "terminal_string", "terminal_char" } },
+		{ "comment", { "comment" } },
+		{ "number", { "escaped_s", "escaped_c", "terminal_hex" } },
+		{ "keyword", { "dir_sym", "dir_alias > (\"as\")" } },
+		{ "variable", { "sym" } },
+		{ "delimiter", { "production > ('.')", "directive > ('.')" } }
 	}
 };
 }

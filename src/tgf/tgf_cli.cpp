@@ -18,6 +18,7 @@
 #include "parser_strings.h"
 #include "parser_term_color_macros.h"
 #include "recoders.h"
+#include "syntax_highlighting.h"
 #include "format/tgf/tgf.h"
 #include "tgf_cli.h"
 #ifdef TAU_PARSER_BUILD_SERVE
@@ -1423,6 +1424,59 @@ static int connect_command(const parsed_args& args, const tgf_tool& tool)
 #endif
 }
 
+// An editor shows a file while it changes, so an input that does not parse
+// still gives the tokens of its parsed part and the fallback tokens, and 0.
+static int highlight_command(tgf_repl_evaluator& re) {
+	auto& opts = idni::options();
+	const string infile = opts.get<string>("input");
+	const string inexp  = opts.get<string>("input-expression");
+	if (infile.size() && inexp.size())
+		return command_line_error("multiple inputs specified, use either "
+			"--input or --input-expression, not both");
+	if (!re.require_grammar()) return re.flush_report(), 1;
+	string text = inexp;
+	if (infile == "-") text.assign(istreambuf_iterator<char>(cin),
+		istreambuf_iterator<char>());
+	else if (infile.size()) {
+		auto read = fs::read(fs::to_path(infile));
+		if (!read.has_value()) {
+			tgf_repl_evaluator_base::print_report(read.report(), false,
+				tgf_report_colors());
+			return 1;
+		}
+		text = std::move(read.value());
+	}
+	basic_syntax_highlighting<tgf_repl_evaluator::terminal_type> hl(re.p());
+	if (!hl.diagnostics().empty()) cerr << hl.diagnostics();
+	auto tokens = hl.byte_tokens(text);
+	tgf_repl_evaluator_base::print_report(re.take_report(), false,
+		tgf_report_colors());
+	if (!tokens.has_value()) {
+		tgf_repl_evaluator_base::print_report(tokens.report(), false,
+			tgf_report_colors());
+		return 1;
+	}
+	if (opts.get<bool>("colors")) {
+		cout << colored_text(text, tokens.value(), term::colors(true));
+		return 0;
+	}
+	bintree<format::json::node>::gc_pause pause;
+	const auto& names = token_legend::token_type_names();
+	for (const auto& t : tokens.value())
+		format::json::write_line(jt::build_object({
+			jt::build_pair("start",
+				jt::build_integer(static_cast<int64_t>(t.start))),
+			jt::build_pair("end",
+				jt::build_integer(static_cast<int64_t>(t.end))),
+			jt::build_pair("line",
+				jt::build_integer(static_cast<int64_t>(t.line))),
+			jt::build_pair("col",
+				jt::build_integer(static_cast<int64_t>(t.col))),
+			jt::build_pair("type", jt::build_string(names[t.type])) }),
+			cout);
+	return 0;
+}
+
 // @p args holds the inputs without the grammar file.
 static int run_command(const parsed_args& args, tgf_tool& tool,
 	tgf_repl_evaluator& re)
@@ -1440,7 +1494,8 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 
 	// the parser gives no answer for any input of such a grammar
 	if ((is(tgf_command::grammar) || is(tgf_command::parse)
-			|| is(tgf_command::test) || is(tgf_command::gen))
+			|| is(tgf_command::highlight) || is(tgf_command::test)
+			|| is(tgf_command::gen))
 		&& re.has_negation_cycle_error())
 	{
 		if (opts.get<bool>("json"))
@@ -1452,6 +1507,8 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 		return 1;
 	}
 	if (is(tgf_command::grammar)) return show_command(re);
+
+	if (is(tgf_command::highlight)) return highlight_command(re);
 
 	if (is(tgf_command::serve)) return serve_command(tool, re);
 

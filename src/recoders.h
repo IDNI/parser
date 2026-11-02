@@ -23,16 +23,7 @@ inline std::vector<char32_t> utf8_to_u32_conv(
 	if (in.eof()) return r;
 	idni::utf8char s[4] = { 0, 0, 0, 0 };
 	s[0] = static_cast<utf8char>(in.cur());
-	// Expected sequence length from the lead byte. Anything not in
-	// the 0xC2..0xF4 range is treated as a 1-byte (mostly invalid)
-	// run; ASCII falls through here too with len = 1.
-	size_t len = 1;
-	if (s[0] >= 0x80) {
-		if      (s[0] < 0xC2) len = 1;
-		else if (s[0] < 0xE0) len = 2;
-		else if (s[0] < 0xF0) len = 3;
-		else if (s[0] <= 0xF4) len = 4;
-	}
+	const size_t len = idni::utf8_sequence_length(s[0]);
 	// Always consume the lead byte.
 	in.next();
 	size_t got = 1;

@@ -80,6 +80,12 @@ inline ::idni::grammar<char_type, terminal_type>::options
 			75, 76, 77
 		},
 		.inline_char_classes = true
+	},
+	.highlights = {
+		{ "keyword", { "word" } },
+		{ "string", { "quoted_string", "char_lit", "unescaped_s", "escaped_s", "unescaped_c", "escaped_c" } },
+		{ "comment", { "comment" } },
+		{ "delimiter", { "entry_terminator" } }
 	}
 };
 }

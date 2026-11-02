@@ -7,6 +7,7 @@
 #include "quiet_doctest.h"
 #include "parser.h"
 #include "syntax_highlighting.h"
+#include "format/json/json_parser.generated.h"
 
 #include <fstream>
 #include <sstream>
@@ -946,6 +947,154 @@ TEST_CASE("with heuristics on, a rule named ws still lets a keyword color and em
 	CHECK(tokens[0].type == "keyword");
 	CHECK(tokens[1].text == "let");
 	CHECK(tokens[1].type == "keyword");
+}
+
+// --- byte tokens ---
+
+// The grammar of the byte token cases, with Unicode letters.
+static const string utf8_grammar =
+	"@use char class unicode_alpha.\n"
+	"@highlight keyword : kw; string : str; variable : w.\n"
+	"start => item (sep item)*.\n"
+	"sep   => ' ' | '\\n'.\n"
+	"item  => kw | str | w.\n"
+	"kw    => \"let\".\n"
+	"str   => '\"' unicode_alpha* '\"'.\n"
+	"w     => unicode_alpha+.\n";
+
+// The UTF-16 code units of the bytes [a, b) of src, all in the BMP here.
+static uint32_t utf16_count(const string& s, size_t a, size_t b) {
+	uint32_t n = 0;
+	for (size_t i = a; i < b; ++i)
+		if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) ++n;
+	return n;
+}
+
+// The byte tokens give the same tokens as the VS Code form.
+template <typename H>
+static void check_same_tokens(H& hl, const string& src) {
+	auto bytes = hl.byte_tokens(src);
+	REQUIRE(bytes.has_value());
+	auto vs = hl.get_tokens(src);
+	REQUIRE(vs.size() == bytes.value().size() * 5);
+	std::vector<size_t> line_start{ 0 };
+	for (size_t i = 0; i != src.size(); ++i)
+		if (src[i] == '\n') line_start.push_back(i + 1);
+	uint32_t line = 0, col = 0;
+	for (size_t k = 0; k != bytes.value().size(); ++k) {
+		CAPTURE(k);
+		const auto& t = bytes.value()[k];
+		line += vs[k * 5];
+		col = vs[k * 5] == 0 ? col + vs[k * 5 + 1] : vs[k * 5 + 1];
+		CHECK(t.line == line);
+		CHECK(col == utf16_count(src, line_start[t.line], t.start));
+		CHECK(vs[k * 5 + 2] == utf16_count(src, t.start, t.end));
+		CHECK(vs[k * 5 + 3] == t.type);
+		CHECK(t.col == t.start - line_start[t.line]);
+	}
+}
+
+TEST_CASE("byte tokens count bytes of UTF-8 text with more than one byte") {
+	nonterminals<char, char32_t> nts;
+	auto gr = tgf<char, char32_t>::from_string(nts, utf8_grammar);
+	REQUIRE(gr.has_value());
+	grammar<char, char32_t> g = std::move(gr).value();
+	parser<char, char32_t> p(g, default_parser_options<char, char32_t>());
+	basic_syntax_highlighting<char32_t> hl(p);
+	REQUIRE(hl.good());
+	// "žluť" and "kůň" have letters of two bytes
+	const string src = "let \"\xc5\xbelu\xc5\xa5\" k\xc5\xaf\xc5\x88\nlet";
+	auto r = hl.byte_tokens(src);
+	REQUIRE(r.has_value());
+	const auto& t = r.value();
+	REQUIRE(t.size() == 4);
+	const auto& names = token_legend::token_type_names();
+	CHECK(t[0].start == 0);  CHECK(t[0].end == 3);
+	CHECK(names[t[0].type] == "keyword");
+	CHECK(t[1].start == 4);  CHECK(t[1].end == 12);
+	CHECK(names[t[1].type] == "string");
+	CHECK(t[2].start == 13); CHECK(t[2].end == 18);
+	CHECK(names[t[2].type] == "variable");
+	CHECK(t[2].line == 0);   CHECK(t[2].col == 13);
+	CHECK(t[3].start == 19); CHECK(t[3].end == 22);
+	CHECK(t[3].line == 1);   CHECK(t[3].col == 0);
+	check_same_tokens(hl, src);
+}
+
+TEST_CASE("the parser form and the text form give the same tokens") {
+	nonterminals<char, char32_t> nts;
+	auto gr = tgf<char, char32_t>::from_string(nts, utf8_grammar);
+	REQUIRE(gr.has_value());
+	grammar<char, char32_t> g = std::move(gr).value();
+	parser<char, char32_t> p(g, default_parser_options<char, char32_t>());
+	basic_syntax_highlighting<char32_t> from_parser(p);
+	basic_syntax_highlighting<char32_t> from_text(utf8_grammar);
+	REQUIRE(from_text.good());
+	for (const string& src : { string("let k\xc5\xaf\xc5\x88"),
+		string("let \"\xc5\xbe\" x\nk") })
+	{
+		CAPTURE(src);
+		CHECK(from_parser.get_tokens(src) == from_text.get_tokens(src));
+		check_same_tokens(from_parser, src);
+	}
+}
+
+TEST_CASE("a generated parser keeps the highlight types of its grammar") {
+	CHECK_FALSE(json_parser_data::grammar_options().highlights.empty());
+	basic_syntax_highlighting<char32_t> generated(json_parser::instance());
+	basic_syntax_highlighting<char32_t> from_text(
+		read_grammar("src/format/json/json.tgf"));
+	REQUIRE(from_text.good());
+	const string src = "{\"a\":[1,true]}";
+	auto a = generated.byte_tokens(src);
+	auto b = from_text.byte_tokens(src);
+	REQUIRE(a.has_value());
+	REQUIRE(b.has_value());
+	REQUIRE(a.value().size() == b.value().size());
+	CHECK_FALSE(a.value().empty());
+	for (size_t i = 0; i != a.value().size(); ++i) {
+		const auto& x = a.value()[i];
+		const auto& y = b.value()[i];
+		CAPTURE(i);
+		CHECK(x.start == y.start);
+		CHECK(x.end == y.end);
+		CHECK(x.type == y.type);
+	}
+}
+
+TEST_CASE("byte tokens of an input that does not parse") {
+	nonterminals<char, char32_t> nts;
+	auto gr = tgf<char, char32_t>::from_string(nts, utf8_grammar);
+	REQUIRE(gr.has_value());
+	grammar<char, char32_t> g = std::move(gr).value();
+	parser<char, char32_t> p(g, default_parser_options<char, char32_t>());
+	basic_syntax_highlighting<char32_t> hl(p);
+	// the parsed part, then the fallback after the second space
+	const string src = "let k\xc5\xaf\xc5\x88  12 \"x";
+	auto r = hl.byte_tokens(src);
+	REQUIRE(r.has_value());
+	REQUIRE_FALSE(r.value().empty());
+	CHECK(r.value()[0].start == 0);
+	const auto& last = r.value().back();
+	CHECK(last.end == src.size());
+	CHECK(token_legend::token_type_names()[last.type] == "string");
+	check_same_tokens(hl, src);
+}
+
+TEST_CASE("the byte tokens of a char grammar match the VS Code form") {
+	string g_src = read_grammar("src/format/json/json.tgf");
+	syntax_highlighting hl(g_src);
+	REQUIRE(hl.good());
+	check_same_tokens(hl, string("{\"k\xc3\xa9y\": [1, true, null],\n"
+		" \"b\": \"\xe2\x82\xac\"}"));
+}
+
+TEST_CASE("byte tokens of a highlighter with no grammar give an error") {
+	syntax_highlighting hl("start => .");
+	REQUIRE_FALSE(hl.good());
+	auto r = hl.byte_tokens("x");
+	CHECK_FALSE(r.has_value());
+	CHECK(r.report().first_error_code() == diagnostics::code::no_grammar);
 }
 
 #endif // PROJECT_SOURCE_DIR
