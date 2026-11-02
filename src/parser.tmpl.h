@@ -563,8 +563,8 @@ bool parser<C, T>::divert(const item& x) {
 	auto [it, fresh] = groups_.try_emplace({ x.prod, x.from });
 	conj_group& grp = it->second;
 	// the empty span does not depend on the input
-	if (fresh && x.from == pos_) grp.value = g.all_conjuncts_null(
-		g[x.prod]) ? conj_value::yes : conj_value::no;
+	if (fresh && x.from == pos_) grp.value = conjuncts_empty_here(x.prod)
+		? conj_value::yes : conj_value::no;
 	if (grp.value == conj_value::yes) {
 		DBG(assert(!negative(x));)
 		return false;
@@ -575,6 +575,83 @@ bool parser<C, T>::divert(const item& x) {
 	gc_count(x);
 	if (std::find(grp.items.begin(), grp.items.end(), x)
 		== grp.items.end()) grp.items.push_back(x);
+	return true;
+}
+// The empty span depends on the input only through a lookahead.
+template <typename C, typename T>
+bool parser<C, T>::empty_here(const lit<C, T>& l) const {
+	return empty_here(l, nullptr);
+}
+template <typename C, typename T>
+bool parser<C, T>::empty_here(const lit<C, T>& l,
+	const std::map<size_t, bool>* lookaround_work) const
+{
+	if (l.nt() && g.is_lookahead_fn(l.n()))
+		return g.lookahead_holds(l.n(), pos_ch_, pos_at_end_, pos_prev_,
+			pos_ == 0);
+	if (g.nullable(l)) return true;
+	if (!l.nt() || !g.lookaround_nullable(l.n())) return false;
+	if (lookaround_work) {
+		auto it = lookaround_work->find(l.n());
+		return it != lookaround_work->end() && it->second;
+	}
+	return lookaround_empty_here(l.n());
+}
+template <typename C, typename T>
+bool parser<C, T>::lookaround_empty_here(size_t n) const {
+	if (empty_memo_pos_ != pos_) empty_memo_.clear(), empty_memo_pos_ = pos_;
+	if (auto it = empty_memo_.find(n); it != empty_memo_.end())
+		return it->second;
+	std::map<size_t, bool> work;
+	for (size_t nt : g.lookaround_nullables()) work[nt] = false;
+	const auto& comp = g.lookaround_components_;
+	const auto& members = g.lookaround_component_members_;
+	// Edges point to dependencies. Kosaraju numbers their components last.
+	for (size_t c = members.size(); c-- > 0; ) {
+		bool changed = true;
+		while (changed) {
+			changed = false;
+			for (size_t nt : members[c]) {
+				if (work[nt]) continue;
+				for (size_t p : g.prod_ids_of_literal(g.nt(nt)))
+					if (conjuncts_empty_here(p, &work, &comp)) {
+						work[nt] = true;
+						changed = true;
+						break;
+					}
+			}
+		}
+	}
+	for (const auto& [nt, empty] : work) empty_memo_[nt] = empty;
+	return empty_memo_[n];
+}
+template <typename C, typename T>
+bool parser<C, T>::conjuncts_empty_here(size_t p) const {
+	const size_t head = g(p).n();
+	if (g.lookaround_nullable(head)) {
+		lookaround_empty_here(head);
+		return conjuncts_empty_here(p, &empty_memo_, &g.lookaround_components_);
+	}
+	return conjuncts_empty_here(p, nullptr);
+}
+template <typename C, typename T>
+bool parser<C, T>::conjuncts_empty_here(size_t p,
+	const std::map<size_t, bool>* lookaround_work,
+	const std::vector<size_t>* comp) const
+{
+	for (const lits<C, T>& a : g[p]) {
+		// A negated dependency inside this component cannot match empty.
+		if (comp && a.neg && std::any_of(a.begin(), a.end(),
+			[&](const auto& l) {
+				return l.nt() && lookaround_work->contains(l.n())
+					&& !g.nullable(l) && !g.is_lookahead_fn(l.n())
+					&& (*comp)[l.n()] == (*comp)[g(p).n()];
+			})) return false;
+		bool empty = true;
+		for (const lit<C, T>& l : a)
+			if (!empty_here(l, lookaround_work)) { empty = false; break; }
+		if (empty == a.neg) return false;
+	}
 	return true;
 }
 template <typename C, typename T>
@@ -618,7 +695,7 @@ void parser<C, T>::possible_sets(size_t from) {
 	auto rest_empty = [this](const item& w) {
 		const auto& conj = g[w.prod][w.con];
 		for (size_t k = w.dot + 1; k < conj.size(); ++k)
-			if (!g.nullable(conj[k])) return false;
+			if (!empty_here(conj[k])) return false;
 		return true;
 	};
 	for (bool changed = true; changed; ) {
@@ -826,8 +903,16 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 	//gcready.insert(i);
 }
 template <typename C, typename T>
-bool parser<C, T>::first_can_match(size_t p, size_t c, T ch, bool at_end)
+bool parser<C, T>::look_holds(size_t nt, size_t pos, T ch, bool at_end)
 	const
+{
+	const T prev = pos == pos_ ? pos_prev_
+		: pos ? in_->tat(pos - 1) : static_cast<T>(0);
+	return g.lookahead_holds(nt, ch, at_end, prev, pos == 0);
+}
+template <typename C, typename T>
+bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
+	bool at_end) const
 {
 	const auto& conj = g[p][c];
 	if (conj.size() == 0) return true;
@@ -836,6 +921,8 @@ bool parser<C, T>::first_can_match(size_t p, size_t c, T ch, bool at_end)
 	if (!l.nt()) return !at_end && l.t() == ch;
 	if (!g.is_cc_fn(l.n())) return true;
 	if (g.is_eof_fn(l.n())) return at_end;
+	if (g.is_lookahead_fn(l.n()))
+		return look_holds(l.n(), pos, ch, at_end);
 	return !at_end && !g.char_class_check(l, ch);
 }
 template <typename C, typename T>
@@ -879,7 +966,7 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch,
 			// is never predicted never completes, which is exactly
 			// what its scan failure would have produced, for
 			// positive and negated conjuncts alike.
-			if (!first_can_match(p, c, ch, at_end)) {
+			if (!first_can_match(p, c, i.set, ch, at_end)) {
 				MC(count(cnt.predict_lookahead_skips);)
 				continue;
 			}
@@ -975,7 +1062,12 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 	//DBG(std::cout << "\tEOF: " << (eof ? "true" : "false") << "\n";)
 	bool eof_fn = g.is_eof_fn(l.n());
 	auto dead = [&] { if (po.enable_gc) gcready.insert(i), gc_uncount(i); };
-	if (eof_fn) {
+	// eof and a lookahead complete without consuming a character
+	bool zero_width = eof_fn || g.is_lookahead_fn(l.n());
+	if (!eof_fn && zero_width) {
+		if (!look_holds(l.n(), n, ch, eof)) return dead();
+		p = g.lookahead_production(l.n());
+	} else if (eof_fn) {
 		if (!eof) return dead();
 		auto eofprods = g.prod_ids_of_literal(l);
 		p = eofprods.size() == 1 ? *eofprods.begin()
@@ -986,9 +1078,9 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 		p = g.get_char_class_production(l, ch);
 		if (p == static_cast<size_t>(-1)) return dead();
 	}
-	if (!eof) n++;
+	if (!zero_width) n++;
 	if( l.nt()) cache_insert(l.n(), i.set, i);
-	item k(n, p, 0, n - (eof ? 0 : 1), 1); // complete char functions's char
+	item k(n, p, 0, n - (zero_width ? 0 : 1), 1); // complete char functions's char
 	DBGP(print(std::cout << " +  adding from cc scan into S[" << k.set <<
 		"] \t", k) << "\n";)
 	if (S.size() <= k.set) S.resize(k.set + 1);
@@ -1000,7 +1092,7 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 	DBGP(print(std::cout << "Add Edge: ", i) << " --> ";)
 	DBGP(print(std::cout, k) << "\n";)
 	// i is collectible only after k completes it, in complete()
-	if (eof_fn) c.insert(k); // add current item for completion if eof_fn
+	if (zero_width) c.insert(k); // complete in this set
 }
 
 template <typename C, typename T>
@@ -1168,7 +1260,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 		cache.clear(), gcready.clear(), sorted_citem.clear(),
 		rsorted_citem.clear(), complete_memo.clear(),
 		dyn_child_span.clear(), groups_.clear(), done_nts_.clear(),
-		parked_next_.clear();
+		parked_next_.clear(), empty_memo_.clear();
+	empty_memo_pos_ = SIZE_MAX;
 	dyn_child_ids.clear();
 	cycle_ = {};
 	// no callback to grow anything means no annotation work is needed
@@ -1212,7 +1305,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 		MC(size_t pos_iters = 0;)
 		size_t done = 0, epoch = reprocess_epoch_;
 		revisit_.clear();
+		// a lookbehind reads the character of the previous position
+		pos_prev_ = n && n == pos_ + 1 ? pos_ch_
+			: n ? in_->tat(n - 1) : static_cast<T>(0);
 		pos_ = n, groups_.clear(), done_nts_.clear();
+		pos_ch_ = ch, pos_at_end_ = at_end;
 		for (const item& x : parked_next_) t.insert(x);
 		parked_next_.clear();
 		do {
@@ -1655,9 +1752,22 @@ void parser<C, T>::predict_all_at(size_t n) {
 			|| g.is_cc_fn(get_lit(x).n())) continue;
 		for (size_t p : g.prod_ids_of_literal(get_lit(x)))
 			for (size_t c = 0; c != g.n_conjs(p); ++c)
-				if (!first_can_match(p, c, ch, at_end))
+				if (!first_can_match(p, c, n, ch, at_end))
 					S[n].insert(item(n, p, c, n, 0));
 	}
+}
+// A lookaround shows its form, so a report names no helper.
+template <typename C, typename T>
+std::string parser<C, T>::lit_text(const lit<C, T>& l) const {
+	if (l.nt() && g.is_lookahead_fn(l.n())) return g.lookaround_form(l.n());
+	std::stringstream ss;
+	ss << l;
+	return ss.str();
+}
+template <typename C, typename T>
+std::string parser<C, T>::lit_words(const lit<C, T>& l) const {
+	if (l.nt() && g.is_lookahead_fn(l.n())) return g.lookaround_words(l.n());
+	return lit_text(l);
 }
 template <typename C, typename T>
 typename parser<C, T>::error parser<C, T>::get_error() {
@@ -1666,13 +1776,14 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 	std::stringstream es;
 	auto item2_ept = [this, &es](const item& t) {
 		typename error::exp_prod_t ept;
-		es.str(""), es << get_lit(t), ept.exp = es.str(),
+		es.str(""), es << lit_words(get_lit(t)), ept.exp = es.str(),
 		es.str(""), es << get_nt(t), ept.prod_nt = es.str(), es.str("");
 		if (negative(t)) es << "~( ";
+		es << lookaround_op(g[t.prod][t.con].la);
 		for (size_t i = 0; i < n_literals(t); i++) {
 			es << " ";
 			if (t.dot == i) es << "• " ;
-			es << g[t.prod][t.con][i];
+			es << lit_text(g[t.prod][t.con][i]);
 		}
 		if (negative(t)) es << " )";
 		es << " ["<< t.from << "," << t.set << "]";
@@ -1968,7 +2079,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		// A predefined class that a derived class replaced is not in the
 		// chart, so its child is the character itself.
 		if (packs.empty() && set == from + 1 && g.is_cc_fn(nt)
-			&& !g.cc_fns.is_derived(nt) && !g.is_eof_fn(nt))
+			&& !g.cc_fns.is_derived(nt) && !g.is_eof_fn(nt)
+			&& !g.is_lookahead_fn(nt))
 				packs.insert({ pnode(lit<C, T>{ in_->tat(from) },
 					{ from, set }) });
 		return packs;
@@ -2344,6 +2456,12 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 		stack.pop_back();
 		if (!root.first.nt()) continue;
 		if (f.contains(root)) continue;
+		// a lookahead matches with zero width: one pack without children
+		if (g.is_lookahead_fn(root.first.n())) {
+			f[root] = pnodes_set{ pnodes{} };
+			built = true;
+			continue;
+		}
 		// A helper has no node of its own, so its parents' directive
 		// decides. It is lifted only when each parent that holds it lists it.
 		std::vector<pnode> listed_parents;
@@ -2376,7 +2494,8 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 		bool cc_free = root.second[1] == root.second[0] + 1
 			&& g.is_cc_fn(root.first.n())
 			&& !g.cc_fns.is_derived(root.first.n())
-			&& !g.is_eof_fn(root.first.n());
+			&& !g.is_eof_fn(root.first.n())
+			&& !g.is_lookahead_fn(root.first.n());
 		bool fallback = false;
 		if (!recipe && cc_free) {
 			auto &ccset = sorted_citem[{ root.first.n(), root.second[0] }];
@@ -2580,9 +2699,12 @@ std::ostream& parser<C, T>::print(std::ostream& os, const item& i) const {
 	const auto& x = g[i.prod][i.con];
 	os << g(i.prod) << "\t => ";
 	if (x.neg) os << "~( ";
+	os << lookaround_op(x.la);
 	for (size_t n = 0; n != x.size(); ++n) {
 		if (n == i.dot) os << "• ";
-		os << x[n].to_std_string(from_cstr<C>("ε ")) << " ";
+		os << (x[n].nt() && g.is_lookahead_fn(x[n].n())
+			? g.lookaround_form(x[n].n())
+			: x[n].to_std_string(from_cstr<C>("ε "))) << " ";
 	}
 	if (x.neg) os << ") ";
 	if (i.dot == x.size()) os << "•";

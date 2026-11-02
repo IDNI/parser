@@ -147,6 +147,7 @@ set(DOCTESTS
 	relaxed_directives
 	boolean_grammar
 	negation_regression
+	lookahead
 	bintree_build
 	parser
 	treemr
@@ -551,6 +552,31 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
+# A generated parser of a grammar with lookarounds gives the results of the
+# runtime grammar.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_lookaround_gen)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/lookaround_gen")
+	set(_gen_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/lookaround_gen.tgf")
+	set(_gen_h "${_gen_dir}/lookaround_gen_parser.generated.h")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	add_custom_command(
+		OUTPUT  "${_gen_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_gen_tgf}" gen
+			--name lookaround_gen_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_gen_tgf}" tgf
+		VERBATIM)
+	add_executable(${N} "${N}.cpp" "${_gen_h}")
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	target_compile_definitions(${N} PRIVATE
+		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+		GEN_HEADER="${_gen_h}")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # A specialized binary embeds its grammar text. Here the text is longer than
 # one string literal may be, so the build must still give no warning.
 if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
@@ -582,6 +608,13 @@ if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	endif()
 	add_test(NAME specialize_long_line
 		COMMAND long_line_grammar parse -e a)
+	# A specialized parser of a grammar with lookarounds passes the rows
+	# of its test file.
+	add_tgf_specialization_for(
+		"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/lookahead.tgf")
+	add_test(NAME specialize_lookahead
+		COMMAND lookahead_grammar test
+			"${CMAKE_CURRENT_SOURCE_DIR}/lookahead.tgf.test")
 	if(Python3_EXECUTABLE)
 		add_test(NAME specialize_long_line_utf8
 			COMMAND "${Python3_EXECUTABLE}" -c

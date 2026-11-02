@@ -14,6 +14,9 @@ add_test(NAME conj.tgf.test COMMAND tgf
 add_test(NAME range.tgf.test COMMAND tgf
 	"${PROJECT_SOURCE_DIR}/tests/fixtures/range.tgf" test
 	"${PROJECT_SOURCE_DIR}/tests/range.tgf.test")
+add_test(NAME lookahead.tgf.test COMMAND tgf
+	"${PROJECT_SOURCE_DIR}/tests/fixtures/lookahead.tgf" test
+	"${PROJECT_SOURCE_DIR}/tests/lookahead.tgf.test")
 # The same suite with --json: a failed item or summary fails the test.
 add_test(NAME tgf_test_json COMMAND tgf
 	"${PROJECT_SOURCE_DIR}/tests/fixtures/ambig_bc.tgf" test --json

@@ -168,6 +168,15 @@ template <typename C = char, typename T = C>
 std::ostream& operator<<(std::ostream& os,
 	const std::pair<lit<C, T>, std::array<size_t, 2>>& obj);
 
+/// Kind of a lookahead conjunct, which checks the next character or the
+/// previous character only.
+enum class lookahead : uint8_t { none, ahead, not_ahead, behind, not_behind };
+/// The TGF operator of a lookaround kind: ">", "!>", "<" or "<!".
+inline const char* lookaround_op(lookahead k) {
+	static constexpr const char* op[] = { "", ">", "!>", "<", "<!" };
+	return op[static_cast<size_t>(k)];
+}
+
 // production rules in a disjunctive normal form of conjunction clauses of lits
 /// Literals
 template <typename C = char, typename T = C>
@@ -183,19 +192,24 @@ struct lits : public std::vector<lit<C, T>> {
 	/// conjs set orders its conjuncts by value, so this keeps the text
 	/// order. It is not part of the comparison.
 	size_t ord = 0;
+	/// A lookahead holds one literal for one character and has zero width.
+	/// ahead and not_ahead check that the next character matches or does not
+	/// match the literal. behind and not_behind check the previous character.
+	lookahead la = lookahead::none;
 };
-// a negated conjunct differs from its positive form, so a conjs set keeps
-// both and simplify() finds the contradiction
+// a conjunct differs from the same literals with another flag, so a conjs
+// set keeps both and simplify() finds the contradiction
 template <typename C, typename T>
 bool operator<(const lits<C, T>& x, const lits<C, T>& y) {
 	using base = std::vector<lit<C, T>>;
 	const base& a = x, & b = y;
-	return a < b || (a == b && x.neg < y.neg);
+	return a < b || (a == b && (x.neg < y.neg
+		|| (x.neg == y.neg && x.la < y.la)));
 }
 template <typename C, typename T>
 bool operator==(const lits<C, T>& x, const lits<C, T>& y) {
 	using base = std::vector<lit<C, T>>;
-	return x.neg == y.neg
+	return x.neg == y.neg && x.la == y.la
 		&& static_cast<const base&>(x) == static_cast<const base&>(y);
 }
 template <typename C = char, typename T = C>
@@ -358,8 +372,14 @@ struct char_class_fns {
 	bool is_eof_fn(size_t nt) const;
 	/// Returns true if a \p nt is a derived character class.
 	bool is_derived(size_t nt) const;
+	/// Returns true if a \p nt is a lookahead class.
+	bool is_lookahead_fn(size_t nt) const;
 	/// id of an eof function.
 	size_t eof_fn = SIZE_MAX;
+	/// Lookahead classes by nonterminal, from the lookahead productions. fns
+	/// holds the predicate of the argument. A lookahead class matches with
+	/// zero width, as eof does.
+	std::map<size_t, lookahead> lookaheads = {};
 };
 
 /**
@@ -694,6 +714,27 @@ public:
 	bool is_cc_fn(const size_t& p) const;
 	/// Returns true if the production rule with index p is the eof character class.
 	bool is_eof_fn(const size_t& p) const;
+	/// Returns true if the nonterminal n is a lookahead class.
+	bool is_lookahead_fn(size_t n) const;
+	/// True when the lookahead class n holds between prev and ch. At the
+	/// end of the input, only a not_ahead lookahead holds, and at the
+	/// start of the input, only a not_behind lookbehind holds.
+	bool lookahead_holds(size_t n, T ch, bool at_end, T prev,
+		bool at_start) const;
+	/// Index of the one production of the lookahead class n.
+	size_t lookahead_production(size_t n) const;
+	/// True when the nonterminal n is not nullable, but can match the
+	/// empty span where its lookarounds hold.
+	bool lookaround_nullable(size_t n) const;
+	/// A shared symbol table can place these ids above the production count.
+	const std::set<size_t>& lookaround_nullables() const {
+		return lookaround_nullables_;
+	}
+	/// The TGF form of the lookaround class n, for example "!>word_char".
+	std::string lookaround_form(size_t n) const;
+	/// The lookaround class n in words, for example "next is not
+	/// word_char", for an error report.
+	std::string lookaround_words(size_t n) const;
 	std::set<size_t> reachable_productions(const lit<C, T>& l) const;
 	std::set<size_t> unreachable_productions(const lit<C, T>& l) const;
 	/// Returns one entry for each nullable recursive production: the head
@@ -746,6 +787,9 @@ private:
 	bool all_nulls(const lits<C, T>& a) const;
 	/// True when the conjunction matches the empty string.
 	bool all_conjuncts_null(const std::vector<lits<C, T>>& cs) const;
+	/// Collects the lookahead productions. A wrong shape is an error in
+	/// diag, and that production stays an ordinary one.
+	void find_lookaheads(idni::diagnostics::report* diag);
 	/// Adds each value as a host value for l: a brand new production, or
 	/// an existing pending/committed/retired one promoted to host so
 	/// sync_dynamic_context never retires it. Shared by the
@@ -770,6 +814,9 @@ private:
 	/// string, and a warning for each cycle of the enabled productions
 	/// through a negated conjunct whose steps can stay on one span.
 	void check_negation_cycles();
+	/// Collects the nonterminals of the enabled productions that match
+	/// the empty span only where a lookaround holds.
+	void compute_lookaround_nullables();
 	/**
 	 * Relinks every nonterminal dynamic_idx_ or ctx has an opinion about
 	 * so exactly ctx's values are committed, alongside host values, which
@@ -818,6 +865,12 @@ private:
 	std::map<size_t, size_t> grdm = {};
 	std::vector<std::string> guards = {};
 	std::set<size_t> nullables = {};
+	/// Not nullable, but empty where a lookaround holds: the parser
+	/// decides these at a position.
+	std::set<size_t> lookaround_nullables_ = {};
+	/// The dependencies do not change with the input position.
+	std::vector<size_t> lookaround_components_ = {};
+	std::vector<std::vector<size_t>> lookaround_component_members_ = {};
 	std::set<size_t> conjunctives = {};
 	std::vector<production> G;
 	/// Number of productions that come from the source grammar. Dynamic
@@ -848,6 +901,17 @@ private:
 	/// Enabled source productions of each rule for the current guard
 	/// state, rebuilt whenever the guards or the derived classes change.
 	std::map<size_t, std::vector<size_t>> cc_source_prods_ = {};
+	/// Lookahead classes by head: the kind and the one production.
+	std::map<size_t, std::pair<lookahead, size_t>> lookahead_prods_ = {};
+	/// Lookahead classes whose argument is not one character, with the
+	/// reason. Such a class matches no character.
+	std::map<size_t, std::string> lookahead_rejects_ = {};
+	/// Writes the lookahead classes into cc_fns, with the predicate of
+	/// each argument for the current guard state.
+	void apply_lookaheads();
+	/// The argument of the lookaround class n in TGF: a name, a
+	/// terminal, or the choice of a group.
+	std::string lookaround_argument(size_t n) const;
 	/// Applies the derived classes to the enabled-production index. Called
 	/// at the end of set_enabled_productions().
 	void apply_derived_char_classes();
@@ -1759,6 +1823,14 @@ private:
 	container_t parked_next_;
 	/// the current position
 	size_t pos_ = 0;
+	/// the character at the current position, and whether the input ends
+	T pos_ch_ = 0;
+	bool pos_at_end_ = false;
+	/// the character before the current position
+	T pos_prev_ = 0;
+	/// lookaround nullables decided at empty_memo_pos_
+	mutable std::map<size_t, bool> empty_memo_;
+	mutable size_t empty_memo_pos_ = SIZE_MAX;
 	/// a span whose groups no order decides
 	struct span_cycle {
 		bool hit = false;
@@ -1919,6 +1991,24 @@ private:
 	/// Parks a completed conjunct until its group is decided, or drops
 	/// it when the group failed. False when the item goes into S.
 	bool divert(const item& x);
+	/// True when the literal matches the empty span at the current
+	/// position: it is nullable, or it is a lookahead that holds here.
+	bool empty_here(const lit<C, T>& l) const;
+	bool empty_here(const lit<C, T>& l,
+		const std::map<size_t, bool>* lookaround_work) const;
+	/// True when an enabled production of the lookaround nullable n
+	/// matches the empty span at the current position.
+	bool lookaround_empty_here(size_t n) const;
+	/// The text of a literal in a report: a lookaround shows its form.
+	std::string lit_text(const lit<C, T>& l) const;
+	/// The expected literal of a report: a lookaround in words.
+	std::string lit_words(const lit<C, T>& l) const;
+	/// True when each conjunct of the production matches the empty span
+	/// at the current position, or does not match it when negated.
+	bool conjuncts_empty_here(size_t p) const;
+	bool conjuncts_empty_here(size_t p,
+		const std::map<size_t, bool>* lookaround_work,
+		const std::vector<size_t>* comp = nullptr) const;
 	/// Decides the groups of the highest start with an undecided group.
 	/// An accepted group goes to @p t, so the closure runs before the
 	/// next decision. A span that stays undecided is a cycle.
@@ -1944,7 +2034,10 @@ private:
 	void predict(const item& i, container_t& t, T ch, bool at_end);
 	/// true iff conjunct `c` of production `p` may start with `ch`, or
 	/// with the end of the input when `at_end`.
-	bool first_can_match(size_t p, size_t c, T ch, bool at_end) const;
+	bool first_can_match(size_t p, size_t c, size_t pos, T ch,
+		bool at_end) const;
+	/// True when the lookahead class nt holds at pos, before ch.
+	bool look_holds(size_t nt, size_t pos, T ch, bool at_end) const;
 	/// Predict, without lookahead, everything predictable at set `n`,
 	/// so an error report lists every alternative the lookahead skipped.
 	void predict_all_at(size_t n);
@@ -2004,6 +2097,22 @@ template <typename C, typename T>
 bool operator==(const lit<C, T>& l, const prods<C, T>& p);
 template <typename C, typename T>
 prods<C, T> operator~(const prods<C, T>&);
+/// Makes the single literal of @p x a lookahead that the next character
+/// matches.
+template <typename C, typename T>
+prods<C, T> ahead(const prods<C, T>& x);
+/// Makes the single literal of @p x a lookahead that the next character
+/// does not match. It also holds at the end of the input.
+template <typename C, typename T>
+prods<C, T> not_ahead(const prods<C, T>& x);
+/// Makes the single literal of @p x a lookbehind that the previous
+/// character matches.
+template <typename C, typename T>
+prods<C, T> behind(const prods<C, T>& x);
+/// Makes the single literal of @p x a lookbehind that the previous
+/// character does not match. It also holds at the start of the input.
+template <typename C, typename T>
+prods<C, T> not_behind(const prods<C, T>& x);
 template <typename C, typename T>
 prods<C, T> operator&(const prods<C, T>&, const prods<C, T>&);
 template <typename C, typename T>
