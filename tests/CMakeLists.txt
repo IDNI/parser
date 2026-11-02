@@ -983,6 +983,18 @@ add_test(NAME serve_option
 		"${CMAKE_CURRENT_BINARY_DIR}"
 		"${CMAKE_GENERATOR}")
 
+# A TLS prefix with no is_boringssl.h fails the configure. The fixture uses the
+# host C compiler.
+if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	add_test(NAME boringssl_prefix
+		COMMAND ${CMAKE_COMMAND} -P
+			"${CMAKE_CURRENT_SOURCE_DIR}/boringssl-prefix-self-check.cmake"
+			"${PROJECT_SOURCE_DIR}/cmake/parser-deps.cmake"
+			"${CMAKE_CURRENT_BINARY_DIR}"
+			"${CMAKE_GENERATOR}"
+			"${CMAKE_C_COMPILER}")
+endif()
+
 # The node command of the wasm tests: read-only, and with emcc's own
 # configuration reader when the shared emsdk exists.
 if(EMSCRIPTEN_DIR)

@@ -1,30 +1,7 @@
 #!/bin/bash
-# Build and cache the parser packages in the LOCAL store. Each
+# Build and cache the parser packages sdk and tgf in the LOCAL store. Each
 # scripts/dep/<target>/parser-sdk.sh sources this file for its own target.
-#
-#   ./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=sdk -DTAU_BUILD_JOBS=5
-#   ./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=sdk -DTAU_PARSER_LTO=ON -DTAU_BUILD_JOBS=5
-#   ./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=sdk -DTAU_PARSER_LTO=ON \
-#       -DTAU_PARSER_LTO_FAT=OFF -DTAU_BUILD_JOBS=5
-#   ./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=tgf -DTAU_BUILD_JOBS=5
-#
-# With -DTAU_PARSER_LTO=ON the default is fat LTO objects
-# (-ffat-lto-objects), so a consumer that does not itself link with -flto can
-# still link the archive. -DTAU_PARSER_LTO_FAT=OFF produces thin objects.
-#   ./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=sdk -DTAU_DEP_MODE=consumer
-#
-# Two packages share this script because they share the parser source tree and
-# the identity of that tree:
-#   sdk  the parser SDK: headers, libtauparser.a, libtauparser_net.a (not on
-#        wasm), tauparserConfig.cmake and the package it exports.
-#        TAU_PARSER_INSTALL=ON, tgf not built.
-#   tgf  the host tgf tool only (bin/tgf). A target build consumes this package
-#        so it never compiles tgf itself. Keyed by the host triple and the
-#        parser identity.
-#
-# The source is the local parser tree, so the identity records both the source
-# commit and a content hash of the tree; uncommitted local changes travel in the
-# tree hash. Nothing here reads the Tau commit, the Tau tree, or TAU_BAS.
+# The part "Parser SDK" of scripts/README.md gives the options.
 
 set -u
 
@@ -80,16 +57,6 @@ _dep_parser_compiler_id() {
 	dep_compiler_id "$DEP_PARSER_CXX"
 }
 
-# cl.exe and clang-cl take the MSVC options and reject the GCC ones.
-# dep_compiler_id reports clang-cl as Clang, so its name decides.
-_dep_parser_takes_msvc_options() {
-	[ "$(_dep_parser_compiler_id)" = "MSVC" ] && return 0
-	case "$(basename "$DEP_PARSER_CXX" | tr '[:upper:]' '[:lower:]')" in
-		clang-cl|clang-cl.exe) return 0 ;;
-	esac
-	return 1
-}
-
 # Resolve a dependency package through its own script and print its prefix. The
 # dependency mode follows ours, so a consumer run never builds a dependency.
 _dep_parser_resolve_dep() {
@@ -105,6 +72,7 @@ _dep_parser_resolve_dep() {
 
 _dep_parser_field_block() {
 	local dep="$1" ftxui_id="$2" unordered_dense_id="$3" boost_headers_id="$4"
+	local boringssl_id="$5"
 	{
 		printf '%s\n' \
 			"dep=${dep}" \
@@ -117,6 +85,7 @@ _dep_parser_field_block() {
 			"ftxui_package_id=${ftxui_id}" \
 			"unordered_dense_package_id=${unordered_dense_id}" \
 			"boost_headers_package_id=${boost_headers_id}" \
+			"boringssl_package_id=${boringssl_id}" \
 			"configure_args=${_DEP_PARSER_CONFIGURE_ARGS[*]}" \
 			"cxx_standard=${PARSER_CXX_STANDARD}" \
 			"cflags=${DEP_PARSER_CFLAGS}" \
@@ -140,13 +109,15 @@ _dep_parser_field_block() {
 	}
 }
 
-# Producer callback. $1 is the staging prefix, $2 the FTXUI prefix, $3 the
-# unordered_dense prefix, $4 the Boost headers prefix (empty without net). The parser is configured and built out of tree; the
-# generated parser files land in the source tree, which the install reads.
+# Producer callback. The arguments are the prefixes of the locals below. The
+# Boost headers prefix is empty without net, the BoringSSL prefix for tgf.
+
+# The build is out of tree, but the generated parser files land in the
+# source tree, which the install reads.
 _dep_parser_producer() {
 	local staging_prefix="$1" ftxui_prefix="$2" unordered_dense_prefix="$3"
-	local boost_headers_prefix="$4"
-	local staging work build targets component prefix_map boost_args
+	local boost_headers_prefix="$4" tls_prefix="$5"
+	local staging work build targets component prefix_map boost_args tls_args
 	staging="$(dirname "$staging_prefix")"
 	work="${staging}/work"
 	build="${work}/build"
@@ -155,12 +126,16 @@ _dep_parser_producer() {
 	# placeholder each role maps to. cl and clang-cl have no flag-encoded path
 	# map, so they rely on the install-time rewrite below instead.
 	prefix_map=""
-	if ! _dep_parser_takes_msvc_options; then
+	if ! dep_compiler_takes_msvc_options "$DEP_PARSER_CXX"; then
 		prefix_map="-ffile-prefix-map=${build}=parser-build -ffile-prefix-map=${work}=parser-src -ffile-prefix-map=${PARSER_SOURCE}=parser-src -ffile-prefix-map=${staging_prefix}=staging -ffile-prefix-map=${staging}=staging"
 	fi
 	rm -rf "$work"
 	mkdir -p "$work"
 	boost_args=()
+	tls_args=()
+	if [ -n "$tls_prefix" ]; then
+		tls_args=("-DTAU_PARSER_BORINGSSL_PREFIX=${tls_prefix}")
+	fi
 	if [ "$PARSER_PACKAGE" = "tgf" ]; then
 		targets=(tgf)
 		component=tgf
@@ -185,6 +160,7 @@ _dep_parser_producer() {
 		"-DTAU_PARSER_FTXUI_PREFIX=$ftxui_prefix" \
 		"-DTAU_PARSER_UNORDERED_DENSE_PREFIX=$unordered_dense_prefix" \
 		${boost_args[@]+"${boost_args[@]}"} \
+		${tls_args[@]+"${tls_args[@]}"} \
 		-DCMAKE_INSTALL_PREFIX="$staging_prefix" \
 		|| { rm -rf "$work"; return 1; }
 	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS \
@@ -214,7 +190,8 @@ _dep_parser_producer() {
 		[ -f "$archive" ] || continue
 		if ! dep_scrub_baked_paths "$archive" -- "$build" "$staging_prefix" \
 				"$PARSER_SOURCE" "$work" "$staging" "$ftxui_prefix" \
-				"$unordered_dense_prefix" "$boost_headers_prefix"; then
+				"$unordered_dense_prefix" "$boost_headers_prefix" \
+				"$tls_prefix"; then
 			echo "dep-parser-sdk: cannot rewrite LTO build paths in ${archive}" >&2
 			rm -rf "$work"
 			return 1
@@ -305,16 +282,7 @@ if [ -z "$PARSER_COMMIT_DEFAULT" ]; then
 	exit 2
 fi
 PARSER_COMMIT="$(dep_var PARSER_COMMIT "$PARSER_COMMIT_DEFAULT")"
-case "$PARSER_COMMIT" in
-	*[!0-9a-f]*|"")
-		echo "dep-parser-sdk: PARSER_COMMIT must be 40 lowercase hex characters, got '${PARSER_COMMIT}'" >&2
-		exit 2
-		;;
-esac
-if [ "${#PARSER_COMMIT}" -ne 40 ]; then
-	echo "dep-parser-sdk: PARSER_COMMIT must be 40 lowercase hex characters, got '${PARSER_COMMIT}'" >&2
-	exit 2
-fi
+dep_require_commit dep-parser-sdk PARSER_COMMIT "$PARSER_COMMIT" || exit 2
 if [ "$PARSER_COMMIT" != "$PARSER_COMMIT_DEFAULT" ]; then
 	echo "dep-parser-sdk: PARSER_COMMIT ${PARSER_COMMIT} is not the local parser HEAD ${PARSER_COMMIT_DEFAULT}" >&2
 	exit 2
@@ -375,8 +343,7 @@ fi
 FTXUI_PACKAGE_ID="$(basename "$(dirname "$FTXUI_PREFIX")")"
 UNORDERED_DENSE_PACKAGE_ID="$(basename "$(dirname "$UNORDERED_DENSE_PREFIX")")"
 
-# The net library of the SDK compiles against the Boost headers. tgf and the
-# wasm target build no net, so they consume no Boost package.
+# Native net needs Boost. The browser API and the host tgf use no Boost.
 PARSER_BUILD_NET=OFF
 BOOST_HEADERS_PREFIX=""
 BOOST_HEADERS_PACKAGE_ID=""
@@ -392,6 +359,19 @@ if [ "$PARSER_PACKAGE" = "sdk" ] && [ "$DEP_PARSER_TARGET" != "wasm32-emscripten
 	BOOST_HEADERS_PACKAGE_ID="$(basename "$(dirname "$BOOST_HEADERS_PREFIX")")"
 fi
 
+BORINGSSL_PREFIX=""
+BORINGSSL_PACKAGE_ID=""
+if [ "$PARSER_PACKAGE" = "sdk" ]; then
+	BORINGSSL_DEP_SCRIPT="$(dep_producer_script "$DEV_ROOT" boringssl "$DEP_PARSER_TARGET")" \
+		|| exit 1
+	if ! BORINGSSL_PREFIX="$(_dep_parser_resolve_dep "$BORINGSSL_DEP_SCRIPT" "$mode")" \
+			|| [ -z "$BORINGSSL_PREFIX" ]; then
+		echo "dep-parser-sdk: cannot resolve the boringssl package" >&2
+		exit 1
+	fi
+	BORINGSSL_PACKAGE_ID="$(basename "$(dirname "$BORINGSSL_PREFIX")")"
+fi
+
 # Thin LTO comes from CMake's IPO flags, which force -fno-fat-lto-objects. Fat
 # LTO comes from the parser's own -flto=auto plus -ffat-lto-objects in the CXX
 # flags, with CMake IPO off so its -fno-fat-lto-objects cannot override it.
@@ -402,7 +382,7 @@ if [ "$PARSER_LTO_FAT_EFFECTIVE" = "ON" ]; then
 	# AppleClang and the MSVC front ends take no -ffat-lto-objects; the package
 	# is then not fat, so the recorded lto_fat must say so or the id would lie.
 	if [ "$(_dep_parser_compiler_id)" = "AppleClang" ] \
-			|| _dep_parser_takes_msvc_options; then
+			|| dep_compiler_takes_msvc_options "$DEP_PARSER_CXX"; then
 		PARSER_LTO_FAT_EFFECTIVE=OFF
 	else
 		PARSER_LTO_FAT_FLAGS="-ffat-lto-objects"
@@ -449,14 +429,15 @@ _DEP_PARSER_CONFIGURE_ARGS=(
 
 block="$(_dep_parser_field_block "$DEP_PARSER_NAME" \
 	"$FTXUI_PACKAGE_ID" "$UNORDERED_DENSE_PACKAGE_ID" \
-	"$BOOST_HEADERS_PACKAGE_ID")" || {
+	"$BOOST_HEADERS_PACKAGE_ID" "$BORINGSSL_PACKAGE_ID")" || {
 	echo "dep-parser-sdk: cannot build the identity field block" >&2
 	exit 1
 }
 
 out=""
 if ! dep_ensure out "$mode" "$DEP_PARSER_NAME" "$block" _dep_parser_producer \
-		"$FTXUI_PREFIX" "$UNORDERED_DENSE_PREFIX" "$BOOST_HEADERS_PREFIX"; then
+		"$FTXUI_PREFIX" "$UNORDERED_DENSE_PREFIX" "$BOOST_HEADERS_PREFIX" \
+		"$BORINGSSL_PREFIX"; then
 	echo "dep-parser-sdk: ${mode} failed for ${DEP_PARSER_NAME}" >&2
 	exit 1
 fi
