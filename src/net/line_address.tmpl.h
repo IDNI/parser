@@ -11,6 +11,7 @@
 
 #include "line_address.h"
 #include "parser_strings.h"
+#include "../format/iri/iri_ip.h"
 #include "../utility/filesystem.h"
 
 namespace idni {
@@ -147,6 +148,38 @@ inline diagnostics::result<connect_target> parse_connect_address(
 	}
 	if (!line_address_detail::parse_host_port(rest, t)) return bad(res, text);
 	return res.with_value(std::move(t));
+}
+
+inline bool is_loopback_host(std::string_view host) {
+	constexpr std::string_view localhost = "localhost";
+	if (host.size() == localhost.size()) {
+		bool same = true;
+		for (size_t i = 0; i != host.size(); ++i)
+			same = same && std::tolower(static_cast<unsigned char>(
+				host[i])) == localhost[i];
+		if (same) return true;
+	}
+	// 45 bytes hold the longest IPv6 text, so a longer host needs no parse
+	if (host.size() > 45) return false;
+	// the IRI parse takes the whole text, so a zone id, trailing text and
+	// an embedded NUL byte give no address
+	if (auto v4 = format::iri::ipv4_bytes(host); v4.has_value())
+		return v4.value()[0] == 127;
+	auto v6 = format::iri::ipv6_bytes(host);
+	if (!v6.has_value()) return false;
+	const auto& b = v6.value();
+	auto zero = [&b](size_t from, size_t to) {
+		for (size_t i = from; i != to; ++i) if (b[i] != 0) return false;
+		return true;
+	};
+	if (zero(0, 15) && b[15] == 1) return true;
+	// an IPv4 address mapped into IPv6, ::ffff:a.b.c.d
+	return zero(0, 10) && b[10] == 0xff && b[11] == 0xff && b[12] == 127;
+}
+
+inline bool is_loopback(const connect_target& t) {
+	return t.kind == line_transport_kind::local_socket
+		|| is_loopback_host(t.host);
 }
 
 } // namespace idni

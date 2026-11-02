@@ -235,3 +235,60 @@ TEST_SUITE("line address: websocket") {
 		refused("ws://user@localhost/");
 	}
 }
+
+TEST_SUITE("line address: loopback") {
+	TEST_CASE("the loopback hosts") {
+		for (const char* host : { "localhost", "LocalHost", "LOCALHOST",
+			"127.0.0.1", "127.255.255.254", "::1", "0:0:0:0:0:0:0:1",
+			"0::1", "0000::0001", "::ffff:127.0.0.1", "::ffff:7f00:1" })
+		{
+			CAPTURE(host);
+			CHECK(is_loopback_host(host));
+		}
+	}
+	TEST_CASE("the hosts that are no loopback") {
+		for (const char* host : { "", "localhost.", "localhost.example",
+			"::1%lo", "128.0.0.1", "126.255.255.255", "::2", "::",
+			"127.1", "0177.0.0.1", "host", "::ffff:128.0.0.1",
+			"127.0.0.1:80", "[::1]" })
+		{
+			CAPTURE(host);
+			CHECK_FALSE(is_loopback_host(host));
+		}
+	}
+	TEST_CASE("a host over the length of an address is no loopback") {
+		CHECK_FALSE(is_loopback_host(std::string(200, '1')));
+		CHECK_FALSE(is_loopback_host("0000:0000:0000:0000:0000:0000:0000:"
+			"0000:0001"));
+		CHECK_FALSE(is_loopback_host(std::string(1 << 20, '1')));
+	}
+	TEST_CASE("the longest IPv6 text is a loopback") {
+		const std::string longest = "0000:0000:0000:0000:0000:ffff:"
+			"127.255.255.254";
+		REQUIRE(longest.size() == 45);
+		CHECK(is_loopback_host(longest));
+	}
+	TEST_CASE("an embedded NUL, trailing text and a zone id are no loopback") {
+		CHECK_FALSE(is_loopback_host(std::string_view("127.0.0.1\0x", 11)));
+		CHECK_FALSE(is_loopback_host(std::string_view("::1\0x", 5)));
+		CHECK_FALSE(is_loopback_host("127.0.0.1 "));
+		CHECK_FALSE(is_loopback_host(" ::1"));
+		CHECK_FALSE(is_loopback_host("::1%lo"));
+		CHECK_FALSE(is_loopback_host("127.0.0.1."));
+		CHECK(is_loopback_host(std::string_view("127.0.0.1\0x", 9)));
+	}
+	TEST_CASE("is_loopback of a connect target") {
+		auto loopback = [](const std::string& text) {
+			auto r = parse_connect_address(text, { "tgf",
+				"/run/tgf.sock", "localhost", 4000 });
+			REQUIRE(r.has_value());
+			return is_loopback(r.value());
+		};
+		CHECK(loopback("tgf://127.0.0.1:4000"));
+		CHECK(loopback("ws://localhost:8080/"));
+		CHECK_FALSE(loopback("tgfs://example.org:4443"));
+		CHECK(loopback("/run/other.sock"));
+		CHECK(loopback(""));
+		CHECK(is_loopback({ .kind = line_transport_kind::local_socket }));
+	}
+}

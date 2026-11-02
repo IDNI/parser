@@ -78,6 +78,16 @@ struct connect_address_rules {
 diagnostics::result<connect_target> parse_connect_address(
 	std::string_view text, const connect_address_rules& rules);
 
+/// True when @p host, with no brackets and no port, names this machine. It
+/// uses the shared IRI parser, so only one thread may call it at a time.
+/// docs/line_address.md gives the names.
+bool is_loopback_host(std::string_view host);
+
+/// True when a connection to @p t stays on this machine: always for a
+/// local_socket target, and is_loopback_host of the host for tcp and
+/// websocket.
+bool is_loopback(const connect_target& t);
+
 } // namespace idni
 
 #include "line_address.tmpl.h"
