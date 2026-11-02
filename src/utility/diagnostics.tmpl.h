@@ -490,30 +490,41 @@ void report::append_impl(Other&& other) {
 	size_t base      = nodes_.size();
 	size_t attr_base = attrs_.size();
 	int32_t attach_parent = current_parent();
-	size_t dyn_base = dyn_strings_.size();
 	DBG(assert(attr_base + other.attrs_.size()
 		<= std::numeric_limits<uint32_t>::max());)
-	if constexpr (is_rvalue) {
-		dyn_strings_.insert(dyn_strings_.end(),
-			std::make_move_iterator(other.dyn_strings_.begin()),
-			std::make_move_iterator(other.dyn_strings_.end()));
-	} else {
-		dyn_strings_.insert(dyn_strings_.end(),
-			other.dyn_strings_.begin(),
-			other.dyn_strings_.end());
-	}
-	// Rebuild the side index for the newly-appended dynamic strings.
-	if (!other.dyn_strings_.empty() && !dyn_strings_index_)
-		dyn_strings_index_.emplace();
-	for (size_t i = 0; i < other.dyn_strings_.size(); ++i) {
-		int_t new_id = -static_cast<int_t>(dyn_base + i + 1);
-		dyn_strings_index_->emplace(dyn_strings_[dyn_base + i], new_id);
+	std::vector<int_t> dyn_remap;
+	if (!other.dyn_strings_.empty()) {
+		if (!dyn_strings_.empty() && !dyn_strings_index_) {
+			dyn_strings_index_.emplace();
+			for (size_t j = 0; j < dyn_strings_.size(); ++j)
+				dyn_strings_index_->emplace(dyn_strings_[j],
+					-static_cast<int_t>(j + 1));
+		}
+		if (!dyn_strings_index_)
+			dyn_strings_index_.emplace();
+		dyn_remap.resize(other.dyn_strings_.size());
+		for (size_t i = 0; i < other.dyn_strings_.size(); ++i) {
+			const std::string& text = other.dyn_strings_[i];
+			auto it = dyn_strings_index_->find(text);
+			if (it != dyn_strings_index_->end()) {
+				dyn_remap[i] = it->second;
+				continue;
+			}
+			if constexpr (is_rvalue)
+				dyn_strings_.emplace_back(
+					std::move(other.dyn_strings_[i]));
+			else
+				dyn_strings_.emplace_back(text);
+			int_t new_id = -static_cast<int_t>(dyn_strings_.size());
+			dyn_strings_index_->emplace(dyn_strings_.back(), new_id);
+			dyn_remap[i] = new_id;
+		}
 	}
 	auto remap_key = [&](int_t k) -> int_t {
 		if (k >= 0) return k;
 		size_t i = static_cast<size_t>(-k - 1);
-		if (i >= other.dyn_strings_.size()) return none;
-		return -static_cast<int_t>(dyn_base + i + 1);
+		if (i >= dyn_remap.size()) return none;
+		return dyn_remap[i];
 	};
 	// Same remap as remap_key, kept in int64_t throughout so a text
 	// attr value (always in range) never passes through a truncating
@@ -521,8 +532,8 @@ void report::append_impl(Other&& other) {
 	auto remap_value = [&](int64_t v) -> int64_t {
 		if (v >= 0) return v;
 		size_t i = static_cast<size_t>(-v - 1);
-		if (i >= other.dyn_strings_.size()) return none;
-		return -static_cast<int64_t>(dyn_base + i + 1);
+		if (i >= dyn_remap.size()) return none;
+		return static_cast<int64_t>(dyn_remap[i]);
 	};
 	// reserve() allocates exactly the requested count, so growing by
 	// other.nodes_.size() each call makes repeated append() quadratic.

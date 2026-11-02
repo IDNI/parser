@@ -1335,6 +1335,86 @@ TEST_SUITE("diagnostics: append() remaps a text attribute's value") {
 	}
 }
 
+namespace {
+
+void check_appended_command_attrs(report& merged, size_t first_node) {
+	const auto cmd = merged.intern("command");
+	REQUIRE(cmd < 0);
+	REQUIRE(merged.nodes().size() >= first_node + 2);
+	for (size_t i = first_node; i < first_node + 2; ++i) {
+		CHECK(merged.text_attr(i, cmd).has_value());
+	}
+}
+
+report make_command_attr_report(std::string_view value) {
+	report r;
+	const auto cmd = r.intern("command");
+	r.error(code::invalid_argument, "bad command",
+		{ { cmd, value } });
+	return r;
+}
+
+} // namespace
+
+TEST_SUITE("diagnostics: append() interns one id per text") {
+
+	TEST_CASE("two appended reports keep the command attribute") {
+		report a = make_command_attr_report("getgovernance");
+		report b = make_command_attr_report("setgovernance");
+		report merged;
+		merged.append(a);
+		merged.append(b);
+		check_appended_command_attrs(merged, 0);
+		CHECK(merged.text_attr(0, merged.intern("command"))
+			== "getgovernance");
+		CHECK(merged.text_attr(1, merged.intern("command"))
+			== "setgovernance");
+	}
+
+	TEST_CASE("the receiver already interned command before append") {
+		report merged;
+		const auto cmd = merged.intern("command");
+		REQUIRE(cmd < 0);
+		report a = make_command_attr_report("getgovernance");
+		report b = make_command_attr_report("setgovernance");
+		merged.append(a);
+		merged.append(b);
+		check_appended_command_attrs(merged, 0);
+		CHECK(merged.intern("command") == cmd);
+	}
+
+	TEST_CASE("a shared text attribute value keeps one id") {
+		using label = idni::parser_strings::label;
+		report a;
+		a.error(code::invalid_argument, "first",
+			{ { label::value, std::string_view("shared-text") } });
+		report b;
+		b.error(code::invalid_argument, "second",
+			{ { label::value, std::string_view("shared-text") } });
+		report merged;
+		merged.append(a);
+		merged.append(b);
+		REQUIRE(merged.nodes().size() == 2);
+		const auto& attrs = merged.attrs();
+		const size_t off0 = merged.nodes()[0].attr_off;
+		const size_t off1 = merged.nodes()[1].attr_off;
+		REQUIRE(attrs[off0].kind == attr_kind::text);
+		REQUIRE(attrs[off1].kind == attr_kind::text);
+		CHECK(attrs[off0].value == attrs[off1].value);
+		CHECK(merged.text_attr(0, label::value) == "shared-text");
+		CHECK(merged.text_attr(1, label::value) == "shared-text");
+	}
+
+	TEST_CASE("an rvalue append keeps the command attribute") {
+		report a = make_command_attr_report("getgovernance");
+		report b = make_command_attr_report("setgovernance");
+		report merged;
+		merged.append(std::move(a));
+		merged.append(std::move(b));
+		check_appended_command_attrs(merged, 0);
+	}
+}
+
 TEST_SUITE("diagnostics: an empty text under a text label") {
 
 	TEST_CASE("an empty value is interned and rendered") {
