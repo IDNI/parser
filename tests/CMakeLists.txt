@@ -263,6 +263,7 @@ list(APPEND DOCTESTS
 	hex
 	secret_prompt
 	os_random
+	line_break
 )
 
 tau_parser_test_marks(DOCTESTS)
