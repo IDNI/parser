@@ -279,6 +279,30 @@ same driver, `cmake/tau-deps.cmake`. The driver needs CMake 3.22.1.
 - `MSYS2_ARG_CONV_EXCL` and `MSYS2_ENV_CONV_EXCL` stop Git Bash from changing
   the flag arguments and the flag variables.
 
+The SDK package holds the license file of each library that its libraries
+compile in or link, in `share/licenses/<name>`: `parser-sdk` (the parser,
+`LICENSE.md`), `unordered_dense`, `unicode_tables`, `boost` (with the net
+library), and `boringssl` (with a TLS package). Each file keeps the name of
+its source, for example `boost/LICENSE_1_0.txt`. For each library but the
+parser, `share/doc/tauparser/<name>/LICENSE` holds the same file with the name
+`LICENSE`. The two `boringssl` folders hold `LICENSE`, `fiat/LICENSE` and
+`fiat/AUTHORS`. A build that takes a library from the system installs its
+license file only when the system package has one.
+
+The tgf package holds the files of the libraries that `tgf` and `tgf-connect`
+link: `unordered_dense`, `unicode_tables`, `FTXUI`, and with serve or connect
+`boost` and `boringssl`. When an outer project gives the BoringSSL targets,
+the build takes `share/licenses/boringssl` next to their include folder. With
+no such folder, it gives a status line and installs no BoringSSL license.
+
+The parser-wasm package holds `licenses/<name>/` with the files of
+`tauparser`, `unicode_tables`, `unordered_dense`, `FTXUI`, `xterm`,
+`addon-fit`, `addon-webgl` and the emsdk libraries `emscripten`, `musl`,
+`libcxx`, `libcxxabi`, `libunwind`, `compiler-rt` and `llvm-libc`. The wasm
+build writes the folder, and `dep-parser-wasm` copies it into the package
+twice: as `licenses/` for the npm layout and as `share/licenses/` for a store
+consumer.
+
 ## Boost
 
 - `dep-boost-headers` — produce the `boost_headers` package in the dependency
