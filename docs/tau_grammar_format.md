@@ -46,6 +46,24 @@ is equivalent to:
 kw_function => 'f' 'u' 'n' 'c' 't' 'i' 'o' 'n'.
 ```
 
+Put two terminal characters with `..` between them for a range of code points: `'a'..'z'`.
+The range takes each code point from the first end to the second end, both included.
+```
+lower    => 'a'..'z'.
+hex      => '0'..'9' | 'A'..'F' | 'a'..'f'.
+emoji    => '\U0001F600'..'\U0001F64F'.
+```
+An end is one character. It can be a raw character or an escape such as `'\x41'`, `'\u00E0'` or `'\U0001F600'`.
+A range is a character class with the name `__E_range_<lo>_<hi>`, for example `__E_range_0061_007A`.
+Shaping inlines this node, so the parse tree shows only the terminal.
+The grammar option `char-classes` gets the entry `U+0061..U+007A as __E_range_0061_007A`.
+
+These are errors, and the load gives no grammar. Each error names the range, its line and its column.
+- The first end is above the second end.
+- An end is not one Unicode scalar value, for example `'\uD800'`.
+- A grammar with `char` terminals has an end above U+007F. Use `char32_t` terminals for a Unicode range.
+  The `tgf` tool uses `char32_t` terminals in `parse` and `repl`, and in `gen` with `--utf8`.
+
 ### null
 
 Null terminal has a special keyword `null`. It means that a production rule can be satisfied if the match is empty, ie. the parsed item can have 0 length.

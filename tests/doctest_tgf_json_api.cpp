@@ -1838,6 +1838,25 @@ TEST_SUITE("tgf json api: load from source") {
 			->get_string() == "label.tgf");
 	}
 
+	TEST_CASE("load source with a code point range") {
+		auto r = run_repl_no_grammar({
+			load_source_request(1, "r.tgf",
+				"start => 'a'..'c' '\\u00E0'..'\\U0001F600'.\n"),
+			R"({"id":2,"cmd":"parse","input":"b\u00e9"})",
+			load_source_request(3, "bad.tgf",
+				"start => 'z'..'a'.\n") });
+		REQUIRE(r.responses.size() == 3);
+		CHECK(member(r.responses[0], "status")->get_string() == "ok");
+		CHECK(member(result_of(r.responses[0]), "loaded")->get_bool());
+		CHECK(member(r.responses[1], "status")->get_string() == "ok");
+		CHECK(member(r.responses[2], "status")->get_string() == "error");
+		REQUIRE(member(r.responses[2], "report") != nullptr);
+		auto rep = json::report_of(
+			jt::get(r.responses[2]).find("report"));
+		CHECK(rep.first_error_message()
+			== "character class range ends before it starts");
+	}
+
 	TEST_CASE("load source with no grammar installs one") {
 		auto r = run_repl_no_grammar({
 			load_source_request(1, "g.tgf", "start => 'a'.\n"),

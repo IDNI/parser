@@ -14,6 +14,7 @@
 #include "format/tgf/tgf.h"
 #include "tgf/parser_gen.h"
 #include "cpp_keywords_parser.generated.h"
+#include "range_parser.generated.h"
 
 using namespace std;
 using namespace idni;
@@ -155,5 +156,27 @@ TEST_SUITE("parser_gen: C++ names of nonterminals") {
 		CHECK(g.report.find(
 			parser_strings::messages::nonterminal_cpp_keyword)
 				== string::npos);
+	}
+}
+
+TEST_SUITE("parser_gen: code point ranges") {
+
+	TEST_CASE("a --utf8 parser of a grammar with ranges takes code points") {
+		auto& p = range_parser::instance();
+		auto parses = [&p](const string& in) {
+			return p.parse(in.data(), in.size()).found;
+		};
+		for (const string in : { "a", "z", "\xC3\xA0", "\xC3\xA5",
+			"\xF0\x9F\x98\x80", "\xF0\x9F\x98\x8F", "#09AF" })
+		{
+			CAPTURE(in);
+			CHECK(parses(in));
+		}
+		for (const string in : { "`", "{", "\xC3\x9F", "\xC3\xA6",
+			"\xF0\x9F\x97\xBF", "\xF0\x9F\x98\x90", "#0G" })
+		{
+			CAPTURE(in);
+			CHECK_FALSE(parses(in));
+		}
 	}
 }

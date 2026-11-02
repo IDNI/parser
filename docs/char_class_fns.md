@@ -55,6 +55,16 @@ Checks if the non-terminal with the id `nt` is a character class function.
 cc.is_fn(binary_digit);
 ```
 
+### void range(size_t nt, T lo, T hi);
+
+This method adds the class of the terminals from `lo` to `hi`, both included.
+It keeps the bounds in `ranges`. It does not check the bounds or the name.
+Use `add_char_class_range()` to check them.
+
+### bool is_range(size_t nt) const;
+
+Checks if the non-terminal with the id `nt` is a range class.
+
 ### bool is_eof_fn(size_t nt) const;
 
 Checks if the non-terminal with the id `nt` is the `eof` character class function.
@@ -138,3 +148,40 @@ prods ps;
 // ... populate ps with production rules ...
 grammar g(nts, ps, nts("start"), cc);
 ```
+
+
+## code point ranges
+
+### result\<size_t> add_char_class_range(char_class_fns\<T>& cc, nonterminals\<C, T>& nts, char32_t lo, char32_t hi, const std::string& name = {});
+
+This function adds the class of the code points from `lo` to `hi`, both included.
+The value is the id of the class nonterminal.
+The predicate is `lo <= c && c <= hi`. The parser uses it as any other class.
+
+An empty `name` gives the name `__E_range_<lo>_<hi>`, with each bound in hex.
+For example, the range from U+0061 to U+007A has the name `__E_range_0061_007A`.
+The same range gets the same name each time. Shaping inlines a node of this name.
+
+Only `char` and `char32_t` terminals take a range.
+A `char` range ends at U+007F or below. A `char32_t` range ends at U+10FFFF or below.
+
+These are errors, and `cc` does not change:
+- `lo` is above `hi`.
+- `hi` is above the limit of the terminal type.
+- `lo` or `hi` is a surrogate code point, from U+D800 to U+DFFF.
+- `cc` already has a different class of the name.
+
+```
+nonterminals<char, char32_t> nts;
+auto cc = predefined_char_classes<char, char32_t>({}, nts);
+auto lower = add_char_class_range<char, char32_t>(cc, nts, U'a', U'z', "lower_latin");
+auto emoji = add_char_class_range<char, char32_t>(cc, nts, 0x1F600, 0x1F64F);
+```
+
+`char_class_fns::ranges` keeps the bounds of each range by its nonterminal.
+A range is not a derived class. The grammar keeps it when `derive-char-classes` changes.
+
+The grammar option `char-classes` writes a range as the entry `U+0061..U+007A as lower_latin`.
+An entry without `as name` gets the name `__E_range_<lo>_<hi>`.
+The parser generator writes the bounds of each range.
+The generated parser adds each range again with `char_class_fns::range()`.

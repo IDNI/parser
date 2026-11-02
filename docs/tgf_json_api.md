@@ -53,6 +53,13 @@ A structured form names the command and its fields:
 
 `load` takes either `file`, the path of a grammar file, or `name` and
 `source`, where `name` is a label and `source` is the grammar text.
+The grammar text is TGF with JSON string escapes. A range of code points
+is `'a'..'z'`. An escape in the TGF text needs its `\` doubled:
+
+    {"id":6,"cmd":"load","name":"r.tgf","source":"start => '\\u00E0'..'\\u00FF'."}
+
+A reversed range such as `'z'..'a'` gives a response with the status
+`error` and the report.
 `hello` asks for a fresh `hello` object.
 
 `id` is optional and is echoed in the response. A structured request
@@ -237,7 +244,7 @@ Each `@` directive of the grammar file writes a grammar option, so
      "variant":"rfc4180"}
 
 - `char-classes`: an entry `class` or `class as name` for each class of
-  `@use char classes`.
+  `@use char classes`. A range class has the entry `U+0061..U+007A as name`.
 - `start`: the symbol of `@start`, else `start`.
 - `enabled-productions`: the guard names that are on. `@enable` adds a
   name and `@disable` removes it.

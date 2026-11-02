@@ -43,7 +43,9 @@ term                   => ('(' _ alternation _ ')'):group
                         |                           sym.
 
 # literals
-terminal               => terminal_char | terminal_string | terminal_hex.
+terminal               => terminal_char | terminal_string | terminal_hex
+                        | terminal_range.
+terminal_range         => terminal_char ".." terminal_char.
 terminal_hex           => '0' 'x' (xdigit | (xdigit xdigit)+):hex_bytes.
 sym                    => (alpha | '_') (alnum | '_')*.
 terminal_char          => "'" (unescaped_c | escaped_c) "'".
