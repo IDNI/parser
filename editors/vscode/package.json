@@ -58,6 +58,51 @@
         "aliases": ["TGF:TGF_REPL"]
       }
     ],
+    "configuration": {
+      "title": "TGF",
+      "properties": {
+        "tgf.extraGrammars": {
+          "type": "array",
+          "default": [],
+          "markdownDescription": "More grammars for semantic tokens. Each entry gives a language id, the file extensions and the path of a `.tgf` file. `start`, `dynamic` and `options` set grammar options, as `-s`, `--dynamic` and `--<name>` of `tgf <grammar> highlight` do. A path starts with `/`, `~/` or `${workspaceFolder}`, or is relative to the first workspace folder.",
+          "items": {
+            "type": "object",
+            "required": ["language", "extensions", "grammar"],
+            "additionalProperties": false,
+            "properties": {
+              "language": {
+                "type": "string",
+                "description": "The language id. A file of that language uses the grammar too."
+              },
+              "extensions": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^\\." },
+                "minItems": 1,
+                "description": "The file extensions, each with its dot, for example .tau."
+              },
+              "grammar": {
+                "type": "string",
+                "description": "The path of the .tgf file."
+              },
+              "start": {
+                "type": "string",
+                "description": "The start nonterminal, as -s of the tgf tool."
+              },
+              "dynamic": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "The values of @dynamic nonterminals, each as name=value, as --dynamic of the tgf tool."
+              },
+              "options": {
+                "type": "object",
+                "additionalProperties": { "type": "string" },
+                "description": "Other grammar options, each as name and text, for example \"enabled-productions\": \"g1,g2\"."
+              }
+            }
+          }
+        }
+      }
+    },
     "configurationDefaults": {
       "[tgf]": { "editor.semanticHighlighting.enabled": true },
       "[tgf-test]": { "editor.semanticHighlighting.enabled": true },
