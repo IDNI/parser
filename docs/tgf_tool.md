@@ -217,6 +217,8 @@ The option `colors` has the default `false` on this command, so the command prin
 
 An input that does not parse gives the tokens of the parsed part, then the tokens of a fallback that reads the rest by its characters, as the VS Code extension does. The command then exits with `0`, because an editor shows a file while it changes. A grammar that does not load gives the error and exit code `1`.
 
+The editor plugins described in `editors/fresh/README.md` and `editors/vim/README.md` (Vim 9 and Neovim) run this command and color the tokens.
+
 Options for `grammar` command:
 ```
 tgf <tgf file> grammar [ <options> ]
