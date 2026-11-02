@@ -49,10 +49,31 @@ expect_licenses() {
 
 FAKE_BIN="$SCRATCH/bin"
 mkdir -p "$FAKE_BIN"
+# The fake install makes a license folder for each library in
+# FAKE_INSTALL_LICENSES, in the install prefix of the configure.
 cat > "$FAKE_BIN/cmake" <<'EOF'
 #!/bin/sh
-[ "$1" = "--version" ] && echo "cmake version 3.28.0"
-exit 0
+case "$1" in
+	--version) echo "cmake version 3.28.0"; exit 0 ;;
+	--build) exit 0 ;;
+	--install)
+		prefix="$(cat "$2/fake-install-prefix")" || exit 1
+		for lib in ${FAKE_INSTALL_LICENSES:-}; do
+			mkdir -p "$prefix/share/licenses/$lib" || exit 1
+		done
+		exit 0 ;;
+esac
+build=""
+prefix=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-B) build="$2"; shift ;;
+		-DCMAKE_INSTALL_PREFIX=*) prefix="${1#*=}" ;;
+	esac
+	shift
+done
+[ -n "$build" ] || exit 0
+mkdir -p "$build" && printf '%s\n' "$prefix" > "$build/fake-install-prefix"
 EOF
 cat > "$FAKE_BIN/ninja" <<'EOF'
 #!/bin/sh
@@ -95,7 +116,6 @@ done
 # --- the parser-sdk producer --------------------------------------------------
 
 load_function "$SDK_RECIPE" _dep_parser_compiler_id
-load_function "$SDK_RECIPE" _dep_parser_takes_msvc_options
 load_function "$SDK_RECIPE" _dep_parser_producer
 
 DEP_PARSER_CMAKE="$FAKE_BIN/cmake"
@@ -115,14 +135,14 @@ for package in sdk:parser-sdk tgf:tgf; do
 	mkdir -p "$prefix"
 	# A subshell keeps the test alive after a set -u stop, so fail can show
 	# the output.
-	( _dep_parser_producer "$prefix" "" "" "" ) > "$SCRATCH/out" 2>&1 \
+	( _dep_parser_producer "$prefix" "" "" "" "" ) > "$SCRATCH/out" 2>&1 \
 		|| fail "the $DEP_PARSER_NAME producer failed: $(cat "$SCRATCH/out")"
 	expect_licenses "$prefix" "$DEP_PARSER_NAME"
 
 	PARSER_SOURCE="$NO_NOTICE"
 	prefix="$SCRATCH/$DEP_PARSER_NAME-no-notice/staging/prefix"
 	mkdir -p "$prefix"
-	if ( _dep_parser_producer "$prefix" "" "" "" ) 2> "$SCRATCH/err"; then
+	if ( _dep_parser_producer "$prefix" "" "" "" "" ) 2> "$SCRATCH/err"; then
 		fail "the $DEP_PARSER_NAME producer accepted a source with no NOTICE.txt"
 	fi
 	grep -q "^dep-parser-sdk: no NOTICE.txt in the parser source$" "$SCRATCH/err" \
@@ -130,6 +150,76 @@ for package in sdk:parser-sdk tgf:tgf; do
 	[ ! -e "$SCRATCH/$DEP_PARSER_NAME-no-notice/staging/work" ] \
 		|| fail "the $DEP_PARSER_NAME producer left its work tree"
 done
+
+# --- the NOTICE parts of the SDK ----------------------------------------------
+
+# A part title counts only after a line of 100 or more dashes.
+DASHES_99="$(printf '%.0s-' $(seq 1 99))"
+mkdir -p "$SCRATCH/notice-rule/share/licenses/boringssl"
+for case in "${DASHES_99}-:0" "${DASHES_99}:1" "Title text:1"; do
+	rule="${case%:*}"
+	want="${case##*:}"
+	printf '%s\r\nboringssl: text\r\n' "$rule" > "$SCRATCH/notice-rule.txt"
+	dep_parser_check_notice check "$SCRATCH/notice-rule.txt" "$SCRATCH/notice-rule" pkg \
+		2> /dev/null
+	got=$?
+	[ "$got" = "$want" ] || fail "a part after the line '${rule}' gives ${got}, not ${want}"
+done
+# A title names the folder in the same case.
+printf '%s\r\nBoringSSL: text\r\n' "${DASHES_99}-" > "$SCRATCH/notice-case.txt"
+if dep_parser_check_notice check "$SCRATCH/notice-case.txt" "$SCRATCH/notice-rule" pkg \
+		2> /dev/null; then
+	fail "the title 'BoringSSL:' counts as a part for the folder boringssl"
+fi
+
+# The fake install makes the license folder of each library that the SDK
+# install copies.
+SDK_LIBRARIES="$(sed -n 's|.*DESTINATION "share/licenses/\([^"/]*\)".*|\1|p' \
+	"$PARSER_ROOT/src/CMakeLists.txt" | sort -u | tr '\n' ' ')"
+case " $SDK_LIBRARIES " in
+	*" boringssl "*) ;;
+	*) fail "the SDK install copies no boringssl license folder, got '${SDK_LIBRARIES}'" ;;
+esac
+export FAKE_INSTALL_LICENSES="$SDK_LIBRARIES"
+PARSER_PACKAGE=sdk
+DEP_PARSER_NAME=parser-sdk
+PARSER_SOURCE="$PARSER_ROOT"
+prefix="$SCRATCH/notice/staging/prefix"
+mkdir -p "$prefix"
+( _dep_parser_producer "$prefix" "" "" "" "" "" ) > "$SCRATCH/out" 2>&1 \
+	|| fail "the SDK producer failed with the NOTICE.txt of the source: $(cat "$SCRATCH/out")"
+for lib in $SDK_LIBRARIES; do
+	[ -d "$prefix/share/licenses/$lib" ] || fail "the fake install made no share/licenses/$lib"
+done
+
+# A copy of NOTICE.txt with no part for one library stops the producer.
+for lib in $SDK_LIBRARIES; do
+	src="$SCRATCH/src-no-$lib"
+	mkdir -p "$src"
+	cp "$PARSER_ROOT/LICENSE.md" "$src/LICENSE.md"
+	awk -v lib="$lib" '
+		{ line = $0; sub(/\r$/, "", line) }
+		held != "" {
+			skip = (index(tolower(line), tolower(lib) ":") == 1)
+			if (!skip) print held
+			held = ""
+		}
+		line ~ /^-+$/ && length(line) >= 100 { skip = 0; held = $0; next }
+		!skip { print }' "$PARSER_ROOT/NOTICE.txt" > "$src/NOTICE.txt"
+	[ "$(wc -l < "$src/NOTICE.txt")" -lt "$(wc -l < "$PARSER_ROOT/NOTICE.txt")" ] \
+		|| fail "the copy of NOTICE.txt still has the part for $lib"
+	PARSER_SOURCE="$src"
+	prefix="$SCRATCH/notice-no-$lib/staging/prefix"
+	mkdir -p "$prefix"
+	if ( _dep_parser_producer "$prefix" "" "" "" "" "" ) 2> "$SCRATCH/err"; then
+		fail "the SDK producer accepted a NOTICE.txt with no part for $lib"
+	fi
+	grep -qxF "dep-parser-sdk: $src/NOTICE.txt has no part for $lib" "$SCRATCH/err" \
+		|| fail "the SDK producer did not name the part for $lib: $(cat "$SCRATCH/err")"
+	[ ! -e "$SCRATCH/notice-no-$lib/staging/work" ] \
+		|| fail "the SDK producer left its work tree for no part for $lib"
+done
+unset FAKE_INSTALL_LICENSES
 
 # --- the parser-wasm producer -------------------------------------------------
 
@@ -202,11 +292,11 @@ PARSER_CXX_STANDARD=17
 PARSER_LTO=OFF
 PARSER_LTO_FAT_EFFECTIVE=OFF
 DEP_RECIPE_LICENSES="$LICENSES_RECIPE"
-block_before="$(_dep_parser_field_block parser-sdk a b c)" || fail "no sdk field block"
+block_before="$(_dep_parser_field_block parser-sdk a b c d)" || fail "no sdk field block"
 cp "$LICENSES_RECIPE" "$SCRATCH/parser-licenses.sh"
 printf '# changed\n' >> "$SCRATCH/parser-licenses.sh"
 DEP_RECIPE_LICENSES="$SCRATCH/parser-licenses.sh"
-block_after="$(_dep_parser_field_block parser-sdk a b c)" || fail "no sdk field block"
+block_after="$(_dep_parser_field_block parser-sdk a b c d)" || fail "no sdk field block"
 changed="$(diff <(printf '%s\n' "$block_before") <(printf '%s\n' "$block_after") \
 	| sed -n 's/^> \([^=]*\)=.*/\1/p')"
 [ "$changed" = "recipe_licenses_hash" ] \
