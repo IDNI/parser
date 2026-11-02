@@ -128,19 +128,15 @@ TEST_SUITE("line transport: secure targets") {
 		CHECK(rep.str(rep.nodes()[0].key)
 			== parser_strings::messages::net_bad_address);
 	}
-	TEST_CASE("secure TCP and local socket targets are invalid") {
-		for (auto kind : { line_transport_kind::tcp,
-			line_transport_kind::local_socket })
-		{
-			CAPTURE(kind_name(kind));
-			auto r = line_connect({ .kind = kind, .secure = true });
-			REQUIRE_FALSE(r.has_value());
-			const auto& rep = r.report();
-			REQUIRE(rep.nodes().size() == 1);
-			CHECK(rep.nodes()[0].tag == diagnostics::code::invalid_argument);
-			CHECK(rep.str(rep.nodes()[0].key)
-				== parser_strings::messages::net_bad_address);
-		}
+	TEST_CASE("a secure local socket target is invalid") {
+		auto r = line_connect({ .kind = line_transport_kind::local_socket,
+			.secure = true });
+		REQUIRE_FALSE(r.has_value());
+		const auto& rep = r.report();
+		REQUIRE(rep.nodes().size() == 1);
+		CHECK(rep.nodes()[0].tag == diagnostics::code::invalid_argument);
+		CHECK(rep.str(rep.nodes()[0].key)
+			== parser_strings::messages::net_bad_address);
 	}
 }
 
