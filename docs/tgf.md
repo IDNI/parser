@@ -43,6 +43,14 @@ auto r = p.parse("hi");    // r.found == true
      r = p.parse("table"); // r.found == false
 ```
 
+The presplit loaders `from_string_presplit` and `from_file_presplit` split the text into statements first.
+A `.` ends a statement. The two dots of a range, `'a'..'z'`, do not end it.
+A load with an error, also a bad range, gives no grammar.
+
+A grammar with `char32_t` terminals takes a range of any Unicode code points.
+A grammar with `char` terminals takes a range up to U+007F.
+See [terminals](tau_grammar_format.md#terminals).
+
 ## special keywords
 
 ### `null` — epsilon (the empty production)

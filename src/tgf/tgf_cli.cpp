@@ -1221,18 +1221,19 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	if (!re.require_grammar()) return fail(re.take_report());
 	// the warnings of the load stay in the evaluator until here
 	diagnostics::report rep = re.take_report();
-	// the generator needs char terminals, and the evaluator grammar has
-	// char32_t ones, so gen loads the source again
-	nonterminals<char> nts;
-	auto lg = tgf<char>::from_string(nts, re.source());
-	// a loaded file reports the same diagnostics the second time
-	if (re.has_fixed_grammar() || !lg.has_value()) rep.append(lg.report());
-	if (!lg.has_value()) return fail(rep);
 	diagnostics::result<vector<string>> gr;
-	{
+	// gen loads the source again with the terminals of the generated
+	// parser: a --utf8 parser reads code points, so a range keeps them
+	auto generate = [&]<typename T>() {
+		nonterminals<char, T> nts;
+		auto lg = tgf<char, T>::from_string(nts, re.source());
+		// a loaded file reports the same diagnostics the second time
+		if (re.has_fixed_grammar() || !lg.has_value())
+			rep.append(lg.report());
+		if (!lg.has_value()) return false;
 		options_repository own;
 		options_scope scope(own);
-		grammar<char> g = std::move(lg).value();
+		grammar<char, T> g = std::move(lg).value();
 		if (g.size() == 0)
 			rep.warning(parser_strings::messages::empty_grammar);
 		rep.append(g.bind_options().report());
@@ -1240,7 +1241,10 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 		rep.append(re.take_report());
 		if (!rep.has_error())
 			gr = generate_parser_cpp(re.filename(), g, tool.gen);
-	}
+		return true;
+	};
+	if (!(tool.gen.utf8 ? generate.template operator()<char32_t>()
+		: generate.template operator()<char>())) return fail(rep);
 	rep.append(gr.report());
 	if (json) {
 		trefs files;

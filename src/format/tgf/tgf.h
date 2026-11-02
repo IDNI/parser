@@ -176,6 +176,8 @@ struct tgf {
 			else if (c[i] == '\'') in_char = true;
 			else if (c[i] == '"') in_string = true;
 			else if (c[i] == '#') in_comment = true;
+			// the dots of a range never end a statement
+			else if (c[i] == '.' && i + 1 != l && c[i + 1] == '.') ++i;
 			else if (c[i] == '.') {
 				const char* nc = c + last;
 				size_t nl = i - last + 1;
@@ -183,13 +185,21 @@ struct tgf {
 				size_t line_start = line;
 				for (size_t j = 0; j < nl; ++j)
 					if (nc[j] == '\n') --line_start;
-				int ret = b.parse(nc, nl, line_start, R, po,
+				// a statement can start inside a line, after another one
+				size_t col_start = 0;
+				for (size_t j = i + 1 - nl; j && c[j - 1] != '\n'; --j)
+					if ((c[j - 1] & 0xC0) != 0x80) ++col_start;
+				int ret = b.parse(nc, nl, line_start, R, po, col_start,
 					static_cast<size_t>(nc - c));
 				if (ret == 1) { had_parse_error = true; break; }
 			}
 			if (c[i] == '\n') ++line;
 		}
-		if (!had_parse_error) R.emplace(b.g());
+		// a statement with a semantic error, a bad range for example,
+		// fails the load as a parse error does
+		if (had_parse_error || R.report().has_error()) return R;
+		auto gr = b.g();
+		if (!R.report().has_error()) R.emplace(std::move(gr));
 		return R;
 	}
 	/// Parse TGF from a file but split it to statements first
@@ -240,17 +250,16 @@ private:
 		idni::diagnostics::report* diag = nullptr;
 		// the code points of the parsed text, so a span indexes them
 		std::u32string source_;
+		// the line and the column of the parsed text in its file, from 0
+		size_t line_base_ = 0, col_base_ = 0;
+		// the char-classes entries of the ranges, which g() adds at once
+		std::vector<std::string> range_entries_;
 		grammar_builder(nonterminals<C, T>& nts_)
 			: nts(nts_),
 			  nts_handle(std::shared_ptr<nonterminals<C, T>>(
 				std::shared_ptr<void>(), &nts_)) {}
 		grammar_builder(std::shared_ptr<nonterminals<C, T>> nts_)
 			: nts(*nts_), nts_handle(std::move(nts_)) {}
-		grammar_builder(nonterminals<C, T>& nts_, const trv& t,
-			idni::diagnostics::report* diag = nullptr)
-			: nts(nts_),
-			  nts_handle(std::shared_ptr<nonterminals<C, T>>(
-				std::shared_ptr<void>(), &nts_)) { build(t, diag); }
 		void build(const trv& t,
 			idni::diagnostics::report* rep = nullptr,
 			std::u32string source_text = {}) {
@@ -327,10 +336,13 @@ private:
 			for (auto& name : highlight_plain_names)
 				if (!defined_names.count(name)) warn_unproductive(name);
 		}
-		/// @p at is the byte offset of the statement start in its file.
+		/// @p line and @p col are the line and the code point column of
+		/// the statement start in its file, both from 0. @p at is the
+		/// byte offset of the statement start.
 		int parse(const char* s, size_t l, size_t line,
 			idni::diagnostics::result<grammar<C, T>>& res,
-			tgf_parser::parse_options po = {}, size_t at = 0)
+			tgf_parser::parse_options po = {}, size_t col = 0,
+			size_t at = 0)
 		{
 			po.start = tgf_parser::start_statement;
 			auto& p = tgf_parser::instance();
@@ -343,6 +355,7 @@ private:
 					res.append(std::move(r.report()));
 					return 1;
 				}
+				if (err.line == 1) err.col += col;
 				auto verbosity = po.error_verbosity;
 				auto msg = err.to_str(verbosity, line);
 				if (err.invalid_input) res.error(code::invalid_utf8, msg,
@@ -356,14 +369,18 @@ private:
 					 { label::col,  err.col }});
 				return 1;
 			}
+			line_base_ = line, col_base_ = col;
 			tref root = r.get_shaped_tree2();
 			if (!r.report().empty()) res.append(std::move(r.report()));
 			build(trv(root), &res.report(), r.get_terminals());
+			line_base_ = 0, col_base_ = 0;
 			return 0;
 		}
 		grammar<C, T> g() {
 			// a presplit load of no statement never runs build()
 			keep(own_.declare(grammar_option_set()));
+			if (!range_entries_.empty())
+				edit_list("char-classes", range_entries_);
 			grammar<C, T> gr(nts_handle, ps,
 				prods_t(nts(own_.get<std::string>("start"))), cc, {},
 				diag);
@@ -1005,14 +1022,15 @@ private:
 				return prods_t(std::vector<T>(u.begin(), u.end()));
 			} else return prods_t(unescape(txt, p));
 		}
-		prods_t terminal_char(const trv& t) {
+		/// The text of a terminal_char and true when it is an escape.
+		std::pair<std::string, bool> terminal_char_text(const trv& t) {
 			auto c = t | tgf_parser::unescaped_c;
 			if (c.has_value()) {
 				auto txt = c | trv::terminals;
 				// escape_char/unescaped_c may be span-only
 				// leaves; extract from source position
 				if (txt.empty()) txt = span_text(c);
-				return raw_text(txt);
+				return { txt, false };
 			}
 			c = t | tgf_parser::escaped_c;
 			auto txt = c | trv::terminals;
@@ -1022,7 +1040,88 @@ private:
 			if ((txt.empty() || txt.size() == 1))
 				if (auto st = span_text(c); !st.empty())
 					txt = std::move(st);
-			return escaped_text(txt, idni::escapes::tgf_char);
+			return { txt, true };
+		}
+		prods_t terminal_char(const trv& t) {
+			auto [txt, escaped] = terminal_char_text(t);
+			return escaped ? escaped_text(txt, idni::escapes::tgf_char)
+				: raw_text(txt);
+		}
+		/// The code points of one end of a range. Raw text cannot hold a
+		/// surrogate, so only an escape can give one, as a decoder error.
+		idni::escapes::u32decoded range_end(const trv& t) {
+			auto [txt, escaped] = terminal_char_text(t);
+			if (escaped) return idni::escapes::u32decode(txt,
+				idni::escapes::tgf_char);
+			idni::escapes::u32decoded r;
+			r.emplace(to_u32string(txt));
+			return r;
+		}
+		/// The line and the column of the start of @p t, both from 1.
+		std::pair<size_t, size_t> position(const trv& t) {
+			const size_t at = std::min<size_t>(
+				t.value_tree().value.second[0], source_.size());
+			size_t line = line_base_ + 1, col = col_base_ + 1;
+			for (size_t i = 0; i != at; ++i)
+				if (source_[i] == U'\n') ++line, col = 1;
+				else ++col;
+			return { line, col };
+		}
+		// A range is a class of the stable name, so the same range in two
+		// rules is one nonterminal, and the char-classes option keeps it.
+		prods_t terminal_range(const trv& t) {
+			auto ends = (t || tgf_parser::terminal_char)();
+			// the position counts from the source start, so only an
+			// error pays for it
+			auto error = [&](code c, std::string_view msg,
+				const std::string& limit = {})
+			{
+				if (!diag) return nul;
+				const auto [line, col] = position(t);
+				const std::string v = span_text(t);
+				if (limit.empty()) diag->error(c, msg, {
+					{ label::value, v }, { label::line, line },
+					{ label::col, col } });
+				else diag->error(c, msg, {
+					{ label::value, v }, { label::line, line },
+					{ label::col, col }, { label::limit, limit } });
+				return nul;
+			};
+			if (ends.size() != 2) return nul;
+			auto lo = range_end(ends[0]), hi = range_end(ends[1]);
+			if (!lo.has_value() || !hi.has_value()
+				|| lo->size() != 1 || hi->size() != 1)
+			{
+				if (!diag) return nul;
+				// a decoder error has no position, so it goes under
+				// the range error, which has one
+				auto scope = diag->open("range", code::info_scope);
+				error(code::invalid_argument,
+					messages::char_class_range_end);
+				for (auto* end : { &lo, &hi })
+					if (!end->has_value())
+						diag->append(std::move(*end).report());
+				return nul;
+			}
+			const char32_t l = (*lo)[0], h = (*hi)[0];
+			if (l > h) return error(code::invalid_argument,
+				messages::char_class_range_reversed);
+			if (h > char_class_range_limit<T>())
+				return error(code::out_of_range,
+					messages::char_class_range_too_high,
+					detail::code_point_text(
+						char_class_range_limit<T>()));
+			const size_t before = cc.ranges.size();
+			auto nt = add_char_class_range<C, T>(cc, nts, l, h);
+			if (!nt.has_value()) {
+				if (diag) diag->append(std::move(nt).report());
+				return nul;
+			}
+			if (cc.ranges.size() != before) range_entries_.push_back(
+				detail::range_text(cc.ranges.at(*nt))
+				+ std::string(detail::char_class_as)
+				+ to_std_string(nts.get(*nt)));
+			return prods_t(lit_t(*nt, &nts));
 		}
 		prods_t terminal_string(const trv& t) {
 			prods_t r{};
@@ -1071,6 +1170,8 @@ private:
 				return terminal_char(c);
 			if (nt == tgf_parser::terminal_hex)
 				return terminal_hex(c);
+			if (nt == tgf_parser::terminal_range)
+				return terminal_range(c);
 			return terminal_string(c);
 		}
 		prods_t term(const prods_t& sym, const trv& t) {

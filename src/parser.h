@@ -320,10 +320,19 @@ struct char_class_fns {
 	/// Source class of a renamed class, by its new name. Only the parser
 	/// generator reads it, to write the renames of the grammar.
 	std::map<size_t, std::string> renamed = {};
+	/// Bounds of each range class. The codec and the parser generator
+	/// rebuild the predicate from them.
+	std::map<size_t, std::pair<T, T>> ranges = {};
 	/// Adds new char class function.
 	void operator()(size_t nt, const char_class_fn<T>& fn);
+	/// Adds the class of the terminals from \p lo to \p hi, both included,
+	/// under \p nt. It checks nothing. add_char_class_range() checks the
+	/// bounds and the name.
+	void range(size_t nt, T lo, T hi);
 	/// Returns true if a \p nt is a character class function.
 	bool is_fn(size_t nt) const;
+	/// Returns true if a \p nt is a range class.
+	bool is_range(size_t nt) const;
 	/// Returns true if a \p nt is an eof character class function.
 	bool is_eof_fn(size_t nt) const;
 	/// Returns true if a \p nt is a derived character class.
@@ -355,6 +364,20 @@ char_class_fns<T> predefined_char_classes(
 	const std::vector<std::string>& cc_fn_names,
 	const std::map<std::string, std::string>& renames,
 	nonterminals<C, T>& nts, idni::diagnostics::report* diag = nullptr);
+
+/// The last code point of a range of terminals of type T.
+template <typename T>
+constexpr char32_t char_class_range_limit() {
+	return std::is_same_v<T, char> ? 0x7F : 0x10FFFF;
+}
+
+/// Add the class of the code points from \p lo to \p hi, both included.
+/// The value is the id of the class nonterminal. docs/char_class_fns.md
+/// gives the stable name and the errors.
+template <typename C = char, typename T = C>
+idni::diagnostics::result<size_t> add_char_class_range(char_class_fns<T>& cc,
+	nonterminals<C, T>& nts, char32_t lo, char32_t hi,
+	const std::string& name = {});
 
 /// @brief Settings which are used to shape parsed trees when shaping is used.
 struct shaping_options {
