@@ -116,6 +116,12 @@ endif()
 
 enable_testing()
 
+set(_unicode_norm_fixture
+	"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/unicode/${TAU_PARSER_UNICODE_VERSION}/NormalizationTest.txt")
+if(NOT EXISTS "${_unicode_norm_fixture}")
+	message(FATAL_ERROR "The normalization fixture is missing.")
+endif()
+
 set(DOCTESTS
 	diagnostics
 	decimal
@@ -139,6 +145,7 @@ set(DOCTESTS
 	enhancements
 	utf8
 	unicode_properties
+	unicode_normalization
 	highlight
 	relaxed_directives
 	boolean_grammar
@@ -198,7 +205,8 @@ foreach(X IN LISTS DOCTESTS)
 	if(EMSCRIPTEN)
 		tauparser_emcc_setup(${N})
 		# emcc catches no exception by default, and a throw ends the program
-		if(X STREQUAL "guarded" OR X STREQUAL "memory_map")
+		if(X STREQUAL "guarded" OR X STREQUAL "memory_map"
+				OR X STREQUAL "unicode_normalization")
 			target_compile_options(${N} PRIVATE -fexceptions)
 			target_link_options(${N} PRIVATE -fexceptions)
 		endif()
@@ -234,9 +242,22 @@ foreach(X IN LISTS DOCTESTS)
 	target_include_directories(${N} PUBLIC
 		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>
 	)
-	if(${N} STREQUAL "doctest_unicode_properties")
+	if(${N} STREQUAL "doctest_unicode_properties"
+			OR ${N} STREQUAL "doctest_unicode_normalization")
 		target_compile_definitions(${N} PRIVATE
 			TAU_PARSER_TEST_UNICODE_VERSION="${TAU_PARSER_UNICODE_VERSION}")
+	endif()
+	if(${N} STREQUAL "doctest_unicode_normalization")
+		set(_unicode_norm_test_file "${_unicode_norm_fixture}")
+		if(EMSCRIPTEN)
+			set(_unicode_norm_test_file "/NormalizationTest.txt")
+			target_link_options(${N} PRIVATE
+				"SHELL:--embed-file \"${_unicode_norm_fixture}@${_unicode_norm_test_file}\"")
+			set_property(TARGET ${N} APPEND PROPERTY LINK_DEPENDS
+				"${_unicode_norm_fixture}")
+		endif()
+		target_compile_definitions(${N} PRIVATE
+			TAU_NORMALIZATION_TEST_FILE="${_unicode_norm_test_file}")
 	endif()
 	if((N STREQUAL "doctest_highlight"
 			OR N STREQUAL "doctest_char_classes"

@@ -172,24 +172,30 @@ Unicode properties read the tables in
 The selected `<version>` is the value of `TAU_PARSER_UNICODE_VERSION`.
 The Bidi_Class reads the tables in
 `src/utility/unicode/<version>/bidi_class.generated.h`.
-The script `tools/unicode/gen_charclasses.py` writes the three headers from the
+The NFC normalization reads the tables in
+`src/utility/unicode/<version>/normalization.generated.h`.
+The script `tools/unicode/gen_charclasses.py` writes the four headers from the
 Unicode Character Database into `src/utility/unicode/<version>/`.
+It also copies `NormalizationTest.txt` into
+`tests/fixtures/unicode/<version>/`.
+When `LICENSE-UNICODE.txt` is missing there, the script downloads it.
 Do not edit the headers by hand.
 Change the script and run it again.
 
-To write the header again, run this command from the parser root:
+To write the headers again, run this command from the parser root:
 ```
 python3 tools/unicode/gen_charclasses.py
 ```
 
 The script downloads `UnicodeData.txt`, `DerivedCoreProperties.txt`,
 `PropList.txt`, `SpecialCasing.txt`, `extracted/DerivedNumericType.txt`,
-`extracted/DerivedBidiClass.txt` and `ReadMe.txt` of the selected version
-into `~/.cache/idni-ucd/<version>/`.
+`extracted/DerivedBidiClass.txt`, `extracted/DerivedCombiningClass.txt`,
+`DerivedNormalizationProps.txt`, `NormalizationTest.txt` and `ReadMe.txt` of
+the selected version into `~/.cache/idni-ucd/<version>/`.
 The script stops with an error when a file is missing.
-It also stops when the version in `ReadMe.txt`, `PropList.txt`,
-`DerivedCoreProperties.txt`, `SpecialCasing.txt`, `DerivedNumericType.txt` or
-`DerivedBidiClass.txt` is not the version that the script asks for.
+It also stops when the version in one of these files is not the version that
+the script asks for.
+`UnicodeData.txt` has no version line, so `ReadMe.txt` gives its version.
 The `@missing` lines of `DerivedBidiClass.txt` are comments.
 The script reads them first and uses them as the defaults of their ranges.
 A data line has priority over a default.
@@ -198,11 +204,12 @@ It needs Python 3 and no other package.
 Arguments:
 - `--unicode-version <version>` downloads the files of a different Unicode version.
 - `--cache-dir <dir>` keeps the downloaded files in a different folder.
-- `--ucd-dir <dir>` reads the seven files from a local folder and downloads nothing.
-  The folder keeps `DerivedNumericType.txt` and `DerivedBidiClass.txt` in its subfolder `extracted`.
+- `--ucd-dir <dir>` reads the ten files from a local folder and downloads none of them.
+  The folder keeps `DerivedNumericType.txt`, `DerivedBidiClass.txt` and `DerivedCombiningClass.txt` in its subfolder `extracted`.
 - `--output <file>` writes the header of the classes to a different file.
 - `--properties-output <file>` writes the header of the properties to a different file.
 - `--bidi-output <file>` writes the header of the Bidi_Class to a different file.
+- `--normalization-output <file>` writes the header of the normalization tables to a different file.
 - `--selftest` checks the tables against the data files and the ASCII `<cctype>` classes.
   It checks the Bidi_Class of each assigned code point against `UnicodeData.txt`.
   It writes no file.
