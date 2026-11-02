@@ -267,7 +267,7 @@ inline diagnostics::result<tref> tree::get(std::string_view text,
 			p = *np;
 		}
 		auto r = p->parse(text.data(), text.size(),
-			detail::read_parse_options(json_parser::start));
+			detail::read_parse_options(o.start));
 		auto v = R.merge_take(get(r, o));
 		if (!v) return R;
 		return std::move(R).with_value(*v);

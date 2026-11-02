@@ -155,6 +155,8 @@ struct read_options {
 	/// attr label::depth, the depth of the nest. Each open array and each
 	/// open object is one level.
 	size_t max_depth = 0;
+	/// The start symbol of a read of a text, such as json_parser::wire_line.
+	size_t start = json_parser::start;
 	/// Every rule of these options, with the limits of the caller.
 	static read_options lenient(size_t max_int_digits, size_t max_depth);
 };

@@ -21,9 +21,7 @@ diagnostics::result<std::unique_ptr<line_transport>> line_client_open(
 	const connect_options& opt, std::string_view cmd, htref& hello)
 {
 	using messages = parser_strings::messages;
-	// A hello can be large, so the first answer has no line limit.
 	line_limits first = opt.limits;
-	first.max_line = 0;
 	first.timeout_seconds = opt.limits.connect_timeout_seconds;
 	auto connected = line_connect(opt.target, first);
 	if (!connected.has_value()) return connected;
@@ -58,7 +56,7 @@ diagnostics::result<std::unique_ptr<line_transport>> line_client_open(
 		return r.with_error(diagnostics::code::io_error,
 			messages::net_connection_lost);
 	}
-	auto parsed = json::tree::get(std::string_view(answer));
+	auto parsed = json::tree::get(std::string_view(answer), opt.read);
 	if (!parsed.has_value()) {
 		link->close();
 		r.merge(std::move(parsed));

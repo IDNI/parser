@@ -145,27 +145,75 @@ TEST_SUITE("line client: open") {
 			parser_strings::messages::connect_server_failed)
 			!= std::string::npos);
 	}
-	TEST_CASE("a long hello passes, a later line over opt.limits is too_long") {
+	TEST_CASE("a hello in both limits gives the transport, a later long line is too_long") {
 		tcp_peer p;
 		const std::string big(4096, 'x');
 		p.start([&big](tcp::socket& s) {
 			peer_read(s);
-			peer_write(s, "{\"hello\":\"" + big + "\"}\n"
+			peer_write(s, "{\"hello\":[[1]]}\n"
 				"{\"a\":1}\n{\"b\":\"" + big + "\"}\n{\"c\":2}\n");
 			peer_read(s);
 		});
 		connect_options opt;
 		opt.target = tcp_target(p.port());
 		opt.limits.max_line = 64;
+		opt.read.max_depth = 3;
 		htref hello;
 		auto r = line_client_open(opt, "new", hello);
 		REQUIRE(r.has_value());
+		REQUIRE(hello);
+		CHECK(json::tree::get(hello).to_str() == "{\"hello\":[[1]]}");
 		auto& link = r.value();
 		std::string l;
 		CHECK(link->read_line(l) == read_status::ok);
 		CHECK(l == "{\"a\":1}");
 		CHECK(link->read_line(l) == read_status::too_long);
 		link->close();
+	}
+	TEST_CASE("a hello over limits.max_line is too long") {
+		tcp_peer p;
+		std::string after;
+		p.start([&after](tcp::socket& s) {
+			peer_read(s);
+			peer_write(s, "{\"hello\":\"" + std::string(4096, 'x')
+				+ "\"}\n");
+			after = peer_read(s);
+		});
+		connect_options opt;
+		opt.target = tcp_target(p.port());
+		opt.limits.max_line = 64;
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().first_error_code()
+			== diagnostics::code::out_of_range);
+		CHECK(printed(r.report()).find(
+			parser_strings::messages::net_line_too_long)
+			!= std::string::npos);
+		CHECK_FALSE(hello);
+		p.thread.join();
+		CHECK(after == "<error>");
+	}
+	TEST_CASE("a hello deeper than read.max_depth is out of range") {
+		tcp_peer p;
+		std::string after;
+		p.start([&after](tcp::socket& s) {
+			peer_read(s);
+			peer_write(s, "{\"hello\":[[[1]]]}\n");
+			after = peer_read(s);
+		});
+		connect_options opt;
+		opt.target = tcp_target(p.port());
+		opt.read.max_depth = 3;
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().first_error_code()
+			== diagnostics::code::out_of_range);
+		CHECK(r.report().error_attr(parser_strings::label::depth) == 4);
+		CHECK_FALSE(hello);
+		p.thread.join();
+		CHECK(after == "<error>");
 	}
 	TEST_CASE("a hello that never comes ends at the connect timeout") {
 		tcp_peer p;
