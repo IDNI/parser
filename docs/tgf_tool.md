@@ -26,6 +26,7 @@ where command can be one of:
 repl       runs REPL UI (this is a default command if no command provided)
 gen        generate a parser code
 parse      parse an input string, file or stdin, exit with 1 when it does not parse
+highlight  print the highlight tokens of an input, one JSON line for each token, or the input in colors with --colors
 grammar    show information about grammar
 test       run tester (requires a .tgf.test file)
 ```
@@ -173,6 +174,25 @@ tgf <tgf file> parse [ <options> ]
 `parse -e` and `repl -e` take their value as typed: the tool does not trim it and does not read quotes or escapes in it.
 
 `parse` exits with `1` when the input does not parse or when no grammar is loaded. Else it exits with `0`. This is the same for `-e`, `-i <file>`, `-i -` (stdin) and `--json`, and for a specialized binary.
+
+## highlight
+
+`highlight` prints the highlight tokens of an input for an editor. It reads the input as `parse` does: `-i <file>`, `-i -` (stdin) or `-e <text>`. It takes every grammar option, also `--highlight` and `--highlight-auto`. It uses the parser of the loaded grammar and compiles no second grammar, so a specialized binary runs it too: `json_grammar highlight -e '[1]'`.
+
+The output has one JSON line for each token, in the order of the input. `start` and `end` are byte offsets, and `end` is not part of the token. `line` counts from 0, and `col` counts the bytes from the start of the line. `type` is a name of the legend: `keyword`, `operator`, `string`, `comment`, `number`, `type`, `variable` or `delimiter`. A token never spans a line end.
+
+```
+$ tgf src/format/json/json.tgf highlight -e '{"é":1}'
+{"start":0,"end":1,"line":0,"col":0,"type":"type"}
+{"start":1,"end":5,"line":0,"col":1,"type":"string"}
+{"start":5,"end":6,"line":0,"col":5,"type":"type"}
+{"start":6,"end":7,"line":0,"col":6,"type":"number"}
+{"start":7,"end":8,"line":0,"col":7,"type":"type"}
+```
+
+The option `colors` has the default `false` on this command, so the command prints the JSON lines. With `--colors`, the command prints the input with one terminal color for each type.
+
+An input that does not parse gives the tokens of the parsed part, then the tokens of a fallback that reads the rest by its characters, as the VS Code extension does. The command then exits with `0`, because an editor shows a file while it changes. A grammar that does not load gives the error and exit code `1`.
 
 Options for `grammar` command:
 ```

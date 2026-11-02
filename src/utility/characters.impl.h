@@ -222,6 +222,10 @@ inline std::string wide_to_utf8(const std::wstring& w) {
 inline bool is_valid_codepoint(char32_t cp) {
 	return cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
 }
+inline size_t utf8_sequence_length(utf8char lead) {
+	return lead < 0xC2 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3
+		: lead <= 0xF4 ? 4 : 1;
+}
 inline bool is_mb_codepoint(utf8char ch, uint8_t p) {
 	auto i = static_cast<unsigned int>(ch);
 	if (p == 0) return i >= 0x80 && ((i - 0xc2) <= (0xf4 - 0xc2));
