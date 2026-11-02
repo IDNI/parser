@@ -1,0 +1,16 @@
+# Each row has no ambiguity word, so it uses the default @forbid: the tree
+# must hold no ambiguity wrapper. A conjunction node shows its first
+# positive conjunct. To run: tgf fixtures/conj.tgf test conj.tgf.test
+
+start > one > a : "ab".
+start > two > p : "cd".
+~start > two > q : "cd".
+start > neg > nt : "int".
+~start > neg > nu : "int".
+start > neg > nu : "const".
+~start > neg > nt : "const".
+start > ng : "short".
+~start > ng : "long".
+start > hu : "off".
+~start > hu : "on".
+~start > cy : "x".
