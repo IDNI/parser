@@ -150,8 +150,8 @@ enum class color_mode {
 /// warnings on stderr, info on stdout.
 sink_colors output_colors(color_mode m);
 
-int64_t checked_i64(size_t v);
-int64_t saturating_i64(size_t v);
+int64_t checked_i64(uint64_t v);
+int64_t saturating_i64(uint64_t v);
 
 /// The kind of the value of an attr.
 enum class attr_kind : uint8_t {
@@ -220,11 +220,11 @@ struct report {
 	struct scope_guard {
 		scope_guard() = default;  // disabled / no-op
 
+		template <typename U = int>
+			requires std::is_integral_v<U> || std::is_enum_v<U>
 		scope_guard(report& r, key name,
 			code tag = code::info_micros,
-			int_t initial_value = 0);
-		scope_guard(report& r, key name,
-			code tag, size_t initial_value);
+			U initial_value = 0);
 		scope_guard(scope_guard&& o) noexcept;
 		scope_guard(const scope_guard&)            = delete;
 		scope_guard& operator=(const scope_guard&) = delete;
@@ -247,24 +247,25 @@ struct report {
 	/// Open a parent scope. Tag-driven: @ref code::info_micros auto-times via
 	/// RAII; other tags push the @p value untouched. Returns a
 	/// @ref scope_guard that pops on destruction.
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
 	[[nodiscard]] scope_guard open(key name,
-		code tag = code::info_micros, int_t value = 0);
-	[[nodiscard]] scope_guard open(key name, code tag, size_t value);
+		code tag = code::info_micros, U value = 0);
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
 	[[nodiscard]] scope_guard open(std::string_view name,
-		code tag = code::info_micros, int_t value = 0);
-	[[nodiscard]] scope_guard open(std::string_view name, code tag,
-		size_t value);
+		code tag = code::info_micros, U value = 0);
 
 	/// Like @ref open but conditional. Disabled returns a no-op guard.
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
 	[[nodiscard]] scope_guard open_if(bool enable, key name,
-		code tag = code::info_micros, int_t value = 0);
-	[[nodiscard]] scope_guard open_if(bool enable, key name,
-		code tag, size_t value);
+		code tag = code::info_micros, U value = 0);
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
 	[[nodiscard]] scope_guard open_if(bool enable,
 		std::string_view name,
-		code tag = code::info_micros, int_t value = 0);
-	[[nodiscard]] scope_guard open_if(bool enable,
-		std::string_view name, code tag, size_t value);
+		code tag = code::info_micros, U value = 0);
 
 	/// Run @p f in a timed scope @p name when @p enable is true, and return
 	/// what @p f returns.
@@ -293,67 +294,71 @@ struct report {
 	key intern_dynamic(std::string_view s);
 	std::string_view str(key id) const;
 
-	void count(key name, int_t v);
-	void count(key name, size_t v);
-	void count(std::string_view name, int_t v);
-	void count(std::string_view name, size_t v);
+	template <typename U>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void count(key name, U v);
+	template <typename U>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void count(std::string_view name, U v);
 
-	void kb(key name, int_t kilobytes);
-	void kb(key name, size_t kilobytes);
-	void kb(std::string_view name, int_t kilobytes);
-	void kb(std::string_view name, size_t kilobytes);
+	template <typename U>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void kb(key name, U kilobytes);
+	template <typename U>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void kb(std::string_view name, U kilobytes);
 
-	void error(code c, key msg, int_t primary = 0,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void error(code c, key msg, U primary = 0,
 		   std::initializer_list<attr_in> extra = {});
-	void error(code c, key msg, size_t primary,
-		   std::initializer_list<attr_in> extra = {});
-	void error(code c, std::string_view msg, int_t primary = 0,
-		   std::initializer_list<attr_in> extra = {});
-	void error(code c, std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void error(code c, std::string_view msg, U primary = 0,
 		   std::initializer_list<attr_in> extra = {});
 	void error(code c, key msg, std::initializer_list<attr_in> extra);
 	void error(code c, std::string_view msg,
 		   std::initializer_list<attr_in> extra);
 
-	void warning(key msg, int_t primary = 0,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void warning(key msg, U primary = 0,
 		     std::initializer_list<attr_in> extra = {});
-	void warning(key msg, size_t primary,
-		     std::initializer_list<attr_in> extra = {});
-	void warning(std::string_view msg, int_t primary = 0,
-		     std::initializer_list<attr_in> extra = {});
-	void warning(std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void warning(std::string_view msg, U primary = 0,
 		     std::initializer_list<attr_in> extra = {});
 	void warning(key msg, std::initializer_list<attr_in> extra);
 	void warning(std::string_view msg, std::initializer_list<attr_in> extra);
-	void warning(code c, key msg, int_t primary = 0,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void warning(code c, key msg, U primary = 0,
 	     std::initializer_list<attr_in> extra = {});
-	void warning(code c, key msg, size_t primary,
-	     std::initializer_list<attr_in> extra = {});
-	void warning(code c, std::string_view msg, int_t primary = 0,
-	     std::initializer_list<attr_in> extra = {});
-	void warning(code c, std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void warning(code c, std::string_view msg, U primary = 0,
 	     std::initializer_list<attr_in> extra = {});
 	void warning(code c, key msg, std::initializer_list<attr_in> extra);
 	void warning(code c, std::string_view msg,
 	     std::initializer_list<attr_in> extra);
 
-	void info(key msg, int_t primary = 0,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void info(key msg, U primary = 0,
 		  std::initializer_list<attr_in> extra = {});
-	void info(key msg, size_t primary,
-		  std::initializer_list<attr_in> extra = {});
-	void info(std::string_view msg, int_t primary = 0,
-		  std::initializer_list<attr_in> extra = {});
-	void info(std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void info(std::string_view msg, U primary = 0,
 		  std::initializer_list<attr_in> extra = {});
 	void info(key msg, std::initializer_list<attr_in> extra);
 	void info(std::string_view msg, std::initializer_list<attr_in> extra);
-	void info(code c, key msg, int_t primary = 0,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void info(code c, key msg, U primary = 0,
 	    std::initializer_list<attr_in> extra = {});
-	void info(code c, key msg, size_t primary,
-	    std::initializer_list<attr_in> extra = {});
-	void info(code c, std::string_view msg, int_t primary = 0,
-	    std::initializer_list<attr_in> extra = {});
-	void info(code c, std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void info(code c, std::string_view msg, U primary = 0,
 	    std::initializer_list<attr_in> extra = {});
 	void info(code c, key msg, std::initializer_list<attr_in> extra);
 	void info(code c, std::string_view msg,
@@ -684,9 +689,9 @@ struct result {
 	/// message-only (the top two bits of the `code` tag give the severity).
 	/// NOTE: an error on a result that already holds a value will discard
 	/// that value (see `enforce_error_no_value_invariant`).
-	void error(code c, std::string_view msg, int_t primary = 0,
-		   std::initializer_list<attr_in> extra = {});
-	void error(code c, std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void error(code c, std::string_view msg, U primary = 0,
 		   std::initializer_list<attr_in> extra = {});
 	void error(code c, std::string_view msg,
 		   std::initializer_list<attr_in> extra);
@@ -694,9 +699,9 @@ struct result {
 	/// @ref error, and it returns the result, so a caller returns in one
 	/// statement. It discards a held value the same way, and the rvalue
 	/// return admits no further call.
-	[[nodiscard]] result&& with_error(code c, std::string_view msg, int_t primary = 0,
-		   std::initializer_list<attr_in> extra = {});
-	[[nodiscard]] result&& with_error(code c, std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	[[nodiscard]] result&& with_error(code c, std::string_view msg, U primary = 0,
 		   std::initializer_list<attr_in> extra = {});
 	[[nodiscard]] result&& with_error(code c, std::string_view msg,
 		   std::initializer_list<attr_in> extra);
@@ -705,9 +710,9 @@ struct result {
 	[[nodiscard]] result&& with_error(code c);
 
 	/// @ref with_error, plus a DBG assertion of @ref is_well_formed.
-	[[nodiscard]] result&& with_assert_check_error(code c, std::string_view msg, int_t primary = 0,
-		   std::initializer_list<attr_in> extra = {});
-	[[nodiscard]] result&& with_assert_check_error(code c, std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	[[nodiscard]] result&& with_assert_check_error(code c, std::string_view msg, U primary = 0,
 		   std::initializer_list<attr_in> extra = {});
 	[[nodiscard]] result&& with_assert_check_error(code c, std::string_view msg,
 		   std::initializer_list<attr_in> extra);
@@ -715,14 +720,14 @@ struct result {
 	/// @ref with_assert_check_error using @ref code_name "code_name(c)" as the message.
 	[[nodiscard]] result&& with_assert_check_error(code c);
 
-	void warning(std::string_view msg, int_t primary = 0,
-		     std::initializer_list<attr_in> extra = {});
-	void warning(std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void warning(std::string_view msg, U primary = 0,
 		     std::initializer_list<attr_in> extra = {});
 	void warning(std::string_view msg, std::initializer_list<attr_in> extra);
-	void info(std::string_view msg, int_t primary = 0,
-		  std::initializer_list<attr_in> extra = {});
-	void info(std::string_view msg, size_t primary,
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	void info(std::string_view msg, U primary = 0,
 		  std::initializer_list<attr_in> extra = {});
 	void info(std::string_view msg, std::initializer_list<attr_in> extra);
 
@@ -760,25 +765,25 @@ struct result {
 
 	/// Open a parent scope on this result's report. Tag-driven: info_micros
 	/// auto-times; other tags use @p value as the final node value.
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
 	[[nodiscard]] scope_guard open(report::key name,
-		code tag = code::info_micros, int_t value = 0);
-	[[nodiscard]] scope_guard open(report::key name, code tag,
-		size_t value);
+		code tag = code::info_micros, U value = 0);
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
 	[[nodiscard]] scope_guard open(std::string_view name,
-		code tag = code::info_micros, int_t value = 0);
-	[[nodiscard]] scope_guard open(std::string_view name, code tag,
-		size_t value);
+		code tag = code::info_micros, U value = 0);
 	/// Like @ref open but conditional. Returns a no-op guard when `enable` is `false`.
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
 	[[nodiscard]] scope_guard open_if(bool enable,
 		report::key name,
-		code tag = code::info_micros, int_t value = 0);
-	[[nodiscard]] scope_guard open_if(bool enable, report::key name,
-		code tag, size_t value);
+		code tag = code::info_micros, U value = 0);
+	template <typename U = int>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
 	[[nodiscard]] scope_guard open_if(bool enable,
 		std::string_view name,
-		code tag = code::info_micros, int_t value = 0);
-	[[nodiscard]] scope_guard open_if(bool enable,
-		std::string_view name, code tag, size_t value);
+		code tag = code::info_micros, U value = 0);
 
 	/// Convenience wrapper: open_if(enable, name) + run @p f + return its
 	/// result. Mirrors @ref report::step.
@@ -886,11 +891,9 @@ private:
 template <typename T>
 [[nodiscard]] result<T> fail(struct report rep);
 
-template <typename T>
-[[nodiscard]] result<T> error(code c, std::string_view msg, int_t primary = 0,
-			      std::initializer_list<attr_in> extra = {});
-template <typename T>
-[[nodiscard]] result<T> error(code c, std::string_view msg, size_t primary,
+template <typename T, typename U = int>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+[[nodiscard]] result<T> error(code c, std::string_view msg, U primary = 0,
 			      std::initializer_list<attr_in> extra = {});
 
 /// Forward @p src's diagnostic report into a new @ref result whose value
