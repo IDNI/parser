@@ -8,6 +8,8 @@ TGF is a format for describing grammars. This library also provides a [`tgf`](tg
 
 TGF uses statements ending with a dot `.`
 
+A grammar file is UTF-8 text. A comment, a string terminal and a character terminal can hold any printable Unicode character. A grammar with `char32_t` terminals matches each code point of such a terminal. A grammar with `char` terminals matches its UTF-8 bytes. An invalid UTF-8 byte in a grammar file gives the error `invalid_utf8`. But a presplit load does not read the text after the last dot that ends a statement. A `\u` or `\U` escape gives one code point to a `char32_t` grammar and its UTF-8 bytes to a `char` grammar. A `\x` escape gives one byte value.
+
 Statement can be either a production rule or it can be a directive.
 
 

@@ -10,6 +10,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "parser.h"
+#include "recoders.h"
 #include "testing.h"
 #include "grammar_inspector.h"
 #include "tgf/parser_gen.h"
@@ -1191,5 +1192,114 @@ TEST_SUITE("options detach") {
 		// a dangling repository would make the unbind touch freed memory
 		p.unbind_options();
 		g.unbind_options();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TEST SUITE: UTF-8 grammar text
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("tgf: UTF-8 grammar text") {
+
+	const string e_acute = "\xC3\xA9";
+	const string smile = "\xF0\x9F\x98\x80";
+
+	// Loads `g_tgf` as a char32_t grammar and parses the UTF-8 `input`
+	// with the UTF-8 decoder, as the tgf tool does.
+	static bool c32_parses(const string& g_tgf, const string& input) {
+		nonterminals<char, char32_t> nts;
+		auto gr = tgf<char, char32_t>::from_string(nts, g_tgf);
+		REQUIRE(gr.has_value());
+		grammar<char, char32_t> g = std::move(gr).value();
+		parser<char, char32_t>::options o;
+		o.codec.decode = idni::utf8_to_u32_conv;
+		o.codec.encode = idni::u32_to_utf8_conv;
+		parser<char, char32_t> p(g, o);
+		return p.parse(input.c_str(), input.size()).found;
+	}
+
+	TEST_CASE("a raw UTF-8 character in a comment, a string and a char") {
+		CHECK(c32_parses("# caf" + e_acute + " " + smile + "\n"
+			"start => \"a\".\n", "a"));
+		CHECK(c32_parses("start => \"caf" + e_acute + "\".\n",
+			"caf" + e_acute));
+		CHECK_FALSE(c32_parses("start => \"caf" + e_acute + "\".\n",
+			"cafe"));
+		CHECK(c32_parses("start => 'a' | '" + e_acute + "'.\n", e_acute));
+		CHECK(c32_parses("start => '" + smile + "'.\n", smile));
+		CHECK_FALSE(c32_parses("start => '" + smile + "'.\n", e_acute));
+	}
+
+	TEST_CASE("a char grammar matches the bytes of a raw UTF-8 string") {
+		expect_tgf_parses(("start => \"caf" + e_acute + "\".").c_str(),
+			("caf" + e_acute).c_str());
+		expect_tgf_rejects(("start => \"caf" + e_acute + "\".").c_str(),
+			"cafe");
+	}
+
+	TEST_CASE("an invalid UTF-8 byte in a grammar is invalid_utf8") {
+		const string path = (std::filesystem::temp_directory_path()
+			/ "tgf_invalid_utf8.tgf").string();
+		// a presplit byte counts from the file start, not the statement
+		const std::pair<string, int64_t> cases[] = {
+			{ "start => \"a\xFF\".\n", 11 },
+			{ "# \xC3\nstart => 'a'.\n", 2 },
+			{ "start => x. x => \"\xFF\".\n", 18 },
+		};
+		for (const auto& c : cases)
+		for (int how = 0; how != 3; ++how) {
+			const string& bad = c.first;
+			const int64_t byte = c.second;
+			CAPTURE(how);
+			CAPTURE(byte);
+			nonterminals<char> nts;
+			auto gr = [&]() -> diagnostics::result<grammar<char>> {
+				if (how == 0) return tgf<char>::from_string(nts, bad);
+				if (how == 1)
+					return tgf<char>::from_string_presplit(nts, bad);
+				{
+					ofstream out(path, ios::binary);
+					out << bad;
+				}
+				auto r = tgf<char>::from_file_presplit(nts, path);
+				std::filesystem::remove(path);
+				return r;
+			}();
+			CHECK_FALSE(gr.has_value());
+			bool invalid = false;
+			for (const auto& n : gr.report().nodes())
+				if (n.tag == diagnostics::code::invalid_utf8)
+					invalid = true;
+			CHECK(invalid);
+			CHECK(gr.report().error_attr(parser_strings::label::byte)
+				== byte);
+		}
+	}
+
+	TEST_CASE("the escapes give the same terminals") {
+		expect_tgf_parses("start => \"\\x41\\x42\".", "AB");
+		expect_tgf_parses("start => '\\x41'.", "A");
+		expect_tgf_parses("start => \"\\u0041\\U00000042\".", "AB");
+		CHECK(c32_parses("start => \"\\x41\\u0042\".\n", "AB"));
+	}
+
+	TEST_CASE("a \\u or \\U escape is one code point in a char32_t grammar") {
+		CHECK(c32_parses("start => \"caf\\u00e9\".\n", "caf" + e_acute));
+		CHECK(c32_parses("start => \"caf\\U000000E9\".\n",
+			"caf" + e_acute));
+		CHECK(c32_parses("start => '\\u00e9'.\n", e_acute));
+		CHECK(c32_parses("start => '\\U0001F600'.\n", smile));
+		CHECK_FALSE(c32_parses("start => \"caf\\u00e9\".\n", "cafe"));
+		CHECK_FALSE(c32_parses("start => '\\U0001F600'.\n", e_acute));
+		// two \\x escapes stay two terminals, not one code point
+		CHECK_FALSE(c32_parses("start => \"\\xC3\\xA9\".\n", e_acute));
+	}
+
+	TEST_CASE("a \\u escape gives UTF-8 bytes in a char grammar") {
+		expect_tgf_parses("start => \"caf\\u00e9\".",
+			("caf" + e_acute).c_str());
+		expect_tgf_parses("start => '\\u00e9' '\\U0001F600'.",
+			(e_acute + smile).c_str());
+		expect_tgf_rejects("start => \"caf\\u00e9\".", "cafe");
 	}
 }
