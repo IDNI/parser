@@ -10,7 +10,9 @@
 #include <string_view>
 
 #include "net/line_address.h"
+#include "parser_strings.h"
 #include "utility/diagnostics.h"
+#include "utility/line_break.h"
 
 namespace idni {
 
@@ -51,12 +53,19 @@ struct line_limits {
 };
 
 /// One line connection on any transport. A line is UTF-8 text. On a
-/// socket or TCP it ends with one '\n'. On WebSocket it is one text
-/// message.
+/// socket or TCP the transport adds the line end. On WebSocket a line is
+/// one text message.
 struct line_transport {
 	virtual ~line_transport() = default;
-	/// Send @p line. False when the connection is gone.
-	virtual bool send_line(std::string_view line) = 0;
+	/// Send @p line, which holds no line end. A CR, an LF or a NUL gives
+	/// invalid_argument with its offset and sends nothing. A connection
+	/// that is gone gives io_error.
+	diagnostics::result<void> send_line(std::string_view line) {
+		diagnostics::result<void> r;
+		if (!check_line(r, line)) return r;
+		if (!write_line(line)) return lost(std::move(r));
+		return std::move(r).with_value();
+	}
 	/// Read one line without its line end. A trailing carriage return is dropped.
 	/// ok gives a line. Each other value names the one cause.
 	virtual read_status read_line(std::string& line) = 0;
@@ -65,6 +74,28 @@ struct line_transport {
 	/// the next line stays. Receive queue limits also apply to messages
 	/// that wait in the queue.
 	virtual void set_limits(const line_limits& limits) = 0;
+
+protected:
+	/// Send a checked @p line and its line end. False when the connection
+	/// is gone.
+	virtual bool write_line(std::string_view line) = 0;
+
+private:
+	static bool check_line(diagnostics::result<void>& r,
+		std::string_view line)
+	{
+		const auto at = line_break_offset(line);
+		if (!at) return true;
+		r.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::net_line_has_line_end,
+			{ { parser_strings::label::offset, *at } });
+		return false;
+	}
+	static diagnostics::result<void> lost(diagnostics::result<void>&& r) {
+		r.error(diagnostics::code::io_error,
+			parser_strings::messages::net_connection_lost);
+		return std::move(r);
+	}
 };
 
 /// Open a connection to @p target. For tcp and websocket it tries each

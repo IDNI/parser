@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 #include "net/line_transport.h"
 #include "parser_strings.h"
+#include "line_send_check.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -101,11 +102,36 @@ static std::string sent_bytes(Peer& p, const Target& target, line_end end) {
 	limits.line_end = end;
 	auto t = line_connect(target, limits);
 	REQUIRE(t.has_value());
-	CHECK(t.value()->send_line("hello"));
-	CHECK(t.value()->send_line("tok"));
+	CHECK(t.value()->send_line("hello").has_value());
+	CHECK(t.value()->send_line("tok").has_value());
 	t.value()->close();
 	if (p.thread.joinable()) p.thread.join();
 	return bytes;
+}
+
+// A CR, an LF or a NUL at the start, in the middle and at the end. Only
+// the good line after them reaches @p p.
+template <typename Peer, typename Target>
+static void check_refused_lines(Peer& p, const Target& target) {
+	std::string bytes;
+	p.start([&bytes](auto& s) { bytes = peer_read_all(s); });
+	auto t = line_connect(target);
+	REQUIRE(t.has_value());
+	auto& link = *t.value();
+	for (const char bad : { '\n', '\r', '\0' }) {
+		for (const size_t at : { size_t{ 0 }, size_t{ 2 }, size_t{ 4 } }) {
+			CAPTURE(static_cast<int>(bad));
+			CAPTURE(at);
+			std::string line = "abcd";
+			line.insert(at, 1, bad);
+			check_line_refused(link.send_line(line), at);
+		}
+	}
+	CHECK(link.send_line("good").has_value());
+	link.close();
+	check_connection_lost(link.send_line("late"));
+	if (p.thread.joinable()) p.thread.join();
+	CHECK(bytes == "good\n");
 }
 
 template <typename Socket>
@@ -178,15 +204,20 @@ TEST_SUITE("line transport: tcp") {
 		auto t = line_connect(tcp_target(p->acceptor.local_endpoint().port()));
 		REQUIRE(t.has_value());
 		auto& link = *t.value();
-		CHECK(link.send_line("hello"));
+		CHECK(link.send_line("hello").has_value());
 		std::string line;
 		CHECK(link.read_line(line) == read_status::ok);
 		CHECK(line == "world");
-		CHECK(link.send_line("s3cret token"));
+		CHECK(link.send_line("s3cret token").has_value());
 		link.close();
 		p.reset();
 		CHECK(got == "hello");
 		CHECK(second == "s3cret token");
+	}
+	TEST_CASE("a line end or a NUL in a line is refused, nothing is sent") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		check_refused_lines(*p,
+			tcp_target(p->acceptor.local_endpoint().port()));
 	}
 	TEST_CASE("the line end: LF by default, CRLF when set") {
 		std::unique_ptr<tcp_peer> lf(make_tcp_peer());
@@ -209,7 +240,7 @@ TEST_SUITE("line transport: tcp") {
 		REQUIRE(t.has_value());
 		const std::string text = "hello world";
 		// the view ends before a space, so no NUL follows it
-		CHECK(t.value()->send_line(std::string_view(text).substr(0, 5)));
+		CHECK(t.value()->send_line(std::string_view(text).substr(0, 5)).has_value());
 		t.value()->close();
 		p.reset();
 		CHECK(got == "hello");
@@ -241,7 +272,7 @@ TEST_SUITE("line transport: tcp") {
 		p.reset();
 		std::string line;
 		CHECK(t.value()->read_line(line) == read_status::closed);
-		CHECK_FALSE(t.value()->send_line("late"));
+		check_connection_lost(t.value()->send_line("late"));
 	}
 	TEST_CASE("a read past the timeout gives timeout") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
@@ -303,11 +334,11 @@ TEST_SUITE("line transport: local socket") {
 				.path = path });
 			REQUIRE(t.has_value());
 			auto& link = *t.value();
-			CHECK(link.send_line("hello"));
+			CHECK(link.send_line("hello").has_value());
 			std::string line;
 			CHECK(link.read_line(line) == read_status::ok);
 			CHECK(line == "world");
-			CHECK(link.send_line("pass"));
+			CHECK(link.send_line("pass").has_value());
 			link.close();
 		}
 		std::filesystem::remove(path);
@@ -318,6 +349,15 @@ TEST_SUITE("line transport: local socket") {
 		return { .kind = line_transport_kind::local_socket, .path = path };
 	}
 
+	TEST_CASE("a line end or a NUL in a line is refused, nothing is sent") {
+		const std::string path = socket_path();
+		std::filesystem::remove(path);
+		{
+			one_peer<local::acceptor> p{ local::endpoint(path) };
+			check_refused_lines(p, local_target(path));
+		}
+		std::filesystem::remove(path);
+	}
 	TEST_CASE("the line end: CRLF when set") {
 		const std::string path = socket_path();
 		std::filesystem::remove(path);
@@ -434,10 +474,10 @@ TEST_SUITE("line transport: websocket") {
 		REQUIRE(t.has_value());
 		auto& link = *t.value();
 		std::string line;
-		CHECK(link.send_line("{\"cmd\":\"ping\"}"));
+		CHECK(link.send_line("{\"cmd\":\"ping\"}").has_value());
 		CHECK(link.read_line(line) == read_status::ok);
 		CHECK(line == "{\"cmd\":\"ping\"}");
-		CHECK(link.send_line("tok"));
+		CHECK(link.send_line("tok").has_value());
 		CHECK(link.read_line(line) == read_status::ok);
 		CHECK(line == "tok");
 		link.close();
@@ -464,8 +504,8 @@ TEST_SUITE("line transport: websocket") {
 			.host = "127.0.0.1", .port = p->acceptor.local_endpoint().port(),
 			.ws_path = "/" }, limits);
 		REQUIRE(t.has_value());
-		CHECK(t.value()->send_line("ping"));
-		CHECK(t.value()->send_line("tok"));
+		CHECK(t.value()->send_line("ping").has_value());
+		CHECK(t.value()->send_line("tok").has_value());
 		p.reset();
 		t.value()->close();
 		CHECK(got == "ping");
@@ -488,7 +528,7 @@ TEST_SUITE("line transport: websocket") {
 			.ws_path = "/" });
 		REQUIRE(t.has_value());
 		const std::string text = "{\"cmd\":\"ping\"} tail";
-		CHECK(t.value()->send_line(std::string_view(text).substr(0, 14)));
+		CHECK(t.value()->send_line(std::string_view(text).substr(0, 14)).has_value());
 		p.reset();
 		t.value()->close();
 		CHECK(got == "{\"cmd\":\"ping\"}");

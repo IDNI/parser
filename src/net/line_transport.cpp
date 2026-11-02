@@ -255,15 +255,11 @@ struct stream_line_transport final : line_transport {
 		return !ec;
 	}
 
-	bool write_line(std::string_view line) {
+	bool write_line(std::string_view line) override {
 		const std::string_view end =
 			limits.line_end == line_end::crlf ? "\r\n" : "\n";
 		return write({ ba::buffer(line.data(), line.size()),
 			ba::buffer(end.data(), end.size()) });
-	}
-
-	bool send_line(std::string_view line) override {
-		return write_line(line);
 	}
 
 	read_status read_line(std::string& line) override {
@@ -393,7 +389,7 @@ struct websocket_line_transport final : line_transport {
 		return !ec;
 	}
 
-	bool send_line(std::string_view line) override {
+	bool write_line(std::string_view line) override {
 		return write(ba::buffer(line.data(), line.size()));
 	}
 

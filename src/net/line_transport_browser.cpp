@@ -248,7 +248,7 @@ struct browser_websocket_transport final : line_transport {
 		: handle_(handle), limits_(limits) {}
 	~browser_websocket_transport() override { browser_ws_release(handle_); }
 
-	bool send_line(std::string_view line) override {
+	bool write_line(std::string_view line) override {
 		return browser_ws_send(handle_, line.data(), line.size(),
 			limits_.timeout_seconds) == 1;
 	}
