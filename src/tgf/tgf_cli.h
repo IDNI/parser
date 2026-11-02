@@ -11,6 +11,7 @@
 #include <ostream>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -126,6 +127,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// Run one request text and return the data of each statement.
 	/// Call it inside a json gc_pause when another thread can run a gc.
 	eval_result run(const std::string& src);
+	/// Run parse, parse file or load with @p argument as it is. No REPL
+	/// text comes between, so a '#', a quote or a line end stays data.
+	cmd_result run(size_t nt, std::string_view argument);
 
 	/// Every session option and its value as one object, in the order
 	/// of the declaration.
@@ -226,6 +230,13 @@ private:
 	bool paths_allowed();
 	/// Data of the load command for a file: {"grammar", "loaded"}.
 	tref load_file_data(const std::string& filename);
+	/// Data of parse file and of load for a file, or nullptr when the
+	/// path rule or a fixed grammar refuses it.
+	tref parse_file_command(const std::string& filename);
+	tref load_command(const std::string& filename);
+	/// The result of the command @p nt with the data of @p body, in the
+	/// timed scope of the command.
+	cmd_result run_command(size_t nt, const std::function<tref()>& body);
 	/// Warn and return false when the grammar is fixed.
 	bool loads_allowed();
 	/// The {"grammar", "loaded"} data of a load of @p name.

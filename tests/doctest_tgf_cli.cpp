@@ -1399,4 +1399,60 @@ TEST_SUITE("tgf cli: the build shaping of a parse") {
 	}
 }
 
+TEST_SUITE("tgf cli: a quoted REPL input keeps its #") {
+
+	// The texts of the leaves of a parse tree in JSON, in order.
+	static string leaf_text(tref tree) {
+		using jt = format::json::tree;
+		string text;
+		vector<tref> stack{ tree };
+		while (!stack.empty()) {
+			const jt& n = jt::get(stack.back());
+			stack.pop_back();
+			if (tref t = n.find("text")) {
+				text += jt::get(t).get_string();
+				continue;
+			}
+			tref kids = n.find("children");
+			if (!kids) continue;
+			vector<tref> next;
+			for (const jt& k : jt::get(kids).children_trees())
+				next.push_back(k.get());
+			stack.insert(stack.end(), next.rbegin(), next.rend());
+		}
+		return text;
+	}
+
+	// The text of the tree of the one parse in the REPL text @p src, on a
+	// grammar that takes any text.
+	static string parsed_text(const string& src) {
+		options_repository mine;
+		options_scope scope(mine);
+		bintree<format::json::node>::gc_pause pause;
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(opt);
+		REQUIRE(re.load_source("any", "@use char class any.\nstart => any+."));
+		eval_result er = re.run(src);
+		REQUIRE(er.results.size() == 1);
+		CHECK(er.results[0].status == cmd_status::ok);
+		tref tree = format::json::tree::get(er.results[0].data->get())
+			.find("tree");
+		REQUIRE(tree != nullptr);
+		return leaf_text(tree);
+	}
+
+	TEST_CASE("a quoted input keeps its #") {
+		CHECK(parsed_text("parse \"x = 0 # c\"") == "x = 0 # c");
+	}
+
+	TEST_CASE("a # after the quotes starts a comment") {
+		CHECK(parsed_text("parse \"a # b\" # c") == "a # b");
+	}
+
+	TEST_CASE("an input with no quote parses unquoted") {
+		CHECK(parsed_text("parse x = 0") == "x = 0");
+	}
+}
+
 #endif // TAU_TEST_HAS_TGF_CLI && PROJECT_SOURCE_DIR

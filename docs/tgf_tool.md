@@ -497,6 +497,12 @@ start expr  # sets expr as a starting symbol
 
 Runs parser with the "source" as an input.
 
+An input that starts with `"` is a quoted string, so a `#` in the quotes is part
+of the input. A `#` after the closing quote starts a comment. A quoted input
+needs an escape for each `"` and `\` in it, and no text can follow the closing
+quote. An input with no quote at its start ends before a `#`, because the `#`
+starts a comment.
+
 Usage:
 ```
 parse 1+1          # runs parser with input string: 1+1

@@ -65,7 +65,10 @@ A reversed range such as `'z'..'a'` gives a response with the status
 `id` is optional and is echoed in the response. A structured request
 becomes canonical REPL text and runs through the same path as `eval`,
 except `load` with `source` and `hello`, which the front end answers
-directly.
+directly. `parse`, `parse_file` and `load` with `file` also make no REPL
+text: the evaluator gets the `input` or the `file` as it is. So a `#`, a
+quote, a backslash or a line end in it stays data, and `#` does not start
+a comment.
 
 Structured fields:
 
