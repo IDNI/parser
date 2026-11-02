@@ -195,11 +195,13 @@ store_remote_local_entries() {
 }
 
 _store_remote_sha256_stdin() {
+	local digest
 	if command -v sha256sum > /dev/null 2>&1; then
-		sha256sum | awk '{print $1}'
+		read -r digest _ < <(sha256sum) || return 1
 	else
-		shasum -a 256 | awk '{print $1}'
+		read -r digest _ < <(shasum -a 256) || return 1
 	fi
+	printf '%s\n' "$digest"
 }
 
 cmd="${1:-}"
