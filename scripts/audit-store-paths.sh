@@ -54,56 +54,58 @@ regex="${pattern}|${staging}"
 tmp="$(mktemp -d)" || exit 1
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-# Split grep's "path:match" lines, strip the ERE lookbehind copy, drop the
-# excluded matches, and print "path<TAB>match". AUDIT_FILE marks a file whose
-# own name carries a colon, so grep ran without -H and every line is a match.
-cat > "$tmp/dedup.awk" <<'AWK'
-BEGIN {
-	root = ENVIRON["AUDIT_ROOT"]
-	strip = ENVIRON["AUDIT_STRIP"]
-	exclude = ENVIRON["AUDIT_EXCLUDE"]
-	single = ENVIRON["AUDIT_FILE"]
+audit_emit_match() {
+	local root="$1" file="$2" line="$3"
+	local path text
+	if [ -n "$file" ]; then
+		path="$file"
+		text="$line"
+	else
+		path="${line%%:*}"
+		[ "$path" = "$line" ] && return 0
+		text="${line#*:}"
+	fi
+	if [ -n "$strip" ]; then
+		case "$text" in
+			[!/A-Za-z]*) text="${text#?}" ;;
+		esac
+	fi
+	[[ $text =~ $exclude ]] && return 0
+	case "$path" in
+		./*) path="${path#./}" ;;
+	esac
+	printf '%s/%s\t%s\n' "$root" "$path" "$text"
 }
-{
-	if (single != "") {
-		path = single
-		text = $0
-	} else {
-		i = index($0, ":")
-		if (i == 0) next
-		path = substr($0, 1, i - 1)
-		text = substr($0, i + 1)
-	}
-	if (strip != "") sub(strip, "", text)
-	if (text ~ exclude) next
-	if (substr(path, 1, 2) == "./") path = substr(path, 3)
-	print root "/" path "\t" text
-}
-AWK
 
 # The sorted stream groups each path, so counting a group and printing its
 # first three matches reproduces the per-file sort -u | head -3.
-cat > "$tmp/print.awk" <<'AWK'
-function flush() {
-	if (count > 0) printf "%d\t%s\n", count, path
+audit_print_grouped() {
+	local line next_path match path count shown
+	path=""
+	count=0
+	shown=0
+	while IFS= read -r line; do
+		next_path="${line%%$'\t'*}"
+		[ "$next_path" = "$line" ] && continue
+		match="${line#*$'\t'}"
+		if [ "$next_path" != "$path" ]; then
+			if [ "$count" -gt 0 ]; then
+				printf '%d\t%s\n' "$count" "$path"
+			fi
+			path="$next_path"
+			count=0
+			shown=0
+		fi
+		count=$((count + 1))
+		if [ "$shown" -lt 3 ]; then
+			echo "    $match" >&2
+			shown=$((shown + 1))
+		fi
+	done
+	if [ "$count" -gt 0 ]; then
+		printf '%d\t%s\n' "$count" "$path"
+	fi
 }
-{
-	i = index($0, "\t")
-	next_path = substr($0, 1, i - 1)
-	if (next_path != path) {
-		flush()
-		path = next_path
-		count = 0
-		shown = 0
-	}
-	count++
-	if (shown < 3) {
-		print "    " substr($0, i + 1) > "/dev/stderr"
-		shown++
-	}
-}
-END { flush() }
-AWK
 
 scan_tree() {
 	local root="$1" prefix
@@ -130,22 +132,22 @@ scan_tree() {
 			if [ -s "$tmp/plain" ]; then
 				xargs -0 grep -H "${grep_mode}" -- "$regex" \
 					< "$tmp/plain" 2>/dev/null \
-					| AUDIT_ROOT="$prefix" AUDIT_STRIP="$strip" \
-						AUDIT_EXCLUDE="$exclude" AUDIT_FILE= \
-						awk -f "$tmp/dedup.awk"
+					| while IFS= read -r line; do
+						audit_emit_match "$prefix" "" "$line"
+					done
 			fi
 			# A colon in the file name breaks the "path:match" split, so
 			# grep those one file at a time without -H.
 			if [ -s "$tmp/colon" ]; then
 				while IFS= read -r -d '' f; do
 					grep "${grep_mode}" -- "$regex" "$f" 2>/dev/null \
-						| AUDIT_ROOT="$prefix" AUDIT_STRIP="$strip" \
-							AUDIT_EXCLUDE="$exclude" AUDIT_FILE="$f" \
-							awk -f "$tmp/dedup.awk"
+						| while IFS= read -r line; do
+							audit_emit_match "$prefix" "$f" "$line"
+						done
 				done < "$tmp/colon"
 			fi
 		} | sort -u -t $'\t' -k1,1 -k2,2 \
-			| awk -f "$tmp/print.awk"
+			| audit_print_grouped
 	)
 }
 

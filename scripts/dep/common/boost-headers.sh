@@ -53,9 +53,9 @@ _dep_boost_download() {
 _dep_boost_digest() {
 	local archive="$1" actual
 	if command -v sha256sum > /dev/null 2>&1; then
-		actual="$(sha256sum "$archive" | awk '{print $1}')"
+		read -r actual _ < <(sha256sum "$archive") || return 1
 	elif command -v shasum > /dev/null 2>&1; then
-		actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+		read -r actual _ < <(shasum -a 256 "$archive") || return 1
 	else
 		echo "dep-boost-headers: neither sha256sum nor shasum is available" >&2
 		return 1
