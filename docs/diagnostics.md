@@ -12,6 +12,22 @@ The whole module lives in `src/utility/diagnostics.h` (declarations) and `src/ut
 
 Most call sites work with `result<T>` rather than a bare `report`, so it appears first below.
 
+## Integer parameters
+
+Each numeric parameter below uses this template constraint:
+
+```cpp
+template <typename U = int>
+    requires std::is_integral_v<U> || std::is_enum_v<U>
+```
+
+A required numeric argument has no default template type.
+An enum uses its underlying integer type.
+A signed value keeps its value.
+An unsigned node value above `INT64_MAX` saturates to `INT64_MAX`.
+A debug assertion also detects that overflow.
+An attribute keeps the exact bits, and its kind is `u64` for an unsigned value above `INT64_MAX`.
+
 
 ## result\<T\>
 
@@ -97,14 +113,14 @@ scope; `return result<T>(std::move(x))` when the report is empty.
 Access the embedded diagnostics tree. The `&&` overload moves the report out — useful for `append` or `forward_as`.
 
 
-### void error(code c, std::string_view msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
-### void error(code c, std::string_view msg, std::initializer_list<attr> extra);
-### void warning(std::string_view msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
-### void warning(std::string_view msg, std::initializer_list<attr> extra);
-### void info(std::string_view msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
-### void info(std::string_view msg, std::initializer_list<attr> extra);
+### void error(code c, std::string_view msg, U primary = 0, std::initializer_list<attr_in> extra = {});
+### void error(code c, std::string_view msg, std::initializer_list<attr_in> extra);
+### void warning(std::string_view msg, U primary = 0, std::initializer_list<attr_in> extra = {});
+### void warning(std::string_view msg, std::initializer_list<attr_in> extra);
+### void info(std::string_view msg, U primary = 0, std::initializer_list<attr_in> extra = {});
+### void info(std::string_view msg, std::initializer_list<attr_in> extra);
 
-Push a message (same names as `report::error` / `warning` / `info`). Each has a primary-form (with `int64_t primary`) and a shorthand that takes only the attribute list. `error` enforces the *errored result carries no value* invariant.
+Push a message (same names as `report::error` / `warning` / `info`). Each has a primary-form (with `U primary`) and a shorthand that takes only the attribute list. `error` enforces the *errored result carries no value* invariant.
 
 
 ### template \<typename U = T\> result&& with_value(U&& value);
@@ -149,10 +165,10 @@ Forward to `report::reprint`. Print every node again, also the nodes that a prin
 Same emission as `print`, then returns `has_value()`. The no-argument overload uses default routing (info → `cout`, errors/warnings → `cerr`). Boundary idiom: `if (r.print_and_ok()) { use r.value(); }`.
 
 
-### scope_guard open_if(bool enable, report::key name, code tag = code::info_micros, int64_t value = 0);
-### scope_guard open_if(bool enable, std::string_view name, code tag = code::info_micros, int64_t value = 0);
-### scope_guard open(report::key name, code tag = code::info_micros, int64_t value = 0);
-### scope_guard open(std::string_view name, code tag = code::info_micros, int64_t value = 0);
+### scope_guard open_if(bool enable, report::key name, code tag = code::info_micros, U value = 0);
+### scope_guard open_if(bool enable, std::string_view name, code tag = code::info_micros, U value = 0);
+### scope_guard open(report::key name, code tag = code::info_micros, U value = 0);
+### scope_guard open(std::string_view name, code tag = code::info_micros, U value = 0);
 
 Open a child scope on this result's report.
 
@@ -226,7 +242,7 @@ Sanity check: `has_value() || has_error()`. A well-formed result is either a val
 Builds a failed result carrying a pre-populated report.
 
 
-### result\<T\> error(code c, std::string_view msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
+### result\<T\> error(code c, std::string_view msg, U primary = 0, std::initializer_list<attr_in> extra = {});
 
 Builds a failed result with a single error message.
 
@@ -314,8 +330,8 @@ Interns a string and returns its `key`. `str(id)` resolves a key back to its str
 Thread-safety: separate `report` objects can be used concurrently because built-in labels are immutable and dynamic labels are report-local. A single `report` object is not internally synchronized; concurrent mutation of the same report still requires external locking.
 
 
-### scope_guard open(key name, code tag = code::info_micros, int64_t value = 0);
-### scope_guard open(std::string_view name, code tag = code::info_micros, int64_t value = 0);
+### scope_guard open(key name, code tag = code::info_micros, U value = 0);
+### scope_guard open(std::string_view name, code tag = code::info_micros, U value = 0);
 
 Opens a parent scope. Tag-driven:
 
@@ -332,8 +348,8 @@ auto _ = report_.open(name, code::info_kb, kilobytes); // untimed
 ```
 
 
-### scope_guard open_if(bool enable, key name, code tag = code::info_micros, int64_t value = 0);
-### scope_guard open_if(bool enable, std::string_view name, code tag = code::info_micros, int64_t value = 0);
+### scope_guard open_if(bool enable, key name, code tag = code::info_micros, U value = 0);
+### scope_guard open_if(bool enable, std::string_view name, code tag = code::info_micros, U value = 0);
 
 Like `open(name, tag, value)` but conditional. When `enable` is `false` returns a no-op guard, so the non-measuring path has no report node allocation and no `clock()` timing.
 
@@ -351,26 +367,24 @@ ret = report_.step(po.measure_scopes, keys().build_forest, [&] {
 ```
 
 
-### void count(key name, int64_t v);
-### void count(key name, size_t v);
-### void count(std::string_view name, int64_t v);
-### void count(std::string_view name, size_t v);
+### void count(key name, U v);
+### void count(std::string_view name, U v);
 
 Records a dimensionless counter as a leaf node with tag `code::info_count`.
 
 
-### void kb(key name, int64_t kilobytes);
-### void kb(std::string_view name, int64_t kilobytes);
+### void kb(key name, U kilobytes);
+### void kb(std::string_view name, U kilobytes);
 
 Records a memory reading in kilobytes (`code::info_kb`). Negative values trip a debug assertion.
 
 
-### void error(code c, key msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
-### void error(code c, std::string_view msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
-### void warning(key msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
-### void warning(std::string_view msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
-### void info(key msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
-### void info(std::string_view msg, int64_t primary = 0, std::initializer_list<attr> extra = {});
+### void error(code c, key msg, U primary = 0, std::initializer_list<attr_in> extra = {});
+### void error(code c, std::string_view msg, U primary = 0, std::initializer_list<attr_in> extra = {});
+### void warning(key msg, U primary = 0, std::initializer_list<attr_in> extra = {});
+### void warning(std::string_view msg, U primary = 0, std::initializer_list<attr_in> extra = {});
+### void info(key msg, U primary = 0, std::initializer_list<attr_in> extra = {});
+### void info(std::string_view msg, U primary = 0, std::initializer_list<attr_in> extra = {});
 
 Push a diagnostic message. For errors, `c` must satisfy `is_error(c)` (top two bits `00`, range `0x0000`–`0x3FFF`). `primary` sets the value field of the node. `format_message` renders that field as `value=N` only when it is nonzero. A producer that knows a location attaches it as a `label::loc` attribute in `extra` instead of passing it as `primary`. That attribute then renders like any other, as `loc=N`, through `format_message`. `extra` is an optional list of `attr{key, value}` pairs.
 
