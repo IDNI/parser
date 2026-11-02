@@ -38,7 +38,7 @@ else()
 endif()
 if(WIN32)
 	# crypt32 gives the Windows ROOT store to the TLS trust store.
-	target_link_libraries(tauparser_net PUBLIC ws2_32 mswsock bcrypt advapi32
+	target_link_libraries(tauparser_net PUBLIC ws2_32 mswsock advapi32
 		crypt32)
 endif()
 

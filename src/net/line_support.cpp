@@ -21,18 +21,11 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#include <bcrypt.h>
 #include <sddl.h>
-#else
-#include <cerrno>
-#include <fcntl.h>
-#include <unistd.h>
-#if defined(__linux__)
-#include <sys/random.h>
-#endif
 #endif
 
 #include "utility/filesystem.h"
+#include "utility/os_random.h"
 
 namespace idni {
 
@@ -109,57 +102,24 @@ diagnostics::result<fs::file_ostream> open_session(const std::string& dir,
 
 } // namespace line_log
 
-bool os_random_bytes(unsigned char* out, size_t n) {
-#ifdef _WIN32
-	return ::BCryptGenRandom(nullptr, out, static_cast<ULONG>(n),
-		BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
-#else
-#if defined(__linux__)
-	// getrandom is the direct Linux source. A missing syscall falls
-	// through to /dev/urandom; any other failure is a hard error.
-	{
-		size_t got = 0;
-		while (got != n) {
-			ssize_t r = ::getrandom(out + got, n - got, 0);
-			if (r < 0) {
-				if (errno == EINTR) continue;
-				if (errno != ENOSYS) return false;
-				break;
-			}
-			got += static_cast<size_t>(r);
-		}
-		if (got == n) return true;
-		if (got != 0) return false;
+diagnostics::result<std::string> new_session_id(const random_source& source)
+{
+	diagnostics::result<std::string> res;
+	std::array<std::byte, 16> bytes{};
+	auto random = source ? source(bytes) : os_random_bytes(bytes);
+	if (!random.has_value()) {
+		res.report().append(std::move(random).report());
+		return res;
 	}
-#endif
-	int fd = ::open("/dev/urandom", O_RDONLY);
-	if (fd < 0) return false;
-	size_t got = 0;
-	while (got != n) {
-		ssize_t r = ::read(fd, out + got, n - got);
-		if (r <= 0) {
-			if (r < 0 && errno == EINTR) continue;
-			::close(fd);
-			return false;
-		}
-		got += static_cast<size_t>(r);
-	}
-	::close(fd);
-	return true;
-#endif
-}
-
-std::optional<std::string> new_session_id() {
-	std::array<unsigned char, 16> bytes{};
-	if (!os_random_bytes(bytes.data(), bytes.size()))
-		return std::nullopt;
 	std::string out;
 	out.reserve(32);
-	for (unsigned char b : bytes) {
-		out.push_back("0123456789abcdef"[b >> 4]);
-		out.push_back("0123456789abcdef"[b & 0xf]);
+	for (const std::byte b : bytes) {
+		const auto v = std::to_integer<unsigned>(b);
+		out.push_back("0123456789abcdef"[v >> 4]);
+		out.push_back("0123456789abcdef"[v & 0xf]);
 	}
-	return out;
+	res.emplace(std::move(out));
+	return res;
 }
 
 #ifdef _WIN32

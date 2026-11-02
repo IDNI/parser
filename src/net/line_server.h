@@ -16,6 +16,7 @@
 
 #include "net/line_address.h"
 #include "utility/diagnostics.h"
+#include "utility/os_random.h"
 #include "format/json/json.h"
 
 namespace idni {
@@ -290,6 +291,9 @@ struct line_server_options {
 	/// program prints them. Empty prints nothing. The call runs on the io
 	/// loop.
 	std::function<void(std::string_view line)> on_output{};
+	/// The random bytes of each session id. Empty takes os_random_bytes. A
+	/// failed fill refuses the connection with the report of the source.
+	random_source session_random{};
 };
 
 /// Run the server until a stop signal. The value is 0 after a clean

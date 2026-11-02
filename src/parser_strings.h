@@ -173,6 +173,7 @@ using id_t = idni::int_t;
 	X(server_path,              "Server path.") \
 	X(invalid_utf8,             "Invalid UTF-8.") \
 	X(out_of_memory,            "Out of memory.") \
+	X(entropy_unavailable,      "Entropy unavailable.") \
 	X(locked,                   "Locked.") \
 	X(link_refused,             "Link refused.") \
 	X(warning,                  "Warning.") \
@@ -466,8 +467,6 @@ struct messages {
 	static constexpr sv session_start_failed   = "Could not start a session";
 	static constexpr sv connection_gone        =
 		"The connection to the server is gone";
-	static constexpr sv entropy_failed         =
-		"Could not read the OS entropy source";
 	static constexpr sv session_memory_failed  =
 		"Could not set the session memory limit";
 	// server start and log errors
@@ -588,6 +587,10 @@ struct messages {
 	// secret memory errors
 	static constexpr sv secret_out_of_memory =
 		"The system gives no pages for the secret.";
+	static constexpr sv entropy_unavailable =
+		"The entropy source of the system gives no random bytes.";
+	static constexpr sv random_source_empty =
+		"The random source is empty.";
 	// options repository errors
 	static constexpr sv option_already_exists = "Option already exists";
 	static constexpr sv command_already_exists = "Command already exists";
