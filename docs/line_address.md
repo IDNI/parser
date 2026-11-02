@@ -26,3 +26,22 @@ The text has one of these forms:
 - `wss://<host>[:<port>][/<path>]`
 
 An empty text gives the default socket. Other forms are an error.
+
+## Loopback hosts
+
+```
+bool is_loopback_host(std::string_view host);
+```
+
+`is_loopback_host()` is true when `host` names this machine:
+
+- `localhost` in any ASCII letter case
+- an IPv4 address in `127.0.0.0/8`
+- the IPv6 address `::1` in any of its text forms
+- an IPv4 address of `127.0.0.0/8` mapped into IPv6
+
+`host` has no brackets and no port. The IRI address parse reads it, so it
+uses the shared IRI parser, and only one thread may call it at a time. A zone
+id, a name with a trailing dot, a short or octal IPv4 form, trailing text, an
+embedded NUL byte and any other name give false. A host over 45 bytes, the
+longest IPv6 text, gives false with no parse.

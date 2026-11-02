@@ -5,7 +5,8 @@
 #   [-DUNORDERED_DENSE_SOURCE=<dir>] [-DEMSCRIPTEN_DIR=<dir>] -P <this file>
 
 # native: the SDK has no net library. Its consumer includes
-# net/line_transport.h.
+# net/line_transport.h and net/line_address.h, links only the core library
+# and runs is_loopback_host.
 
 # line_server_asio.h includes Boost, so the SDK does not install it.
 
@@ -165,13 +166,20 @@ if(TARGET idni::tauparser_net)
 endif()
 add_executable(consumer src/main.cpp)
 target_link_libraries(consumer PRIVATE idni::tauparser_static)
+# the loopback check needs only the core library, so the program runs here
+add_custom_command(TARGET consumer POST_BUILD COMMAND consumer VERBATIM)
 ]=])
 	file(WRITE "${_consumer}/src/main.cpp" [=[
 #include "net/line_transport.h"
+#include "net/line_address.h"
 
 int main() {
 	idni::line_limits limits;
-	return limits.max_line == 0;
+	if (limits.max_line == 0) return 1;
+	if (!idni::is_loopback_host("127.0.0.1")) return 2;
+	if (!idni::is_loopback_host("::ffff:127.0.0.1")) return 3;
+	if (idni::is_loopback_host("::1%lo")) return 4;
+	return 0;
 }
 ]=])
 else()
