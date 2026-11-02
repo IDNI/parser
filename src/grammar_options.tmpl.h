@@ -213,7 +213,8 @@ option_value char_classes_codec<C, T>::to_value(
 {
 	option_list out;
 	for (const auto& [id, fn] : cc.fns) {
-		if (cc.is_derived(id)) continue;
+		// the grammar makes these from its productions
+		if (cc.is_derived(id) || cc.is_lookahead_fn(id)) continue;
 		std::string name = to_std_string(nts->get(id));
 		// the empty nonterminal holds the class that matches nothing
 		if (name.empty()) continue;

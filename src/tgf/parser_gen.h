@@ -200,8 +200,11 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		auto& x = gi.nts();
 		const auto& renamed = gi.cc_fns().renamed;
 		for (const auto& fn : gi.cc_fns().fns) {
-			if (gi.cc_fns().is_derived(fn.first)) continue;
-			if (gi.cc_fns().is_range(fn.first)) continue;
+			// the grammar makes these classes from its productions,
+			// and the range classes come from cc.range()
+			if (gi.cc_fns().is_derived(fn.first)
+				|| gi.cc_fns().is_lookahead_fn(fn.first)
+				|| gi.cc_fns().is_range(fn.first)) continue;
 			if (!x[fn.first].size()) continue;
 			auto it = renamed.find(fn.first);
 			if (it == renamed.end()) os << "\t\t\""
@@ -370,7 +373,11 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			for (const auto& c : p.second) {
 				if (!first_c) os << " & "; else first_c = false;
 				if (c.neg) os << '~';
-				os << '(';
+				static constexpr const char* look[] = { "",
+					"idni::ahead", "idni::not_ahead",
+					"idni::behind", "idni::not_behind" };
+				const char* fn = look[static_cast<size_t>(c.la)];
+				os << fn << (*fn ? "(" : "") << '(';
 				bool first_l = true;
 				for (const auto& l : c) {
 					if (!first_l) os << "+";
@@ -379,7 +386,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 					else if (l.is_null()) os << "nul";
 					else os << "T(" << terminal(l) << ")";
 				}
-				os << ')';
+				os << ')' << (*fn ? ")" : "");
 			}
 			os << ");\n";
 			if (auto it = gi.grdm().find(i); it != gi.grdm().end())

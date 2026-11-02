@@ -11,6 +11,8 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace std;
 using namespace idni;
@@ -904,6 +906,27 @@ TEST_CASE("a whitespace rule's name does not affect the token list, only its typ
 		CHECK(tokens1[i].type == tokens2[i].type);
 		CHECK(tokens1[i].line == tokens2[i].line);
 		CHECK(tokens1[i].col == tokens2[i].col);
+	}
+}
+
+TEST_CASE("tgf.tgf highlights a lookaround of a range") {
+	string g_src = read_grammar("src/format/tgf/tgf.tgf");
+	syntax_highlighting hl(g_src);
+	REQUIRE(hl.good());
+	string input = "x => >'a'..'z' y | <!('a'..'z' | '_') y.";
+	auto tokens = decode(hl.get_tokens(input), input);
+	const vector<pair<string, string>> expected = {
+		{ "variable", "x" }, { "operator", "=>" }, { "operator", ">" },
+		{ "string", "'a'" }, { "operator", ".." }, { "string", "'z'" },
+		{ "variable", "y" }, { "operator", "|" }, { "operator", "<!(" },
+		{ "string", "'a'" }, { "operator", ".." }, { "string", "'z'" },
+		{ "operator", "|" }, { "string", "'_'" }, { "operator", ")" },
+		{ "variable", "y" }, { "delimiter", "." } };
+	REQUIRE(tokens.size() == expected.size());
+	for (size_t i = 0; i != tokens.size(); ++i) {
+		CAPTURE(i);
+		CHECK(tokens[i].type == expected[i].first);
+		CHECK(tokens[i].text == expected[i].second);
 	}
 }
 

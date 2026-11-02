@@ -119,6 +119,38 @@ identifier => chars & ~keyword.
 
 A negation must not depend on itself over one span of the input, as in `a => d & ~b. b => d & ~a.`. If an input reaches such a cycle, the parse fails. Its error names the span and the nonterminals of the cycle.
 
+### lookahead and lookbehind
+
+A lookahead or a lookbehind checks one character next to the current position. It matches no character.
+
+| Form | Matches when |
+|---|---|
+| `>X` | the next character is in `X` |
+| `!>X` | the next character is not in `X`, or the input ends |
+| `<X` | the previous character is in `X` |
+| `<!X` | the previous character is not in `X`, or the input starts here |
+
+At the end of the input, `!>X` matches and `>X` does not match. At the start of the input, `<!X` matches and `<X` does not match.
+
+`X` must match exactly one character. It can be a terminal character, a range, a character class, a rule that matches one character, or a group of these:
+```
+type_kw    => "const" !>word_char.
+word_char  => alnum | '_'.
+num_end    => digit+ !>(alpha | '_' | '.').
+after_word => ident <word_char '('.
+hex_end    => xdigit+ !>'g'..'z'.
+```
+A string of more than one character, `null`, `eof`, a nullable rule, a `@dynamic` rule, or a rule that can match more than one character is an error at grammar load.
+
+A word boundary between two parts needs no space when one side of the boundary is not a word character:
+```
+pair => left __ right | left <!word_char right | left <word_char !>word_char right.
+```
+
+Put a lookahead or a lookbehind into a sequence. In a conjunction `A & B`, each conjunct covers the same span, so a conjunct that is only a lookahead matches only an empty span. A negation `~` of a lookahead is an error. A lookahead under `[ ]`, `?`, `*` or `+` always matches, so the grammar load gives a warning.
+
+The parse tree has no node for a lookahead or a lookbehind.
+
 ### EBNF syntax
 
 TGF supports `{ }` for repeated occurrences, `[ ]` for optional occurance, and `( )` for grouping alternations. Further there are postfix operators `*` (alternative to `[{ }]`), `+` (alternative to `{ }`) and `?` (alternative to `[ ]`).

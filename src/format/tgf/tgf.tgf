@@ -9,7 +9,8 @@
 # keyword, operator, string, comment, number, type, variable, delimiter
 @highlight
 	type    : directive_name, directive_token, directive_cmd;
-        operator: alternation, conjunction, optional, repeat, none_or_repeat, neg, tree_path,
+        operator: alternation, conjunction, optional, repeat, none_or_repeat, neg,
+                  not_ahead, ahead, not_behind, behind, tree_path,
                   production > ("=>");
 	string  : terminal_string, terminal_char;
 	comment : comment;
@@ -35,6 +36,10 @@ factor                 => (factor _ ':' sym)       :shorthand_rule
                         | (term '+')               :repeat
                         | (term '*')               :none_or_repeat
                         | ('~' term)               :neg
+                        | ("!>" term)              :not_ahead
+                        | ('>' term)               :ahead
+                        | ("<!" term)              :not_behind
+                        | ('<' term)               :behind
                         |                           term.
 term                   => ('(' _ alternation _ ')'):group
                         | ('[' _ alternation _ ']'):optional_group
