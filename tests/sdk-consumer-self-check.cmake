@@ -101,6 +101,18 @@ run("the SDK configure" "${CMAKE_COMMAND}" -S "${SOURCE}" -B "${_build}"
 run("the SDK build" "${CMAKE_COMMAND}" --build "${_build}"
 	--target ${_targets} --parallel "${JOBS}")
 run("the SDK install" "${CMAKE_COMMAND}" --install "${_build}")
+# unordered_dense is MIT, so the SDK that compiles it in ships its notice.
+if(NOT EXISTS "${_sdk}/share/licenses/unordered_dense/LICENSE")
+	message(FATAL_ERROR "sdk-consumer: the SDK has no unordered_dense license")
+endif()
+if(NOT EXISTS "${_sdk}/share/licenses/unicode_tables/LICENSE")
+	message(FATAL_ERROR "sdk-consumer: the SDK has no unicode_tables license")
+endif()
+foreach(_name IN ITEMS unordered_dense unicode_tables)
+	if(NOT EXISTS "${_sdk}/share/doc/tauparser/${_name}/LICENSE")
+		message(FATAL_ERROR "sdk-consumer: the SDK doc folder has no ${_name} license")
+	endif()
+endforeach()
 
 set(_include "${_sdk}/include/tauparser/net")
 if(NOT EXISTS "${_include}/line_transport.h")

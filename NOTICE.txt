@@ -43,6 +43,9 @@ under tests/fixtures/unicode/<version>/ as plain text, with the Unicode License
 V3 text (see that directory). IdnaTestV2.txt comes from the same URL folder as
 IdnaMappingTable.txt.
 
+The Unicode License V3 for the generated tables ships in each package under
+share/licenses/unicode_tables/LICENSE and in the doc folder of that package.
+
 --------------------------------------------------------------------------------------------------------------------------
 Punycode: src/format/iri/punycode.h
 
