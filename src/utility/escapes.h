@@ -4,6 +4,7 @@
 #ifndef __IDNI__PARSER__UTILITY__ESCAPES_H__
 #define __IDNI__PARSER__UTILITY__ESCAPES_H__
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include "characters.h"
@@ -144,6 +145,12 @@ size_t        peek_wtf8_surrogate(const utf8char* s, size_t n, char32_t& cp);
 /// The offset of the first three bytes of a surrogate code point (WTF-8)
 /// in @p bytes, or npos.
 size_t        wtf8_surrogate_offset(std::string_view bytes);
+
+/// The code point at @p at of the UTF-8 or WTF-8 @p text. On a success,
+/// @p at moves past it. A byte that starts no code point and the end of
+/// the text give nullopt, and @p at stays.
+std::optional<char32_t> next_code_point(std::string_view text,
+	size_t& at) noexcept;
 
 u32decoded    u32decode(std::string_view body, const profile& p);
 decoded       decode(std::string_view body, const profile& p);
