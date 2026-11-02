@@ -77,6 +77,17 @@ private:
 	bool wiped_on_fork_ = false;
 };
 
+/// Appends to @p bytes for a writer that needs push_back(char), such as
+/// append_hex. After a failed allocation it drops each later byte, so read
+/// @p failed at the end.
+struct secret_bytes_sink {
+	secret_bytes& bytes;
+	bool failed = false;
+	void push_back(char c) noexcept {
+		if (!failed && !bytes.try_push_back(c)) failed = true;
+	}
+};
+
 /// True when @p a and @p b hold the same bytes. The time depends only on
 /// the sizes, so a token check gives no timing hint. In a forked child,
 /// secrets of one size compare as equal, see wiped_on_fork().
