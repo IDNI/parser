@@ -132,21 +132,26 @@ optionally test or run `tgf` via
 Default preset name is `release` if omitted. Every build-type preset has
 `release-`, `devel-` and `debug-` twins; package presets are release only.
 
+The presets that build the net library, `tgf serve` or `tgf connect` set
+`TAU_PARSER_DEPS_FROM_STORE=ON`. For example, `release-tests`, `release-all`,
+`release-tgf-serve` and `release-tgf-connect` do this. These presets resolve
+BoringSSL and the Boost headers from the dependency store.
+
 #### Preset reference
 
 | Preset | Builds | `binaryDir` |
 |--------|--------|-------------|
 | `release`, `debug` | header-only library (default) | `build/release`, `build/debug` |
-| `release-tests`, `debug-tests` | + tests | same |
+| `release-tests`, `debug-tests` | + tests, the net library, `tgf serve` and `tgf connect` (BoringSSL from the store) | same |
 | `release-tgf`, `debug-tgf` | + TGF | same |
-| `release-tgf-serve` | + TGF with `tgf serve` and `tgf connect` (needs the Boost headers) | `build/release` |
-| `release-tgf-connect` | the `tgf-connect` client only, no TGF (needs the Boost headers) | `build/release` |
+| `release-tgf-serve` | + TGF with `tgf serve` and `tgf connect` (the Boost headers and BoringSSL from the store) | `build/release` |
+| `release-tgf-connect` | the `tgf-connect` client only, no TGF (the Boost headers and BoringSSL from the store) | `build/release` |
 | `release-tgf-clang`, `debug-tgf-clang` | + TGF (clang) | `build/release`, `build/debug` |
 | `release-clang`, `debug-clang` (+ `-make-`, `-ninja-`) | header-only (default) | `build/release`, `build/debug` |
 | `release-make-gcc`, `release-ninja-gcc` (+ `debug-`, `devel-`) | header-only (gcc) | `build/release-gcc`, … |
 | `release-examples`, `debug-examples` | + examples | same |
 | `release-packages` | TGF + examples (Linux cpack) | `build/release` |
-| `release-all`, `debug-all`, `all` | everything (`TAU_PARSER_BUILD_ALL`) | `build/release` / `build/debug` (`all` → `build/release`) |
+| `release-all`, `debug-all`, `all` | everything (`TAU_PARSER_BUILD_ALL`), BoringSSL from the store | `build/release` / `build/debug` (`all` → `build/release`) |
 | `release-static`, `release-shared` | static/shared + install | `build/release` |
 | `release-measure`, `debug-measure` | + instrumentation | same |
 | `debug-asan` | + address sanitizer | `build/debug` |
@@ -272,6 +277,51 @@ The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
 - The libraries hold no build path. GCC, Clang and emcc build with
   `-ffile-prefix-map` and `-g0`. For cl and clang-cl, `dep_scrub_baked_paths`
   masks the paths in the libraries.
+- The store package `boringssl` gives the native net library, `tgf serve` and
+  `tgf connect` the targets `OpenSSL::SSL` and `OpenSSL::Crypto`. A prefix that
+  you give with `-DTAU_PARSER_BORINGSSL_PREFIX=<prefix>` stays. A native build of
+  the net library, `tgf serve` or `tgf connect` with no BoringSSL package, or
+  with a prefix that holds another package, fails at configure. An outer
+  project can define `OpenSSL::SSL` or `OpenSSL::Crypto` before the parser.
+  Then the configure fails when no include folder of the target holds
+  `openssl/is_boringssl.h`. For `OpenSSL::SSL`, the include folders of
+  `OpenSSL::Crypto` count too. The installed `tauparserConfig.cmake` does the
+  same check, so `find_package(tauparser)` fails after such an outer target.
+- The MinGW link adds `Threads::Threads`, because BoringSSL uses pthreads on
+  MinGW.
+
+## Parser SDK
+
+`./dev dep-parser-sdk` builds two packages and caches them in the local
+store. They share the recipe `scripts/dep/common/parser-sdk.sh`, because
+they share the parser source tree and the identity of that tree.
+
+- `sdk` is the parser SDK. It holds the headers, `libtauparser.a`,
+  `libtauparser_net.a`, BoringSSL, `tauparserConfig.cmake` and the package
+  that it exports. The build sets `TAU_PARSER_INSTALL=ON` and does not build
+  tgf.
+- `tgf` holds only the host tgf tool, `bin/tgf`. A target build uses this
+  package, so it never compiles tgf itself. The key is the host triple and the
+  parser identity.
+
+```
+./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=sdk -DTAU_BUILD_JOBS=5
+./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=sdk -DTAU_PARSER_LTO=ON -DTAU_BUILD_JOBS=5
+./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=sdk -DTAU_PARSER_LTO=ON \
+    -DTAU_PARSER_LTO_FAT=OFF -DTAU_BUILD_JOBS=5
+./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=tgf -DTAU_BUILD_JOBS=5
+./dev dep-parser-sdk -DTAU_PARSER_PACKAGE=sdk -DTAU_DEP_MODE=consumer
+```
+
+With `-DTAU_PARSER_LTO=ON`, the archives have fat LTO objects
+(`-ffat-lto-objects`) by default. So a consumer that does not link with
+`-flto` can still link the archive. `-DTAU_PARSER_LTO_FAT=OFF` makes thin
+objects.
+
+The source is the local parser tree. So the identity records the source
+commit and a content hash of the tree. Changes that are not committed go into
+the tree hash. The recipe does not read the Tau commit, the Tau tree or
+`TAU_BAS`.
 
 ## Emscripten
 
