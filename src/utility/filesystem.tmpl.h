@@ -93,7 +93,15 @@ inline result<size_t> size(const path& p) {
 
 namespace detail {
 
-// Zero or the system error, with no allocation.
+// These primitives return zero or the system error without allocating.
+inline int unlink_error(const path& p) noexcept {
+#ifdef _WIN32
+	return ::DeleteFileW(p.c_str()) ? 0 : static_cast<int>(::GetLastError());
+#else
+	return ::unlink(p.c_str()) == 0 ? 0 : errno;
+#endif
+}
+
 inline int close_error(file_handle f) noexcept {
 #ifdef _WIN32
 	return ::CloseHandle(f) ? 0 : static_cast<int>(::GetLastError());
@@ -102,31 +110,72 @@ inline int close_error(file_handle f) noexcept {
 #endif
 }
 
+inline int sync_error(file_handle f, const mapping& m) noexcept {
+#ifdef _WIN32
+	if (!::FlushViewOfFile(m.data, m.size) || !::FlushFileBuffers(f))
+		return static_cast<int>(::GetLastError());
+	return 0;
+#else
+	(void)f;
+	return ::msync(m.data, m.size, MS_SYNC) == 0 ? 0 : errno;
+#endif
+}
+
+inline int unmap_error(mapping& m) noexcept {
+#ifdef _WIN32
+	if (!::UnmapViewOfFile(m.data)) return static_cast<int>(::GetLastError());
+	(void)close_error(m.mh);
+	m = mapping{};
+	return 0;
+#else
+	if (::munmap(m.data, m.size) != 0) return errno;
+	m = mapping{};
+	return 0;
+#endif
+}
+
 } // namespace detail
 
-#ifdef _WIN32
 inline result<bool> unlink(const path& p) {
 	using label = idni::parser_strings::label;
 	result<bool> r;
-	if (!::DeleteFileW(p.c_str()))
+	if (const int error = detail::unlink_error(p))
 		return r.with_error(diagnostics::code::io_error,
 			"failed to delete file",
 			{{label::path, to_utf8(p)},
-				{label::error_number, static_cast<int_t>(::GetLastError())}});
+				{label::error_number, static_cast<int_t>(error)}});
 	return r.with_value(true);
 }
-#else
-inline result<bool> unlink(const path& p) {
+
+inline result<bool> close(file_handle f) {
 	using label = idni::parser_strings::label;
 	result<bool> r;
-	if (::unlink(p.c_str()) != 0)
+	if (const int error = detail::close_error(f))
 		return r.with_error(diagnostics::code::io_error,
-			"failed to delete file",
-			{{label::path, p},
-				{label::error_number, static_cast<int_t>(errno)}});
+			"failed to close file",
+			{{label::error_number, static_cast<int_t>(error)}});
 	return r.with_value(true);
 }
-#endif
+
+inline result<bool> sync(file_handle f, const mapping& m) {
+	using label = idni::parser_strings::label;
+	result<bool> r;
+	if (const int error = detail::sync_error(f, m))
+		return r.with_error(diagnostics::code::io_error,
+			"failed to sync mapped memory",
+			{{label::error_number, static_cast<int_t>(error)}});
+	return r.with_value(true);
+}
+
+inline result<bool> unmap(mapping& m) {
+	using label = idni::parser_strings::label;
+	result<bool> r;
+	if (const int error = detail::unmap_error(m))
+		return r.with_error(diagnostics::code::io_error,
+			"failed to unmap file",
+			{{label::error_number, static_cast<int_t>(error)}});
+	return r.with_value(true);
+}
 
 inline FILE* open_stream(const path& p, const char* mode) {
 #ifdef _WIN32
@@ -611,15 +660,7 @@ inline result<file_handle> create(const path& p, mmap_mode m) {
 	// Only a write mode creates a missing file, so a read mode maps to it.
 	return open(p, m == MMAP_READ ? MMAP_WRITE : m);
 }
-inline result<bool> close(file_handle f) {
-	using label = idni::parser_strings::label;
-	result<bool> r;
-	if (!::CloseHandle(f))
-		return r.with_error(diagnostics::code::io_error,
-			"failed to close file",
-			{{label::error_number, static_cast<int_t>(::GetLastError())}});
-	return r.with_value(true);
-}
+
 inline result<size_t> size(file_handle f) {
 	using label = idni::parser_strings::label;
 	result<size_t> r;
@@ -678,27 +719,7 @@ inline result<mapping> map(file_handle f, size_t n, mmap_mode m) {
 	map_.mh = mh;
 	return r.with_value(map_);
 }
-inline result<bool> sync(file_handle f, const mapping& r_map) {
-	using label = idni::parser_strings::label;
-	result<bool> r;
-	if (::FlushViewOfFile(r_map.data, r_map.size) == 0 ||
-		::FlushFileBuffers(f) == 0)
-		return r.with_error(diagnostics::code::io_error,
-			"failed to sync mapped memory",
-			{{label::error_number, static_cast<int_t>(::GetLastError())}});
-	return r.with_value(true);
-}
-inline result<bool> unmap(mapping& r_map) {
-	using label = idni::parser_strings::label;
-	result<bool> r;
-	if (!::UnmapViewOfFile(r_map.data))
-		return r.with_error(diagnostics::code::io_error,
-			"failed to unmap file",
-			{{label::error_number, static_cast<int_t>(::GetLastError())}});
-	::CloseHandle(r_map.mh);
-	r_map = mapping{};
-	return r.with_value(true);
-}
+
 #else
 inline result<file_handle> open(const path& p, mmap_mode m) {
 	using label = idni::parser_strings::label;
@@ -724,15 +745,7 @@ inline result<file_handle> create(const path& p, mmap_mode m) {
 			{{label::path, p}, {label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(fd);
 }
-inline result<bool> close(file_handle f) {
-	using label = idni::parser_strings::label;
-	result<bool> r;
-	if (::close(f) != 0)
-		return r.with_error(diagnostics::code::io_error,
-			"failed to close file",
-			{{label::error_number, static_cast<int_t>(errno)}});
-	return r.with_value(true);
-}
+
 inline result<size_t> size(file_handle f) {
 	using label = idni::parser_strings::label;
 	result<size_t> r;
@@ -776,25 +789,7 @@ inline result<mapping> map(file_handle f, size_t n, mmap_mode m) {
 	map_.size = n;
 	return r.with_value(map_);
 }
-inline result<bool> sync(file_handle, const mapping& r_map) {
-	using label = idni::parser_strings::label;
-	result<bool> r;
-	if (::msync(r_map.data, r_map.size, MS_SYNC) == -1)
-		return r.with_error(diagnostics::code::io_error,
-			"failed to sync mapped memory",
-			{{label::error_number, static_cast<int_t>(errno)}});
-	return r.with_value(true);
-}
-inline result<bool> unmap(mapping& r_map) {
-	using label = idni::parser_strings::label;
-	result<bool> r;
-	if (::munmap(r_map.data, r_map.size) == -1)
-		return r.with_error(diagnostics::code::io_error,
-			"failed to unmap file",
-			{{label::error_number, static_cast<int_t>(errno)}});
-	r_map = mapping{};
-	return r.with_value(true);
-}
+
 #endif
 
 inline result<bool> create_private_dirs(const path& p) {

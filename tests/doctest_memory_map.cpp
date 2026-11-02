@@ -1,0 +1,126 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "quiet_doctest.h"
+#include "failing_new.h"
+#include "format/json/json.h"
+#include "utility/filesystem.h"
+#include "utility/memory_map.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <new>
+#include <string>
+
+using namespace idni;
+using code = diagnostics::code;
+
+namespace {
+
+namespace sfs = std::filesystem;
+
+struct temp_folder {
+	sfs::path dir;
+	explicit temp_folder(const std::string& name) {
+		std::error_code ec;
+		dir = sfs::current_path(ec) / name;
+		sfs::remove_all(dir, ec);
+		sfs::create_directory(dir, ec);
+	}
+	~temp_folder() { std::error_code ec; sfs::remove_all(dir, ec); }
+	fs::path file(const std::string& name) const {
+		return fs::to_path((dir / name).string());
+	}
+};
+
+} // namespace
+
+TEST_SUITE("fs::memory_map") {
+
+TEST_CASE("a second close gives false and no report entry") {
+	temp_folder t("doctest_memory_map_close.tmp");
+	const fs::path p = t.file("data.bin");
+	REQUIRE(fs::write(p, "x").has_value());
+	fs::memory_map mm(p, 0, fs::MMAP_READ, true, true);
+	REQUIRE(mm.close().has_value());
+	CHECK_FALSE(*mm.close());
+	CHECK(mm.report().nodes().empty());
+}
+
+TEST_CASE("the destructor of a closed map allocates nothing") {
+	count_new = true;
+	new_calls = 0;
+	{ fs::memory_map mm; }
+	count_new = false;
+	CHECK(new_calls.load() == 0);
+}
+
+TEST_CASE("the destructor of an open map allocates nothing") {
+	temp_folder t("doctest_memory_map_release.tmp");
+	const fs::path p = t.file("data.bin");
+	REQUIRE(fs::write(p, "xy").has_value());
+	count_new = true;
+	new_calls = 0;
+	{
+		fs::memory_map mm(p, 0, fs::MMAP_READ, true, true);
+		new_calls = 0;
+	}
+	count_new = false;
+	CHECK(new_calls.load() == 0);
+}
+
+TEST_CASE("the destructor allocates nothing when the temporary file is already deleted") {
+	new_calls = 0;
+	{
+		fs::memory_map mm({}, 2, fs::MMAP_WRITE, true, true);
+		REQUIRE(mm.data() != nullptr);
+		REQUIRE(fs::unlink(mm.file_name()).has_value());
+		count_new = true;
+		new_calls = 0;
+	}
+	count_new = false;
+	CHECK(new_calls.load() == 0);
+}
+
+TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
+	using format::json::tree;
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		bool escaped = false;
+		bool success = false;
+		bool oom = false;
+		tref value = nullptr;
+		std::size_t calls = 0;
+		try {
+			allocation_scope allocations(nth);
+			auto r = tree::get(R"({"key":[42,true,"value"]})");
+			calls = new_calls;
+			success = r.has_value();
+			if (success) value = r.value();
+			oom = r.report().first_error_code() == code::out_of_memory;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			std::printf("JSON allocation sweep: %zu failures, success after %zu allocations\n",
+				nth - 1, calls);
+			REQUIRE(success);
+			CHECK(tree::get(value).to_str() == R"({"key":[42,true,"value"]})");
+			break;
+		}
+		REQUIRE_FALSE(success);
+		REQUIRE(oom);
+	}
+}
+
+TEST_CASE("the destructor of a closed map survives operator new failure") {
+	fail_on_new = true;
+	{ fs::memory_map mm; }
+	fail_on_new = false;
+}
+
+}

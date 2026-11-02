@@ -32,7 +32,7 @@ inline memory_map::memory_map(path filename, size_t s, mmap_mode m,
 	if (do_open || do_map) if (!open().has_value()) return;
 	if (do_map) map();
 }
-inline memory_map::~memory_map() { close(); }
+inline memory_map::~memory_map() { release(); }
 inline size_t memory_map::size() const { return size_; }
 inline const path& memory_map::file_name() const { return filename_; }
 inline bool memory_map::has_error() const { return report_.has_error(); }
@@ -155,9 +155,34 @@ inline result<bool> memory_map::unlink() {
 	if (!ok) return r;
 	return r.with_value(*ok);
 }
+inline void memory_map::release() noexcept {
+	if (state_ == CLOSED) {
+		if (temporary_) {
+			temporary_ = false;
+			(void)detail::unlink_error(filename_);
+		}
+		return;
+	}
+	if (state_ == MAPPED) {
+		(void)detail::sync_error(fh_, map_);
+		(void)detail::unmap_error(map_);
+		state_ = UNMAPPED;
+	}
+	if (fh_ != invalid_file_handle) {
+		(void)detail::close_error(fh_);
+		fh_ = invalid_file_handle;
+	}
+	state_ = CLOSED;
+	if (temporary_) {
+		temporary_ = false;
+		(void)detail::unlink_error(filename_);
+	}
+}
 inline result<bool> memory_map::close() {
-	if (state_ == CLOSED)
-		return warn("file is already closed");
+	if (state_ == CLOSED) {
+		result<bool> r;
+		return r.with_value(false);
+	}
 	if (state_ == MAPPED) {
 		auto r = unmap();
 		if (!r.has_value()) return r;
