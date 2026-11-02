@@ -178,16 +178,30 @@ conjs<C, T> simplify(const conjs<C, T>& c) {
 	}
 	return c;
 }
+// one past the largest conjunct place of c
+template <typename C, typename T>
+size_t conjs_end(const conjs<C, T>& c) {
+	size_t e = 0;
+	for (const lits<C, T>& a : c) e = std::max(e, a.ord + 1);
+	return e;
+}
 template <typename C, typename T>
 conjs<C, T> operator&(const conjs<C, T>& x, const conjs<C, T>& y) {
 	conjs<C, T> r = x;
-	return r.insert(y.begin(), y.end()), simplify<C, T>(r);
+	const size_t base = conjs_end(x);
+	for (lits<C, T> b : y) b.ord += base, r.insert(std::move(b));
+	return simplify<C, T>(r);
 }
 template <typename C, typename T>
 conjs<C, T> operator+(const conjs<C, T>& x, const conjs<C, T>& y) {
 	conjs<C, T> r;
+	const size_t n = conjs_end(y);
 	for (const lits<C, T>& a : x)
-		for (const lits<C, T>& b : y) r.insert(a + b);
+		for (const lits<C, T>& b : y) {
+			lits<C, T> ab = a + b;
+			ab.ord = a.ord * n + b.ord;
+			r.insert(std::move(ab));
+		}
 	return simplify<C, T>(r);
 }
 //-----------------------------------------------------------------------------
@@ -223,7 +237,7 @@ template <typename C, typename T>
 disjs<C, T> operator&(const disjs<C, T>& x, const disjs<C, T>& y) {
 	disjs<C, T> r;
 	for (const conjs<C, T>& c : x)
-		for (const conjs<C, T>& d : (y & c)) r.insert(d);
+		for (const conjs<C, T>& d : y) r.insert(c & d);
 	return simplify<C, T>(r);
 }
 template <typename C, typename T>
@@ -650,10 +664,14 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 			auto l_nt = nts(from_cstr<C>("__N_")
 				+ from_str<C>(std::to_string(neg_id++)));
 			lits<C, T> ot(l), nt({ l_nt });
-			nt.neg = true, ot.neg = false;
+			nt.neg = true, ot.neg = false, nt.ord = l.ord;
 			G.emplace_back(l_nt, std::vector<lits<C, T>>{{ ot }});
 			new_conjs.push_back(nt);
 		} else new_conjs.push_back(l);
+		std::stable_sort(new_conjs.begin(), new_conjs.end(),
+			[](const lits<C, T>& a, const lits<C, T>& b) {
+				return a.ord < b.ord;
+			});
 		G.emplace_back(p.first, new_conjs);
 		if (c.size() > 1) conjunctives.insert(G.size()-1);
 		if (p.guard) {
