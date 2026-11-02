@@ -25,6 +25,7 @@
 #endif
 
 #include "utility/filesystem.h"
+#include "utility/hex.h"
 #include "utility/os_random.h"
 
 namespace idni {
@@ -113,11 +114,7 @@ diagnostics::result<std::string> new_session_id(const random_source& source)
 	}
 	std::string out;
 	out.reserve(32);
-	for (const std::byte b : bytes) {
-		const auto v = std::to_integer<unsigned>(b);
-		out.push_back("0123456789abcdef"[v >> 4]);
-		out.push_back("0123456789abcdef"[v & 0xf]);
-	}
+	append_hex(out, bytes);
 	res.emplace(std::move(out));
 	return res;
 }
