@@ -15,13 +15,14 @@ GCC Runtime Library Exception, version 3.1 (https://gcc.gnu.org/onlinedocs/libst
 Mingw-64: basic runtime for windows distributed under the terms of the mingw-64 license.
 
 --------------------------------------------------------------------------------------------------------------------------
-boringssl: BoringSSL, lib/libcrypto.a and lib/libssl.a (crypto.lib and ssl.lib with MSVC) and include/openssl of the parser SDK
+boringssl: BoringSSL, lib/libcrypto.a and lib/libssl.a (crypto.lib and ssl.lib with MSVC) and include/openssl of the parser SDK, and in tgf
 
 The parser SDK holds BoringSSL tag 0.20261105.0, commit
 3dc4b63808921e914a3fb1fa61869abc3938781b
 (https://boringssl.googlesource.com/boringssl). On wasm32-emscripten it
-holds only libcrypto. BoringSSL is under the Apache License 2.0. The SDK
-holds the unchanged license files of the source in share/licenses/boringssl:
+holds only libcrypto. tgf with serve or connect links both libraries.
+BoringSSL is under the Apache License 2.0. Each package holds the
+unchanged license files of the source in share/licenses/boringssl:
 LICENSE, and fiat/LICENSE and fiat/AUTHORS for the fiat code in libcrypto.
 
 The source files of libcrypto and libssl (the parts bcm, crypto and ssl of
@@ -353,7 +354,37 @@ Massachusetts Institute of Technology
 Zoe Paraskevopoulou <zoe.paraskevopoulou@gmail.com>
 
 --------------------------------------------------------------------------------------------------------------------------
-Unicode tables: src/utility/unicode/<version>/*.generated.h
+unordered_dense: include/ankerl/unordered_dense.h of the parser SDK, and in tgf
+
+The parser SDK holds the header of ankerl::unordered_dense
+(https://github.com/martinus/unordered_dense), and tgf compiles it in. It is
+under the MIT License. The license file holds this copyright line:
+
+Copyright (c) 2022 Martin Leitner-Ankerl
+
+Each package holds the unchanged license file in
+share/licenses/unordered_dense/LICENSE.
+
+--------------------------------------------------------------------------------------------------------------------------
+boost: the Boost headers in lib/libtauparser_net.a of the parser SDK, and in tgf
+
+The net library of the parser SDK, and tgf with serve or connect, compile in the
+Boost headers (https://www.boost.org). They are under the Boost Software License -
+Version 1.0 - August 17th, 2003. The license file holds no copyright line. Each
+package holds the unchanged license file in share/licenses/boost/LICENSE_1_0.txt.
+
+--------------------------------------------------------------------------------------------------------------------------
+FTXUI: the FTXUI libraries that tgf links
+
+The terminal interface of tgf links FTXUI (https://github.com/ArthurSonzogni/FTXUI).
+It is under The MIT License. The license file holds this copyright line:
+
+Copyright (c) 2019 Arthur Sonzogni.
+
+The tgf package holds the unchanged license file in share/licenses/FTXUI/LICENSE.
+
+--------------------------------------------------------------------------------------------------------------------------
+unicode_tables: Unicode tables, src/utility/unicode/<version>/*.generated.h
 
 These headers hold tables of the character classes, the character properties,
 the Bidi_Class, the Joining_Type and the IDNA mapping of the Unicode code points,
@@ -380,6 +411,9 @@ The NormalizationTest.txt and the IdnaTestV2.txt of each version are shipped
 under tests/fixtures/unicode/<version>/ as plain text, with the Unicode License
 V3 text (see that directory). IdnaTestV2.txt comes from the same URL folder as
 IdnaMappingTable.txt.
+
+The Unicode License V3 for the generated tables ships in each package under
+share/licenses/unicode_tables/LICENSE and in the doc folder of that package.
 
 --------------------------------------------------------------------------------------------------------------------------
 Punycode: src/format/iri/punycode.h

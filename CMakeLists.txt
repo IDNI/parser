@@ -538,6 +538,10 @@ if (TAU_PARSER_BUILD_EMSCRIPTEN)
 		if(TAU_PARSER_BUILD_TGF)
 			add_subdirectory("js/tgf")
 		endif()
+		include(tauparser-licenses)
+		tauparser_wasm_licenses(tauparser_wasm_licenses
+			"${CMAKE_BINARY_DIR}/licenses"
+			"${CMAKE_CURRENT_SOURCE_DIR}/js/tau-wasm-terminal/node_modules")
 	endif()
 else()
 	add_subdirectory("src")
