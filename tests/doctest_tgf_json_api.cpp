@@ -776,6 +776,86 @@ TEST_SUITE("tgf json api: parse data") {
 	}
 }
 
+// The texts of the leaves of a parse tree, in order.
+static std::string leaf_text(const jt& tree) {
+	std::string text;
+	std::vector<const jt*> stack{ &tree };
+	while (!stack.empty()) {
+		const jt& n = *stack.back();
+		stack.pop_back();
+		if (const jt* t = member(n, "text")) {
+			text += t->get_string();
+			continue;
+		}
+		const jt* kids = member(n, "children");
+		if (!kids) continue;
+		for (size_t i = kids->children_size(); i-- > 0; )
+			stack.push_back(&(*kids)[i]);
+	}
+	return text;
+}
+
+TEST_SUITE("tgf json api: a request text is data") {
+	// The tree of this grammar holds the whole input.
+	const std::string any_grammar = "@use char class any.\nstart => any+.";
+
+	TEST_CASE("an input with #, a quote, a backslash or a line end parses whole") {
+		for (const std::string input : { "x = 0 # c", "a \"q\" b",
+				"a \\ b", "a\nb", "#", "\"" }) {
+			CAPTURE(input);
+			auto r = run_repl_no_grammar({
+				load_source_request(1, "any", any_grammar),
+				request_text(2, { { "cmd", "parse" }, { "input", input } }) });
+			REQUIRE(r.responses.size() == 2);
+			REQUIRE(member(r.responses[1], "status") != nullptr);
+			CHECK(member(r.responses[1], "status")->get_string() == "ok");
+			const jt* res = result_of(r.responses[1]);
+			REQUIRE(res != nullptr);
+			const jt* tree = member(res, "tree");
+			REQUIRE(tree != nullptr);
+			CHECK(leaf_text(*tree) == input);
+		}
+	}
+
+	TEST_CASE("the eval form keeps a quoted # and drops a comment") {
+		const std::pair<const char*, const char*> cases[] = {
+			{ "parse \"x = 0 # c\"", "x = 0 # c" },
+			{ "parse \"a # b\" # c", "a # b" },
+			{ "parse x = 0", "x = 0" } };
+		for (const auto& [src, text] : cases) {
+			CAPTURE(src);
+			auto r = run_repl_no_grammar({
+				load_source_request(1, "any", any_grammar),
+				eval_request(2, src) });
+			REQUIRE(r.responses.size() == 2);
+			REQUIRE(member(r.responses[1], "status") != nullptr);
+			CHECK(member(r.responses[1], "status")->get_string() == "ok");
+			const jt* res = response_data(r.responses[1]);
+			REQUIRE(res != nullptr);
+			const jt* tree = member(res, "tree");
+			REQUIRE(tree != nullptr);
+			CHECK(leaf_text(*tree) == text);
+		}
+	}
+
+	TEST_CASE("a path with # reaches load and parse file") {
+		scratch_file g("tgf_json_api_hash#any.tgf", any_grammar);
+		scratch_file in("tgf_json_api_hash#in.txt", "x # y");
+		auto r = run_repl_no_grammar({ file_request(1, "load", g.path),
+			file_request(2, "parse_file", in.path) });
+		REQUIRE(r.responses.size() == 2);
+		for (const auto& resp : r.responses) {
+			REQUIRE(member(resp, "status") != nullptr);
+			CHECK(member(resp, "status")->get_string() == "ok");
+		}
+		const jt* res = result_of(r.responses[1]);
+		REQUIRE(res != nullptr);
+		const jt* tree = member(res, "tree");
+		REQUIRE(tree != nullptr);
+		CHECK(leaf_text(*tree) == "x # y");
+	}
+}
+
 TEST_SUITE("tgf json api: help and quit") {
 	TEST_CASE("help load names load and its alias") {
 		auto r = run_repl({

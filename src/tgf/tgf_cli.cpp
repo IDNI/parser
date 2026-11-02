@@ -880,20 +880,62 @@ static std::string help_text(const tgf_repl_evaluator& re, size_t nt,
 	return os.str();
 }
 
-cmd_result tgf_repl_evaluator::run(const trv& s) {
-	using p = tgf_repl_parser;
-	const auto nt = s | tt::nonterminal;
+cmd_result tgf_repl_evaluator::run_command(size_t nt,
+	const std::function<tref()>& body)
+{
 	cmd_result res;
 	res.cmd = name_of(nt);
 	tref data = nullptr;
 	{
 		auto _ = report.open_if(
-			idni::options().get<bool>("measure") || nt == p::parse_cmd,
+			idni::options().get<bool>("measure")
+				|| nt == tgf_repl_parser::parse_cmd,
 			tgf_repl_parser_data::nts().get(nt),
 			idni::diagnostics::code::info_micros);
+		data = body();
+	}
+	if (data) res.data = jt::geth(data);
+	res.report = std::move(report);
+	report.clear();
+	if (res.report.has_error()) res.status = cmd_status::error;
+	return res;
+}
+
+tref tgf_repl_evaluator::parse_file_command(const std::string& filename) {
+	if (!paths_allowed()) return nullptr;
+	return parse(filename);
+}
+
+tref tgf_repl_evaluator::load_command(const std::string& filename) {
+	if (!loads_allowed() || !paths_allowed()) return nullptr;
+	return load_file_data(filename);
+}
+
+cmd_result tgf_repl_evaluator::run(size_t nt, std::string_view argument) {
+	using p = tgf_repl_parser;
+	return run_command(nt, [&]() -> tref {
+		switch (nt) {
+		case p::parse_cmd:
+			return parse(argument.data(), argument.size());
+		case p::parse_file_cmd:
+			return parse_file_command(std::string(argument));
+		case p::load_cmd:
+			return load_command(std::string(argument));
+		default:
+			report.error(diagnostics::code::invalid_argument,
+				parser_strings::messages::unknown_command);
+			return nullptr;
+		}
+	});
+}
+
+cmd_result tgf_repl_evaluator::run(const trv& s) {
+	using p = tgf_repl_parser;
+	const auto nt = s | tt::nonterminal;
+	cmd_result res = run_command(nt, [&]() -> tref {
+		tref data = nullptr;
 		switch (nt) {
 		case p::quit_cmd:
-			res.status = cmd_status::quit;
 			break;
 		case p::clear_cmd:
 			if (front) front->clear();
@@ -954,11 +996,10 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			data = reload_data(tgf_filename);
 			break;
 		case p::load_cmd: {
-			if (!loads_allowed() || !paths_allowed()) break;
 			auto n = s | p::filename;
 			auto filename = unquote(n | tt::terminals, report);
 			if (report.has_error()) break;
-			data = load_file_data(filename);
+			data = load_command(filename);
 			break;
 		}
 		case p::start_cmd: {
@@ -1017,11 +1058,10 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			break;
 		}
 		case p::parse_file_cmd: {
-			if (!paths_allowed()) break;
 			auto n = s | p::filename;
 			auto filename = unquote(n | tt::terminals, report);
 			if (report.has_error()) break;
-			data = parse(filename);
+			data = parse_file_command(filename);
 			break;
 		}
 		default:
@@ -1029,11 +1069,10 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 				parser_strings::messages::unknown_command);
 			break;
 		}
-	}
-	if (data) res.data = jt::geth(data);
-	res.report = std::move(report);
-	report.clear();
-	if (res.report.has_error()) res.status = cmd_status::error;
+		return data;
+	});
+	if (nt == p::quit_cmd && res.status != cmd_status::error)
+		res.status = cmd_status::quit;
 	return res;
 }
 

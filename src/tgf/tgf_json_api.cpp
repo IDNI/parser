@@ -23,7 +23,6 @@
 #include "tgf_cli.h"
 #include "format/json/json.h"
 #include "utility/diagnostics.h"
-#include "utility/escapes.h"
 
 namespace idni {
 
@@ -50,10 +49,6 @@ static bool is_symbol(std::string_view s) {
 		if (!(std::isalnum(c) || s[i] == '_')) return false;
 	}
 	return true;
-}
-
-static std::string quote(std::string_view s) {
-	return "\"" + escapes::encode(s, escapes::tgf_string) + "\"";
 }
 
 // An absent field gives an empty text, a field of another type an error.
@@ -95,14 +90,6 @@ static diagnostics::result<std::string> request_to_src(
 	};
 	const size_t nt = tgf_repl_evaluator_base::command_of(cmd);
 	if (!nt) return unknown();
-
-	if (nt == rp::parse_cmd || nt == rp::parse_file_cmd
-			|| nt == rp::load_cmd) {
-		const char* field = nt == rp::parse_cmd ? tp::input : tp::file;
-		auto s = required_string_field(q, field);
-		if (!s.has_value()) return s;
-		return ok_result(cmd + " " + quote(s.value()));
-	}
 
 	if (nt == rp::start_cmd || nt == rp::igrammar_cmd
 			|| nt == rp::unreachable_cmd) {
@@ -326,6 +313,19 @@ static std::pair<tref, cmd_status> handle_request(
 		cmd_status st = tgf_repl_evaluator_base::report_status(rep);
 		return { json_result_response(st, cmd.value(), data,
 			state_value(re), rep, id), st };
+	}
+	// The input and the file go to the evaluator as they are: in REPL text
+	// a '#' starts a comment.
+	if (nt == rp::parse_cmd || nt == rp::parse_file_cmd
+			|| nt == rp::load_cmd) {
+		auto arg = required_string_field(q,
+			nt == rp::parse_cmd ? tp::input : tp::file);
+		if (!arg.has_value())
+			return { json_error_response(id, state_value(re),
+				arg.report()), cmd_status::error };
+		const cmd_result r = re.run(nt, arg.value());
+		return { json_result_response(r.status, r.cmd, r.data->get(),
+			state_value(re), r.report, id), cmd_status::ok };
 	}
 	if (nt == rp::set_cmd || nt == rp::add_cmd || nt == rp::del_cmd) {
 		auto [data, rep] = option_request(re, nt, q);
