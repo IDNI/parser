@@ -491,6 +491,7 @@ struct messages {
 	// line net
 	static constexpr sv net_bad_address        =
 		"Invalid server address, use <scheme>://<host>[:<port>], "
+		"<scheme>s://<host>[:<port>], "
 		"<host>[:<port>], [<ipv6>][:<port>], <scheme>+unix://<path>, "
 		"a socket path, ws://<host>[:<port>][/<path>] or "
 		"wss://<host>[:<port>][/<path>]";
@@ -527,6 +528,16 @@ struct messages {
 		"The server certificate does not match the host";
 	static constexpr sv net_tls_handshake_failed =
 		"The TLS handshake failed";
+	static constexpr sv net_tls_needs_tcp =
+		"TLS is available on a tcp or websocket address only";
+	static constexpr sv net_tls_needs_certificate =
+		"A secure address needs a certificate file and a key file";
+	static constexpr sv net_tls_bad_certificate =
+		"The certificate file holds no usable certificate";
+	static constexpr sv net_tls_bad_key =
+		"The key file holds no usable private key";
+	static constexpr sv net_tls_key_mismatch =
+		"The private key does not match the certificate";
 	static constexpr sv core_dumps_stay_on     =
 		"Could not turn off core dumps";
 	static constexpr sv memory_reads_stay_open =

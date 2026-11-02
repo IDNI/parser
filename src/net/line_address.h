@@ -42,6 +42,10 @@ struct listen_address {
 	/// brackets. An address other than the loopback opens the server to
 	/// the network, so the caller chooses it.
 	std::string host = "127.0.0.1";
+	/// tcp and websocket: serve Transport Layer Security (TLS) with the
+	/// certificate of line_server_options. A secure local_socket address is
+	/// a start error.
+	bool secure = false;
 };
 
 /// The address of a server, for a client.
@@ -54,7 +58,7 @@ struct connect_target {
 	uint16_t port = 0;
 	/// websocket: the HTTP path.
 	std::string ws_path = "/";
-	/// websocket: require Transport Layer Security (TLS).
+	/// tcp and websocket: require Transport Layer Security (TLS).
 	/// A plain connection cannot meet this requirement.
 	bool secure = false;
 };
