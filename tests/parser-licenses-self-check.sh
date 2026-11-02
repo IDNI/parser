@@ -95,7 +95,6 @@ done
 # --- the parser-sdk producer --------------------------------------------------
 
 load_function "$SDK_RECIPE" _dep_parser_compiler_id
-load_function "$SDK_RECIPE" _dep_parser_takes_msvc_options
 load_function "$SDK_RECIPE" _dep_parser_producer
 
 DEP_PARSER_CMAKE="$FAKE_BIN/cmake"
@@ -115,14 +114,14 @@ for package in sdk:parser-sdk tgf:tgf; do
 	mkdir -p "$prefix"
 	# A subshell keeps the test alive after a set -u stop, so fail can show
 	# the output.
-	( _dep_parser_producer "$prefix" "" "" "" ) > "$SCRATCH/out" 2>&1 \
+	( _dep_parser_producer "$prefix" "" "" "" "" ) > "$SCRATCH/out" 2>&1 \
 		|| fail "the $DEP_PARSER_NAME producer failed: $(cat "$SCRATCH/out")"
 	expect_licenses "$prefix" "$DEP_PARSER_NAME"
 
 	PARSER_SOURCE="$NO_NOTICE"
 	prefix="$SCRATCH/$DEP_PARSER_NAME-no-notice/staging/prefix"
 	mkdir -p "$prefix"
-	if ( _dep_parser_producer "$prefix" "" "" "" ) 2> "$SCRATCH/err"; then
+	if ( _dep_parser_producer "$prefix" "" "" "" "" ) 2> "$SCRATCH/err"; then
 		fail "the $DEP_PARSER_NAME producer accepted a source with no NOTICE.txt"
 	fi
 	grep -q "^dep-parser-sdk: no NOTICE.txt in the parser source$" "$SCRATCH/err" \
@@ -202,11 +201,11 @@ PARSER_CXX_STANDARD=17
 PARSER_LTO=OFF
 PARSER_LTO_FAT_EFFECTIVE=OFF
 DEP_RECIPE_LICENSES="$LICENSES_RECIPE"
-block_before="$(_dep_parser_field_block parser-sdk a b c)" || fail "no sdk field block"
+block_before="$(_dep_parser_field_block parser-sdk a b c d)" || fail "no sdk field block"
 cp "$LICENSES_RECIPE" "$SCRATCH/parser-licenses.sh"
 printf '# changed\n' >> "$SCRATCH/parser-licenses.sh"
 DEP_RECIPE_LICENSES="$SCRATCH/parser-licenses.sh"
-block_after="$(_dep_parser_field_block parser-sdk a b c)" || fail "no sdk field block"
+block_after="$(_dep_parser_field_block parser-sdk a b c d)" || fail "no sdk field block"
 changed="$(diff <(printf '%s\n' "$block_before") <(printf '%s\n' "$block_after") \
 	| sed -n 's/^> \([^=]*\)=.*/\1/p')"
 [ "$changed" = "recipe_licenses_hash" ] \

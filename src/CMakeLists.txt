@@ -199,8 +199,8 @@ endif()
 
 # install targets
 #################
+include(GNUInstallDirs)
 if(TAU_PARSER_INSTALL)
-	include(GNUInstallDirs)
 	if(DEFINED CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 		set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/install"
 			CACHE PATH "library installation dir" FORCE
@@ -297,6 +297,62 @@ if(TARGET tauparser_net)
 	set(TAU_PARSER_CONFIG_HAS_NET ON)
 endif()
 set(TAU_PARSER_CONFIG_UNICODE_VERSION "${TAU_PARSER_UNICODE_VERSION}")
+set(TAU_PARSER_CONFIG_BUNDLED_TLS OFF)
+set(TAU_PARSER_CONFIG_TLS_HAS_SSL OFF)
+set(TAU_PARSER_CONFIG_TLS_THREADS OFF)
+set(TAU_PARSER_CONFIG_CRYPTO_DEPS "")
+tau_parser_tls_archives(TAU_PARSER_CONFIG_CRYPTO_LIBRARY
+	TAU_PARSER_CONFIG_SSL_LIBRARY "${MSVC}")
+if(TAU_PARSER_BORINGSSL_PREFIX)
+	set(TAU_PARSER_CONFIG_BUNDLED_TLS ON)
+	set(_tls_archives "${TAU_PARSER_CONFIG_CRYPTO_LIBRARY}")
+	if(NOT EMSCRIPTEN)
+		set(TAU_PARSER_CONFIG_TLS_HAS_SSL ON)
+		list(APPEND _tls_archives "${TAU_PARSER_CONFIG_SSL_LIBRARY}")
+		if(WIN32)
+			set(TAU_PARSER_CONFIG_CRYPTO_DEPS
+				ws2_32 crypt32 advapi32 user32 gdi32)
+			# BoringSSL uses pthreads on MinGW.
+			if(NOT MSVC)
+				set(TAU_PARSER_CONFIG_TLS_THREADS ON)
+				list(APPEND TAU_PARSER_CONFIG_CRYPTO_DEPS Threads::Threads)
+			endif()
+		else()
+			set(TAU_PARSER_CONFIG_TLS_THREADS ON)
+			set(TAU_PARSER_CONFIG_CRYPTO_DEPS Threads::Threads ${CMAKE_DL_LIBS})
+		endif()
+	endif()
+	if(TAU_PARSER_INSTALL)
+		# The installed targets must work without the dependency store.
+		foreach(_archive IN LISTS _tls_archives)
+			if(NOT EXISTS "${TAU_PARSER_BORINGSSL_PREFIX}/lib/${_archive}")
+				message(FATAL_ERROR
+					"The BoringSSL package has no archive: '${_archive}'")
+			endif()
+			install(FILES "${TAU_PARSER_BORINGSSL_PREFIX}/lib/${_archive}"
+				DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT "Library")
+		endforeach()
+		if(NOT EXISTS "${TAU_PARSER_BORINGSSL_PREFIX}/include/openssl/crypto.h")
+			message(FATAL_ERROR "The BoringSSL package has no headers")
+		endif()
+		install(DIRECTORY "${TAU_PARSER_BORINGSSL_PREFIX}/include/openssl"
+			DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT "Library")
+		# libcrypto compiles the fiat code, and its license names AUTHORS.
+		set(_tls_license_dir
+			"${TAU_PARSER_BORINGSSL_PREFIX}/share/licenses/boringssl")
+		foreach(_file IN ITEMS LICENSE fiat/LICENSE fiat/AUTHORS)
+			if(NOT EXISTS "${_tls_license_dir}/${_file}")
+				message(FATAL_ERROR
+					"The boringssl package has no license file: ${_tls_license_dir}/${_file}")
+			endif()
+		endforeach()
+		install(DIRECTORY "${_tls_license_dir}/"
+			DESTINATION "${TAU_PARSER_DOC_DESTINATION}/boringssl"
+			COMPONENT "Documentation")
+		install(DIRECTORY "${_tls_license_dir}/"
+			DESTINATION "share/licenses/boringssl" COMPONENT "Documentation")
+	endif()
+endif()
 write_basic_package_version_file(
 	"${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
 	VERSION "${version}"
@@ -305,6 +361,7 @@ write_basic_package_version_file(
 configure_package_config_file(${CMAKE_CURRENT_SOURCE_DIR}/Config.cmake.in
 	"${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
 	INSTALL_DESTINATION cmake
+	PATH_VARS CMAKE_INSTALL_LIBDIR CMAKE_INSTALL_INCLUDEDIR
 )
 
 if(TAU_PARSER_INSTALL)
