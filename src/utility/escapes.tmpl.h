@@ -115,6 +115,21 @@ inline size_t wtf8_surrogate_offset(std::string_view bytes) {
 	return std::string_view::npos;
 }
 
+inline std::optional<char32_t> next_code_point(std::string_view text,
+	size_t& at) noexcept
+{
+	if (at >= text.size()) return std::nullopt;
+	const auto* s = reinterpret_cast<const utf8char*>(text.data()) + at;
+	const size_t n = text.size() - at;
+	char32_t cp = 0;
+	size_t k = peek_codepoint(s, n, cp);
+	if (k == 0 || k == static_cast<size_t>(-1))
+		k = peek_wtf8_surrogate(s, n, cp);
+	if (k == 0) return std::nullopt;
+	at += k;
+	return cp;
+}
+
 // Codepoint-domain output sink: collects char32_t scalars.
 struct u32sink {
 	std::u32string out;
