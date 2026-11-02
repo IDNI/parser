@@ -84,10 +84,8 @@ _parser_wasm_emcc() {
 }
 
 _dep_parser_wasm_field_block() {
-	local recipe_hash recipe_common_hash tree_hash build_type threads cflags cxxflags compiler
+	local tree_hash build_type threads cflags cxxflags compiler
 	local ftxui_id unordered_dense_id unicode_version
-	local build_helper publish_helper manifest store
-	local build_hash publish_hash manifest_hash store_hash
 	build_type="$(_parser_wasm_cache_value "$TAU_PARSER_WASM_CMAKE_CACHE" CMAKE_BUILD_TYPE)"
 	[ -n "$build_type" ] || { echo "dep-parser-wasm: no CMAKE_BUILD_TYPE in the cache" >&2; return 1; }
 	build_type="$(printf '%s' "$build_type" | tr '[:lower:]' '[:upper:]')"
@@ -114,35 +112,22 @@ _dep_parser_wasm_field_block() {
 		|| { echo "dep-parser-wasm: no TAU_PARSER_FTXUI_PREFIX in the cache" >&2; return 1; }
 	unordered_dense_id="$(_parser_wasm_prefix_id "$TAU_PARSER_WASM_CMAKE_CACHE" TAU_PARSER_UNORDERED_DENSE_PREFIX)" \
 		|| { echo "dep-parser-wasm: no TAU_PARSER_UNORDERED_DENSE_PREFIX in the cache" >&2; return 1; }
-	build_helper="${__devrc_dir}/dep-build"
-	publish_helper="${__devrc_dir}/devrc"
-	manifest="${__devrc_dir}/../cmake/tau-manifest.cmake"
-	store="${__devrc_dir}/../cmake/tau-store.cmake"
-	recipe_hash="$(dep_sha256 "$DEP_RECIPE")" || return 1
-	recipe_common_hash="$(dep_sha256 "$DEP_RECIPE_COMMON")" || return 1
 	tree_hash="$(_dep_parser_wasm_tree_hash "$TAU_PARSER_WASM_TREE")" || return 1
-	build_hash="$(dep_sha256 "$build_helper")" || return 1
-	publish_hash="$(dep_sha256 "$publish_helper")" || return 1
-	manifest_hash="$(dep_sha256 "$manifest")" || return 1
-	store_hash="$(dep_sha256 "$store")" || return 1
-	printf '%s\n' \
-		"dep=parser-wasm" \
-		"parser_tree_hash=${tree_hash}" \
-		"compiler_id=$(dep_compiler_id "$compiler")" \
-		"compiler_version=$(dep_compiler_version "$compiler")" \
-		"target_triple=wasm32" \
-		"cflags=${cflags}" \
-		"cxxflags=${cxxflags}" \
-		"unicode_version=${unicode_version}" \
-		"threads=${threads}" \
-		"ftxui_package_id=${ftxui_id}" \
-		"unordered_dense_package_id=${unordered_dense_id}" \
-		"recipe_hash=${recipe_hash}" \
-		"recipe_common_hash=${recipe_common_hash}" \
-		"helper_build_hash=${build_hash}" \
-		"provenance.publish_helper_hash=${publish_hash}" \
-		"provenance.manifest_writer_hash=${manifest_hash}" \
-		"provenance.store_writer_hash=${store_hash}"
+	{
+		printf '%s\n' \
+			"dep=parser-wasm" \
+			"parser_tree_hash=${tree_hash}" \
+			"compiler_id=$(dep_compiler_id "$compiler")" \
+			"compiler_version=$(dep_compiler_version "$compiler")" \
+			"target_triple=wasm32" \
+			"cflags=${cflags}" \
+			"cxxflags=${cxxflags}" \
+			"unicode_version=${unicode_version}" \
+			"threads=${threads}" \
+			"ftxui_package_id=${ftxui_id}" \
+			"unordered_dense_package_id=${unordered_dense_id}"
+		dep_common_fields || return 1
+	}
 }
 
 # Publish exactly the files the node and browser gates read. A partial set

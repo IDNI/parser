@@ -27,29 +27,14 @@ BOOST_URL_DEFAULT="https://archives.boost.io/release/${BOOST_VERSION}/source/boo
 BOOST_SHA256_DEFAULT="2575e74ffc3ef1cd0babac2c1ee8bdb5782a0ee672b1912da40e5b4b591ca01f"
 
 _dep_boost_field_block() {
-	local build_helper publish_helper manifest store
-	local recipe_hash recipe_common_hash build_hash publish_hash manifest_hash store_hash
-	build_helper="${__devrc_dir}/dep-build"
-	publish_helper="${__devrc_dir}/devrc"
-	manifest="${__devrc_dir}/../cmake/tau-manifest.cmake"
-	store="${__devrc_dir}/../cmake/tau-store.cmake"
-	recipe_hash="$(dep_sha256 "$DEP_RECIPE")" || return 1
-	recipe_common_hash="$(dep_sha256 "$DEP_RECIPE_COMMON")" || return 1
-	build_hash="$(dep_sha256 "$build_helper")" || return 1
-	publish_hash="$(dep_sha256 "$publish_helper")" || return 1
-	manifest_hash="$(dep_sha256 "$manifest")" || return 1
-	store_hash="$(dep_sha256 "$store")" || return 1
-	printf '%s\n' \
-		"dep=boost_headers" \
-		"target=${BOOST_TARGET}" \
-		"version=${BOOST_VERSION}" \
-		"sha256=${BOOST_SHA256}" \
-		"recipe_hash=${recipe_hash}" \
-		"recipe_common_hash=${recipe_common_hash}" \
-		"helper_build_hash=${build_hash}" \
-		"provenance.publish_helper_hash=${publish_hash}" \
-		"provenance.manifest_writer_hash=${manifest_hash}" \
-		"provenance.store_writer_hash=${store_hash}"
+	{
+		printf '%s\n' \
+			"dep=boost_headers" \
+			"target=${BOOST_TARGET}" \
+			"version=${BOOST_VERSION}" \
+			"sha256=${BOOST_SHA256}"
+		dep_common_fields || return 1
+	}
 }
 
 _dep_boost_download() {

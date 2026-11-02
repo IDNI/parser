@@ -51,7 +51,7 @@ PARSER_CXX_STANDARD=17
 #   cmake/tau-store.cmake       install); the store writer likewise
 _dep_parser_tree_hash() {
 	local src="$1" value digest
-	local exclude='^\./(scripts/devrc|scripts/dep-.*\.sh|scripts/dep/.*|cmake/tau-manifest\.cmake|cmake/tau-store\.cmake)$'
+	local exclude='^\./(scripts/devrc|scripts/dep-build|scripts/dep-.*\.sh|scripts/dep/.*|cmake/tau-manifest\.cmake|cmake/tau-store\.cmake)$'
 	if command -v sha256sum > /dev/null 2>&1; then
 		digest="sha256sum"
 	elif command -v shasum > /dev/null 2>&1; then
@@ -105,55 +105,39 @@ _dep_parser_resolve_dep() {
 
 _dep_parser_field_block() {
 	local dep="$1" ftxui_id="$2" unordered_dense_id="$3" boost_headers_id="$4"
-	local build_helper publish_helper manifest store
-	local recipe_hash recipe_common_hash build_hash publish_hash manifest_hash store_hash
-	build_helper="${__devrc_dir}/dep-build"
-	publish_helper="${__devrc_dir}/devrc"
-	manifest="${__devrc_dir}/../cmake/tau-manifest.cmake"
-	store="${__devrc_dir}/../cmake/tau-store.cmake"
-	recipe_hash="$(dep_sha256 "$DEP_RECIPE")" || return 1
-	recipe_common_hash="$(dep_sha256 "$DEP_RECIPE_COMMON")" || return 1
-	build_hash="$(dep_sha256 "$build_helper")" || return 1
-	publish_hash="$(dep_sha256 "$publish_helper")" || return 1
-	manifest_hash="$(dep_sha256 "$manifest")" || return 1
-	store_hash="$(dep_sha256 "$store")" || return 1
-	printf '%s\n' \
-		"dep=${dep}" \
-		"target=${DEP_PARSER_TARGET:-$(dep_host_target)}" \
-		"parser_commit=${PARSER_COMMIT}" \
-		"parser_tree_hash=${PARSER_TREE_HASH}" \
-		"unicode_version=${PARSER_UNICODE_VERSION}" \
-		"recipe_hash=${recipe_hash}" \
-		"recipe_common_hash=${recipe_common_hash}" \
-		"helper_build_hash=${build_hash}" \
-		"provenance.publish_helper_hash=${publish_hash}" \
-		"provenance.manifest_writer_hash=${manifest_hash}" \
-		"provenance.store_writer_hash=${store_hash}" \
-		"ftxui_package_id=${ftxui_id}" \
-		"unordered_dense_package_id=${unordered_dense_id}" \
-		"boost_headers_package_id=${boost_headers_id}" \
-		"configure_args=${_DEP_PARSER_CONFIGURE_ARGS[*]}" \
-		"cxx_standard=${PARSER_CXX_STANDARD}" \
-		"cflags=${DEP_PARSER_CFLAGS}" \
-		"cxxflags=${DEP_PARSER_CXXFLAGS}" \
-		"cmake_path=${DEP_PARSER_CMAKE}" \
-		"cmake_version=$("$DEP_PARSER_CMAKE" --version | head -n 1)" \
-		"generator=Ninja" \
-		"ninja_path=${DEP_PARSER_NINJA}" \
-		"ninja_version=$("$DEP_PARSER_NINJA" --version)" \
-		"compiler_id=$(_dep_parser_compiler_id)" \
-		"compiler_version=$(dep_compiler_version "$DEP_PARSER_CXX")" \
-		"target_triple=$(dep_compiler_triple "$DEP_PARSER_CXX" "${DEP_PARSER_TARGET:-$(dep_host_target)}")" \
-		"os=$(uname -s)" \
-		"arch=$(uname -m)" \
-		"os_release_hash=$(dep_os_release_hash)" \
-		"libc_version=$(dep_libc_version)" \
-		"build_type=Release" \
-		"pic=ON" \
-		"lto=${PARSER_LTO}" \
-		"lto_fat=${PARSER_LTO_FAT_EFFECTIVE}" \
-		"sanitizer=OFF" \
-		"file_prefix_map=parser-src;parser-build;staging"
+	{
+		printf '%s\n' \
+			"dep=${dep}" \
+			"target=${DEP_PARSER_TARGET:-$(dep_host_target)}" \
+			"parser_commit=${PARSER_COMMIT}" \
+			"parser_tree_hash=${PARSER_TREE_HASH}" \
+			"unicode_version=${PARSER_UNICODE_VERSION}"
+		dep_common_fields || return 1
+		printf '%s\n' \
+			"ftxui_package_id=${ftxui_id}" \
+			"unordered_dense_package_id=${unordered_dense_id}" \
+			"boost_headers_package_id=${boost_headers_id}" \
+			"configure_args=${_DEP_PARSER_CONFIGURE_ARGS[*]}" \
+			"cxx_standard=${PARSER_CXX_STANDARD}" \
+			"cflags=${DEP_PARSER_CFLAGS}" \
+			"cxxflags=${DEP_PARSER_CXXFLAGS}" \
+			"cmake_path=${DEP_PARSER_CMAKE}" \
+			"cmake_version=$("$DEP_PARSER_CMAKE" --version | head -n 1)" \
+			"generator=Ninja" \
+			"ninja_path=${DEP_PARSER_NINJA}" \
+			"ninja_version=$("$DEP_PARSER_NINJA" --version)" \
+			"compiler_id=$(_dep_parser_compiler_id)" \
+			"compiler_version=$(dep_compiler_version "$DEP_PARSER_CXX")" \
+			"target_triple=$(dep_compiler_triple "$DEP_PARSER_CXX" "${DEP_PARSER_TARGET:-$(dep_host_target)}")"
+		dep_common_host_fields
+		printf '%s\n' \
+			"build_type=Release" \
+			"pic=ON" \
+			"lto=${PARSER_LTO}" \
+			"lto_fat=${PARSER_LTO_FAT_EFFECTIVE}" \
+			"sanitizer=OFF" \
+			"file_prefix_map=parser-src;parser-build;staging"
+	}
 }
 
 # Producer callback. $1 is the staging prefix, $2 the FTXUI prefix, $3 the
