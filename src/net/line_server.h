@@ -279,6 +279,10 @@ struct line_server_options {
 	/// message is. False refuses a binary message and closes. The bytes
 	/// need not be UTF-8, so a raw_lines handler decodes them itself.
 	bool binary_as_text = false;
+	/// The limits and the rules of the read of the first line and of each
+	/// request line, for example max_depth. A raw_lines server reads no
+	/// JSON, so this option does not apply to it.
+	format::json::read_options read{};
 	/// Checks the first line of a connection after the peer check. False
 	/// counts a failed login and closes it. Empty accepts.
 	std::function<bool(tref first_line, const peer_info& peer)>

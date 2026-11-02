@@ -577,7 +577,7 @@ void server_connection::handle_line(std::string& l) {
 
 // A line that does not parse is logged as it came.
 diagnostics::result<tref> server_connection::parse_line(std::string& l) {
-	auto req = jt::get(std::string_view(l));
+	auto req = jt::get(std::string_view(l), srv->opt.read);
 	if (!req.has_value() && session.authenticated)
 		log_write(line_log::text("in", l));
 	return req;
