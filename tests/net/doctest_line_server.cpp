@@ -239,7 +239,7 @@ static std::string answer_with(const connect_target& target, line_end end) {
 	auto t = line_connect(target, limits);
 	REQUIRE(t.has_value());
 	std::string l;
-	CHECK(t.value()->send_line("hi"));
+	CHECK(t.value()->send_line("hi").has_value());
 	REQUIRE(t.value()->read_line(l) == read_status::ok);
 	t.value()->close();
 	return l;
@@ -781,11 +781,11 @@ TEST_SUITE("line server: websocket") {
 			+ std::to_string(port) + ",\"path\":\"/ws\"}}");
 		auto t = ws_connect(port);
 		std::string l;
-		CHECK(t->send_line("{\"id\":1,\"cmd\":\"open\"}"));
+		CHECK(t->send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(l == "{\"id\":1,\"cmd\":\"open\",\"status\":\"ok\"}");
-		CHECK(t->send_line("{\"id\":2,\"cmd\":\"a\"}"));
-		CHECK(t->send_line("{\"id\":3,\"cmd\":\"b\"}"));
+		CHECK(t->send_line("{\"id\":2,\"cmd\":\"a\"}").has_value());
+		CHECK(t->send_line("{\"id\":3,\"cmd\":\"b\"}").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(l == "{\"id\":2,\"cmd\":\"a\",\"status\":\"ok\"}");
 		REQUIRE(t->read_line(l) == read_status::ok);
@@ -951,10 +951,11 @@ TEST_SUITE("line server: websocket") {
 		server_thread s(o);
 		auto t = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t->send_line("{\"cmd\":\"open\"}"));
+		CHECK(t->send_line("{\"cmd\":\"open\"}").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(has(l, "\"status\":\"ok\""));
-		t->send_line("{\"cmd\":\"" + std::string(100, 'x') + "\"}");
+		// the server can close before the send ends, so only the read counts
+		(void)t->send_line("{\"cmd\":\"" + std::string(100, 'x') + "\"}");
 		CHECK(t->read_line(l) == read_status::closed);
 		CHECK(wait_for(s.closes, 1));
 	}
@@ -1104,7 +1105,7 @@ TEST_SUITE("line server: named pipe") {
 			REQUIRE(t.has_value());
 			auto& link = *t.value();
 			std::string l;
-			CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}"));
+			CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 			REQUIRE(link.read_line(l) == read_status::ok);
 			CHECK(l == "{\"id\":1,\"cmd\":\"open\",\"status\":\"ok\"}");
 			link.close();
@@ -1421,7 +1422,7 @@ TEST_SUITE("line server: limits") {
 		CHECK(has(c.read_line(), "\"status\":\"ok\""));
 		auto w = ws_connect(listening_port(s, "websocket"));
 		std::string l;
-		CHECK(w->send_line("{\"cmd\":\"open\"}"));
+		CHECK(w->send_line("{\"cmd\":\"open\"}").has_value());
 		REQUIRE(w->read_line(l) == read_status::ok);
 		const auto start = std::chrono::steady_clock::now();
 		CHECK(w->read_line(l) == read_status::closed);
@@ -1632,7 +1633,7 @@ TEST_SUITE("line server: raw lines") {
 		server_thread s(raw_options(ws_options(), json_lines));
 		auto t = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t->send_line("getmempool"));
+		CHECK(t->send_line("getmempool").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(l == "got:getmempool");
 	}
@@ -1789,7 +1790,7 @@ TEST_SUITE("line server: reply line end") {
 		server_thread s(o);
 		auto t = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t->send_line("{\"id\":1}"));
+		CHECK(t->send_line("{\"id\":1}").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(l == "{\"id\":1,\"status\":\"ok\"}\n");
 	}
@@ -1853,7 +1854,7 @@ TEST_SUITE("line server: policies") {
 		server_thread s(o);
 		auto t1 = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t1->send_line("a"));
+		CHECK(t1->send_line("a").has_value());
 		REQUIRE(t1->read_line(l) == read_status::ok);
 		CHECK(l == "got:a");
 		auto t2 = ws_connect(s.tcp_port());
@@ -1869,14 +1870,14 @@ TEST_SUITE("line server: policies") {
 		server_thread s(o);
 		auto t1 = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t1->send_line("a"));
+		CHECK(t1->send_line("a").has_value());
 		REQUIRE(t1->read_line(l) == read_status::ok);
 		CHECK(l == "got:a");
 		tcp_client c(loopback(s.tcp_port()));
 		c.send_raw(upgrade_request("/ws", ""));
 		CHECK(c.read_line() == "HTTP/1.1 503 Service Unavailable");
 		CHECK(has(read_to_close(c), o.busy_message));
-		CHECK(t1->send_line("b"));
+		CHECK(t1->send_line("b").has_value());
 		REQUIRE(t1->read_line(l) == read_status::ok);
 		CHECK(l == "got:b");
 	}
@@ -1896,7 +1897,7 @@ TEST_SUITE("line server: policies") {
 			const uint16_t ws_port = listening_port(s, "websocket");
 			auto w1 = ws_connect(ws_port);
 			std::string l;
-			CHECK(w1->send_line("a"));
+			CHECK(w1->send_line("a").has_value());
 			REQUIRE(w1->read_line(l) == read_status::ok);
 			CHECK(l == "got:a");
 			if (policy == full_policy::close_silent) {
@@ -1993,7 +1994,7 @@ TEST_SUITE("line server: peer address") {
 		server_thread s(peer_options(ws_options()));
 		auto t = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t->send_line("who"));
+		CHECK(t->send_line("who").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(has(l, "127.0.0.1 "));
 	}
@@ -2535,9 +2536,9 @@ TEST_SUITE("line server: the close after a last message") {
 		loop_opener opener{ held };
 		auto t1 = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t1->send_line("{\"cmd\":\"open\"}"));
+		CHECK(t1->send_line("{\"cmd\":\"open\"}").has_value());
 		REQUIRE(t1->read_line(l) == read_status::ok);
-		CHECK(t1->send_line("{\"hold\":1}"));
+		CHECK(t1->send_line("{\"hold\":1}").has_value());
 		REQUIRE(wait_for(held->entered, 1));
 		check_end_after_refusal(s.tcp_port(), *held,
 			upgrade_request("/ws", ""), "HTTP/1.1 503 Service Unavailable");
@@ -2809,7 +2810,7 @@ TEST_SUITE("line server: refusals") {
 		refused.send_raw(upgrade_request("/wrong", ""));
 		REQUIRE(refused.read_line() == "HTTP/1.1 404 Not Found");
 		auto next = ws_connect(port);
-		CHECK(next->send_line("{\"cmd\":\"open\"}"));
+		CHECK(next->send_line("{\"cmd\":\"open\"}").has_value());
 		std::string line;
 		REQUIRE(next->read_line(line) == read_status::ok);
 		CHECK(has(line, "\"status\":\"ok\""));
@@ -2951,7 +2952,7 @@ TEST_SUITE("line server: refusals") {
 		REQUIRE(refused.read_line() == "HTTP/1.1 101 Switching Protocols");
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		auto next = ws_connect(port);
-		CHECK(next->send_line("{\"cmd\":\"open\"}"));
+		CHECK(next->send_line("{\"cmd\":\"open\"}").has_value());
 		std::string line;
 		REQUIRE(next->read_line(line) == read_status::ok);
 		CHECK(has(line, "\"status\":\"ok\""));
