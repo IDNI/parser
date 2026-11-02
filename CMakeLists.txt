@@ -86,7 +86,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/serve-option.cmake")
 tau_parser_serve_note_user_choice()
 option(TAU_PARSER_BUILD_SERVE          "Build tgf serve and tgf connect (needs the Boost headers)" OFF)
 option(TAU_PARSER_BUILD_CONNECT        "Build the tgf-connect client (needs the Boost headers)" OFF)
-option(TAU_PARSER_BUILD_NET            "Build the line server and client library (needs the Boost headers)" OFF)
+option(TAU_PARSER_BUILD_NET            "Build the line server and client library (needs the Boost headers off Emscripten)" OFF)
 option(TAU_PARSER_BUILD_FUZZ           "Build the libFuzzer targets (clang only)" OFF)
 set(TAU_BOOST_INCLUDE_DIR "" CACHE PATH
 	"Boost headers for TAU_PARSER_BUILD_SERVE, TAU_PARSER_BUILD_CONNECT and TAU_PARSER_BUILD_NET (empty tries the store, then the system)")
@@ -238,10 +238,6 @@ if(TAU_PARSER_BUILD_EMSCRIPTEN)
 		CACHE BOOL "Build the tgf-connect client (needs the Boost headers)" FORCE)
 endif()
 message(STATUS "TAU_PARSER_BUILD_CONNECT: ${TAU_PARSER_BUILD_CONNECT}")
-if(TAU_PARSER_BUILD_EMSCRIPTEN)
-	set(TAU_PARSER_BUILD_NET OFF
-		CACHE BOOL "Build the line server and client library (needs the Boost headers)" FORCE)
-endif()
 message(STATUS "TAU_PARSER_BUILD_NET: ${TAU_PARSER_BUILD_NET}")
 message(STATUS "TAU_PARSER_BUILD_FUZZ: ${TAU_PARSER_BUILD_FUZZ}")
 
@@ -479,7 +475,9 @@ include(parser-deps)
 # wins over a system package, because a store build must use the headers it
 # resolved. The check fails early with a fix instead of a compiler error.
 set(TAU_BOOST_INCLUDE_DIR_RESOLVED "")
-if(TAU_PARSER_BUILD_SERVE OR TAU_PARSER_BUILD_CONNECT OR TAU_PARSER_BUILD_NET)
+# The browser WebSocket API needs no Boost headers.
+if(TAU_PARSER_BUILD_SERVE OR TAU_PARSER_BUILD_CONNECT
+		OR (TAU_PARSER_BUILD_NET AND NOT EMSCRIPTEN))
 	if(TAU_BOOST_INCLUDE_DIR)
 		set(TAU_BOOST_INCLUDE_DIR_RESOLVED "${TAU_BOOST_INCLUDE_DIR}")
 	elseif(TAU_PARSER_DEPS_FROM_STORE AND TAU_PARSER_BOOST_HEADERS_PREFIX)

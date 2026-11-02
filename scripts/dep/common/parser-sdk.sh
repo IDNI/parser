@@ -139,10 +139,12 @@ _dep_parser_producer() {
 	if [ "$PARSER_PACKAGE" = "tgf" ]; then
 		targets=(tgf)
 		component=tgf
-	elif [ -n "$boost_headers_prefix" ]; then
+	elif [ "$PARSER_BUILD_NET" = "ON" ]; then
 		targets=(tauparser_static tauparser_net)
 		component=""
-		boost_args=("-DTAU_BOOST_INCLUDE_DIR=${boost_headers_prefix}/include")
+		if [ -n "$boost_headers_prefix" ]; then
+			boost_args=("-DTAU_BOOST_INCLUDE_DIR=${boost_headers_prefix}/include")
+		fi
 	else
 		targets=(tauparser_static)
 		component=""
@@ -347,8 +349,10 @@ UNORDERED_DENSE_PACKAGE_ID="$(basename "$(dirname "$UNORDERED_DENSE_PREFIX")")"
 PARSER_BUILD_NET=OFF
 BOOST_HEADERS_PREFIX=""
 BOOST_HEADERS_PACKAGE_ID=""
-if [ "$PARSER_PACKAGE" = "sdk" ] && [ "$DEP_PARSER_TARGET" != "wasm32-emscripten" ]; then
+if [ "$PARSER_PACKAGE" = "sdk" ]; then
 	PARSER_BUILD_NET=ON
+fi
+if [ "$PARSER_BUILD_NET" = "ON" ] && [ "$DEP_PARSER_TARGET" != "wasm32-emscripten" ]; then
 	BOOST_HEADERS_DEP_SCRIPT="$(dep_producer_script "$DEV_ROOT" boost-headers "$DEP_PARSER_TARGET")" \
 		|| exit 1
 	if ! BOOST_HEADERS_PREFIX="$(_dep_parser_resolve_dep "$BOOST_HEADERS_DEP_SCRIPT" "$mode")" \

@@ -510,6 +510,8 @@ struct messages {
 		"The connection is gone";
 	static constexpr sv net_read_timeout       =
 		"No line arrived before the read timeout";
+	static constexpr sv net_transport_not_built =
+		"The transport is not in this build";
 	static constexpr sv net_no_trusted_ca =
 		"No trusted CA certificates are available";
 	static constexpr sv net_bad_ca_file =
