@@ -9,7 +9,9 @@
 #include <streambuf>
 #include <optional>
 #include <set>
+#include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "tgf_parser.generated.h"
@@ -87,7 +89,7 @@ struct tgf {
 				// on has_error() — this is the canonical pattern;
 				// see the comment on predefined_char_classes in
 				// src/grammar.tmpl.h.
-				b.build(trv(n), &R.report(), s.c_str());
+				b.build(trv(n), &R.report(), pr->get_terminals());
 				if (!R.report().has_error()) {
 					// a directive name the grammar lacks fails the load
 					auto gr = b.g();
@@ -181,7 +183,8 @@ struct tgf {
 				size_t line_start = line;
 				for (size_t j = 0; j < nl; ++j)
 					if (nc[j] == '\n') --line_start;
-				int ret = b.parse(nc, nl, line_start, R, po);
+				int ret = b.parse(nc, nl, line_start, R, po,
+					static_cast<size_t>(nc - c));
 				if (ret == 1) { had_parse_error = true; break; }
 			}
 			if (c[i] == '\n') ++line;
@@ -235,7 +238,8 @@ private:
 		idni::options_repository own_;
 		char_class_fns<T> cc;
 		idni::diagnostics::report* diag = nullptr;
-		const char* source_ = nullptr;
+		// the code points of the parsed text, so a span indexes them
+		std::u32string source_;
 		grammar_builder(nonterminals<C, T>& nts_)
 			: nts(nts_),
 			  nts_handle(std::shared_ptr<nonterminals<C, T>>(
@@ -249,9 +253,9 @@ private:
 				std::shared_ptr<void>(), &nts_)) { build(t, diag); }
 		void build(const trv& t,
 			idni::diagnostics::report* rep = nullptr,
-			const char* source_text = nullptr) {
+			std::u32string source_text = {}) {
 			diag = rep;
-			source_ = source_text;
+			source_ = std::move(source_text);
 			// each directive writes its option into own_ at once, and the
 			// bind in g() pushes the values into the grammar
 			keep(own_.declare(grammar_option_set()));
@@ -323,23 +327,38 @@ private:
 			for (auto& name : highlight_plain_names)
 				if (!defined_names.count(name)) warn_unproductive(name);
 		}
+		/// @p at is the byte offset of the statement start in its file.
 		int parse(const char* s, size_t l, size_t line,
 			idni::diagnostics::result<grammar<C, T>>& res,
-			tgf_parser::parse_options po = {})
+			tgf_parser::parse_options po = {}, size_t at = 0)
 		{
 			po.start = tgf_parser::start_statement;
 			auto& p = tgf_parser::instance();
 			auto r = p.parse(s, l, po);
 			if (!r.found) {
+				auto err = r.parse_error;
+				// an input limit error has no syntax context, and the
+				// report of the parse already holds it
+				if (err.ctxt.empty() && r.report().has_error()) {
+					res.append(std::move(r.report()));
+					return 1;
+				}
 				auto verbosity = po.error_verbosity;
-				auto msg = r.parse_error.to_str(verbosity, line);
-				res.error(code::parse_error, msg,
-					{{ label::loc,  r.parse_error.loc },
-					 { label::line, line + r.parse_error.line },
-					 { label::col,  r.parse_error.col }});
+				auto msg = err.to_str(verbosity, line);
+				if (err.invalid_input) res.error(code::invalid_utf8, msg,
+					{{ label::loc,  err.loc },
+					 { label::line, line + err.line },
+					 { label::col,  err.col },
+					 { label::byte, at + err.input_pos }});
+				else res.error(code::parse_error, msg,
+					{{ label::loc,  err.loc },
+					 { label::line, line + err.line },
+					 { label::col,  err.col }});
 				return 1;
 			}
-			build(trv(r.get_shaped_tree2()), &res.report(), s);
+			tref root = r.get_shaped_tree2();
+			if (!r.report().empty()) res.append(std::move(r.report()));
+			build(trv(root), &res.report(), r.get_terminals());
 			return 0;
 		}
 		grammar<C, T> g() {
@@ -410,21 +429,15 @@ private:
 		if (!t.has_value()) return {};
 		auto txt = t | trv::terminals;
 		if (!txt.empty()) return txt;
-		if (source_) {
-			auto& sp = t.value_tree().value.second;
-			if (sp[0] < sp[1])
-				return std::string(source_ + sp[0],
-					sp[1] - sp[0]);
-		}
-		return {};
+		return span_text(t);
 	}
 
 	// Raw source text under a node's span for subtrees whose terminals are trimmed.
 	std::string span_text(const trv& t) {
-		if (!t.has_value() || !source_) return {};
+		if (!t.has_value() || source_.empty()) return {};
 		auto& sp = t.value_tree().value.second;
 		return sp[0] < sp[1]
-			? std::string(source_ + sp[0], sp[1] - sp[0])
+			? to_string(source_.substr(sp[0], sp[1] - sp[0]))
 			: std::string{};
 	}
 
@@ -802,16 +815,9 @@ private:
 				auto txt = (ch | tgf_parser::escaped_s)
 					| trv::terminals;
 				// escaped_s children may be span-only
-				if ((txt.empty() || txt.size() == 1)
-					&& source_)
-				{
-					auto& sp = ch.value_tree()
-						.value.second;
-					if (sp[0] < sp[1])
-						txt.assign(
-							source_ + sp[0],
-							sp[1] - sp[0]);
-				}
+				if ((txt.empty() || txt.size() == 1))
+					if (auto st = span_text(ch); !st.empty())
+						txt = std::move(st);
 				r += unescape(txt, idni::escapes::tgf_string);
 			}
 		}
@@ -827,11 +833,12 @@ private:
 		for (auto& s : (cmd || tgf_parser::sym)()) {
 			auto txt = dir_arg_text(s);
 			auto& sp = s.value_tree().value.second;
-			if (have_prev && source_ && sp[0] == prev_end + 1
-				&& (source_[prev_end] == '_'
-					|| source_[prev_end] == '-'))
+			if (have_prev && sp[0] == prev_end + 1
+				&& prev_end < source_.size()
+				&& (source_[prev_end] == U'_'
+					|| source_[prev_end] == U'-'))
 			{
-				words.back() += source_[prev_end];
+				words.back() += static_cast<char>(source_[prev_end]);
 				words.back() += txt;
 			} else words.push_back(txt);
 			prev_end = sp[1];
@@ -975,33 +982,47 @@ private:
 			}
 			return from_str<C>(std::move(dec).value());
 		}
+		// Raw grammar text is UTF-8. A char32_t grammar matches its code
+		// points, and a char grammar matches its bytes.
+		prods_t raw_text(const std::string& txt) {
+			if constexpr (std::is_same_v<T, char32_t>) {
+				const std::u32string u = to_u32string(txt);
+				return prods_t(std::vector<T>(u.begin(), u.end()));
+			} else return prods_t(txt);
+		}
+		// A char32_t grammar matches a \u or \U escape as one code point,
+		// and a char grammar matches its UTF-8 bytes. \x is one byte value.
+		prods_t escaped_text(const std::string& txt,
+			const idni::escapes::profile& p)
+		{
+			if constexpr (std::is_same_v<T, char32_t>) {
+				auto dec = idni::escapes::u32decode(txt, p);
+				if (!dec.has_value()) {
+					if (diag) diag->append(std::move(dec.report()));
+					return prods_t(std::vector<T>{});
+				}
+				const std::u32string u = std::move(dec).value();
+				return prods_t(std::vector<T>(u.begin(), u.end()));
+			} else return prods_t(unescape(txt, p));
+		}
 		prods_t terminal_char(const trv& t) {
 			auto c = t | tgf_parser::unescaped_c;
 			if (c.has_value()) {
 				auto txt = c | trv::terminals;
 				// escape_char/unescaped_c may be span-only
 				// leaves; extract from source position
-				if (txt.empty() && source_) {
-					auto& sp = c.value_tree().value.second;
-					if (sp[0] < sp[1])
-						txt.assign(source_ + sp[0],
-							sp[1] - sp[0]);
-				}
-				return prods_t(txt);
+				if (txt.empty()) txt = span_text(c);
+				return raw_text(txt);
 			}
 			c = t | tgf_parser::escaped_c;
 			auto txt = c | trv::terminals;
 			// escaped_c children (escape_char etc.) may be
 			// span-only; extract full escape sequence from
 			// the escaped_c span
-			if ((txt.empty() || txt.size() == 1) && source_) {
-				auto& sp = c.value_tree().value.second;
-				if (sp[0] < sp[1])
-					txt.assign(source_ + sp[0],
-						sp[1] - sp[0]);
-			}
-			return prods_t(unescape(txt,
-				idni::escapes::tgf_char));
+			if ((txt.empty() || txt.size() == 1))
+				if (auto st = span_text(c); !st.empty())
+					txt = std::move(st);
+			return escaped_text(txt, idni::escapes::tgf_char);
 		}
 		prods_t terminal_string(const trv& t) {
 			prods_t r{};
@@ -1009,33 +1030,19 @@ private:
 				if ((ch | trv::nonterminal) == tgf_parser::unescaped_s) {
 					auto txt = ch | trv::terminals;
 					// unescaped_s may be a span-only leaf
-					if (txt.empty() && source_) {
-						auto& sp = ch.value_tree()
-							.value.second;
-						if (sp[0] < sp[1])
-							txt.assign(
-								source_ + sp[0],
-								sp[1] - sp[0]);
-					}
-					r = r + prods_t(txt);
+					if (txt.empty()) txt = span_text(ch);
+					r = r + raw_text(txt);
 				}
 				else {
 					auto txt = (ch | tgf_parser::escaped_s)
 						| trv::terminals;
 					// escaped_s children may be span-only;
 					// extract from escaped_s span
-					if ((txt.empty() || txt.size() == 1)
-						&& source_)
-					{
-						auto& sp = ch.value_tree()
-							.value.second;
-						if (sp[0] < sp[1])
-							txt.assign(
-								source_ + sp[0],
-								sp[1] - sp[0]);
-					}
-					r = r + prods_t(unescape(txt,
-						idni::escapes::tgf_string));
+					if ((txt.empty() || txt.size() == 1))
+						if (auto st = span_text(ch); !st.empty())
+							txt = std::move(st);
+					r = r + escaped_text(txt,
+						idni::escapes::tgf_string);
 				}
 			}
 			return r;
