@@ -540,8 +540,9 @@ Top two bits of the `uint16_t` value (`c & 0xC000`) encode severity:
 
 A parse error (`parse_error`) carries the attributes `loc`, `line` and
 `col`: the terminal position, its line and its column. An `invalid_utf8`
-error carries the same three, plus `byte`, the byte position of the bad
-byte in the input.
+error of a parse carries the same three, plus `byte`, the byte position of
+the bad byte in the input. Other `invalid_utf8` errors need not carry them.
+The error of `to_nfc()` carries `offset`.
 
 Predicates:
 
