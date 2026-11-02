@@ -4,6 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "net/line_address.h"
+#include "net/line_transport.h"
 
 #include <cstdint>
 #include <sstream>
@@ -24,6 +25,7 @@ static connect_target parsed(const std::string& text,
 {
 	auto r = parse_connect_address(text, rules);
 	REQUIRE(r.has_value());
+	CHECK(r.value().secure == text.starts_with("wss://"));
 	return r.value();
 }
 
@@ -42,6 +44,18 @@ static std::string home() {
 	auto h = fs::expand_home("~");
 	REQUIRE(h.has_value());
 	return h.value();
+}
+
+TEST_CASE("line limits keep the queue and CA file defaults") {
+	const line_limits defaults;
+	CHECK(defaults.ca_file.empty());
+
+	const line_limits positional{ 8, 2 };
+	CHECK(positional.max_line == 8);
+	CHECK(positional.timeout_seconds == 2);
+	CHECK(positional.connect_timeout_seconds == 30);
+	CHECK(positional.close_timeout_seconds == 5);
+	CHECK(positional.ca_file.empty());
 }
 
 TEST_SUITE("line address: local socket") {
@@ -125,6 +139,12 @@ TEST_SUITE("line address: tcp") {
 }
 
 TEST_SUITE("line address: websocket") {
+	TEST_CASE("a target keeps the default TLS flag") {
+		CHECK_FALSE(connect_target{}.secure);
+		connect_target t{ line_transport_kind::websocket, "",
+			"localhost", 4000, "/" };
+		CHECK_FALSE(t.secure);
+	}
 	TEST_CASE("the ws forms") {
 		auto t = parsed("ws://localhost:8080/api/v1");
 		CHECK(t.kind == line_transport_kind::websocket);
@@ -139,6 +159,37 @@ TEST_SUITE("line address: websocket") {
 		CHECK(t.host == "::1");
 		CHECK(t.port == 9);
 		CHECK(t.ws_path == "/");
+	}
+	TEST_CASE("the wss forms") {
+		auto t = parsed("wss://localhost:8080/api/v1");
+		CHECK(t.kind == line_transport_kind::websocket);
+		CHECK(t.host == "localhost");
+		CHECK(t.port == 8080);
+		CHECK(t.ws_path == "/api/v1");
+		t = parsed("wss://127.0.0.1");
+		CHECK(t.kind == line_transport_kind::websocket);
+		CHECK(t.host == "127.0.0.1");
+		CHECK(t.port == 4000);
+		CHECK(t.ws_path == "/");
+		t = parsed("wss://[::1]:9/");
+		CHECK(t.host == "::1");
+		CHECK(t.port == 9);
+		CHECK(t.ws_path == "/");
+		t = parsed("wss://[2001:db8::1]/api/v1?mode=1");
+		CHECK(t.host == "2001:db8::1");
+		CHECK(t.port == 4000);
+		CHECK(t.ws_path == "/api/v1?mode=1");
+	}
+	TEST_CASE("bad wss forms") {
+		for (const char* bad : { "wss://", "wss:///x",
+			"wss://localhost:0/", "wss://localhost:65536/",
+			"wss://localhost:/", "wss://localhost/a b",
+			"wss://localhost/a#b", "wss://user@localhost/",
+			"wss://[::1", "wss://[::1]x", "wss://[::g]",
+			"wss://localhost?query", "WSS://localhost" })
+		{
+			CHECK(refused(bad).find(bad) != std::string::npos);
+		}
 	}
 	TEST_CASE("bad ws forms") {
 		refused("ws://localhost:0/");

@@ -12,6 +12,7 @@
 #endif
 
 #include "line_transport.h"
+#include "tls_trust.h"
 
 #include <algorithm>
 #include <array>
@@ -32,8 +33,18 @@
 #endif
 
 #include <boost/asio.hpp>
+#include <boost/asio/ssl.hpp>
 #include <boost/beast/core.hpp>
+#include <boost/beast/ssl/ssl_stream.hpp>
 #include <boost/beast/websocket.hpp>
+
+#include <openssl/ssl.h>
+#include <openssl/x509_vfy.h>
+
+// Other OpenSSL headers compile, but the BoringSSL link then misses symbols.
+#ifndef OPENSSL_IS_BORINGSSL
+#error "tauparser_net links BoringSSL, but the compiler found other OpenSSL headers"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -49,6 +60,7 @@ namespace {
 
 namespace ba = boost::asio;
 namespace beast = boost::beast;
+namespace ssl = boost::asio::ssl;
 using ba::ip::tcp;
 using boost::system::error_code;
 
@@ -78,6 +90,26 @@ error_code run_bounded(ba::io_context& io, size_t seconds, Start start,
 	io.restart();
 	io.run();
 	return ba::error::timed_out;
+}
+
+// True for an IPv4 or IPv6 literal. The address parser strips the
+// brackets of an IPv6 host.
+bool is_ip_address(const std::string& host) {
+	error_code ec;
+	ba::ip::make_address(host, ec);
+	return !ec;
+}
+
+// Build the stream over its next layer. A secure stream passes the SSL
+// context to the next layer; a plain socket does not.
+template <typename NextLayer>
+beast::websocket::stream<NextLayer> make_websocket_stream(
+	ba::io_context& io, ssl::context* ssl_ctx)
+{
+	if constexpr (requires { NextLayer(io, *ssl_ctx); })
+		return beast::websocket::stream<NextLayer>(io, *ssl_ctx);
+	else
+		return beast::websocket::stream<NextLayer>(io);
 }
 
 // tcp, a Unix domain socket or a Windows named pipe.
@@ -191,13 +223,19 @@ struct stream_line_transport final : line_transport {
 };
 
 // One text message is one line.
+template <typename NextLayer>
 struct websocket_line_transport final : line_transport {
 	ba::io_context io;
-	beast::websocket::stream<tcp::socket> ws{ io };
+	std::unique_ptr<ssl::context> ssl_ctx;
+	beast::websocket::stream<NextLayer> ws;
 	line_limits limits;
 	std::optional<message_buffer> buf;
 
-	explicit websocket_line_transport(const line_limits& l) : limits(l) {
+	explicit websocket_line_transport(const line_limits& l,
+			std::unique_ptr<ssl::context> ctx = nullptr)
+		: ssl_ctx(std::move(ctx)),
+		  ws(make_websocket_stream<NextLayer>(io, ssl_ctx.get())),
+		  limits(l) {
 		buf.emplace();
 		ws.read_message_max(l.max_line);
 	}
@@ -213,17 +251,26 @@ struct websocket_line_transport final : line_transport {
 		beast::get_lowest_layer(ws).cancel(ignored);
 	}
 
-	bool handshake(const std::string& host, const std::string& path) {
+	diagnostics::result<void> handshake(const std::string& host_name,
+			const std::string& host_port, const std::string& path) {
+		auto r = handshake_next_layer(ws.next_layer(), host_name);
+		if (!r.has_value()) return r;
 		size_t n = 0;
 		const auto ec = run_bounded(io, limits.connect_timeout_seconds,
-			[this, &host, &path](auto done) {
-				ws.async_handshake(host, path,
+			[this, &host_port, &path](auto done) {
+				ws.async_handshake(host_port, path,
 					[done](error_code e) mutable { done(e, 0); });
 			},
 			[this] { cancel(); }, n);
-		if (ec) return false;
+		if (ec) {
+			// The path can hold a token, so the text names only the host.
+			r.error(diagnostics::code::io_error,
+				parser_strings::messages::connect_server_failed,
+				{ { parser_strings::label::value, host_port } });
+			return r;
+		}
 		ws.text(true);
-		return true;
+		return r.with_value();
 	}
 
 	bool write(ba::const_buffer message) {
@@ -281,6 +328,62 @@ struct websocket_line_transport final : line_transport {
 			sock.close(ignored);
 		}
 		buf.reset();
+	}
+
+private:
+	// A stream under the WebSocket can add its own handshake. The close of
+	// the WebSocket also shuts down that stream.
+	diagnostics::result<void> handshake_next_layer(tcp::socket&,
+			const std::string&) {
+		diagnostics::result<void> r;
+		return r.with_value();
+	}
+
+	diagnostics::result<void> handshake_next_layer(
+			beast::ssl_stream<tcp::socket>& layer,
+			const std::string& host) {
+		diagnostics::result<void> r;
+		SSL* ssl = layer.native_handle();
+		if (is_ip_address(host)) {
+			// An IP is checked against the IP entries; no SNI for it.
+			X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl),
+				host.c_str());
+		} else {
+			if (SSL_set1_host(ssl, host.c_str()) != 1
+					|| SSL_set_tlsext_host_name(ssl, host.c_str()) != 1) {
+				r.error(diagnostics::code::io_error,
+					parser_strings::messages::net_tls_handshake_failed,
+					{ { parser_strings::label::value, host } });
+				return r;
+			}
+			// The common name of the subject is no host name.
+			SSL_set_hostflags(ssl, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
+		}
+		size_t n = 0;
+		const auto ec = run_bounded(io, limits.connect_timeout_seconds,
+			[&layer](auto done) {
+				layer.async_handshake(ssl::stream_base::client,
+					[done](error_code e) mutable { done(e, 0); });
+			},
+			[this] { cancel(); }, n);
+		if (!ec) return r.with_value();
+		const long verify = SSL_get_verify_result(ssl);
+		if (verify == X509_V_ERR_HOSTNAME_MISMATCH
+				|| verify == X509_V_ERR_IP_ADDRESS_MISMATCH)
+			r.error(diagnostics::code::io_error,
+				parser_strings::messages::net_tls_host_mismatch,
+				{ { parser_strings::label::value, host } });
+		// BoringSSL gives X509_V_ERR_INVALID_CALL when the handshake stops
+		// before the certificate check.
+		else if (verify != X509_V_OK && verify != X509_V_ERR_INVALID_CALL)
+			r.error(diagnostics::code::io_error,
+				parser_strings::messages::net_tls_untrusted,
+				{ { parser_strings::label::value, host } });
+		else
+			r.error(diagnostics::code::io_error,
+				parser_strings::messages::net_tls_handshake_failed,
+				{ { parser_strings::label::value, host } });
+		return r;
 	}
 };
 
@@ -398,6 +501,12 @@ line_result local_connect(const std::string& path, const line_limits& limits)
 diagnostics::result<std::unique_ptr<line_transport>> line_connect(
 	const connect_target& target, const line_limits& limits)
 {
+	if (target.secure && target.kind != line_transport_kind::websocket) {
+		line_result res;
+		res.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::net_bad_address);
+		return res;
+	}
 	switch (target.kind) {
 	case line_transport_kind::local_socket:
 		return local_connect(target.path, limits);
@@ -412,20 +521,42 @@ diagnostics::result<std::unique_ptr<line_transport>> line_connect(
 	}
 	case line_transport_kind::websocket: {
 		line_result res;
-		auto t = std::make_unique<websocket_line_transport>(limits);
-		if (!tcp_open(t->io, t->ws.next_layer(), target,
-				limits.connect_timeout_seconds, res))
-			return res;
-		std::string host = target.host.find(':') == std::string::npos
-			? target.host : "[" + target.host + "]";
-		host += ":" + std::to_string(target.port);
-		if (!t->handshake(host, target.ws_path)) {
-			res.error(diagnostics::code::io_error,
-				parser_strings::messages::connect_server_failed,
-				{ { parser_strings::label::value,
-					"ws://" + host + target.ws_path } });
+		if (target.host.empty()) {
+			res.error(diagnostics::code::invalid_argument,
+				parser_strings::messages::net_bad_address);
 			return res;
 		}
+		const std::string host = target.host.find(':') == std::string::npos
+			? target.host : "[" + target.host + "]";
+		const std::string host_port =
+			host + ":" + std::to_string(target.port);
+		if (target.secure) {
+			auto ctx = std::make_unique<ssl::context>(
+				ssl::context::tls_client);
+			SSL_CTX_set_min_proto_version(ctx->native_handle(),
+				TLS1_2_VERSION);
+			ctx->set_verify_mode(ssl::verify_peer);
+			if (!res.merge_ok(load_trust_store(*ctx, limits.ca_file)))
+				return res;
+			auto t = std::make_unique<websocket_line_transport<
+				beast::ssl_stream<tcp::socket>>>(limits,
+					std::move(ctx));
+			if (!tcp_open(t->io, beast::get_lowest_layer(t->ws),
+					target, limits.connect_timeout_seconds, res))
+				return res;
+			if (!res.merge_ok(t->handshake(target.host, host_port,
+					target.ws_path)))
+				return res;
+			return res.with_value(std::move(t));
+		}
+		auto t = std::make_unique<websocket_line_transport<tcp::socket>>(
+			limits);
+		if (!tcp_open(t->io, beast::get_lowest_layer(t->ws), target,
+				limits.connect_timeout_seconds, res))
+			return res;
+		if (!res.merge_ok(t->handshake(target.host, host_port,
+				target.ws_path)))
+			return res;
 		return res.with_value(std::move(t));
 	}
 	}
