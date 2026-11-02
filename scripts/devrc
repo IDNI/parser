@@ -197,7 +197,8 @@ git_submodules_init() {
 	status_output="$(git submodule status)"
 	while IFS= read -r line <&3; do
 		[[ -z $line ]] && continue
-		submod="$(awk '{print $2}' <<<"$line")"
+		submod="${line#* }"
+		submod="${submod%% *}"
 		case $line in
 		-*)
 			echo "Initializing submodule ${submod}"
@@ -205,7 +206,7 @@ git_submodules_init() {
 			;;
 		+*)
 			[[ -n ${TAU_SKIP_SUBMODULE_CHECK:-} ]] && continue
-			current="$(awk '{print $1}' <<<"$line")"
+			current="${line%% *}"
 			pinned="$(git rev-parse --short=8 "HEAD:./${submod}" 2>/dev/null)"
 			echo ""
 			echo "Warning: submodule ${submod} is not at the commit pinned by HEAD"
@@ -739,9 +740,9 @@ dep_prebuilt() {
 	echo "Verifying checksum"
 	local actual
 	if [[ "$sha_tool" == sha256sum ]]; then
-		actual="$(sha256sum "$archive" | awk '{print $1}')"
+		read -r actual _ < <(sha256sum "$archive") || return 1
 	else
-		actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+		read -r actual _ < <(shasum -a 256 "$archive") || return 1
 	fi
 	if [[ "$actual" != "$sha256" ]]; then
 		echo "Checksum mismatch for ${url}"
