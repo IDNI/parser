@@ -5,11 +5,12 @@
 #define __TGF_PARSER_H__
 
 #include "parser.h"
+#include "recoders.h"
 
 namespace tgf_parser_data {
 
 using char_type     = char;
-using terminal_type = char;
+using terminal_type = char32_t;
 
 inline static constexpr size_t nt_bits = 7;
 
@@ -40,11 +41,11 @@ inline ::idni::nonterminals<char_type, terminal_type>& nts() {
 
 inline std::vector<terminal_type>& terminals() {
 	static std::vector<terminal_type> v{
-	'\0', '[', ']', '=', '>', '.', '|', '&', ':', 
-	'?', '+', '*', '~', '(', ')', '{', '}', '0', 'x', 
-	'_', '\'', '\\', '"', 'a', 'b', 'f', 'n', 'r', 't', 
-	'v', '/', 'X', 'u', 'U', '@', ';', '-', ',', 's', 
-	'#', ' ', '\t', '\r', '\n', 
+	U'\0', U'[', U']', U'=', U'>', U'.', U'|', U'&', U':', 
+	U'?', U'+', U'*', U'~', U'(', U')', U'{', U'}', U'0', U'x', 
+	U'_', U'\'', U'\\', U'"', U'a', U'b', U'f', U'n', U'r', U't', 
+	U'v', U'/', U'X', U'u', U'U', U'@', U';', U'-', U',', U's', 
+	U'#', U' ', U'\t', U'\r', U'\n', 
 };
 	return v;
 }
@@ -56,8 +57,9 @@ inline ::idni::char_class_fns<terminal_type>& char_classes() {
 		"alnum",
 		"alpha",
 		"space",
-		"printable",
 		"xdigit",
+	}, {
+		{ "unicode_printable", "printable" },
 	}, nts());
 	return v;
 }
@@ -91,6 +93,8 @@ inline ::idni::grammar<char_type, terminal_type>::options&
 
 inline auto make_parser_options() {
 	auto o = ::idni::default_parser_options<char_type, terminal_type>();
+	o.codec.decode = idni::utf8_to_u32_conv;
+	o.codec.encode = idni::u32_to_utf8_conv;
 	return o;
 }
 
@@ -546,7 +550,7 @@ struct tgf_parser_nonterminals {
 #	pragma warning(push)
 #	pragma warning(disable : 4324)
 #endif
-struct tgf_parser : public idni::parser<char, char>, public tgf_parser_nonterminals {
+struct tgf_parser : public idni::parser<char, char32_t>, public tgf_parser_nonterminals {
 	static tgf_parser& instance() {
 		static tgf_parser inst;
 		return inst;
