@@ -526,6 +526,28 @@ bool parser<C, T>::negative(const item& i) const {
 	return g[i.prod][i.con].neg;
 }
 template <typename C, typename T>
+template <typename R>
+std::map<size_t, size_t> parser<C, T>::lead_conjuncts(const R& items,
+	size_t nt, size_t from, size_t set) const
+{
+	std::map<size_t, size_t> leads;
+	for (const item& i : items) {
+		if (i.from != from || i.set != set || !completed(i)
+			|| negative(i) || !g.conjunctive(i.prod)
+			|| g(i.prod).n() != nt) continue;
+		auto [it, added] = leads.emplace(i.prod, i.con);
+		if (!added && i.con < it->second) it->second = i.con;
+	}
+	return leads;
+}
+template <typename C, typename T>
+bool parser<C, T>::gives_children(const std::map<size_t, size_t>& leads,
+	const item& i) const
+{
+	auto it = leads.find(i.prod);
+	return it == leads.end() || it->second == i.con;
+}
+template <typename C, typename T>
 bool parser<C, T>::nt_still_completed(size_t nt_id, size_t from, size_t set)
 	const
 {
@@ -1868,15 +1890,20 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			for (const item& cur : sorted_citem[{ nt, from }])
 				if (cur.set == set) bin_items.push_back(cur);
 		const auto& cands = temp ? bin_items : S[set].values();
+		const auto leads = any_conj ? lead_conjuncts(cands, nt, from, set)
+			: std::map<size_t, size_t>{};
 		auto matches_cand = [&](const item& cur) {
-			return temp || matches(cur);
+			return (temp || matches(cur)) && gives_children(leads, cur);
 		};
 
 		if (ad_allowed) {
-			size_t best_prod = SIZE_MAX;
+			// the conjunct index decides among the conjuncts of one
+			// production, so the chart order does not
+			std::pair<size_t, size_t> best{ SIZE_MAX, SIZE_MAX };
 			for (auto& cur : cands) {
 				if (!matches_cand(cur)) continue;
-				if (cur.prod >= best_prod) continue;
+				if (std::pair<size_t, size_t>{ cur.prod, cur.con }
+					>= best) continue;
 				pnodes nxtlits;
 				pnodes_set cur_packs;
 				if (o.binarize)
@@ -1885,7 +1912,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 					sbl_chd_forest(cur, nxtlits,
 						cur.set, cur_packs);
 				if (!cur_packs.empty()) {
-					best_prod = cur.prod;
+					best = { cur.prod, cur.con };
 					packs = std::move(cur_packs);
 				}
 			}
@@ -2244,10 +2271,13 @@ void parser<C, T>::derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
 	T ch = in_->tat(pos);
 	for (size_t p : g.enabled_source_prods(nt)) {
 		if (!g.rule_prod_accepts(p, ch)) continue;
+		// the first positive conjunct gives the children, the others
+		// are checks
 		for (const lits<C, T>& cj : g[p]) {
 			if (cj.neg) continue;
 			packs.insert({ pnode(cj[0], { pos, pos + 1 }) });
 			if (ad_allowed) return;
+			break;
 		}
 	}
 }
@@ -2297,7 +2327,7 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 		//auto& nxtset = sorted_citem[root.n()][root.second[0]];
 		pnodes_set ambset, cambset;
 		std::set<pnode> snodes;
-		size_t last_p = SIZE_MAX;
+		size_t last_p = SIZE_MAX, last_c = SIZE_MAX;
 		auto check_allowed = [this](const pnode &cnode) {
 			if (g.opt().auto_disambiguate == false) return false;
 			for (auto &nt : g.opt().nodisambig_list)
@@ -2333,10 +2363,14 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 			f[root] = ambset;
 		} else {
 			auto &nxtset = sorted_citem[{ root.first.n(), root.second[0] }];
+			const auto leads = any_conj ? lead_conjuncts(nxtset,
+				root.first.n(), root.second[0], root.second[1])
+				: std::map<size_t, size_t>{};
 
 			for (auto& cur : nxtset) {
 				// print(std::cout << "cur: ", cur) << std::endl;
 				if (cur.set != root.second[1]) continue;
+				if (!gives_children(leads, cur)) continue;
 				pnode cnode(completed(cur) /*&& !negative(cur)*/
 					? g(cur.prod) : g.nt(root.first.n()),
 					{ cur.from, cur.set });
@@ -2352,15 +2386,20 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 				}
 
 				// resolve ambiguity across productions, due to different earley items
-				// with different prod id
+				// with different prod id, and across the conjuncts of one
+				// production, so that the chart order does not decide
 				if (allowed_disambg) {
 					if (cambset.size()) { // any new sub forest
 						if (ambset.size() == 0) // first time if
-							last_p = cur.prod, ambset = cambset;
+							last_p = cur.prod, last_c = cur.con,
+							ambset = cambset;
 						else {
 							// get the smallest one
-							if (last_p > cur.prod) ambset.clear(),
+							if (last_p > cur.prod || (last_p == cur.prod
+								&& last_c > cur.con))
+								ambset.clear(),
 								last_p = cur.prod,
+								last_c = cur.con,
 								ambset = cambset;
 						}
 					}

@@ -856,6 +856,134 @@ TEST_SUITE("regression: binarize modes") {
 			{ true });
 	}
 
+	const string empty_conj_rules = "s => ' '.\nr => 'c' | null.\n"
+		"ne => 'c'.\ne => 'c' | null.\nq => r.\n";
+
+	TEST_CASE("a conjunction is empty only when every conjunct can be") {
+		check_modes("start => s (r & ne) 'b'.\n" + empty_conj_rules,
+			{ " cb" }, { " b" });
+		check_modes("start => ' ' (r & ne) 'b'.\n" + empty_conj_rules,
+			{ " cb" }, { " b" });
+		check_modes("start => s (ne & r) 'b'.\n" + empty_conj_rules,
+			{ " cb" }, { " b" });
+		check_modes("start => s (r & e) 'b'.\n" + empty_conj_rules,
+			{ " b", " cb" });
+	}
+
+	TEST_CASE("an empty conjunction with a negated conjunct") {
+		check_modes("start => s (r & ~ne) 'b'.\n" + empty_conj_rules,
+			{ " b" }, { " cb" });
+		check_modes("start => s (r & ~e) 'b'.\n" + empty_conj_rules,
+			{}, { " b", " cb" });
+		check_modes("start => s (r & ne & ~s) 'b'.\n" + empty_conj_rules,
+			{ " cb" }, { " b" });
+	}
+
+	TEST_CASE("an empty conjunct by a nested rule") {
+		check_modes("start => s (q & ne) 'b'.\n" + empty_conj_rules,
+			{ " cb" }, { " b" });
+		check_modes("start => s w 'b'.\nw => v.\nv => q & ne.\n"
+			+ empty_conj_rules, { " cb" }, { " b" });
+		check_modes("start => s (q & e) 'b'.\n" + empty_conj_rules,
+			{ " b", " cb" });
+	}
+
+	// The parse of `in` has `trees` trees in each mode.
+	static void check_tree_count(const string& tgf_src, const string& in,
+		size_t trees)
+	{
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, tgf_src);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const vector<size_t> lags = { 1, 0 }, no_lag = { 1 };
+		for (auto tp : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+		for (bool bin : { false, true })
+		for (bool gc : { false, true })
+		for (size_t lag : gc ? lags : no_lag) {
+			parser<char>::options o;
+			o.binarize = bin;
+			parser<char> p(g, o);
+			auto r = p.parse(in.data(), in.size(), { .tree_path = tp,
+				.enable_gc = gc, .gc_lag = lag });
+			const string name = mode_name(in, bin, gc, lag, tp);
+			REQUIRE_MESSAGE(r.found, name);
+			CHECK_MESSAGE(r.count_trees() == trees, name);
+		}
+	}
+
+	TEST_CASE("both sibling conjunctions match") {
+		const string both = "start => w.\nw => t | u.\n"
+			"t => d & n.\nu => d & ~k.\nn => d & ~c.\nk => c.\n"
+			"d => c | \"int\".\nc => \"const\".\n";
+		check_modes(both, { "int" }, { "const" });
+		check_tree_count("@disable disambiguation.\n" + both, "int", 2);
+	}
+
+	// one character for the derived class path, two for the chart path
+	const string conj_one = "start => x 'b'.\nx => a & c.\n"
+		"a => 'a'.\nc => 'a'.\n";
+	const string conj_two = "start => x 'b'.\nx => a & c.\n"
+		"a => \"aa\".\nc => 'a' 'a'.\n";
+
+	TEST_CASE("a conjunction has one tree") {
+		const string off = "@disable disambiguation.\n";
+		check_tree_count(off + conj_one, "ab", 1);
+		check_tree_count(off + conj_two, "aab", 1);
+		check_tree_count(off + "start => x 'b'.\nx => a & c & ~d.\n"
+			"a => \"aa\".\nc => 'a' 'a'.\nd => \"ab\".\n", "aab", 1);
+		check_modes(conj_one, { "ab" });
+		check_modes(conj_two, { "aab" });
+		check_modes(off + conj_two, { "aab" });
+	}
+
+	TEST_CASE("a real ambiguity under a conjunction stays") {
+		const string amb = "@disable disambiguation.\n"
+			"start => x 'b'.\nx => (p | q) & c.\n"
+			"p => \"aa\".\nq => 'a' 'a'.\nc => \"aa\".\n";
+		check_tree_count(amb, "aab", 2);
+		check_tree_count("@disable disambiguation.\n"
+			"start => x 'b'.\nx => (p | q) & c.\n"
+			"p => 'a'.\nq => 'a'.\nc => 'a'.\n", "ab", 2);
+	}
+
+	TEST_CASE("a conjunction node shows its first positive conjunct") {
+		// `a` comes before `c` in the symbol table, so only the grammar
+		// text puts `c` first
+		const string g = "start => a x.\nx => ~d & c & a.\n"
+			"a => \"aa\".\nc => 'a' 'a'.\nd => \"ab\".\n";
+		check_modes(g, { "aaaa" });
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, g);
+		REQUIRE(gr.has_value());
+		grammar<char> gg = std::move(gr).value();
+		for (auto tp : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+		{
+			mode_tree m = parse_mode(gg, "aaaa", false, false, tp);
+			REQUIRE(m.found);
+			// the line after the node `x` names its child
+			auto name_of = [](const string& line) {
+				const size_t b = line.find_first_not_of(" \t");
+				if (b == string::npos) return string();
+				size_t e = b;
+				while (e < line.size() && (isalnum(
+					static_cast<unsigned char>(line[e]))
+					|| line[e] == '_')) ++e;
+				return line.substr(b, e - b);
+			};
+			istringstream lines(m.shaped);
+			string child;
+			for (string line; getline(lines, line);)
+				if (name_of(line) == "x") {
+					getline(lines, line), child = name_of(line);
+					break;
+				}
+			CHECK_MESSAGE(child == "c", m.shaped);
+		}
+	}
+
 	TEST_CASE("nested rules and repetitions") {
 		check_modes(
 			"@use char class digit, space.\n"
@@ -864,56 +992,6 @@ TEST_SUITE("regression: binarize modes") {
 			"item => digit+ | '(' _ list _ ')'.\n"
 			"_ => space*.\n",
 			{ "1", "1,2", "12 , (3, 4), 5", "((1))" });
-	}
-}
-
-TEST_SUITE("grammar: a nullable conjunction") {
-
-	// The parse of each text in `ok` is found, and of each in `bad` is not.
-	static void check_parses(const string& tgf_src,
-		const vector<string>& ok, const vector<string>& bad)
-	{
-		nonterminals<char> nts;
-		auto gr = tgf<char>::from_string(nts, tgf_src);
-		REQUIRE(gr.has_value());
-		grammar<char> g = std::move(gr).value();
-		parser<char> p(g);
-		for (const string& in : ok)
-			CHECK_MESSAGE(p.parse(in.data(), in.size()).found, in);
-		for (const string& in : bad)
-			CHECK_MESSAGE(!p.parse(in.data(), in.size()).found, in);
-	}
-
-	const string empty_conj_rules = "s => ' '.\nr => 'c' | null.\n"
-		"ne => 'c'.\ne => 'c' | null.\nq => r.\n";
-
-	TEST_CASE("a conjunction is empty only when every conjunct can be") {
-		check_parses("start => s (r & ne) 'b'.\n" + empty_conj_rules,
-			{ " cb" }, { " b" });
-		check_parses("start => ' ' (r & ne) 'b'.\n" + empty_conj_rules,
-			{ " cb" }, { " b" });
-		check_parses("start => s (ne & r) 'b'.\n" + empty_conj_rules,
-			{ " cb" }, { " b" });
-		check_parses("start => s (r & e) 'b'.\n" + empty_conj_rules,
-			{ " b", " cb" }, {});
-	}
-
-	TEST_CASE("an empty conjunction with a negated conjunct") {
-		check_parses("start => s (r & ~ne) 'b'.\n" + empty_conj_rules,
-			{ " b" }, { " cb" });
-		check_parses("start => s (r & ~e) 'b'.\n" + empty_conj_rules,
-			{}, { " b", " cb" });
-		check_parses("start => s (r & ne & ~s) 'b'.\n" + empty_conj_rules,
-			{ " cb" }, { " b" });
-	}
-
-	TEST_CASE("an empty conjunct by a nested rule") {
-		check_parses("start => s (q & ne) 'b'.\n" + empty_conj_rules,
-			{ " cb" }, { " b" });
-		check_parses("start => s w 'b'.\nw => v.\nv => q & ne.\n"
-			+ empty_conj_rules, { " cb" }, { " b" });
-		check_parses("start => s (q & e) 'b'.\n" + empty_conj_rules,
-			{ " b", " cb" }, {});
 	}
 }
 
