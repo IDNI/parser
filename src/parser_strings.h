@@ -243,6 +243,8 @@ struct messages {
 		"A nonterminal name is used by the generated code, so the "
 		"generated code renames it";
 	static constexpr sv empty_grammar = "The grammar has no production";
+	static constexpr sv highlight_option_needs_own_grammar =
+		"Only a highlighter that compiles its own grammar sets an option";
 	// character class load errors
 	static constexpr sv unknown_char_class     = "unknown character class";
 	static constexpr sv char_class_old_name    =

@@ -523,7 +523,7 @@ inline basic_syntax_highlighting<T>::basic_syntax_highlighting(
 	if (!gr.has_value()) return;
 	own_g_ = std::make_unique<grammar<char, T>>(std::move(gr).value());
 	own_g_->negation_cycles().print(ss);
-	diagnostics_ = ss.str();
+	diagnostics_ = grammar_diagnostics_ = ss.str();
 	own_p_ = std::make_unique<parser_type>(*own_g_,
 		default_parser_options<char, T>());
 	p_ = own_p_.get();
@@ -540,9 +540,35 @@ inline basic_syntax_highlighting<T>::basic_syntax_highlighting(
 }
 
 template <typename T>
+inline diagnostics::result<void> basic_syntax_highlighting<T>::set_option(
+	std::string_view name, std::string_view text)
+{
+	diagnostics::result<void> r;
+	if (!own_g_) return r.with_error(diagnostics::code::unsupported_operation,
+		parser_strings::messages::highlight_option_needs_own_grammar);
+	if (!own_opts_) {
+		auto opts = std::make_unique<options_repository>();
+		{
+			options_scope scope(*opts);
+			if (!r.merge_ok(own_g_->bind_options())) return r;
+		}
+		own_opts_ = std::move(opts);
+	}
+	if (!r.merge_ok(own_opts_->set_text(name, text))) return r;
+	own_p_ = std::make_unique<parser_type>(*own_g_,
+		default_parser_options<char, T>());
+	p_ = own_p_.get();
+	classifier_ = classifier_type{};
+	diagnostics_ = grammar_diagnostics_;
+	setup(heuristics_arg_);
+	return r;
+}
+
+template <typename T>
 inline void basic_syntax_highlighting<T>::setup(
 	std::optional<bool> heuristics)
 {
+	heuristics_arg_ = heuristics;
 	const grammar<char, T>& g = p_->get_grammar();
 	heuristics_ = heuristics.has_value()
 		? *heuristics : g.opt().highlight_heuristics;

@@ -5,6 +5,7 @@
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,17 @@ static std::vector<std::string> get_token_types() {
 static std::vector<std::string> get_token_modifiers() {
 	return highlighter_type::get_token_modifiers();
 }
+// The printed report of the failure, or "" when the option is set.
+static std::string set_option(highlighter_type& hl, const std::string& name,
+	const std::string& text)
+{
+	auto r = hl.set_option(name, text);
+	if (!r.has_error()) return "";
+	std::ostringstream ss;
+	// an editor panel shows no terminal colors
+	r.report().print(ss, idni::term::colors(false));
+	return ss.str();
+}
 
 EMSCRIPTEN_BINDINGS(syntax_highlighting) {
 	em::class_<highlighter_type>("syntax_highlighting")
@@ -30,6 +42,7 @@ EMSCRIPTEN_BINDINGS(syntax_highlighting) {
 		.function("nt_count",     &highlighter_type::nt_count)
 		.function("get_nt_name",  &highlighter_type::get_nt_name)
 		.function("get_nt_type",  &highlighter_type::get_nt_type)
+		.function("set_option",   &set_option)
 		;
 
 	em::function("get_token_types",     &get_token_types);

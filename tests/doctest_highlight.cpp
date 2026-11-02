@@ -1097,4 +1097,74 @@ TEST_CASE("byte tokens of a highlighter with no grammar give an error") {
 	CHECK(r.report().first_error_code() == diagnostics::code::no_grammar);
 }
 
+// --- set_option ---
+
+// The type name of the one token of @p src, or "" when the count is not one.
+string only_type(syntax_highlighting& hl, const string& src) {
+	auto tokens = decode(hl.get_tokens(src), src);
+	return tokens.size() == 1 ? tokens[0].type : "";
+}
+
+TEST_CASE("set_option start parses from another nonterminal") {
+	syntax_highlighting hl(
+		"@highlight keyword : kw; comment : word.\n"
+		"start => kw.\nother => word.\nkw => \"a\".\nword => \"b\".\n");
+	REQUIRE(hl.good());
+	CHECK(only_type(hl, "b") != "comment");
+	auto r = hl.set_option("start", "other");
+	REQUIRE_FALSE(r.has_error());
+	CHECK(only_type(hl, "b") == "comment");
+}
+
+TEST_CASE("set_option dynamic gives the values of a @dynamic nonterminal") {
+	syntax_highlighting hl(
+		"@dynamic tn defaults v.\n@highlight keyword : tn.\nstart => tn.\n");
+	REQUIRE(hl.good());
+	CHECK(only_type(hl, "v") == "keyword");
+	CHECK(only_type(hl, "w") != "keyword");
+	auto r = hl.set_option("dynamic", "tn=v,tn=w");
+	REQUIRE_FALSE(r.has_error());
+	CHECK(only_type(hl, "w") == "keyword");
+	CHECK(only_type(hl, "v") == "keyword");
+}
+
+TEST_CASE("set_option keeps the directives of the grammar") {
+	syntax_highlighting hl(
+		"@start other.\n@highlight comment : word.\n"
+		"start => \"a\".\nother => word.\nword => \"b\".\n");
+	REQUIRE(hl.good());
+	REQUIRE(only_type(hl, "b") == "comment");
+	auto r = hl.set_option("auto-disambiguate", "false");
+	REQUIRE_FALSE(r.has_error());
+	CHECK(only_type(hl, "b") == "comment");
+}
+
+TEST_CASE("set_option of an unknown name or a bad value gives an error") {
+	syntax_highlighting hl("@highlight keyword : start.\nstart => \"a\".\n");
+	REQUIRE(hl.good());
+	CHECK(hl.set_option("no-such-option", "x").has_error());
+	CHECK(hl.set_option("start", "nosuch").has_error());
+	CHECK(only_type(hl, "a") == "keyword");
+}
+
+TEST_CASE("two highlighters keep their options apart") {
+	const string g = "@highlight keyword : kw; comment : word.\n"
+		"start => kw.\nother => word.\nkw => \"a\".\nword => \"b\".\n";
+	syntax_highlighting one(g), two(g);
+	REQUIRE(one.good());
+	REQUIRE(two.good());
+	REQUIRE_FALSE(one.set_option("start", "other").has_error());
+	CHECK(only_type(one, "b") == "comment");
+	CHECK(only_type(two, "a") == "keyword");
+	CHECK(only_type(two, "b") != "comment");
+}
+
+TEST_CASE("set_option on the grammar of another parser gives an error") {
+	auto& p = json_parser::instance();
+	basic_syntax_highlighting<char32_t> hl(p);
+	auto r = hl.set_option("start", "value");
+	CHECK(r.report().first_error_code()
+		== diagnostics::code::unsupported_operation);
+}
+
 #endif // PROJECT_SOURCE_DIR

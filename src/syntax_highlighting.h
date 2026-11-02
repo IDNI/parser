@@ -11,6 +11,7 @@
 #include <set>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <unordered_map>
 
@@ -18,6 +19,7 @@
 #include "recoders.h"
 #include "format/treemr/treemr.h"
 #include "utility/diagnostics.h"
+#include "utility/options.h"
 #include "utility/term_colors.h"
 #include "utility/text_position.h"
 #include "utility/utf8_offsets.h"
@@ -147,6 +149,12 @@ struct basic_syntax_highlighting
 	bool good() const { return good_; }
 	const std::string& diagnostics() const { return diagnostics_; }
 
+	/// Set the grammar option @p name from @p text, as `--<name> <text>`
+	/// of the tgf tool does, and build the parser again. A grammar of
+	/// another parser keeps the options of that parser, so it gives an error.
+	diagnostics::result<void> set_option(std::string_view name,
+		std::string_view text);
+
 	// Parse source text and return delta-encoded semantic tokens (VS Code wire format).
 	std::vector<uint32_t> get_tokens(const std::string& src);
 
@@ -175,6 +183,8 @@ private:
 	// a run of one type in bytes, before the split at line ends
 	struct run { uint32_t type; size_t start; size_t end; };
 
+	// the own grammar binds here, so two highlighters share no option
+	std::unique_ptr<options_repository> own_opts_;
 	std::unique_ptr<nonterminals<char, T>> own_nts_;
 	std::unique_ptr<grammar<char, T>> own_g_;
 	std::unique_ptr<parser_type> own_p_;
@@ -182,8 +192,11 @@ private:
 	const nonterminals<char, T>* nts_ = nullptr;
 	classifier_type classifier_;
 	std::string diagnostics_;
+	// the diagnostics of the grammar compile, before setup() adds its own
+	std::string grammar_diagnostics_;
 	bool good_ = false;
 	bool heuristics_ = false;
+	std::optional<bool> heuristics_arg_;
 
 	// Shaping for highlighting: all trimming and all inlining are disabled.
 	shaping_options highlight_shaping_;
