@@ -442,8 +442,17 @@ void char_class_fns<T>::operator()(size_t nt, const char_class_fn<T>& fn) {
 	this->ps.emplace(nt, std::map<T, size_t>{});
 }
 template <typename T>
+void char_class_fns<T>::range(size_t nt, T lo, T hi) {
+	(*this)(nt, [lo, hi](T c) { return lo <= c && c <= hi; });
+	ranges.emplace(nt, std::pair<T, T>{ lo, hi });
+}
+template <typename T>
 bool char_class_fns<T>::is_fn(size_t nt) const {
 	return fns.find(nt) != fns.end();
+}
+template <typename T>
+bool char_class_fns<T>::is_range(size_t nt) const {
+	return ranges.find(nt) != ranges.end();
 }
 template <typename T>
 bool char_class_fns<T>::is_derived(size_t nt) const {
@@ -543,6 +552,55 @@ char_class_fns<T> predefined_char_classes(
 	idni::diagnostics::report* diag)
 {
 	return predefined_char_classes<C, T>(cc_fn_names, {}, nts, diag);
+}
+
+template <typename C, typename T>
+idni::diagnostics::result<size_t> add_char_class_range(
+	[[maybe_unused]] char_class_fns<T>& cc,
+	[[maybe_unused]] nonterminals<C, T>& nts,
+	[[maybe_unused]] char32_t lo, [[maybe_unused]] char32_t hi,
+	[[maybe_unused]] const std::string& name)
+{
+	using namespace idni::parser_strings;
+	idni::diagnostics::result<size_t> r;
+	if constexpr (!std::is_same_v<T, char> && !std::is_same_v<T, char32_t>)
+		return r.with_error(idni::diagnostics::code::unsupported_operation,
+			messages::char_class_range_terminal);
+	else {
+		const char32_t limit = char_class_range_limit<T>();
+		const std::string from = detail::code_point_text(lo);
+		const std::string to = detail::code_point_text(hi);
+		if (lo > hi) return r.with_error(
+			idni::diagnostics::code::invalid_argument,
+			messages::char_class_range_reversed,
+			{ { label::from, from }, { label::to, to } });
+		if (hi > limit) return r.with_error(
+			idni::diagnostics::code::out_of_range,
+			messages::char_class_range_too_high,
+			{ { label::to, to },
+			{ label::limit, detail::code_point_text(limit) } });
+		// the TGF path refuses a surrogate end, so this path does too
+		auto surrogate = [](char32_t c) {
+			return c >= 0xD800 && c <= 0xDFFF;
+		};
+		if (surrogate(lo) || surrogate(hi)) return r.with_error(
+			idni::diagnostics::code::invalid_argument,
+			messages::char_class_range_end,
+			{ { label::from, from }, { label::to, to } });
+		std::string n = name.empty()
+			? "__E_range_" + from.substr(2) + "_" + to.substr(2) : name;
+		size_t nt = nts.get(from_str<C>(n));
+		// one name, one class: the same range twice is the same class
+		if (auto it = cc.ranges.find(nt); it != cc.ranges.end()
+			&& it->second == std::pair<T, T>{ static_cast<T>(lo),
+				static_cast<T>(hi) })
+					return r.with_value(nt);
+		if (cc.is_fn(nt)) return r.with_error(
+			idni::diagnostics::code::invalid_argument,
+			messages::char_class_name_twice, { { label::name, n } });
+		cc.range(nt, static_cast<T>(lo), static_cast<T>(hi));
+		return r.with_value(nt);
+	}
 }
 //-----------------------------------------------------------------------------
 template <typename C, typename T>
@@ -1688,10 +1746,14 @@ std::ostream& grammar<C, T>::print_data(std::ostream& os, std::string prep)
 	const
 {
 	os << "nonterminals:\n";
-	for (size_t i = 0; i != nts.size(); ++i)
+	for (size_t i = 0; i != nts.size(); ++i) {
 		os << prep << i << ": " << to_std_string(nts[i]) <<
 		(cc_fns.is_fn(i) ? (cc_fns.is_eof_fn(i) ?
-				" (eof)" : " (char class)") : "") << "\n";
+				" (eof)" : " (char class)") : "");
+		if (auto it = cc_fns.ranges.find(i); it != cc_fns.ranges.end())
+			os << " " << detail::range_text(it->second);
+		os << "\n";
+	}
 	print_internal_grammar(os << "productions:\n", prep);
 	os << "nonterminals to productions map:\n";
 	for (auto& x : ntsm) {

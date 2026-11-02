@@ -16,6 +16,9 @@
 #include "grammar_inspector.h"
 #include "format/json/json.h"
 #include "tgf/parser_gen.h"
+#ifdef PROJECT_SOURCE_DIR
+#include "fixtures/range_test_parser.generated.h"
+#endif
 
 #include <filesystem>
 #include <fstream>
@@ -1243,6 +1246,284 @@ TEST_CASE("a Unicode class and a plain class swap their names") {
 	CHECK_FALSE(parses<char32_t>(p, "a1٣"));
 	CHECK(parses<char32_t>(p, "u1٣"));
 	CHECK_FALSE(parses<char32_t>(p, "ux"));
+}
+
+// ---------------------------------------------------------------------------
+// code point ranges
+// ---------------------------------------------------------------------------
+
+// The parts of a grammar with three ranges, so a test can build a second
+// grammar from the same parts. The table is on the heap, so a moved
+// grammar keeps it.
+struct range_parts {
+	shared_ptr<nonterminals<char, char32_t>> nts =
+		make_shared<nonterminals<char, char32_t>>();
+	char_class_fns<char32_t> cc;
+	prods<char, char32_t> ps, start;
+};
+
+// start => low | wrap | mid | 'ę' mid. wrap => high. mid has the stable
+// name. The terminal is above U+00FF, so a cut char shows in the header.
+static range_parts make_range_parts() {
+	range_parts R;
+	auto& nts = *R.nts;
+	R.cc = predefined_char_classes<char, char32_t>({}, nts);
+	REQUIRE(add_char_class_range<char, char32_t>(R.cc, nts, 0x0, 0x41,
+		"low").has_value());
+	REQUIRE(add_char_class_range<char, char32_t>(R.cc, nts, 0xE0, 0xE5)
+		.has_value());
+	REQUIRE(add_char_class_range<char, char32_t>(R.cc, nts, 0x1F600,
+		0x10FFFF, "high").has_value());
+	prods<char, char32_t> low(nts("low")), high(nts("high")),
+		mid(nts("__E_range_00E0_00E5")), wrap(nts("wrap"));
+	R.start = prods<char, char32_t>(nts("start"));
+	R.ps(R.start, low | wrap | mid
+		| prods<char, char32_t>(U'\u0119') + mid);
+	R.ps(wrap, high);
+	return R;
+}
+
+static grammar<char, char32_t> make_range_grammar(const range_parts& R,
+	const char_class_fns<char32_t>& cc)
+{
+	return grammar<char, char32_t>(R.nts, R.ps, R.start, cc);
+}
+
+// UTF-8 text of each case and whether the grammar takes it.
+static const vector<pair<string, bool>> range_cases = {
+	{ string(1, '\0'), true },          // U+0000, the low end of low
+	{ "A", true }, { "B", false },      // the high end of low, its neighbor
+	{ "\xC3\x9F", false },              // U+00DF, below mid
+	{ "\xC3\xA0", true },               // U+00E0
+	{ "\xC3\xA5", true },               // U+00E5
+	{ "\xC3\xA6", false },              // U+00E6, above mid
+	{ "\xF0\x9F\x97\xBF", false },      // U+1F5FF, below high
+	{ "\xF0\x9F\x98\x80", true },       // U+1F600, 4-byte UTF-8
+	{ "\xF4\x8F\xBF\xBF", true },       // U+10FFFF
+	{ "AA", false },
+	{ "\xC4\x99\xC3\xA0", true },       // U+0119 U+00E0
+	{ "\xC3\xA9\xC3\xA0", false },      // U+00E9 U+00E0
+};
+
+template <typename P>
+static void check_range_cases(P& p) {
+	for (const auto& [in, ok] : range_cases) {
+		CAPTURE(in);
+		auto r = p.parse(in.data(), in.size());
+		CHECK(r.found == ok);
+	}
+}
+
+static void check_range_grammar(grammar<char, char32_t>& g) {
+	parser<char, char32_t> p(g, default_parser_options<char, char32_t>());
+	check_range_cases(p);
+}
+
+// The predicate of the class named name, at both ends and the neighbors.
+static void check_range_bounds(const char_class_fns<char32_t>& cc,
+	nonterminals<char, char32_t>& nts, const string& name,
+	char32_t lo, char32_t hi)
+{
+	size_t nt = nts.get(name);
+	REQUIRE(cc.is_range(nt));
+	CHECK(cc.ranges.at(nt) == pair<char32_t, char32_t>{ lo, hi });
+	const auto& fn = cc.fns.at(nt);
+	CHECK(fn(lo));
+	CHECK(fn(hi));
+	if (lo > 0) CHECK_FALSE(fn(lo - 1));
+	CHECK_FALSE(fn(hi + 1));
+}
+
+TEST_CASE("a range class accepts its ends and rejects the neighbors") {
+	range_parts R = make_range_parts();
+	check_range_bounds(R.cc, *R.nts, "low", 0x0, 0x41);
+	check_range_bounds(R.cc, *R.nts, "__E_range_00E0_00E5", 0xE0, 0xE5);
+	check_range_bounds(R.cc, *R.nts, "high", 0x1F600, 0x10FFFF);
+	auto g = make_range_grammar(R, R.cc);
+	check_range_grammar(g);
+}
+
+TEST_CASE("an ASCII range works with char terminals") {
+	nonterminals<char> nts;
+	auto cc = predefined_char_classes<char>({}, nts);
+	auto d = add_char_class_range<char>(cc, nts, '0', '9', "dig");
+	REQUIRE(d.has_value());
+	CHECK(*d == nts.get("dig"));
+	prods<char> ps, start(nts("start")), dig(nts("dig"));
+	ps(start, dig + dig);
+	grammar<char> g(nts, ps, start, cc);
+	parser<char> p(g);
+	CHECK(parses<char>(p, "09"));
+	CHECK(parses<char>(p, "50"));
+	CHECK_FALSE(parses<char>(p, "/0"));
+	CHECK_FALSE(parses<char>(p, "9:"));
+}
+
+TEST_CASE("a range above U+007F with char terminals is an error") {
+	nonterminals<char> nts;
+	auto cc = predefined_char_classes<char>({}, nts);
+	auto r = add_char_class_range<char>(cc, nts, 'a', 0x80, "r");
+	CHECK(report_error(r.report(), "above the terminal type", "U+0080"));
+	CHECK_FALSE(r.has_value());
+	CHECK(cc.ranges.empty());
+	CHECK(add_char_class_range<char>(cc, nts, 0x0, 0x7F, "r")
+		.has_value());
+}
+
+TEST_CASE("a range with char16_t terminals is an error") {
+	nonterminals<char, char16_t> nts;
+	char_class_fns<char16_t> cc;
+	auto r = add_char_class_range<char, char16_t>(cc, nts, 0x61, 0x7A);
+	CHECK_FALSE(r.has_value());
+	CHECK(report_error(r.report(), "needs char or char32_t", ""));
+	CHECK(cc.ranges.empty());
+}
+
+TEST_CASE("a reversed range, a range above U+10FFFF, a surrogate end and a used name are errors") {
+	nonterminals<char, char32_t> nts;
+	auto cc = predefined_char_classes<char, char32_t>({ "digit" }, nts);
+	auto rev = add_char_class_range<char, char32_t>(cc, nts, 0x42, 0x41);
+	CHECK(report_error(rev.report(), "ends before it starts", "U+0042"));
+	auto high = add_char_class_range<char, char32_t>(cc, nts, 0x0,
+		0x110000);
+	CHECK(report_error(high.report(), "above the terminal type",
+		"U+110000"));
+	auto twice = add_char_class_range<char, char32_t>(cc, nts, 0x30, 0x39,
+		"digit");
+	CHECK(report_error(twice.report(), "used twice", "digit"));
+	auto low_surrogate = add_char_class_range<char, char32_t>(cc, nts,
+		0xD800, 0xE000);
+	CHECK(report_error(low_surrogate.report(), "not one Unicode scalar",
+		"U+D800"));
+	auto high_surrogate = add_char_class_range<char, char32_t>(cc, nts,
+		0x41, 0xDFFF);
+	CHECK(report_error(high_surrogate.report(), "not one Unicode scalar",
+		"U+DFFF"));
+	CHECK(cc.ranges.empty());
+	// a range over the surrogates is legal, only an end is not
+	CHECK(add_char_class_range<char, char32_t>(cc, nts, 0xD7FF, 0xE000)
+		.has_value());
+	auto a = add_char_class_range<char, char32_t>(cc, nts, 0x61, 0x7A);
+	auto b = add_char_class_range<char, char32_t>(cc, nts, 0x61, 0x7A);
+	REQUIRE(a.has_value());
+	REQUIRE(b.has_value());
+	CHECK(*a == *b);
+	auto other = add_char_class_range<char, char32_t>(cc, nts, 0x61, 0x7B,
+		"__E_range_0061_007A");
+	CHECK(report_error(other.report(), "used twice",
+		"__E_range_0061_007A"));
+}
+
+TEST_CASE("a range survives a move and a copy of its classes") {
+	range_parts R = make_range_parts();
+	auto g1 = make_range_grammar(R, R.cc);
+	grammar<char, char32_t> g2(std::move(g1));
+	check_range_grammar(g2);
+	auto g3 = make_range_grammar(R,
+		grammar_inspector<char, char32_t>(g2).cc_fns());
+	check_range_bounds(grammar_inspector<char, char32_t>(g3).cc_fns(),
+		*R.nts, "high", 0x1F600, 0x10FFFF);
+	check_range_grammar(g3);
+}
+
+TEST_CASE("a range is no derived class and survives the scanner off and on") {
+	range_parts R = make_range_parts();
+	auto g = make_range_grammar(R, R.cc);
+	grammar_inspector<char, char32_t> gi(g);
+	const size_t high = R.nts->get("high");
+	CHECK(gi.cc_fns().is_derived(R.nts->get("wrap")));
+	CHECK_FALSE(gi.cc_fns().is_derived(high));
+	check_range_grammar(g);
+	g.derive_char_classes(false);
+	CHECK(gi.cc_fns().is_range(high));
+	check_range_grammar(g);
+	g.derive_char_classes(true);
+	CHECK(gi.cc_fns().is_range(high));
+	CHECK_FALSE(gi.cc_fns().is_derived(high));
+	check_range_grammar(g);
+}
+
+static string option_text(options_repository& repo, string_view name) {
+	auto t = repo.get_text(name);
+	REQUIRE(t.has_value());
+	return t.value();
+}
+
+TEST_CASE("the char-classes option keeps the bounds of a range") {
+	options_repository repo;
+	options_scope scope(repo);
+	range_parts R = make_range_parts();
+	const string text = "U+0000..U+0041 as low, "
+		"U+00E0..U+00E5 as __E_range_00E0_00E5, "
+		"U+1F600..U+10FFFF as high";
+	{
+		auto g = make_range_grammar(R, R.cc);
+		REQUIRE(g.bind_options().has_value());
+		CHECK(option_text(repo, "char-classes") == text);
+		REQUIRE(repo.set_text("char-classes", text).has_value());
+		check_range_grammar(g);
+		CHECK(repo.set_text("char-classes", "U+0042..U+0041 as low")
+			.has_error());
+		CHECK(repo.set_text("char-classes", "U+00G0..U+0041 as low")
+			.has_error());
+		CHECK(repo.set_text("char-classes", "U+D800..U+DFFF as low")
+			.has_error());
+		CHECK(repo.set_text("char-classes", "U+0000..U+0041 as")
+			.has_error());
+		// only a list value can keep the space after an empty name
+		CHECK(repo.set("char-classes", option_value(
+			option_list{ "U+0000..U+0041 as " })).has_error());
+		CHECK(option_text(repo, "char-classes") == text);
+		g.unbind_options();
+	}
+	// the stored value carries the ranges into a grammar without them
+	auto g = make_range_grammar(R,
+		predefined_char_classes<char, char32_t>({}, *R.nts));
+	REQUIRE(g.bind_options().has_value());
+	CHECK(option_text(repo, "char-classes") == text);
+	check_range_grammar(g);
+	REQUIRE(repo.set_text("char-classes", text + ", U+0030..U+0039")
+		.has_value());
+	CHECK(grammar_inspector<char, char32_t>(g).cc_fns().is_range(
+		R.nts->get("__E_range_0030_0039")));
+	g.unbind_options();
+}
+
+// The header of the parser of the range grammar.
+static string generate_range_parser_text() {
+	namespace fs = std::filesystem;
+	range_parts R = make_range_parts();
+	auto g = make_range_grammar(R, R.cc);
+	parser_gen_options gopt;
+	gopt.output_dir = fs::temp_directory_path().string() + "/";
+	gopt.output = "range_test_parser.generated.h";
+	gopt.name = "range_test_parser";
+	gopt.utf8 = true;
+	REQUIRE(generate_parser_cpp<char, char32_t>("range_test.tgf", g, gopt)
+		.has_value());
+	ifstream in(gopt.output_dir + gopt.output);
+	REQUIRE(in.is_open());
+	ostringstream ss;
+	ss << in.rdbuf();
+	in.close();
+	fs::remove(gopt.output_dir + gopt.output);
+	return ss.str();
+}
+
+TEST_CASE("the generated parser writes the bounds of each range") {
+	const string text = generate_range_parser_text();
+	CHECK(text.find("static_cast<terminal_type>(0x1f600), "
+		"static_cast<terminal_type>(0x10ffff)") != string::npos);
+	CHECK(text == read_source(
+		"tests/fixtures/range_test_parser.generated.h"));
+}
+
+TEST_CASE("the generated parser of a range grammar takes the same text") {
+	check_range_cases(range_test_parser::instance());
+	auto& cc = grammar_inspector<char, char32_t>(
+		range_test_parser_data::grammar()).cc_fns();
+	check_range_bounds(cc, range_test_parser_data::nts(), "high",
+		0x1F600, 0x10FFFF);
 }
 
 #endif // PROJECT_SOURCE_DIR

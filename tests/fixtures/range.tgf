@@ -1,0 +1,9 @@
+# Code point ranges: raw ends, escaped ends and a 4-byte UTF-8 end.
+# To run:
+#   tgf fixtures/range.tgf test range.tgf.test
+
+start  => lower | latin | emoji | hex.
+lower  => 'a'..'z'.
+latin  => 'à'..'\U000000E5'.
+emoji  => '\U0001F600'..'😏'.
+hex    => '#' ('0'..'9' | 'A'..'F')+.

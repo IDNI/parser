@@ -121,22 +121,23 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	std::transform(guard.begin(), guard.end(), guard.begin(), ::toupper);
 
 	std::string U = opt.terminal_type == "char32_t" ? "U" : "";
-	std::vector<C> ts{ (C)0 };
+	// the terminal type, so a char32_t terminal is not cut to one char
+	std::vector<T> ts{ (T)0 };
 	grammar_inspector<C, T> gi(g);
 
 	auto gen_ts = [&ts, &U]() {
 		std::stringstream os;
 		os << "\t";
 		size_t n = 0;
-		for (const C ch : ts) {
+		for (const T ch : ts) {
 			if (++n == 10) n = 0, os << "\n\t";
 			os << U << "'" <<
-				( ch == (C)    0 ? "\\0"
-				: ch == (C) '\r' ? "\\r"
-				: ch == (C) '\n' ? "\\n"
-				: ch == (C) '\t' ? "\\t"
-				: ch == (C) '\\' ? "\\\\"
-				: ch == (C) '\'' ? "\\'"
+				( ch == (T)    0 ? "\\0"
+				: ch == (T) '\r' ? "\\r"
+				: ch == (T) '\n' ? "\\n"
+				: ch == (T) '\t' ? "\\t"
+				: ch == (T) '\\' ? "\\\\"
+				: ch == (T) '\'' ? "\\'"
 				: to_std_string(ch)) << "', ";
 		}
 		os << "\n";
@@ -200,6 +201,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		const auto& renamed = gi.cc_fns().renamed;
 		for (const auto& fn : gi.cc_fns().fns) {
 			if (gi.cc_fns().is_derived(fn.first)) continue;
+			if (gi.cc_fns().is_range(fn.first)) continue;
 			if (!x[fn.first].size()) continue;
 			auto it = renamed.find(fn.first);
 			if (it == renamed.end()) os << "\t\t\""
@@ -209,6 +211,18 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		}
 		if (!renames.str().empty())
 			os << "\t}, {\n" << renames.str();
+		return os.str();
+	};
+	// the bounds of each range, after the predefined classes
+	auto gen_cc_ranges = [&gi]() {
+		std::stringstream os;
+		for (const auto& [nt, b] : gi.cc_fns().ranges)
+			os << "\tcc.range(" << nt << ", "
+				<< "static_cast<terminal_type>(0x" << std::hex
+				<< static_cast<uint32_t>(detail::code_point_of(b.first))
+				<< "), static_cast<terminal_type>(0x"
+				<< static_cast<uint32_t>(detail::code_point_of(b.second))
+				<< std::dec << "));\n";
 		return os.str();
 	};
 	auto gen_grammar_opts = [&g]() {
@@ -419,11 +433,22 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		"	return v;\n"
 		"}\n"
 		"\n"
-		"inline ::idni::char_class_fns<terminal_type>& char_classes() {\n"
+		"inline ::idni::char_class_fns<terminal_type>& char_classes() {\n";
+	if (const std::string ranges = gen_cc_ranges(); ranges.empty()) os <<
 		"	static ::idni::char_class_fns<terminal_type> v =\n"
 		"	::idni::predefined_char_classes<char_type, terminal_type>({\n"
 			<< gen_cc_fns() <<
+		"	}, nts());\n";
+	else os <<
+		"	static ::idni::char_class_fns<terminal_type> v = [] {\n"
+		"	auto cc = ::idni::predefined_char_classes<char_type,\n"
+		"		terminal_type>({\n"
+			<< gen_cc_fns() <<
 		"	}, nts());\n"
+			<< ranges <<
+		"	return cc;\n"
+		"	}();\n";
+	os <<
 		"	return v;\n"
 		"}\n"
 		"\n"

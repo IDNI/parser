@@ -1,0 +1,12 @@
+# Each range takes both ends and rejects both neighbors.
+# To run:
+#   tgf fixtures/range.tgf test range.tgf.test
+
+start > lower : a, m, z.
+~start : "`", "{", "A".
+start > latin : "à", "â", "å".
+~start : "ß", "æ".
+start > emoji : "\U0001F600", "😏".
+~start : "\U0001F5FF", "\U0001F610".
+start > hex : "#0", "#09AF".
+~start : "#", "#0G", "#/", "#:".

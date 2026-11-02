@@ -48,8 +48,8 @@ inline const option_set& grammar_option_set() {
 			"comma-separated enabled productions" },
 		{ "start", "grammar", std::string("start"), "starting literal" },
 		{ "char-classes", "grammar", option_list{},
-			"character classes of the grammar, an entry is a class or "
-			"class as name" },
+			"character classes, an entry is a class, class as name or "
+			"range as name" },
 		{ "highlight-auto", "grammar", false,
 			"highlight by name and content heuristics" },
 		{ "highlight", "grammar", option_list{},

@@ -486,7 +486,16 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			--name cpp_keywords_parser --output-dir "${_gen_dir}"
 		DEPENDS "${_gen_tgf}" tgf
 		VERBATIM)
-	add_executable(${N} "${N}.cpp" "${_gen_h}")
+	# a Unicode range needs the code point terminals of --utf8
+	set(_range_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/range.tgf")
+	set(_range_h "${_gen_dir}/range_parser.generated.h")
+	add_custom_command(
+		OUTPUT  "${_range_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_range_tgf}" gen --utf8
+			--name range_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_range_tgf}" tgf
+		VERBATIM)
+	add_executable(${N} "${N}.cpp" "${_gen_h}" "${_range_h}")
 	tauparser_setup(${N} PRIVATE "")
 	target_link_libraries(${N} PRIVATE tauparser doctest)
 	target_include_directories(${N} PRIVATE
