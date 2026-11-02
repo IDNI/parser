@@ -8,13 +8,15 @@ The first header holds a two-stage lookup table that maps each code point to
 a bitmask of the 12 <cctype> classes. The second holds a two-stage table of
 the digit value, the space and the printable properties, and the lowercase
 mappings and the uppercase mappings. The third holds a two-stage table of the
-Bidi_Class of each code point. Do not edit the headers by hand: change this
+Bidi_Class of each code point. The fourth header holds the tables for
+canonical normalization. Do not edit the headers by hand: change this
 script and run it again.
 """
 
 import argparse
 import os
 import re
+import shutil
 import sys
 import urllib.request
 from pathlib import Path
@@ -23,7 +25,8 @@ UNICODE_VERSION = "17.0.0"
 UCD_URL = "https://www.unicode.org/Public/{version}/ucd/{name}"
 UCD_FILES = ("UnicodeData.txt", "DerivedCoreProperties.txt", "PropList.txt",
 	"SpecialCasing.txt", "extracted/DerivedNumericType.txt",
-	"extracted/DerivedBidiClass.txt", "ReadMe.txt")
+	"extracted/DerivedBidiClass.txt", "extracted/DerivedCombiningClass.txt",
+	"DerivedNormalizationProps.txt", "NormalizationTest.txt", "ReadMe.txt")
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,10 +35,17 @@ def default_output_paths(version):
 	base = ROOT / "src" / "utility" / "unicode" / version
 	return (base / "charclasses_unicode.generated.h",
 		base / "unicode_properties.generated.h",
-		base / "bidi_class.generated.h")
+		base / "bidi_class.generated.h",
+		base / "normalization.generated.h")
 
 MAX_CP = 0x110000
 BLOCK_SIZE = 256
+SBase, LBase, VBase, TBase = 0xAC00, 0x1100, 0x1161, 0x11A7
+LCount, VCount, TCount = 19, 21, 28
+NCount = VCount * TCount
+SCount = LCount * NCount
+
+UNICODE_LICENSE_URL = "https://www.unicode.org/license.txt"
 
 UC_ALPHA = 1 << 0
 UC_UPPER = 1 << 1
@@ -161,7 +171,8 @@ def parse_range_file(path):
 
 VERSIONED_FILES = ("PropList.txt", "DerivedCoreProperties.txt",
 	"SpecialCasing.txt", "extracted/DerivedNumericType.txt",
-	"extracted/DerivedBidiClass.txt")
+	"extracted/DerivedBidiClass.txt", "DerivedNormalizationProps.txt",
+	"extracted/DerivedCombiningClass.txt", "NormalizationTest.txt")
 # UnicodeData.txt has no version line, so ReadMe.txt of the same folder
 # gives its version.
 README_VERSION = re.compile(r"for Version (\S+) of the Unicode Standard")
@@ -767,6 +778,181 @@ def report_errors(errors):
 		file=sys.stderr)
 
 
+def parse_canonical_decomp(s):
+	if not s or s.startswith("<"):
+		return None
+	return tuple(int(x, 16) for x in s.split())
+
+
+def hangul_decompose(syllable):
+	sindex = syllable - SBase
+	l = LBase + sindex // NCount
+	v = VBase + (sindex % NCount) // TCount
+	t = TBase + sindex % TCount
+	if t == TBase:
+		return (l, v)
+	return (l, v, t)
+
+
+def expanded_decomposition(fields_of, cp):
+	if SBase <= cp < SBase + SCount:
+		return hangul_decompose(cp)
+	fields = fields_of.get(cp)
+	if not fields:
+		return (cp,)
+	d = parse_canonical_decomp(fields[5])
+	if not d:
+		return (cp,)
+	out = []
+	for part in d:
+		out.extend(expanded_decomposition(fields_of, part))
+	return tuple(out)
+
+
+def build_normalization_data(fields_of, ucd_dir):
+	ccc = [0] * MAX_CP
+	classes = parse_range_file(
+		Path(ucd_dir) / "extracted" / "DerivedCombiningClass.txt")
+	for value, points in classes.items():
+		cc = int(value)
+		for cp in points:
+			ccc[cp] = cc
+	excluded = parse_range_file(
+		Path(ucd_dir) / "DerivedNormalizationProps.txt")["Full_Composition_Exclusion"]
+	decomps = []
+	for cp in range(MAX_CP):
+		if SBase <= cp < SBase + SCount:
+			continue
+		expanded = expanded_decomposition(fields_of, cp)
+		if expanded != (cp,):
+			decomps.append((cp, expanded))
+	compose = []
+	for cp, fields in fields_of.items():
+		d = parse_canonical_decomp(fields[5] if fields else "")
+		if not d or len(d) != 2 or cp in excluded:
+			continue
+		compose.append((d[0], d[1], cp))
+	compose.sort()
+	return ccc, decomps, compose
+
+
+def emit_decimal(out, values, per_row):
+	rows = []
+	for i in range(0, len(values), per_row):
+		rows.append("    " + ", ".join(f"{v:3d}" for v in values[i:i + per_row]))
+	out.append(",\n".join(rows))
+
+
+def render_normalization_header(version, ccc, decomps, compose):
+	c_stage1, c_stage2, _ = build_two_stage(ccc)
+	indices = [0] * MAX_CP
+	flat = []
+	for index, (cp, seq) in enumerate(decomps, 1):
+		if len(seq) > 4 or index > 0xFFFF:
+			raise ValueError("canonical decomposition exceeds table limits")
+		indices[cp] = index
+		padded = list(seq) + [0] * (4 - len(seq))
+		flat.extend((cp, len(seq), *padded))
+	d_stage1, d_stage2, _ = build_two_stage(indices)
+	compose_flat = []
+	for a, b, r in compose:
+		compose_flat.extend((a, b, r))
+	top = f"""\
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// Unicode normalization tables (canonical combining class, decomposition,
+// composition). Unicode version: {version}
+
+#ifndef __IDNI__PARSER__UTILITY__NORMALIZATION_GENERATED_H__
+#define __IDNI__PARSER__UTILITY__NORMALIZATION_GENERATED_H__
+
+#include <cstdint>
+
+namespace idni::charclasses::unicode::tables {{
+
+inline constexpr const char* normalization_unicode_version = "{version}";
+
+inline constexpr uint16_t ccc_stage1[{len(c_stage1)}] = {{
+"""
+	out = [top]
+	emit_decimal(out, c_stage1, 16)
+	out.append(f"\n}};\n\ninline constexpr uint8_t ccc_stage2[{len(c_stage2)}] = {{\n")
+	emit_decimal(out, c_stage2, 16)
+	out.append(f"\n}};\n\n// A zero index means no canonical decomposition.\n"
+		f"inline constexpr uint16_t decomp_stage1[{len(d_stage1)}] = {{\n")
+	emit_decimal(out, d_stage1, 16)
+	out.append(f"\n}};\n\ninline constexpr uint16_t decomp_stage2[{len(d_stage2)}] = {{\n")
+	emit_decimal(out, d_stage2, 16)
+	out.append(f"\n}};\n\n// Expanded canonical decompositions: code point, "
+		f"length, up to four code points.\n"
+		f"inline constexpr uint32_t decomp_full[{len(flat)}] = {{\n")
+	emit_hex32(out, flat, 6)
+	out.append(f"\n}};\n\n// Composition triples: starter, combiner, "
+		f"composite, sorted.\n"
+		f"inline constexpr uint32_t compose_triples[{len(compose_flat)}] = {{\n")
+	emit_hex32(out, compose_flat, 6)
+	out.append("\n};\n\n} // namespace idni::charclasses::unicode::tables\n\n"
+		"#endif // __IDNI__PARSER__UTILITY__NORMALIZATION_GENERATED_H__\n")
+	return "".join(out)
+
+
+def write_normalization_header(path, version, ccc, decomps, compose):
+	text = render_normalization_header(version, ccc, decomps, compose)
+	path = Path(path)
+	path.parent.mkdir(parents=True, exist_ok=True)
+	with open(path, "w", encoding="utf-8", newline="\n") as f:
+		f.write(text)
+	print(f"wrote {path}: {len(decomps)} decompositions, "
+		f"{len(compose)} composition pairs", file=sys.stderr)
+
+
+def ensure_unicode_license(dest):
+	dest = Path(dest)
+	if dest.is_file():
+		return
+	print(f"downloading {UNICODE_LICENSE_URL}", file=sys.stderr)
+	with urllib.request.urlopen(UNICODE_LICENSE_URL) as response:
+		dest.write_bytes(response.read())
+
+
+def write_normalization_fixture(ucd_dir, version, root):
+	fixture_dir = Path(root) / "tests" / "fixtures" / "unicode" / version
+	fixture_dir.mkdir(parents=True, exist_ok=True)
+	src = Path(ucd_dir) / "NormalizationTest.txt"
+	if not src.is_file():
+		raise FileNotFoundError(f"{src}: NormalizationTest.txt is missing")
+	dest = fixture_dir / "NormalizationTest.txt"
+	shutil.copyfile(src, dest)
+	ensure_unicode_license(fixture_dir / "LICENSE-UNICODE.txt")
+	print(f"wrote {dest} ({dest.stat().st_size} bytes)", file=sys.stderr)
+
+
+def normalization_selftest(fields_of, ccc, decomps, compose):
+	"""Spot-check tables against UCD-derived data."""
+	decomp_of = {cp: seq for cp, seq in decomps}
+	compose_map = {(a, b): r for a, b, r in compose}
+	errors = []
+	if ccc[0x0300] != 230:
+		errors.append("U+0300 combining class is not 230")
+	if (0x0041, 0x0308) not in compose_map:
+		errors.append("compose U+0041 U+0308 is missing")
+	exp = expanded_decomposition(fields_of, 0x00C7)
+	got = decomp_of.get(0x00C7)
+	if got != exp:
+		errors.append("U+00C7 decomposition differs from UCD")
+	for cp in (0x1100, 0x1161):
+		if ccc[cp] != 0:
+			errors.append(f"U+{cp:04X} Jamo combining class is not 0")
+	for msg in errors[:20]:
+		print(f"selftest: {msg}", file=sys.stderr)
+	if errors:
+		print(f"selftest: FAILED, {len(errors)} errors", file=sys.stderr)
+		return False
+	print("selftest: normalization passed", file=sys.stderr)
+	return True
+
+
 def main():
 	parser = argparse.ArgumentParser(description=__doc__,
 		formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -785,17 +971,22 @@ def main():
 	parser.add_argument("--bidi-output",
 		help="header of the Bidi_Class to write (default "
 		"src/utility/unicode/<version>/bidi_class.generated.h)")
+	parser.add_argument("--normalization-output",
+		help="header of the normalization tables to write (default "
+		"src/utility/unicode/<version>/normalization.generated.h)")
 	parser.add_argument("--selftest", action="store_true",
 		help="check the tables against the UCD files, do not write the header")
 	args = parser.parse_args()
-	default_output, default_properties_output, default_bidi_output = \
-		default_output_paths(args.unicode_version)
+	(default_output, default_properties_output, default_bidi_output,
+		default_normalization_output) = default_output_paths(args.unicode_version)
 	if not args.output:
 		args.output = default_output
 	if not args.properties_output:
 		args.properties_output = default_properties_output
 	if not args.bidi_output:
 		args.bidi_output = default_bidi_output
+	if not args.normalization_output:
+		args.normalization_output = default_normalization_output
 
 	ucd_dir = args.ucd_dir or download_ucd(args.unicode_version, args.cache_dir)
 	error = check_ucd_version(ucd_dir, args.unicode_version)
@@ -819,6 +1010,7 @@ def main():
 		Path(ucd_dir) / "extracted" / "DerivedBidiClass.txt")
 	b_stage1, b_stage2, b_blocks = build_two_stage(bidi)
 
+	norm = build_normalization_data(fields_of, ucd_dir)
 	if args.selftest:
 		ok = selftest(props, stage1, stage2, gc, derived, proplist)
 		ok = properties_selftest(words, p_stage1, p_stage2, fields_of,
@@ -826,6 +1018,7 @@ def main():
 			special_upper) and ok
 		ok = bidi_selftest(bidi, bidi_default, b_stage1, b_stage2,
 			fields_of) and ok
+		ok = normalization_selftest(fields_of, *norm) and ok
 		return 0 if ok else 1
 
 	text = render_header(args.unicode_version, stage1, stage2, blocks)
@@ -850,6 +1043,9 @@ def main():
 		f.write(text)
 	print(f"wrote {args.bidi_output}: {b_blocks} unique blocks",
 		file=sys.stderr)
+	write_normalization_header(args.normalization_output,
+		args.unicode_version, *norm)
+	write_normalization_fixture(ucd_dir, args.unicode_version, ROOT)
 	return 0
 
 
