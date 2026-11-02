@@ -1,3 +1,39 @@
+# The standalone wasm build has no net library, so tests compile the
+# browser source directly.
+if(EMSCRIPTEN)
+	set(N "doctest_line_address")
+	add_executable(${N} "${N}.cpp")
+	tauparser_emcc_setup(${N})
+	target_include_directories(${N} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+	set(N "doctest_line_transport_wasm")
+	add_executable(${N} "${N}.cpp"
+		"${PROJECT_SOURCE_DIR}/src/net/line_transport_browser.cpp")
+	tauparser_emcc_setup(${N})
+	target_compile_options(${N} PRIVATE
+		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
+	target_link_options(${N} PRIVATE
+		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0
+		-sJSPI -Wno-experimental
+		"SHELL:--pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/line_websocket_double.js\"")
+	set_property(TARGET ${N} APPEND PROPERTY LINK_DEPENDS
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_websocket_double.js")
+	target_include_directories(${N} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+	set_tests_properties(${N} PROPERTIES TIMEOUT 120)
+	set(N "doctest_line_websocket_wasm")
+	add_executable(${N} "${N}.cpp"
+		"${PROJECT_SOURCE_DIR}/src/net/line_transport_browser.cpp")
+	tauparser_emcc_setup(${N})
+	target_compile_options(${N} PRIVATE
+		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
+	target_link_options(${N} PRIVATE
+		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0
+		-sJSPI -Wno-experimental)
+	target_include_directories(${N} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+	return()
+endif()
+
 set(NET_DOCTESTS
 	line_address
 	line_transport
@@ -42,6 +78,52 @@ set_tests_properties(doctest_line_tls PROPERTIES TIMEOUT 120)
 add_executable(line_tls_peer line_tls_peer.cpp)
 tauparser_setup(line_tls_peer PRIVATE tauparser_net)
 tau_parser_use_boringssl(line_tls_peer PRIVATE)
+
+add_executable(line_websocket_peer line_websocket_peer.cpp)
+tauparser_setup(line_websocket_peer PRIVATE tauparser_net)
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
+	CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+	target_link_libraries(line_websocket_peer PRIVATE -static-libgcc -static-libstdc++)
+endif()
+
+# The native peer runs the wasm output of another build with its emulator.
+set(TAU_PARSER_WASM_TEST_DIR "" CACHE PATH
+	"A wasm build folder with net, whose WebSocket test the native peer runs (empty adds no test)")
+set(_websocket_wasm_dir "${TAU_PARSER_WASM_TEST_DIR}")
+set(_websocket_wasm_net OFF)
+if(_websocket_wasm_dir AND EXISTS "${_websocket_wasm_dir}/CMakeCache.txt")
+	file(STRINGS "${_websocket_wasm_dir}/CMakeCache.txt"
+		_websocket_wasm_net REGEX "^TAU_PARSER_BUILD_NET:[^=]*=")
+	string(REGEX REPLACE "^[^=]*=" "" _websocket_wasm_net "${_websocket_wasm_net}")
+endif()
+# A wasm build without the net library has no websocket test to run.
+if(_websocket_wasm_net)
+	file(STRINGS "${_websocket_wasm_dir}/CMakeCache.txt"
+		_websocket_emulator REGEX "^CMAKE_CROSSCOMPILING_EMULATOR:[^=]*=")
+	string(REGEX REPLACE "^[^=]*=" "" _websocket_emulator "${_websocket_emulator}")
+	# file(STRINGS) escapes the semicolons that separate emulator arguments.
+	string(REPLACE "\\;" ";" _websocket_emulator "${_websocket_emulator}")
+	if(NOT _websocket_emulator)
+		message(FATAL_ERROR "The wasm cache does not name a test emulator.")
+	endif()
+	include("${PROJECT_SOURCE_DIR}/cmake/emsdk-node.cmake")
+	tau_parser_wasm_jspi(_websocket_emulator _websocket_jspi
+		"${_websocket_emulator}")
+	execute_process(COMMAND ${_websocket_emulator} -e
+		"process.exit(typeof WebAssembly.Suspending==='function' && typeof WebSocket==='function'?0:1)"
+		RESULT_VARIABLE _websocket_probe TIMEOUT 5 OUTPUT_QUIET ERROR_QUIET)
+	if(NOT _websocket_probe STREQUAL "0")
+		message(FATAL_ERROR "The wasm test emulator needs JSPI and the browser-style WebSocket API.")
+	endif()
+	set(_websocket_wasm "${_websocket_wasm_dir}/tests/net/doctest_line_websocket_wasm.js")
+	add_test(NAME doctest_line_websocket_wasm
+		COMMAND ${_websocket_emulator} "${CMAKE_CURRENT_SOURCE_DIR}/run_websocket_test.cjs"
+			--peer $<TARGET_FILE:line_websocket_peer>
+			--wasm "${_websocket_wasm}" -- ${_websocket_emulator})
+	# The launcher gives 77 while the wasm build has no test output.
+	set_tests_properties(doctest_line_websocket_wasm PROPERTIES TIMEOUT 120
+		SKIP_RETURN_CODE 77)
+endif()
 
 include(ctest-test-defaults)
 tau_set_test_defaults()

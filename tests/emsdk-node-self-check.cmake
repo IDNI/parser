@@ -56,6 +56,30 @@ check_equal("a directory" "${_ok}" "FALSE")
 tau_parser_node_command_usable(_ok "")
 check_equal("an empty command" "${_ok}" "FALSE")
 
+# the JSPI probe, with fake nodes that answer by exit code
+if(NOT CMAKE_HOST_WIN32)
+	set(_yes "${_root}/bin/jspi-yes")
+	set(_flag "${_root}/bin/jspi-flag")
+	set(_no "${_root}/bin/jspi-no")
+	file(WRITE "${_yes}" "#!/bin/sh\nexit 0\n")
+	file(WRITE "${_flag}" "#!/bin/sh\nfor a do\n"
+		"\t[ \"$a\" = --experimental-wasm-jspi ] && exit 0\ndone\nexit 1\n")
+	file(WRITE "${_no}" "#!/bin/sh\nexit 1\n")
+	execute_process(COMMAND chmod +x "${_yes}" "${_flag}" "${_no}")
+	tau_parser_wasm_jspi(_e _ok "${_yes};--a")
+	check_equal("jspi by default" "${_e}|${_ok}" "${_yes};--a|TRUE")
+	tau_parser_wasm_jspi(_e _ok "${_flag}")
+	check_equal("jspi by a flag" "${_e}|${_ok}"
+		"${_flag};--experimental-wasm-jspi|TRUE")
+	tau_parser_wasm_jspi(_e _ok "${_flag};--experimental-wasm-jspi")
+	check_equal("the flag once" "${_e}|${_ok}"
+		"${_flag};--experimental-wasm-jspi|TRUE")
+	tau_parser_wasm_jspi(_e _ok "${_no}")
+	check_equal("no jspi" "${_e}|${_ok}" "${_no}|FALSE")
+endif()
+tau_parser_wasm_jspi(_e _ok "")
+check_equal("no node" "${_e}|${_ok}" "|FALSE")
+
 # a fake emscripten whose configuration gives FAKE_NODE_JS split at '|'
 set(_fake "${_root}/fake")
 file(WRITE "${_fake}/tools/__init__.py" "")
