@@ -279,6 +279,26 @@ first 15 ms after the continue can show. FTXUI sets the old mode for a
 short time between two screens, so a key typed while a dialog opens or
 closes can show.
 
+## Random bytes
+
+```
+#include "utility/os_random.h"
+```
+
+- `os_random_bytes(out)` fills `out` from the entropy source of the
+  system: `BCryptGenRandom` on Windows, `getrandom` on Linux and
+  `/dev/urandom` on the other systems. No weaker source takes over.
+- A failed fill or a short read gives the code `entropy_unavailable`, with
+  the size in `label::size` and the system error in `label::error_number`.
+  On Windows, that number is the `NTSTATUS` of `BCryptGenRandom`.
+- `random_source` is a function that fills a whole span or gives an error.
+  `os_random_bytes` is the source of production code. A test gives a
+  source that fails, to reach the error path of its caller.
+- `random_secret(n)` and `random_secret(n, source)` give a new
+  `secret_bytes` of `n` random bytes, filled in place. An empty source
+  gives `invalid_argument`. A failed allocation gives `out_of_memory`. A
+  failed fill drops the secret and keeps the report of the source.
+
 ## The duty of a consumer
 
 - Call `harden_process()` one time at the start, and print its warnings.

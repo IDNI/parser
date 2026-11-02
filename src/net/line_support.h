@@ -11,6 +11,7 @@
 
 #include "utility/diagnostics.h"
 #include "utility/filesystem.h"
+#include "utility/os_random.h"
 #include "format/json/json.h"
 
 namespace idni {
@@ -45,13 +46,10 @@ diagnostics::result<fs::file_ostream> open_session(const std::string& dir,
 
 } // namespace line_log
 
-/// @p n bytes from the entropy source of the system. False is a hard
-/// failure.
-bool os_random_bytes(unsigned char* out, size_t n);
-
-/// 128 random bits as 32 lowercase hex characters. No value when the
-/// entropy source fails.
-std::optional<std::string> new_session_id();
+/// 128 random bits from @p source as 32 lowercase hex characters. An empty
+/// source takes os_random_bytes.
+diagnostics::result<std::string> new_session_id(
+	const random_source& source = {});
 
 #ifdef _WIN32
 /// The security descriptor "D:(A;;GA;;;<user SID>)": full access for the

@@ -261,6 +261,7 @@ list(APPEND DOCTESTS
 	process_hardening
 	filesystem THREADS
 	secret_prompt
+	os_random
 )
 
 tau_parser_test_marks(DOCTESTS)
