@@ -27,7 +27,8 @@ using option_value = std::variant<bool, std::size_t, std::string, option_list>;
 struct option_surface {
 	std::string command;
 	char short_name = '\0';
-	/// The default applies only to an option that no field binds.
+	/// parse_args() writes the default into a bound field when the user
+	/// gives no value.
 	std::optional<option_value> fallback = std::nullopt;
 	bool operator==(const option_surface&) const = default;
 };

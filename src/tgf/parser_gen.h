@@ -323,6 +323,22 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		auto quoted = [](const std::string& v) {
 			return "\"" + escapes::encode(v, escapes::c_like) + "\"";
 		};
+		// a specialized binary highlights with the types of its grammar
+		if (g.opt().highlights.size()) {
+			os << ",\n\t.highlights = {";
+			size_t i = 0;
+			for (const auto& [type, names] : g.opt().highlights) {
+				os << (i++ ? "," : "") << "\n\t\t{ "
+					<< quoted(type) << ", { ";
+				size_t j = 0;
+				for (const auto& name : names)
+					os << (j++ ? ", " : "") << quoted(name);
+				os << " } }";
+			}
+			os << "\n\t}";
+		}
+		if (g.opt().highlight_heuristics)
+			os << ",\n\t.highlight_heuristics = true";
 		// a host selects a profile by name, so the profiles go with the guards
 		if (g.opt().variants.size()) {
 			os << ",\n\t.variants = {";

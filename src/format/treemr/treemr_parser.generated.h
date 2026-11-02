@@ -85,6 +85,11 @@ inline ::idni::grammar<char_type, terminal_type>::options
 			{ 36 }
 		},
 		.inline_char_classes = true
+	},
+	.highlights = {
+		{ "keyword", { "pattern", "alt_seq", "sib_seq", "slot_chain", "edge", "terminal", "quantifier", "atom", "root_anchor", "leaf_anchor", "left_anchor", "right_anchor" } },
+		{ "string", { "unescaped_s", "escaped_s", "unescaped_c", "escaped_c" } },
+		{ "number", { "esc_hex", "esc_u4", "esc_U8" } }
 	}
 };
 }
