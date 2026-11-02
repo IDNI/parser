@@ -247,6 +247,15 @@ struct messages {
 		"Negations form a cycle on the empty string";
 	static constexpr sv negation_cycle_span =
 		"Negations form a cycle on one span of the input";
+	// lookahead errors
+	static constexpr sv lookahead_shape =
+		"A lookahead must be the one conjunct of its own production";
+	static constexpr sv lookahead_argument =
+		"A lookahead argument must match exactly one character";
+	static constexpr sv lookahead_negated =
+		"A negation of a lookahead is not allowed";
+	static constexpr sv lookahead_no_effect =
+		"A lookahead under an optional or a repetition has no effect";
 	// REPL command errors
 	static constexpr sv unknown_command        = "Unknown command";
 	static constexpr sv statement_failed       = "The statement failed";
