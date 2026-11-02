@@ -12,6 +12,8 @@
 
 namespace idni {
 
+// A contract that tests/doctest_tiebreak.cpp pins: the pack whose first
+// child spans least wins, so a right-recursive list splits at each end.
 template <typename PackSet>
 typename PackSet::value_type pick_best_pack(const PackSet& packs) {
 	using pnode = std::remove_cvref_t<
@@ -2582,43 +2584,8 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 
 			// resolve ambiguity if WITHIN production, where same production with same symbols
 			// of different individual span
-			// iterator views of the set: the pack index is a container
-			// subscript for [k] and a signed difference for std::next, so
-			// only an iterator keeps both free of a sign conversion
-			std::vector<typename pnodes_set::const_iterator> cand;
-			for (auto it = ambset.begin(); it != ambset.end(); ++it)
-				cand.push_back(it);
-			// smallest node count in ambset
-			size_t maxk = cand.empty() ? 0 : cand.front()->size();
-			for (auto it : cand)
-				if (it->size() < maxk) maxk = it->size();
-
-
-			//choose the one with the first smallest span from upto size of
-			// smallest set in ambset
-			size_t k = 0;
-			std::vector<typename pnodes_set::const_iterator> gi;
-			do {
-				gi.clear();
-				size_t gspan = SIZE_MAX;
-				for (auto it : cand) {
-					const pnode& n = (*it)[k];
-					size_t span = n.second[1] - n.second[0];
-					if (gspan == span) gi.push_back(it);
-					if (gspan > span) gspan = span,
-							gi.clear(), gi.push_back(it);
-				}
-				cand = gi;
-			}
-			while(++k < maxk && gi.size() > 1);
-
 			cambset.clear();
-			// the set orders by hash, so a tie takes the least pack by content
-			if (gi.size()) cambset.insert(**std::ranges::min_element(gi,
-				[](auto a, auto b) {
-					return pnode::pack_content_less(*a, *b);
-				}));
-			else if (ambset.size()) cambset.insert(*ambset.begin());
+			if (ambset.size()) cambset.insert(pick_best_pack(ambset));
 
 		//std::cout <<" camb "<< cambset.size() << std::endl;
 			if (snodes.size()) {
