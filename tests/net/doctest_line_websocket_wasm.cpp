@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 #include "net/line_transport.h"
 #include "parser_strings.h"
+#include "line_send_check.h"
 
 #include <emscripten.h>
 
@@ -81,21 +82,22 @@ void check_connect_failure(bool secure = false) {
 
 TEST_CASE("echo") {
 	auto transport = connected();
-	CHECK(transport->send_line(std::string_view{}));
+	CHECK(transport->send_line(std::string_view{}).has_value());
 	read_ok(*transport, "");
-	const std::array<char, 4> bytes{ 'a', '\0', 'b', 'x' };
-	const std::string_view span(bytes.data(), 3);
-	CHECK(transport->send_line(span));
-	read_ok(*transport, span);
-	for (const std::string_view text : { "text", "a\nb", "\xc3\xa9\xf0\x9f\x98\x80" }) {
-		CHECK(transport->send_line(text));
+	for (const std::string_view text : { "text", "\xc3\xa9\xf0\x9f\x98\x80" }) {
+		CHECK(transport->send_line(text).has_value());
 		read_ok(*transport, text);
 	}
 	// The WebSocket standard removes a leading BOM of a received text message.
-	CHECK(transport->send_line("\xef\xbb\xbftext"));
+	CHECK(transport->send_line("\xef\xbb\xbftext").has_value());
 	read_ok(*transport, "text");
-	CHECK(transport->send_line("a\r\r"));
-	read_ok(*transport, "a\r");
+	const std::array<char, 4> bytes{ 'a', '\0', 'b', 'x' };
+	check_line_refused(transport->send_line(
+		std::string_view(bytes.data(), 3)), 1);
+	check_line_refused(transport->send_line("a\nb"), 1);
+	check_line_refused(transport->send_line("a\r\r"), 1);
+	CHECK(transport->send_line("after").has_value());
+	read_ok(*transport, "after");
 	transport->close();
 	transport->close();
 }
@@ -196,7 +198,7 @@ TEST_CASE("delayed") {
 TEST_CASE("canned") {
 	for (const std::string_view expected : { "hello version=1", "{\"ok\":true}" }) {
 		auto transport = connected();
-		CHECK(transport->send_line("request"));
+		CHECK(transport->send_line("request").has_value());
 		read_ok(*transport, expected);
 		transport->close();
 	}

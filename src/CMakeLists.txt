@@ -75,6 +75,7 @@ set(TAU_PARSER_HEADERS
 	utility/filesystem.tmpl.h
 	utility/graph.h
 	utility/hex.h
+	utility/line_break.h
 	utility/regular.h
 	utility/regular.tmpl.h
 	utility/measure.h

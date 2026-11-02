@@ -520,6 +520,8 @@ struct messages {
 		"The line is over the limit";
 	static constexpr sv net_connection_lost    =
 		"The connection is gone";
+	static constexpr sv net_line_has_line_end  =
+		"The line holds a line end or a NUL byte";
 	static constexpr sv net_read_timeout       =
 		"No line arrived before the read timeout";
 	static constexpr sv net_transport_not_built =

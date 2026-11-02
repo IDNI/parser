@@ -359,7 +359,10 @@ The exit code is `1` when the status is `error`, else `0`.
   session on stdout, in the shapes of this document. The first line is
   the `hello` line of the session. With a grammar file, the answer of
   its `load` follows. A `load` or `parse_file` request with `file` reads
-  the file on the client and sends its text.
+  the file on the client and sends its text. A line that is no JSON goes
+  to the session unchanged. When that line holds a line end or a NUL
+  byte, the client sends nothing, writes one error line with `"id":null`
+  and reads the next line.
 - `serve --json` writes `{"listening":{"kind":"tcp","port":<port>}}`
   first, with `"secure":true` under `--tls`, then one line per server
   event: `{"t":..,"dir":"event","event":..,"session":..}`, with
