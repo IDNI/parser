@@ -251,19 +251,20 @@ inline diagnostics::result<tref> tree::get(json_parser::result& r,
 }
 
 inline diagnostics::result<tref> tree::get(std::string_view text) {
-	json_parser::parse_options po{ .start = json_parser::start };
-	auto r = json_parser::instance().parse(text.data(), text.size(), po);
-	return get(r);
+	return get(text, read_options{});
 }
 
 inline diagnostics::result<tref> tree::get(std::string_view text,
 	const read_options& o)
 {
-	parser<char, char32_t>& p = o.nonfinite ? detail::nonfinite_parser()
-		: json_parser::instance();
-	parser<char, char32_t>::parse_options po{ .start = json_parser::start };
-	auto r = p.parse(text.data(), text.size(), po);
-	return get(r, o);
+	return diagnostics::guarded<tref>([&] {
+		parser<char, char32_t>& p = o.nonfinite
+			? detail::nonfinite_parser() : json_parser::instance();
+		parser<char, char32_t>::parse_options po{
+			.start = json_parser::start };
+		auto r = p.parse(text.data(), text.size(), po);
+		return get(r, o);
+	}, code::internal_error, diagnostics::code_name(code::internal_error));
 }
 
 namespace detail {

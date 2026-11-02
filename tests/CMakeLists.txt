@@ -128,6 +128,7 @@ set(DOCTESTS
 	json
 	iri
 	measure
+	memory_map
 	repl_history
 	repl_evaluator_base
 	repl_json
@@ -197,7 +198,7 @@ foreach(X IN LISTS DOCTESTS)
 	if(EMSCRIPTEN)
 		tauparser_emcc_setup(${N})
 		# emcc catches no exception by default, and a throw ends the program
-		if(X STREQUAL "guarded")
+		if(X STREQUAL "guarded" OR X STREQUAL "memory_map")
 			target_compile_options(${N} PRIVATE -fexceptions)
 			target_link_options(${N} PRIVATE -fexceptions)
 		endif()

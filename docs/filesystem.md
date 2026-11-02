@@ -164,7 +164,7 @@ Limits:
 
 The constructor takes a size. Zero, its default, means autodetect the size from the file once it is open. An empty filename means a temporary file, which `close` deletes.
 
-Each operation returns a `result<bool>`. The object also keeps a `report` of its own, reached through `has_error()` and `report()`, so a caller can inspect a past failure later. A redundant `close` or `unmap` records a warning and answers `false`, not an error. A failing `open` leaves no open handle and no temporary file behind.
+Each operation returns a `result<bool>`. The object also keeps a `report` of its own, reached through `has_error()` and `report()`, so a caller can inspect a past failure later. A redundant `unmap` records a warning and answers `false`, not an error. A redundant `close` answers `false` and adds nothing to the report. The destructor makes no allocation and no report. A failing `open` leaves no open handle and no temporary file behind.
 
 
 ## an ordinary path
