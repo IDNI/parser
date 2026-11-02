@@ -28,7 +28,7 @@ struct line_limits {
 	/// connect can take three times this value. 0 waits without end.
 	size_t connect_timeout_seconds = 30;
 	/// The time that a WebSocket close waits for the close frame of the
-	/// peer.
+	/// peer, and that a TLS close waits for the close_notify of the peer.
 	size_t close_timeout_seconds = 5;
 	/// Maximum message count in the receive queue. 0 is no limit.
 	/// Only the browser WebSocket transport keeps this queue. Overflow
@@ -38,7 +38,7 @@ struct line_limits {
 	/// Only the browser WebSocket transport keeps this queue. Overflow
 	/// clears it, gives too_long once and closes the connection.
 	size_t max_buffered_bytes = 16u * 1024 * 1024;
-	/// PEM file of trusted CA certificates for a secure WebSocket
+	/// PEM file of trusted CA certificates for a secure tcp or WebSocket
 	/// target. Empty uses SSL_CERT_FILE or SSL_CERT_DIR, else the system CA
 	/// store. Plain transports and the browser ignore it.
 	std::string ca_file{};

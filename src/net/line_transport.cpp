@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 // The dep script ships headers only, so Boost.System must stay header-only.
@@ -100,29 +101,123 @@ bool is_ip_address(const std::string& host) {
 	return !ec;
 }
 
-// Build the stream over its next layer. A secure stream passes the SSL
-// context to the next layer; a plain socket does not.
-template <typename NextLayer>
-beast::websocket::stream<NextLayer> make_websocket_stream(
-	ba::io_context& io, ssl::context* ssl_ctx)
-{
-	if constexpr (requires { NextLayer(io, *ssl_ctx); })
-		return beast::websocket::stream<NextLayer>(io, *ssl_ctx);
+using tls_socket = beast::ssl_stream<tcp::socket>;
+
+// Build @p Stream over its next layer @p Layer. A TLS layer takes the SSL
+// context; a plain socket does not.
+template <typename Stream, typename Layer = Stream>
+Stream make_stream(ba::io_context& io, ssl::context* ssl_ctx) {
+	if constexpr (requires { Layer(io, *ssl_ctx); })
+		return Stream(io, *ssl_ctx);
 	else
-		return beast::websocket::stream<NextLayer>(io);
+		return Stream(io);
 }
 
-// tcp, a Unix domain socket or a Windows named pipe.
+// TLS 1.2 or later, and the peer checked against the CA file of @p limits.
+diagnostics::result<std::unique_ptr<ssl::context>> tls_client_context(
+	const line_limits& limits)
+{
+	diagnostics::result<std::unique_ptr<ssl::context>> res;
+	auto ctx = std::make_unique<ssl::context>(ssl::context::tls_client);
+	SSL_CTX_set_min_proto_version(ctx->native_handle(), TLS1_2_VERSION);
+	ctx->set_verify_mode(ssl::verify_peer);
+	if (!res.merge_ok(load_trust_store(*ctx, limits.ca_file))) return res;
+	return res.with_value(std::move(ctx));
+}
+
+// Sets the host check of TLS on @p ssl. The TLS over TCP path and the
+// websocket path of line_connect call it before the TCP connect, so a host
+// that the TLS library cannot take fails before any network step.
+diagnostics::result<void> set_tls_host(SSL* ssl, const std::string& host) {
+	diagnostics::result<void> r;
+	if (is_ip_address(host)) {
+		// An IP is checked against the IP entries; no SNI for it.
+		if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl),
+				host.c_str()) != 1) {
+			r.error(diagnostics::code::io_error,
+				parser_strings::messages::net_tls_handshake_failed,
+				{ { parser_strings::label::value, host } });
+			return r;
+		}
+	} else {
+		if (SSL_set1_host(ssl, host.c_str()) != 1
+				|| SSL_set_tlsext_host_name(ssl, host.c_str()) != 1) {
+			r.error(diagnostics::code::io_error,
+				parser_strings::messages::net_tls_handshake_failed,
+				{ { parser_strings::label::value, host } });
+			return r;
+		}
+		// The common name of the subject is no host name.
+		SSL_set_hostflags(ssl, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
+	}
+	return r.with_value();
+}
+
+// The client handshake within @p seconds. set_tls_host has set the host
+// check and SNI on @p layer before the connect.
+template <typename Cancel>
+diagnostics::result<void> tls_client_handshake(ba::io_context& io,
+	tls_socket& layer, const std::string& host, size_t seconds,
+	Cancel cancel)
+{
+	diagnostics::result<void> r;
+	SSL* ssl = layer.native_handle();
+	size_t n = 0;
+	const auto ec = run_bounded(io, seconds,
+		[&layer](auto done) {
+			layer.async_handshake(ssl::stream_base::client,
+				[done](error_code e) mutable { done(e, 0); });
+		},
+		cancel, n);
+	if (!ec) return r.with_value();
+	const long verify = SSL_get_verify_result(ssl);
+	if (verify == X509_V_ERR_HOSTNAME_MISMATCH
+			|| verify == X509_V_ERR_IP_ADDRESS_MISMATCH)
+		r.error(diagnostics::code::io_error,
+			parser_strings::messages::net_tls_host_mismatch,
+			{ { parser_strings::label::value, host } });
+	// BoringSSL gives X509_V_ERR_INVALID_CALL when the handshake stops
+	// before the certificate check.
+	else if (verify != X509_V_OK && verify != X509_V_ERR_INVALID_CALL)
+		r.error(diagnostics::code::io_error,
+			parser_strings::messages::net_tls_untrusted,
+			{ { parser_strings::label::value, host } });
+	else
+		r.error(diagnostics::code::io_error,
+			parser_strings::messages::net_tls_handshake_failed,
+			{ { parser_strings::label::value, host } });
+	return r;
+}
+
+// A peer that never answers the close notification cannot hold it.
+template <typename Cancel>
+void tls_client_shutdown(ba::io_context& io, tls_socket& layer,
+	size_t seconds, Cancel cancel)
+{
+	size_t n = 0;
+	run_bounded(io, seconds,
+		[&layer](auto done) {
+			layer.async_shutdown([done](error_code e) mutable {
+				done(e, 0);
+			});
+		},
+		cancel, n);
+}
+
+// tcp, tcp over TLS, a Unix domain socket or a Windows named pipe.
 template <typename Socket>
 struct stream_line_transport final : line_transport {
 	ba::io_context io;
-	Socket sock{ io };
+	std::unique_ptr<ssl::context> ssl_ctx;
+	Socket sock;
 	line_limits limits;
 	// a streambuf cannot move, so a new limit makes a new one
 	std::unique_ptr<line_streambuf> buf;
 
-	explicit stream_line_transport(const line_limits& l)
-		: limits(l), buf(std::make_unique<line_streambuf>(buffer_max(l))) {}
+	explicit stream_line_transport(const line_limits& l,
+			std::unique_ptr<ssl::context> ctx = nullptr)
+		: ssl_ctx(std::move(ctx)), sock(make_stream<Socket>(io, ssl_ctx.get())),
+		  limits(l), buf(std::make_unique<line_streambuf>(buffer_max(l))) {}
 
 	// one byte more for the line end; 0 is no limit
 	static size_t buffer_max(const line_limits& l) {
@@ -145,11 +240,11 @@ struct stream_line_transport final : line_transport {
 
 	void cancel() {
 		error_code ignored;
-		sock.cancel(ignored);
+		beast::get_lowest_layer(sock).cancel(ignored);
 	}
 
 	bool write(const std::array<ba::const_buffer, 2>& parts) {
-		if (!sock.is_open()) return false;
+		if (!beast::get_lowest_layer(sock).is_open()) return false;
 		size_t n = 0;
 		const auto ec = run_bounded(io, limits.timeout_seconds,
 			[this, &parts](auto done) {
@@ -167,7 +262,8 @@ struct stream_line_transport final : line_transport {
 
 	read_status read_line(std::string& line) override {
 		line.clear();
-		if (!sock.is_open() || !buf) return read_status::closed;
+		if (!beast::get_lowest_layer(sock).is_open() || !buf)
+			return read_status::closed;
 		// The tail of a line over the limit is dropped up to its line
 		// end, so the next line still reads.
 		bool dropping = false;
@@ -211,44 +307,21 @@ struct stream_line_transport final : line_transport {
 	}
 
 	void close() override {
-		if (sock.is_open()) {
+		auto& lowest = beast::get_lowest_layer(sock);
+		if (lowest.is_open()) {
+			if constexpr (std::is_same_v<Socket, tls_socket>)
+				tls_client_shutdown(io, sock, limits.close_timeout_seconds,
+					[this] { cancel(); });
+			using lowest_t = std::decay_t<decltype(lowest)>;
 			error_code ignored;
-			if constexpr (requires { sock.shutdown(
-					Socket::shutdown_both, ignored); })
-				sock.shutdown(Socket::shutdown_both, ignored);
-			sock.close(ignored);
+			if constexpr (requires { lowest.shutdown(
+					lowest_t::shutdown_both, ignored); })
+				lowest.shutdown(lowest_t::shutdown_both, ignored);
+			lowest.close(ignored);
 		}
 		buf.reset();
 	}
 };
-
-// Sets the host check of TLS on @p ssl. line_connect calls it before the
-// TCP connect, so a host that the TLS library cannot take fails before any
-// network step.
-diagnostics::result<void> set_tls_host(SSL* ssl, const std::string& host) {
-	diagnostics::result<void> r;
-	if (is_ip_address(host)) {
-		// An IP is checked against the IP entries; no SNI for it.
-		if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl),
-				host.c_str()) != 1) {
-			r.error(diagnostics::code::io_error,
-				parser_strings::messages::net_tls_handshake_failed,
-				{ { parser_strings::label::value, host } });
-			return r;
-		}
-	} else {
-		if (SSL_set1_host(ssl, host.c_str()) != 1
-				|| SSL_set_tlsext_host_name(ssl, host.c_str()) != 1) {
-			r.error(diagnostics::code::io_error,
-				parser_strings::messages::net_tls_handshake_failed,
-				{ { parser_strings::label::value, host } });
-			return r;
-		}
-		// The common name of the subject is no host name.
-		SSL_set_hostflags(ssl, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
-	}
-	return r.with_value();
-}
 
 // One text message is one line.
 template <typename NextLayer>
@@ -262,7 +335,8 @@ struct websocket_line_transport final : line_transport {
 	explicit websocket_line_transport(const line_limits& l,
 			std::unique_ptr<ssl::context> ctx = nullptr)
 		: ssl_ctx(std::move(ctx)),
-		  ws(make_websocket_stream<NextLayer>(io, ssl_ctx.get())),
+		  ws(make_stream<beast::websocket::stream<NextLayer>, NextLayer>(
+			io, ssl_ctx.get())),
 		  limits(l) {
 		buf.emplace();
 		ws.read_message_max(l.max_line);
@@ -367,36 +441,10 @@ private:
 		return r.with_value();
 	}
 
-	diagnostics::result<void> handshake_next_layer(
-			beast::ssl_stream<tcp::socket>& layer,
+	diagnostics::result<void> handshake_next_layer(tls_socket& layer,
 			const std::string& host) {
-		diagnostics::result<void> r;
-		SSL* ssl = layer.native_handle();
-		size_t n = 0;
-		const auto ec = run_bounded(io, limits.connect_timeout_seconds,
-			[&layer](auto done) {
-				layer.async_handshake(ssl::stream_base::client,
-					[done](error_code e) mutable { done(e, 0); });
-			},
-			[this] { cancel(); }, n);
-		if (!ec) return r.with_value();
-		const long verify = SSL_get_verify_result(ssl);
-		if (verify == X509_V_ERR_HOSTNAME_MISMATCH
-				|| verify == X509_V_ERR_IP_ADDRESS_MISMATCH)
-			r.error(diagnostics::code::io_error,
-				parser_strings::messages::net_tls_host_mismatch,
-				{ { parser_strings::label::value, host } });
-		// BoringSSL gives X509_V_ERR_INVALID_CALL when the handshake stops
-		// before the certificate check.
-		else if (verify != X509_V_OK && verify != X509_V_ERR_INVALID_CALL)
-			r.error(diagnostics::code::io_error,
-				parser_strings::messages::net_tls_untrusted,
-				{ { parser_strings::label::value, host } });
-		else
-			r.error(diagnostics::code::io_error,
-				parser_strings::messages::net_tls_handshake_failed,
-				{ { parser_strings::label::value, host } });
-		return r;
+		return tls_client_handshake(io, layer, host,
+			limits.connect_timeout_seconds, [this] { cancel(); });
 	}
 };
 
@@ -514,7 +562,7 @@ line_result local_connect(const std::string& path, const line_limits& limits)
 diagnostics::result<std::unique_ptr<line_transport>> line_connect(
 	const connect_target& target, const line_limits& limits)
 {
-	if (target.secure && target.kind != line_transport_kind::websocket) {
+	if (target.secure && target.kind == line_transport_kind::local_socket) {
 		line_result res;
 		res.error(diagnostics::code::invalid_argument,
 			parser_strings::messages::net_bad_address);
@@ -525,6 +573,23 @@ diagnostics::result<std::unique_ptr<line_transport>> line_connect(
 		return local_connect(target.path, limits);
 	case line_transport_kind::tcp: {
 		line_result res;
+		if (target.secure) {
+			auto ctx = res.merge_take(tls_client_context(limits));
+			if (!ctx) return res;
+			auto t = std::make_unique<stream_line_transport<tls_socket>>(
+				limits, std::move(*ctx));
+			if (!res.merge_ok(set_tls_host(t->sock.native_handle(),
+					target.host)))
+				return res;
+			if (!tcp_open(t->io, beast::get_lowest_layer(t->sock), target,
+					limits.connect_timeout_seconds, res))
+				return res;
+			if (!res.merge_ok(tls_client_handshake(t->io, t->sock,
+					target.host, limits.connect_timeout_seconds,
+					[&t] { t->cancel(); })))
+				return res;
+			return res.with_value(std::move(t));
+		}
 		auto t = std::make_unique<stream_line_transport<tcp::socket>>(
 			limits);
 		if (!tcp_open(t->io, t->sock, target,
@@ -544,16 +609,10 @@ diagnostics::result<std::unique_ptr<line_transport>> line_connect(
 		const std::string host_port =
 			host + ":" + std::to_string(target.port);
 		if (target.secure) {
-			auto ctx = std::make_unique<ssl::context>(
-				ssl::context::tls_client);
-			SSL_CTX_set_min_proto_version(ctx->native_handle(),
-				TLS1_2_VERSION);
-			ctx->set_verify_mode(ssl::verify_peer);
-			if (!res.merge_ok(load_trust_store(*ctx, limits.ca_file)))
-				return res;
+			auto ctx = res.merge_take(tls_client_context(limits));
+			if (!ctx) return res;
 			auto t = std::make_unique<websocket_line_transport<
-				beast::ssl_stream<tcp::socket>>>(limits,
-					std::move(ctx));
+				tls_socket>>(limits, std::move(*ctx));
 			if (!res.merge_ok(set_tls_host(
 					t->ws.next_layer().native_handle(), target.host)))
 				return res;

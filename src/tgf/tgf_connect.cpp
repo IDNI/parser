@@ -100,6 +100,7 @@ int tgf_connect_command(const parsed_args& args,
 					format::json::tree::build_string(session)) }));
 	opt.client.legacy_repl = opts.get<bool>("legacy-repl");
 	opt.client.limits.max_line = opts.get<size_t>("max-answer");
+	opt.client.limits.ca_file = opts.get<std::string>("ca-file");
 	// the client prints answers on stdout and errors on stderr with one set
 	const auto colors = tgf_report_colors();
 	opt.client.colors = colors.error.enabled && colors.info.enabled;
