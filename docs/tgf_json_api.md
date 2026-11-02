@@ -361,9 +361,11 @@ The exit code is `1` when the status is `error`, else `0`.
   its `load` follows. A `load` or `parse_file` request with `file` reads
   the file on the client and sends its text.
 - `serve --json` writes `{"listening":{"kind":"tcp","port":<port>}}`
-  first, then one line per server event:
-  `{"t":..,"dir":"event","event":..,"session":..}`, with
-  `exit` on `child-exit` and `count` on `dropped-buffer-lines`.
+  first, with `"secure":true` under `--tls`, then one line per server
+  event: `{"t":..,"dir":"event","event":..,"session":..}`, with
+  `exit` on `child-exit` and `count` on `dropped-buffer-lines`. The
+  events `tls-handshake-failed` and `tls-handshake-timeout` have `kind`
+  and no `session`.
 - `serve --json --debug-sessions` also writes each session log line:
   `{"t":..,"dir":"in"|"out"|"stderr","line":..,"session":..}`.
 

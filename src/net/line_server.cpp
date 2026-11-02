@@ -55,14 +55,21 @@
 
 #include <boost/asio.hpp>
 #include <boost/asio/signal_set.hpp>
+#include <boost/asio/ssl.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
+#include <boost/beast/ssl/ssl_stream.hpp>
 #include <boost/beast/websocket.hpp>
 #ifdef _WIN32
 #include <boost/asio/windows/overlapped_ptr.hpp>
 #include <boost/asio/windows/stream_handle.hpp>
 #endif
+
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 #include "line_server_asio.h"
 #include "parser_strings.h"
@@ -74,11 +81,14 @@ namespace {
 namespace ba = boost::asio;
 namespace beast = boost::beast;
 namespace http = beast::http;
+namespace ssl = ba::ssl;
 using ba::ip::tcp;
 using boost::system::error_code;
 using jt = format::json::tree;
 using format::json::string_member;
 using ws_stream = beast::websocket::stream<tcp::socket>;
+using tls_stream = beast::ssl_stream<tcp::socket>;
+using wss_stream = beast::websocket::stream<tls_stream>;
 
 // A close with unread input sends a reset, which on Windows drops the
 // unread message at the client. So after a last message the server ends
@@ -92,14 +102,35 @@ constexpr size_t max_lingering = 64;
 
 #ifdef _WIN32
 using conn_socket = std::variant<tcp::socket, ba::windows::stream_handle,
-	ws_stream>;
+	ws_stream, tls_stream, wss_stream>;
 #else
 using local = ba::local::stream_protocol;
-using conn_socket = std::variant<tcp::socket, local::socket, ws_stream>;
+using conn_socket = std::variant<tcp::socket, local::socket, ws_stream,
+	tls_stream, wss_stream>;
 #endif
 
 template <typename S>
-inline constexpr bool is_ws_v = std::is_same_v<std::decay_t<S>, ws_stream>;
+inline constexpr bool is_ws_v = std::is_same_v<std::decay_t<S>, ws_stream>
+	|| std::is_same_v<std::decay_t<S>, wss_stream>;
+template <typename S>
+inline constexpr bool is_tls_v = std::is_same_v<std::decay_t<S>, tls_stream>;
+
+void close_lowest(conn_socket& socket) {
+	std::visit([](auto& s) {
+		error_code ec;
+		beast::get_lowest_layer(s).close(ec);
+	}, socket);
+}
+
+// TLS lets the server close after its own close_notify, so the shutdown
+// does not wait for the close_notify of the client.
+template <typename Done>
+void send_close_notify(tls_stream& s, Done done) {
+	SSL* native = s.native_handle();
+	SSL_set_shutdown(native,
+		SSL_get_shutdown(native) | SSL_RECEIVED_SHUTDOWN);
+	s.async_shutdown(std::move(done));
+}
 
 // The idle timer ticks at this interval.
 inline constexpr int tick_ms = 200;
@@ -165,6 +196,14 @@ std::string field_text(tref v, std::string_view key) {
 
 struct line_server;
 struct server_connection;
+
+struct ws_upgrade_linger {
+	virtual ~ws_upgrade_linger() = default;
+	virtual void end_linger() = 0;
+};
+
+template <typename Stream>
+struct ws_upgrade;
 
 // The sink of one session. It lives as long as its connection, so a
 // handler may keep it and write later from the io loop.
@@ -262,16 +301,17 @@ struct pipe_listener {
 };
 #endif
 
-// The HTTP upgrade of one websocket connection. The checks run before
-// the upgrade, so a refused client gets a plain HTTP answer.
-struct ws_upgrade : std::enable_shared_from_this<ws_upgrade> {
-	ws_upgrade(line_server* s, tcp::socket so, const listen_address& a);
+template <typename Stream>
+struct ws_upgrade : ws_upgrade_linger,
+	std::enable_shared_from_this<ws_upgrade<Stream>>
+{
+	ws_upgrade(line_server* s, Stream so, const listen_address& a);
 	~ws_upgrade();
 	ws_upgrade(const ws_upgrade&) = delete;
 	ws_upgrade& operator=(const ws_upgrade&) = delete;
 
 	line_server* srv;
-	tcp::socket sock;
+	Stream sock;
 	std::string ws_path;
 	peer_info peer;
 	ba::steady_timer timer;
@@ -279,7 +319,10 @@ struct ws_upgrade : std::enable_shared_from_this<ws_upgrade> {
 	http::request<http::empty_body> req;
 	http::response<http::string_body> res;
 	std::optional<http::response_serializer<http::string_body>> res_writer;
-	std::optional<ws_stream> ws;
+	// over TLS: the records of one step, and the part that the socket took
+	std::string sealed;
+	size_t sealed_at = 0;
+	std::optional<beast::websocket::stream<Stream>> ws;
 	// true while the upgrade counts toward max_pending
 	bool counted = true;
 	// the origin is refused, and the refusal goes after the upgrade
@@ -295,11 +338,37 @@ struct ws_upgrade : std::enable_shared_from_this<ws_upgrade> {
 	void on_read(error_code ec);
 	void answer(http::status status, std::string_view text);
 	void write_answer();
+	bool write_answer_step(error_code& ec);
+	bool seal_answer_piece(error_code& ec);
+	template <typename SealNext>
+	bool write_sealed(tcp::socket& s, error_code& ec, SealNext seal_next);
 	void on_answer_written(error_code ec);
+	void drain_after_close_notify();
 	void drain();
-	void end_linger();
+	void end_linger() override;
 	void upgrade();
 	void send_refusal();
+};
+
+// The TLS handshake of one secure connection. It counts toward
+// max_pending until the session or the websocket upgrade starts.
+struct tls_accept : std::enable_shared_from_this<tls_accept> {
+	tls_accept(line_server* s, tcp::socket so, const listen_address& a);
+	~tls_accept();
+	tls_accept(const tls_accept&) = delete;
+	tls_accept& operator=(const tls_accept&) = delete;
+
+	line_server* srv;
+	listen_address address;
+	peer_info peer;
+	tls_stream stream;
+	ba::steady_timer timer;
+	bool counted = true;
+	bool timed_out = false;
+
+	void uncount();
+	void start();
+	void on_handshake(error_code ec);
 };
 
 struct tcp_listener {
@@ -315,6 +384,8 @@ struct line_server {
 	void stop();
 	void close_all();
 
+	bool check_tls();
+	bool make_tls_context();
 	bool listen_tcp(const listen_address& a);
 	bool listen_local(const listen_address& a);
 	void accept_tcp(size_t i);
@@ -337,6 +408,8 @@ struct line_server {
 	void print_start();
 
 	line_server_options opt;
+	// one context for every secure address
+	std::unique_ptr<ssl::context> tls;
 	ba::io_context io;
 	// one bound address for each entry of opt.listen, in its order
 	std::vector<listen_address> bound;
@@ -358,11 +431,11 @@ struct line_server {
 	bool stopping = false;
 	// True while a tick is scheduled, so a new connection only arms it once.
 	bool idle_tick_running = false;
-	// websocket upgrades in flight
-	size_t upgrades = 0;
+	// websocket upgrades and TLS handshakes in flight
+	size_t handshakes = 0;
 	// The connections after a last message. A stop closes them at once.
 	std::set<std::shared_ptr<server_connection>> lingering;
-	std::set<std::shared_ptr<ws_upgrade>> lingering_upgrades;
+	std::set<std::shared_ptr<ws_upgrade_linger>> lingering_upgrades;
 	bool linger_room() const {
 		return lingering.size() + lingering_upgrades.size() < max_lingering;
 	}
@@ -409,6 +482,11 @@ void server_connection::read_some() {
 
 void server_connection::on_read(error_code ec, size_t n) {
 	reading = false;
+	// A TLS read in flight at the close ends at the close_notify, so the
+	// drain goes on below TLS.
+	if (closed && ec && lingering
+			&& std::holds_alternative<tls_stream>(socket))
+		return drain();
 	if (closed) return on_drain(ec, n);
 	if (srv->opt.eof_ends_line && input_ended(ec)) {
 		if (!dropping && !line.empty()) {
@@ -445,8 +523,11 @@ void server_connection::on_ws_read(error_code ec) {
 	reading = false;
 	if (closed) return;
 	if (ec) { close(); return; }
-	if (!std::get<ws_stream>(socket).got_text()
-			&& !srv->opt.binary_as_text) {
+	const bool text = std::visit([](auto& s) {
+		if constexpr (is_ws_v<decltype(s)>) return s.got_text();
+		else return true;
+	}, socket);
+	if (!text && !srv->opt.binary_as_text) {
 		ws_buf.consume(ws_buf.size());
 		refuse(diagnostics::code::invalid_argument,
 			diagnostics::code_name(diagnostics::code::invalid_argument));
@@ -680,13 +761,26 @@ void server_connection::close() {
 			if (s.is_open() && !srv->stopping && out.empty()) {
 				s.async_close(beast::websocket::close_code::normal,
 					[self = shared_from_this()](error_code) {
-						error_code e;
-						beast::get_lowest_layer(std::get<ws_stream>(
-							self->socket)).close(e);
+						close_lowest(self->socket);
 					});
 				return;
 			}
 			lowest.close(ec);
+		} else if constexpr (is_tls_v<socket_t>) {
+			if (close_when_drained && !srv->stopping
+					&& srv->linger_room()) {
+				// The end of the TCP writes goes after the close_notify, so
+				// the client reads the answer whole.
+				send_close_notify(s, [self = shared_from_this()](error_code ec) {
+					if (!self->lingering) return;
+					if (ec) return self->end_linger();
+					beast::get_lowest_layer(std::get<tls_stream>(self->socket))
+						.shutdown(tcp::socket::shutdown_send, ec);
+				});
+				lingering = true;
+				return;
+			}
+			beast::get_lowest_layer(s).close(ec);
 		} else {
 			if constexpr (requires {
 					s.shutdown(socket_t::shutdown_both, ec); }) {
@@ -728,7 +822,12 @@ void server_connection::start_linger() {
 void server_connection::drain() {
 	auto self = shared_from_this();
 	std::visit([this, self](auto& s) {
-		if constexpr (!is_ws_v<std::decay_t<decltype(s)>>)
+		using socket_t = std::decay_t<decltype(s)>;
+		// TLS reads end at the own close_notify, so the drain reads below TLS.
+		if constexpr (is_tls_v<socket_t>)
+			beast::get_lowest_layer(s).async_read_some(ba::buffer(read_buf),
+				[self](error_code ec, size_t n) { self->on_drain(ec, n); });
+		else if constexpr (!is_ws_v<socket_t>)
 			s.async_read_some(ba::buffer(read_buf),
 				[self](error_code ec, size_t n) { self->on_read(ec, n); });
 	}, socket);
@@ -748,7 +847,7 @@ void server_connection::end_linger() {
 	std::visit([](auto& s) {
 		if constexpr (!is_ws_v<std::decay_t<decltype(s)>>) {
 			error_code ec;
-			s.close(ec);
+			beast::get_lowest_layer(s).close(ec);
 		}
 	}, socket);
 	srv->lingering.erase(shared_from_this());
@@ -897,6 +996,8 @@ void line_server::print_start() {
 			if (a.kind == line_transport_kind::websocket)
 				m.push_back(jt::build_pair("path",
 					jt::build_string(a.ws_path)));
+			if (a.secure)
+				m.push_back(jt::build_pair("secure", jt::_true()));
 			output(jt::get(jt::build_object({
 				jt::build_pair("listening", jt::build_object(m)) }))
 				.to_str());
@@ -911,8 +1012,10 @@ void line_server::print_start() {
 		if (a.kind == line_transport_kind::local_socket)
 			output(t + " listening on " + a.path);
 		else if (a.kind == line_transport_kind::websocket)
-			output(t + " listening on ws://" + host_port + a.ws_path);
-		else output(t + " listening on " + host_port);
+			output(t + " listening on " + (a.secure ? "wss://" : "ws://")
+				+ host_port + a.ws_path + (a.secure ? " with TLS" : ""));
+		else output(t + " listening on " + host_port
+			+ (a.secure ? " with TLS" : ""));
 	}
 	output(log_ok ? t + " logs in " + opt.log_dir : t + " logs off");
 }
@@ -923,6 +1026,64 @@ void line_server::open_session_log(server_connection& c) {
 	c.log_ok = opened.has_value();
 	if (c.log_ok) c.log = std::move(opened).value();
 	else log_failure(std::move(opened).report());
+}
+
+// False with the errors of the secure addresses in the report.
+bool line_server::check_tls() {
+	bool secure = false;
+	for (const auto& a : opt.listen) {
+		if (!a.secure) continue;
+		secure = true;
+		if (a.kind == line_transport_kind::local_socket)
+			report.error(diagnostics::code::invalid_argument,
+				parser_strings::messages::net_tls_needs_tcp,
+				{ { parser_strings::label::path, a.path } });
+	}
+	if (secure && (opt.tls_cert_file.empty() || opt.tls_key_file.empty()))
+		report.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::net_tls_needs_certificate);
+	if (report.has_error()) return false;
+	return !secure || make_tls_context();
+}
+
+// TLS 1.2 is the oldest version, as for the client.
+bool line_server::make_tls_context() {
+	using parser_strings::label;
+	using msg = parser_strings::messages;
+	auto failed = [this](std::string_view m, const std::string& path,
+		std::string reason)
+	{
+		// the queue keeps more errors of the same load
+		ERR_clear_error();
+		report.error(diagnostics::code::io_error, m,
+			{ { label::path, path }, { label::reason, std::move(reason) } });
+		return false;
+	};
+	for (const std::string* f : { &opt.tls_cert_file, &opt.tls_key_file })
+		if (!fs::exists(fs::to_path(*f))) {
+			report.error(diagnostics::code::io_error, msg::cannot_open_file,
+				{ { label::path, *f } });
+			return false;
+		}
+	tls = std::make_unique<ssl::context>(ssl::context::tls_server);
+	SSL_CTX* native = tls->native_handle();
+	SSL_CTX_set_min_proto_version(native, TLS1_2_VERSION);
+	error_code ec;
+	tls->use_certificate_chain_file(opt.tls_cert_file, ec);
+	if (ec) return failed(msg::net_tls_bad_certificate, opt.tls_cert_file,
+		ec.message());
+	tls->use_private_key_file(opt.tls_key_file, ssl::context::pem, ec);
+	// The TLS library checks the key against the certificate while it loads
+	// it, so no later check is needed. A reason code is unique in its library.
+	const auto code = static_cast<unsigned int>(ec.value());
+	if (ec && ec.category() == ba::error::get_ssl_category()
+			&& ERR_GET_LIB(code) == ERR_LIB_X509
+			&& ERR_GET_REASON(code) == X509_R_KEY_VALUES_MISMATCH)
+		return failed(msg::net_tls_key_mismatch, opt.tls_key_file,
+			ec.message());
+	if (ec) return failed(msg::net_tls_bad_key, opt.tls_key_file,
+		ec.message());
+	return true;
 }
 
 bool line_server::listen_tcp(const listen_address& a) {
@@ -1097,7 +1258,7 @@ void line_server::retry_accept(std::function<void()> accept) {
 }
 
 size_t line_server::pending() const {
-	size_t n = upgrades;
+	size_t n = handshakes;
 	for (const auto& kv : connections)
 		if (!kv.second->session.authenticated) ++n;
 	return n;
@@ -1122,16 +1283,22 @@ void line_server::accept_tcp(size_t i) {
 				return;
 			}
 			const listen_address& a = tcp_listeners[i].address;
-			if (a.kind == line_transport_kind::websocket) {
-				auto u = std::make_shared<ws_upgrade>(this,
-					std::move(s), a);
-				// close_silent refuses a full server before the upgrade.
-				if (pending() > opt.max_pending
-						|| (opt.when_full == full_policy::close_silent
-							&& full(line_transport_kind::websocket)))
-					u->answer(http::status::service_unavailable,
-						opt.busy_message);
-				else u->start();
+			if (a.secure) {
+				// A client with no handshake cannot read a TLS answer. A
+				// handshake costs a private key step, so a login wait
+				// closes before it too.
+				const bool waits = refusing(a.kind);
+				if (waits)
+					log_event(login_event("login-wait", a.kind, ""), nullptr);
+				if (waits || pending() >= opt.max_pending) {
+					// No answer to drain, so it takes no refusal place.
+					error_code e;
+					s.close(e);
+				} else std::make_shared<tls_accept>(this, std::move(s), a)
+					->start();
+			} else if (a.kind == line_transport_kind::websocket) {
+				std::make_shared<ws_upgrade<tcp::socket>>(this,
+					std::move(s), a)->start();
 			} else {
 				peer_info peer = tcp_peer(line_transport_kind::tcp, s);
 				on_accept(conn_socket(std::move(s)), std::move(peer));
@@ -1140,42 +1307,55 @@ void line_server::accept_tcp(size_t i) {
 		});
 }
 
-ws_upgrade::ws_upgrade(line_server* s, tcp::socket so,
+template <typename Stream>
+ws_upgrade<Stream>::ws_upgrade(line_server* s, Stream so,
 	const listen_address& a)
 	: srv(s), sock(std::move(so)), ws_path(a.ws_path),
-	peer(tcp_peer(line_transport_kind::websocket, sock)), timer(s->io)
+	peer(tcp_peer(line_transport_kind::websocket,
+		beast::get_lowest_layer(sock))), timer(s->io)
 {
-	++srv->upgrades;
+	peer.secure = std::is_same_v<Stream, tls_stream>;
+	++srv->handshakes;
 }
 
-ws_upgrade::~ws_upgrade() { uncount(); }
+template <typename Stream>
+ws_upgrade<Stream>::~ws_upgrade() { uncount(); }
 
-void ws_upgrade::uncount() {
+template <typename Stream>
+void ws_upgrade<Stream>::uncount() {
 	if (!counted) return;
 	counted = false;
-	--srv->upgrades;
+	--srv->handshakes;
 }
 
-void ws_upgrade::start() {
-	auto self = shared_from_this();
+template <typename Stream>
+void ws_upgrade<Stream>::start() {
+	// close_silent refuses a full server before the upgrade.
+	if (srv->pending() > srv->opt.max_pending
+			|| (srv->opt.when_full == full_policy::close_silent
+				&& srv->full(line_transport_kind::websocket)))
+		return answer(http::status::service_unavailable,
+			srv->opt.busy_message);
+	auto self = this->shared_from_this();
 	timer.expires_after(std::chrono::seconds(
 		srv->opt.upgrade_timeout_seconds));
 	timer.async_wait([self](error_code ec) {
 		if (ec) return;
 		error_code e;
-		self->sock.close(e);
+		beast::get_lowest_layer(self->sock).close(e);
 	});
 	http::async_read(sock, buf, req, [self](error_code ec, size_t) {
 		self->on_read(ec);
 	});
 }
 
-void ws_upgrade::on_read(error_code ec) {
+template <typename Stream>
+void ws_upgrade<Stream>::on_read(error_code ec) {
 	if (srv->stopping) return;
 	if (ec) {
 		timer.cancel();
 		error_code e;
-		sock.close(e);
+		beast::get_lowest_layer(sock).close(e);
 		return;
 	}
 	// A client that is no browser sends no Origin, so it passes.
@@ -1199,7 +1379,8 @@ void ws_upgrade::on_read(error_code ec) {
 	upgrade();
 }
 
-void ws_upgrade::answer(http::status status, std::string_view text) {
+template <typename Stream>
+void ws_upgrade<Stream>::answer(http::status status, std::string_view text) {
 	res.version(req.version());
 	res.result(status);
 	res.set(http::field::content_type, "text/plain; charset=utf-8");
@@ -1209,19 +1390,19 @@ void ws_upgrade::answer(http::status status, std::string_view text) {
 	// A refused client holds no pending slot, so the time limit of the
 	// drain also bounds a write that the client does not read.
 	uncount();
-	auto self = shared_from_this();
+	auto self = this->shared_from_this();
 	timer.expires_after(linger_time);
 	timer.async_wait([self](error_code ec) {
 		if (ec) return;
 		error_code e;
-		self->sock.close(e);
+		beast::get_lowest_layer(self->sock).close(e);
 	});
 	// One write of the whole answer gives it all to the Windows kernel, which
 	// then sends it after the close. Small steps let the close cut it.
 	res_writer.emplace(res);
 	res_writer->limit(answer_write_step);
 	error_code e;
-	sock.non_blocking(true, e);
+	beast::get_lowest_layer(sock).non_blocking(true, e);
 	if (e) return on_answer_written(e);
 	write_answer();
 }
@@ -1229,16 +1410,17 @@ void ws_upgrade::answer(http::status status, std::string_view text) {
 // A pending overlapped send that the close cancels resets the connection on
 // Windows, and the client loses the part that it did not read. So the steps
 // go to the socket buffer, and the loop waits for room with no send pending.
-void ws_upgrade::write_answer() {
+template <typename Stream>
+void ws_upgrade<Stream>::write_answer() {
 	error_code ec;
-	while (!res_writer->is_done()) {
-		http::write_some(sock, *res_writer, ec);
+	while (!write_answer_step(ec)) {
 		if (ec == ba::error::would_block || ec == ba::error::try_again) {
-			auto self = shared_from_this();
-			sock.async_wait(tcp::socket::wait_write, [self](error_code w) {
-				if (w) return self->on_answer_written(w);
-				self->write_answer();
-			});
+			auto self = this->shared_from_this();
+			beast::get_lowest_layer(sock).async_wait(tcp::socket::wait_write,
+				[self](error_code w) {
+					if (w) return self->on_answer_written(w);
+					self->write_answer();
+				});
 			return;
 		}
 		if (ec) break;
@@ -1246,15 +1428,113 @@ void ws_upgrade::write_answer() {
 	on_answer_written(ec);
 }
 
-void ws_upgrade::on_answer_written(error_code ec) {
+// One step of the answer. Gives true when the whole answer is written.
+template <typename Stream>
+bool ws_upgrade<Stream>::write_answer_step(error_code& ec) {
+	if constexpr (is_tls_v<Stream>)
+		return write_sealed(beast::get_lowest_layer(sock), ec,
+			[this](error_code& e) { return seal_answer_piece(e); });
+	else {
+		if (res_writer->is_done()) return true;
+		http::write_some(sock, *res_writer, ec);
+		return false;
+	}
+}
+
+// Puts @p plain through the TLS engine of @p s and appends its records to
+// @p sealed. The SSL object writes to a memory BIO for the call, because the
+// sync write of Asio drops the records that a non-blocking socket refuses.
+void seal(tls_stream& s, ba::const_buffer plain, std::string& sealed,
+	error_code& ec)
+{
+	if (plain.size() == 0) return;
+	SSL* ssl = s.native_handle();
+	BIO* engine_bio = SSL_get_wbio(ssl);
+	// Records of the engine that still wait would go after the new ones.
+	if (BIO_wpending(engine_bio) != 0) {
+		ec = boost::system::errc::make_error_code(
+			boost::system::errc::protocol_error);
+		return;
+	}
+	BIO* memory = BIO_new(BIO_s_mem());
+	if (memory == nullptr) {
+		ec = boost::system::errc::make_error_code(
+			boost::system::errc::not_enough_memory);
+		return;
+	}
+	BIO_up_ref(engine_bio);
+	SSL_set0_wbio(ssl, memory);
+	// Asio sets SSL_MODE_ENABLE_PARTIAL_WRITE, so one call can write one
+	// record only.
+	const auto* data = static_cast<const char*>(plain.data());
+	size_t written = 0;
+	int n = 1;
+	while (written < plain.size() && n > 0) {
+		n = SSL_write(ssl, data + written,
+			static_cast<int>(plain.size() - written));
+		if (n > 0) written += static_cast<size_t>(n);
+	}
+	if (written == plain.size()) {
+		char* records = nullptr;
+		const long size = BIO_get_mem_data(memory, &records);
+		sealed.append(records, static_cast<size_t>(size));
+	} else {
+		ERR_clear_error();
+		ec = boost::system::errc::make_error_code(
+			boost::system::errc::protocol_error);
+	}
+	// gives the reference of BIO_up_ref back and frees the memory BIO
+	SSL_set0_wbio(ssl, engine_bio);
+}
+
+// The next piece of the answer, at most answer_write_step bytes, as records.
+template <typename Stream>
+bool ws_upgrade<Stream>::seal_answer_piece(error_code& ec) {
+	auto& w = *res_writer;
+	if (w.is_done()) return false;
+	w.next(ec, [&](error_code& e, const auto& plain) {
+		size_t taken = 0;
+		for (auto b : beast::buffers_range_ref(plain)) {
+			seal(sock, b, sealed, e);
+			if (e) return;
+			taken += b.size();
+		}
+		w.consume(taken);
+	});
+	return true;
+}
+
+// One step over TLS: the socket gets only the records of the TLS engine. A
+// new piece is sealed when the socket took all records of the last one.
+// @p seal_next gives false when no piece is left.
+template <typename Stream>
+template <typename SealNext>
+bool ws_upgrade<Stream>::write_sealed(tcp::socket& s, error_code& ec,
+	SealNext seal_next)
+{
+	if (sealed_at == sealed.size()) {
+		sealed.clear();
+		sealed_at = 0;
+		const bool more = seal_next(ec);
+		if (ec || !more) return !more;
+	}
+	sealed_at += s.write_some(ba::buffer(sealed) + sealed_at, ec);
+	return false;
+}
+
+template <typename Stream>
+void ws_upgrade<Stream>::on_answer_written(error_code ec) {
 	timer.cancel();
 	error_code e;
+	auto& lowest = beast::get_lowest_layer(sock);
 	if (!ec && !srv->stopping && srv->linger_room()) {
-		sock.shutdown(tcp::socket::shutdown_send, e);
+		if constexpr (is_tls_v<Stream>)
+			return drain_after_close_notify();
+		lowest.shutdown(tcp::socket::shutdown_send, e);
 		if (!e) {
 			lingering = true;
-			srv->lingering_upgrades.insert(shared_from_this());
-			auto self = shared_from_this();
+			srv->lingering_upgrades.insert(this->shared_from_this());
+			auto self = this->shared_from_this();
 			timer.expires_after(linger_time);
 			timer.async_wait([self](error_code t) {
 				if (!t) self->end_linger();
@@ -1262,13 +1542,43 @@ void ws_upgrade::on_answer_written(error_code ec) {
 			return drain();
 		}
 	}
-	sock.shutdown(tcp::socket::shutdown_both, e);
-	sock.close(e);
+	lowest.shutdown(tcp::socket::shutdown_both, e);
+	lowest.close(e);
 }
 
-void ws_upgrade::drain() {
-	auto self = shared_from_this();
-	sock.async_read_some(ba::buffer(drain_buf),
+// The end of the TCP writes goes after the close_notify, so the client
+// reads the answer whole. The drain time also bounds the close_notify. The
+// close_notify waits for room, so its write is not pending at the close.
+template <typename Stream>
+void ws_upgrade<Stream>::drain_after_close_notify() {
+	if constexpr (is_tls_v<Stream>) {
+		auto self = this->shared_from_this();
+		lingering = true;
+		srv->lingering_upgrades.insert(self);
+		timer.expires_after(linger_time);
+		timer.async_wait([self](error_code ec) {
+			if (!ec) self->end_linger();
+		});
+		beast::get_lowest_layer(sock).async_wait(tcp::socket::wait_write,
+			[self](error_code w) {
+				if (!self->lingering) return;
+				if (w || self->srv->stopping) return self->end_linger();
+				send_close_notify(self->sock, [self](error_code ec) {
+					if (!self->lingering) return;
+					if (!ec) beast::get_lowest_layer(self->sock).shutdown(
+						tcp::socket::shutdown_send, ec);
+					if (ec) return self->end_linger();
+					self->drain();
+				});
+			});
+	}
+}
+
+template <typename Stream>
+void ws_upgrade<Stream>::drain() {
+	auto self = this->shared_from_this();
+	// The bytes below TLS, because TLS reads end at the own close_notify.
+	beast::get_lowest_layer(sock).async_read_some(ba::buffer(drain_buf),
 		[self](error_code ec, size_t n) {
 			if (!self->lingering) return;
 			self->drained += n;
@@ -1278,17 +1588,19 @@ void ws_upgrade::drain() {
 		});
 }
 
-void ws_upgrade::end_linger() {
+template <typename Stream>
+void ws_upgrade<Stream>::end_linger() {
 	if (!lingering) return;
 	lingering = false;
 	timer.cancel();
 	error_code e;
 	if (ws) beast::get_lowest_layer(*ws).close(e);
-	else sock.close(e);
-	srv->lingering_upgrades.erase(shared_from_this());
+	else beast::get_lowest_layer(sock).close(e);
+	srv->lingering_upgrades.erase(this->shared_from_this());
 }
 
-void ws_upgrade::upgrade() {
+template <typename Stream>
+void ws_upgrade<Stream>::upgrade() {
 	timer.cancel();
 	ws.emplace(std::move(sock));
 	// The handshake timeout bounds the accept and the close handshake.
@@ -1301,7 +1613,7 @@ void ws_upgrade::upgrade() {
 	ws->read_message_max(srv->opt.max_line);
 	ws->auto_fragment(false);
 	ws->text(true);
-	auto self = shared_from_this();
+	auto self = this->shared_from_this();
 	ws->async_accept(req, [self](error_code ec) {
 		if (ec || self->srv->stopping) return;
 		// After the accept the handshake timeout bounds the close only.
@@ -1322,9 +1634,10 @@ void ws_upgrade::upgrade() {
 
 // The refusal holds no pending slot. It takes a place of the lingering
 // upgrades, and the time limit of the drain bounds its write and its close.
-void ws_upgrade::send_refusal() {
+template <typename Stream>
+void ws_upgrade<Stream>::send_refusal() {
 	uncount();
-	auto self = shared_from_this();
+	auto self = this->shared_from_this();
 	if (!srv->linger_room()) {
 		error_code e;
 		beast::get_lowest_layer(*ws).close(e);
@@ -1343,6 +1656,56 @@ void ws_upgrade::send_refusal() {
 				beast::websocket::close_code::policy_error,
 				[self](error_code) { self->end_linger(); });
 		});
+}
+
+tls_accept::tls_accept(line_server* s, tcp::socket so,
+	const listen_address& a)
+	: srv(s), address(a), peer(tcp_peer(a.kind, so)),
+	stream(std::move(so), *s->tls), timer(s->io)
+{
+	peer.secure = true;
+	++srv->handshakes;
+}
+
+tls_accept::~tls_accept() { uncount(); }
+
+void tls_accept::uncount() {
+	if (!counted) return;
+	counted = false;
+	--srv->handshakes;
+}
+
+void tls_accept::start() {
+	auto self = shared_from_this();
+	if (const size_t limit = srv->opt.tls_handshake_timeout_seconds) {
+		timer.expires_after(std::chrono::seconds(limit));
+		timer.async_wait([self](error_code ec) {
+			if (ec) return;
+			self->timed_out = true;
+			error_code e;
+			beast::get_lowest_layer(self->stream).close(e);
+		});
+	}
+	stream.async_handshake(ssl::stream_base::server,
+		[self](error_code ec) { self->on_handshake(ec); });
+}
+
+void tls_accept::on_handshake(error_code ec) {
+	timer.cancel();
+	if (srv->stopping) return;
+	if (ec || timed_out) {
+		srv->log_event(login_event(timed_out ? "tls-handshake-timeout"
+			: "tls-handshake-failed", peer.kind, ""),
+			nullptr);
+		error_code e;
+		beast::get_lowest_layer(stream).close(e);
+		return;
+	}
+	uncount();
+	if (peer.kind == line_transport_kind::websocket)
+		std::make_shared<ws_upgrade<tls_stream>>(srv, std::move(stream),
+			address)->start();
+	else srv->on_accept(conn_socket(std::move(stream)), std::move(peer));
 }
 
 #ifndef _WIN32
@@ -1428,6 +1791,7 @@ bool line_server::start() {
 		report.error(diagnostics::code::invalid_argument,
 			parser_strings::messages::net_raw_lines_authenticate);
 	if (report.has_error()) return false;
+	if (!check_tls()) return false;
 	if (opt.listen.empty())
 		opt.listen.push_back(listen_address{});
 	for (const auto& a : opt.listen) {
@@ -1476,7 +1840,7 @@ void line_server::close_all() {
 	std::vector<std::shared_ptr<server_connection>> held(lingering.begin(),
 		lingering.end());
 	for (auto& c : held) c->end_linger();
-	std::vector<std::shared_ptr<ws_upgrade>> held_upgrades(
+	std::vector<std::shared_ptr<ws_upgrade_linger>> held_upgrades(
 		lingering_upgrades.begin(), lingering_upgrades.end());
 	for (auto& u : held_upgrades) u->end_linger();
 	if (opt.on_stop) opt.on_stop();

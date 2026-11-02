@@ -155,6 +155,16 @@ inline const option_set& tgf_option_set() {
 			{ "debug-sessions", "serve", false,
 				"print each session log line (in, out, stderr) on stdout",
 				{ { "serve", 'd' } } },
+			{ "tls", "serve", false, "serve TLS on the TCP port",
+				{ { "serve" } } },
+			{ "tls-cert", "serve", std::string(),
+				"PEM certificate chain file of --tls", { { "serve" } } },
+			{ "tls-key", "serve", std::string(),
+				"PEM private key file of --tls", { { "serve" } } },
+			{ "ca-file", "cli", std::string(),
+				"PEM CA file for tgfs:// and wss://, empty uses "
+				"SSL_CERT_FILE, SSL_CERT_DIR or the system store",
+				{ { "connect" } } },
 		},
 		.commands = {
 			{ "grammar", "show information about grammar" },
@@ -167,7 +177,8 @@ inline const option_set& tgf_option_set() {
 			{ "repl", "run TGF repl" },
 			{ "serve", "serve TGF sessions on a TCP port" },
 			{ "connect", "run a REPL in a tgf serve session at "
-				"[tgf://]<host>[:<port>], localhost:4000 by default", true },
+				"[tgf://|tgfs://]<host>[:<port>], localhost:4000 by default",
+				true },
 			{ "test", "run tester (with provided tgf.test file)" },
 			{ "regular", "show the regular nonterminals, the reasons of "
 				"the others, the longest-end proof, and the expressions "

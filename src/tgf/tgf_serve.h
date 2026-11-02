@@ -62,6 +62,12 @@ struct serve_options {
 	/// True also prints each session log line (in, out and stderr) on
 	/// stdout, with the session id. It works with no_log too.
 	bool debug_sessions = false;
+	/// True serves TLS on the port with tls_cert_file and tls_key_file.
+	bool tls = false;
+	/// The PEM certificate chain of tls.
+	std::string tls_cert_file{};
+	/// The PEM private key of tls_cert_file.
+	std::string tls_key_file{};
 	/// Grammar and REPL options each new session forks. The caller keeps
 	/// it alive for the whole run.
 	tgf_repl_evaluator* evaluator = nullptr;
