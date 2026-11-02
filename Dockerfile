@@ -453,8 +453,10 @@ FROM wasm-build AS wasm-node
 
 ARG BUILD_JOBS=1
 
+# The variable lets sdk_consumer_wasm_net build the wasm SDK and its consumer.
 RUN echo "(BUILD) -- Running the wasm node tests" && \
-	ctest --preset release-wasm-tests -j ${BUILD_JOBS} --output-on-failure
+	TAU_PARSER_SDK_WASM_CHECK=1 ctest --preset release-wasm-tests \
+		-j ${BUILD_JOBS} --output-on-failure
 
 # The same folder again, with the test targets built with -pthread.
 RUN --mount=type=secret,id=gh_token \

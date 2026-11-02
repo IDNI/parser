@@ -48,6 +48,8 @@ static std::string home() {
 
 TEST_CASE("line limits keep the queue and CA file defaults") {
 	const line_limits defaults;
+	CHECK(defaults.max_buffered_messages == 64);
+	CHECK(defaults.max_buffered_bytes == 16u * 1024 * 1024);
 	CHECK(defaults.ca_file.empty());
 
 	const line_limits positional{ 8, 2 };
@@ -55,6 +57,8 @@ TEST_CASE("line limits keep the queue and CA file defaults") {
 	CHECK(positional.timeout_seconds == 2);
 	CHECK(positional.connect_timeout_seconds == 30);
 	CHECK(positional.close_timeout_seconds == 5);
+	CHECK(positional.max_buffered_messages == 64);
+	CHECK(positional.max_buffered_bytes == 16u * 1024 * 1024);
 	CHECK(positional.ca_file.empty());
 }
 
