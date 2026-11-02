@@ -99,6 +99,8 @@ set(TAU_PARSER_HEADERS
 	utility/repl_run.h
 	utility/secret_bytes.h
 	utility/secret_bytes.tmpl.h
+	utility/os_random.h
+	utility/os_random.tmpl.h
 	utility/process_hardening.h
 	utility/process_hardening.tmpl.h
 	utility/secret_prompt.h
@@ -142,6 +144,10 @@ set(TAU_PARSER_LIBS unordered_dense)
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
 	CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 	list(APPEND TAU_PARSER_LIBS psapi)
+endif()
+# os_random.h reads the entropy source of the system through BCryptGenRandom.
+if(WIN32)
+	list(APPEND TAU_PARSER_LIBS bcrypt)
 endif()
 
 if(TAU_PARSER_BUILD_HEADER_ONLY)

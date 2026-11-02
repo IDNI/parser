@@ -135,6 +135,7 @@ struct tgf_session_relay : session_handler {
 	void send_text(const std::string& line);
 	/// Answer with the error @p msg and close after the answer.
 	void refuse(diagnostics::code c, std::string_view msg);
+	void refuse(diagnostics::report rep);
 	void close_after_flush();
 	void detach();
 };
@@ -475,15 +476,14 @@ void tgf_serve_state::handle_new(tgf_session_relay& r,
 			parser_strings::messages::too_many_sessions);
 		return;
 	}
-	std::optional<std::string> sid = new_session_id();
-	while (sid.has_value() && sessions.find(*sid) != sessions.end())
+	auto sid = new_session_id();
+	while (sid.has_value() && sessions.find(sid.value()) != sessions.end())
 		sid = new_session_id();
 	if (!sid.has_value()) {
-		r.refuse(diagnostics::code::runtime_error,
-			parser_strings::messages::entropy_failed);
+		r.refuse(std::move(sid).report());
 		return;
 	}
-	std::string id = std::move(*sid);
+	std::string id = std::move(sid).value();
 	auto s = fork_session(id);
 	if (!s) {
 		r.refuse(diagnostics::code::runtime_error,
@@ -621,6 +621,10 @@ void tgf_session_relay::refuse(diagnostics::code c, std::string_view msg)
 {
 	diagnostics::report rep;
 	rep.error(c, msg);
+	refuse(std::move(rep));
+}
+
+void tgf_session_relay::refuse(diagnostics::report rep) {
 	send(serve_error_response(rep));
 	close_after_flush();
 }
@@ -759,10 +763,10 @@ std::shared_ptr<tgf_child> tgf_serve_state::start_child(
 	pipe_pair in, out, err;
 	// Another process must neither guess the name nor open the pipe.
 	const user_only_security security;
-	const std::optional<std::string> nonce = new_session_id();
-	if (!security.descriptor() || !nonce) return nullptr;
+	const auto nonce = new_session_id();
+	if (!security.descriptor() || !nonce.has_value()) return nullptr;
 	const std::wstring base = L"\\\\.\\pipe\\tgf_"
-		+ win_widen(*nonce) + L"_";
+		+ win_widen(nonce.value()) + L"_";
 	auto make_pair = [&base, &security](const wchar_t* tag,
 		bool parent_writes, pipe_pair& p) -> bool
 	{
