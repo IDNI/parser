@@ -82,16 +82,16 @@ inline void sink::operator()(std::string_view line) const {
 	if (write_) write_(line);
 }
 
-// A size_t past int64_t's range saturates. An attr that reports an
-// out-of-range value must be able to carry that value.
-inline int64_t saturating_i64(size_t v) {
-	return v > static_cast<size_t>(std::numeric_limits<int64_t>::max())
+// A value past int64_t's range saturates. The parameter is 64-bit, so a
+// 64-bit value saturates also where size_t has 32 bits.
+inline int64_t saturating_i64(uint64_t v) {
+	return v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())
 		? std::numeric_limits<int64_t>::max()
 		: static_cast<int64_t>(v);
 }
 
-inline int64_t checked_i64(size_t v) {
-	DBG(assert(v <= static_cast<size_t>(
+inline int64_t checked_i64(uint64_t v) {
+	DBG(assert(v <= static_cast<uint64_t>(
 		std::numeric_limits<int64_t>::max()));)
 	return saturating_i64(v);
 }
@@ -101,6 +101,11 @@ namespace detail {
 struct integer_number_value {
 	int64_t value;
 	attr_kind kind;
+
+	int64_t node_value() const {
+		return kind == attr_kind::u64
+			? checked_i64(std::bit_cast<uint64_t>(value)) : value;
+	}
 };
 
 template <typename U>
@@ -136,17 +141,12 @@ template <typename U>
 	requires std::is_integral_v<U> || std::is_enum_v<U>
 inline attr_in::attr_in(int_t k, U v) : attr_in(attr(k, v)) {}
 
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
 inline report::scope_guard::scope_guard(report& r, key name,
-	code tag, int_t initial_value)
-	: r_(&r), idx_(r.push_scope(name, tag, initial_value)),
-	  timed_(tag == code::info_micros)
-{
-	if (timed_) timer_.start();
-}
-
-inline report::scope_guard::scope_guard(report& r, key name,
-	code tag, size_t initial_value)
-	: r_(&r), idx_(r.push_scope(name, tag, checked_i64(initial_value))),
+	code tag, U initial_value)
+	: r_(&r), idx_(r.push_scope(name, tag,
+		detail::integer_number(initial_value).node_value())),
 	  timed_(tag == code::info_micros)
 {
 	if (timed_) timer_.start();
@@ -171,46 +171,32 @@ inline report::scope_guard::~scope_guard() {
 	close();
 }
 
-inline report::scope_guard report::open(key name, code tag, int_t value) {
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline report::scope_guard report::open(key name, code tag, U value) {
 	return scope_guard(*this, name, tag, value);
 }
 
-inline report::scope_guard report::open(key name, code tag, size_t value) {
-	return scope_guard(*this, name, tag, value);
-}
-
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
 inline report::scope_guard report::open(std::string_view name, code tag,
-	int_t value)
+	U value)
 {
 	return open(intern(name), tag, value);
 }
 
-inline report::scope_guard report::open(std::string_view name, code tag,
-	size_t value)
-{
-	return open(intern(name), tag, value);
-}
-
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
 inline report::scope_guard report::open_if(bool enable, key name,
-	code tag, int_t value)
+	code tag, U value)
 {
 	return enable ? open(name, tag, value) : scope_guard{};
 }
 
-inline report::scope_guard report::open_if(bool enable, key name,
-	code tag, size_t value)
-{
-	return enable ? open(name, tag, value) : scope_guard{};
-}
-
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
 inline report::scope_guard report::open_if(bool enable,
-	std::string_view name, code tag, int_t value)
-{
-	return enable ? open(intern(name), tag, value) : scope_guard{};
-}
-
-inline report::scope_guard report::open_if(bool enable,
-	std::string_view name, code tag, size_t value)
+	std::string_view name, code tag, U value)
 {
 	return enable ? open(intern(name), tag, value) : scope_guard{};
 }
@@ -325,108 +311,76 @@ inline std::string report::format_attr_value(const attr& a) const {
 	return {};
 }
 
-inline void report::count(key name, int_t v) {
-	push_tagged(code::info_count, name, v);
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::count(key name, U v) {
+	push_tagged(code::info_count, name, detail::integer_number(v).node_value());
 }
 
-inline void report::count(key name, size_t v) {
-	push_tagged(code::info_count, name, checked_i64(v));
-}
-
-inline void report::count(std::string_view name, int_t v) {
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::count(std::string_view name, U v) {
 	count(intern(name), v);
 }
 
-inline void report::count(std::string_view name, size_t v) {
-	count(intern(name), v);
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::kb(key name, U kilobytes) {
+	const auto n = detail::integer_number(kilobytes).node_value();
+	DBG(assert(n >= 0);)
+	push_tagged(code::info_kb, name, n);
 }
 
-inline void report::kb(key name, int_t kilobytes) {
-	DBG(assert(kilobytes >= 0);)
-	push_tagged(code::info_kb, name, kilobytes);
-}
-
-inline void report::kb(key name, size_t kilobytes) {
-	push_tagged(code::info_kb, name, checked_i64(kilobytes));
-}
-
-inline void report::kb(std::string_view name, int_t kilobytes) {
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::kb(std::string_view name, U kilobytes) {
 	kb(intern(name), kilobytes);
 }
 
-inline void report::kb(std::string_view name, size_t kilobytes) {
-	kb(intern(name), kilobytes);
-}
-
-inline void report::error(code c, key msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::error(code c, key msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	DBG(assert(is_error(c));)
-	push_tagged(c, msg, primary, extra);
+	push_tagged(c, msg, detail::integer_number(primary).node_value(), extra);
 }
 
-inline void report::error(code c, key msg, size_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	DBG(assert(is_error(c));)
-	push_tagged(c, msg, checked_i64(primary), extra);
-}
-
-inline void report::error(code c, std::string_view msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::error(code c, std::string_view msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	error(c, intern_dynamic(msg), primary, extra);
 }
 
-inline void report::error(code c, std::string_view msg, size_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	error(c, intern_dynamic(msg), primary, extra);
-}
-
-inline void report::warning(key msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::warning(key msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	warning(code::warning, msg, primary, extra);
 }
 
-inline void report::warning(key msg, size_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	warning(code::warning, msg, primary, extra);
-}
-
-inline void report::warning(std::string_view msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::warning(std::string_view msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	warning(intern_dynamic(msg), primary, extra);
 }
 
-inline void report::warning(std::string_view msg, size_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	warning(intern_dynamic(msg), primary, extra);
-}
-
-inline void report::info(key msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::info(key msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	info(code::info, msg, primary, extra);
 }
 
-inline void report::info(key msg, size_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	info(code::info, msg, primary, extra);
-}
-
-inline void report::info(std::string_view msg, int_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	info(intern_dynamic(msg), primary, extra);
-}
-
-inline void report::info(std::string_view msg, size_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::info(std::string_view msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	info(intern_dynamic(msg), primary, extra);
@@ -454,27 +408,18 @@ inline void report::warning(std::string_view msg,
 	warning(msg, 0, extra);
 }
 
-inline void report::warning(code c, key msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::warning(code c, key msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	DBG(assert(is_warning(c));)
-	push_tagged(c, msg, primary, extra);
+	push_tagged(c, msg, detail::integer_number(primary).node_value(), extra);
 }
 
-inline void report::warning(code c, key msg, size_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	DBG(assert(is_warning(c));)
-	push_tagged(c, msg, checked_i64(primary), extra);
-}
-
-inline void report::warning(code c, std::string_view msg, int_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	warning(c, intern_dynamic(msg), primary, extra);
-}
-
-inline void report::warning(code c, std::string_view msg, size_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::warning(code c, std::string_view msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	warning(c, intern_dynamic(msg), primary, extra);
@@ -502,27 +447,18 @@ inline void report::info(std::string_view msg,
 	info(msg, 0, extra);
 }
 
-inline void report::info(code c, key msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::info(code c, key msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	DBG(assert(is_info(c));)
-	push_tagged(c, msg, primary, extra);
+	push_tagged(c, msg, detail::integer_number(primary).node_value(), extra);
 }
 
-inline void report::info(code c, key msg, size_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	DBG(assert(is_info(c));)
-	push_tagged(c, msg, checked_i64(primary), extra);
-}
-
-inline void report::info(code c, std::string_view msg, int_t primary,
-	std::initializer_list<attr_in> extra)
-{
-	info(c, intern_dynamic(msg), primary, extra);
-}
-
-inline void report::info(code c, std::string_view msg, size_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline void report::info(code c, std::string_view msg, U primary,
 	std::initializer_list<attr_in> extra)
 {
 	info(c, intern_dynamic(msg), primary, extra);
@@ -1341,43 +1277,27 @@ typename result<T>::diagnostics_report&& result<T>::report() && {
 }
 
 template <typename T>
-void result<T>::error(code c, std::string_view msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+void result<T>::error(code c, std::string_view msg, U primary,
 		      std::initializer_list<attr_in> extra) {
 	diag_rep_.error(c, msg, primary, extra);
 	this->enforce_error_no_value_invariant();
 }
 
 template <typename T>
-void result<T>::error(code c, std::string_view msg, size_t primary,
-		      std::initializer_list<attr_in> extra) {
-	diag_rep_.error(c, msg, primary, extra);
-	this->enforce_error_no_value_invariant();
-}
-
-template <typename T>
-result<T>&& result<T>::with_error(code c, std::string_view msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+result<T>&& result<T>::with_error(code c, std::string_view msg, U primary,
 		      std::initializer_list<attr_in> extra) {
 	error(c, msg, primary, extra);
 	return std::move(*this);
 }
 
 template <typename T>
-result<T>&& result<T>::with_assert_check_error(code c, std::string_view msg, int_t primary,
-		      std::initializer_list<attr_in> extra) {
-	error(c, msg, primary, extra);
-	DBG(assert(this->is_well_formed());)
-	return std::move(*this);
-}
-
-template <typename T>
-result<T>&& result<T>::with_error(code c, std::string_view msg, size_t primary,
-		      std::initializer_list<attr_in> extra) {
-	error(c, msg, primary, extra);
-	return std::move(*this);
-}
-
-template <typename T>
-result<T>&& result<T>::with_assert_check_error(code c, std::string_view msg, size_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+result<T>&& result<T>::with_assert_check_error(code c, std::string_view msg, U primary,
 		      std::initializer_list<attr_in> extra) {
 	error(c, msg, primary, extra);
 	DBG(assert(this->is_well_formed());)
@@ -1395,25 +1315,17 @@ result<T>&& result<T>::with_assert_check_error(code c) {
 }
 
 template <typename T>
-void result<T>::warning(std::string_view msg, int_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+void result<T>::warning(std::string_view msg, U primary,
 			std::initializer_list<attr_in> extra) {
 	diag_rep_.warning(msg, primary, extra);
 }
 
 template <typename T>
-void result<T>::warning(std::string_view msg, size_t primary,
-			std::initializer_list<attr_in> extra) {
-	diag_rep_.warning(msg, primary, extra);
-}
-
-template <typename T>
-void result<T>::info(std::string_view msg, int_t primary,
-		     std::initializer_list<attr_in> extra) {
-	diag_rep_.info(msg, primary, extra);
-}
-
-template <typename T>
-void result<T>::info(std::string_view msg, size_t primary,
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+void result<T>::info(std::string_view msg, U primary,
 		     std::initializer_list<attr_in> extra) {
 	diag_rep_.info(msg, primary, extra);
 }
@@ -1546,57 +1458,37 @@ bool result<T>::is_well_formed() const {
 }
 
 template <typename T>
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
 typename result<T>::scope_guard result<T>::open_if(bool enable,
-	report::key name, code tag, int_t value)
+	report::key name, code tag, U value)
 {
 	return diag_rep_.open_if(enable, name, tag, value);
 }
 
 template <typename T>
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
 typename result<T>::scope_guard result<T>::open_if(bool enable,
-	report::key name, code tag, size_t value)
+	std::string_view name, code tag, U value)
 {
 	return diag_rep_.open_if(enable, name, tag, value);
 }
 
 template <typename T>
-typename result<T>::scope_guard result<T>::open_if(bool enable,
-	std::string_view name, code tag, int_t value)
-{
-	return diag_rep_.open_if(enable, name, tag, value);
-}
-
-template <typename T>
-typename result<T>::scope_guard result<T>::open_if(bool enable,
-	std::string_view name, code tag, size_t value)
-{
-	return diag_rep_.open_if(enable, name, tag, value);
-}
-
-template <typename T>
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
 typename result<T>::scope_guard result<T>::open(report::key name, code tag,
-	int_t value)
+	U value)
 {
 	return diag_rep_.open(name, tag, value);
 }
 
 template <typename T>
-typename result<T>::scope_guard result<T>::open(report::key name, code tag,
-	size_t value)
-{
-	return diag_rep_.open(name, tag, value);
-}
-
-template <typename T>
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
 typename result<T>::scope_guard result<T>::open(std::string_view name,
-	code tag, int_t value)
-{
-	return diag_rep_.open(name, tag, value);
-}
-
-template <typename T>
-typename result<T>::scope_guard result<T>::open(std::string_view name,
-	code tag, size_t value)
+	code tag, U value)
 {
 	return diag_rep_.open(name, tag, value);
 }
@@ -1773,16 +1665,9 @@ result<T> fail(struct report rep) {
 	return result<T>(std::move(rep));
 }
 
-template <typename T>
-result<T> error(code c, std::string_view msg, int_t primary,
-		std::initializer_list<attr_in> extra) {
-	report r;
-	r.error(c, msg, primary, extra);
-	return fail<T>(std::move(r));
-}
-
-template <typename T>
-result<T> error(code c, std::string_view msg, size_t primary,
+template <typename T, typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+result<T> error(code c, std::string_view msg, U primary,
 		std::initializer_list<attr_in> extra) {
 	report r;
 	r.error(c, msg, primary, extra);
