@@ -381,6 +381,34 @@ TEST_SUITE("line server: tcp") {
 		c.send("{\"id\":3}");
 		CHECK(c.read_line() == "{\"id\":3,\"status\":\"ok\"}");
 	}
+	TEST_CASE("read.max_depth: a deeper request gets an error, the session stays") {
+		auto o = tcp_options();
+		o.read.max_depth = 2;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send("{\"cmd\":\"open\",\"a\":[]}");
+		CHECK(c.read_line()
+			== "{\"cmd\":\"open\",\"a\":[],\"status\":\"ok\"}");
+		c.send("{\"id\":2,\"a\":[[1]]}");
+		const std::string l = c.read_line();
+		CHECK(has(l, "\"status\":\"error\""));
+		CHECK(has(l, "depth"));
+		c.send("{\"id\":3,\"a\":[1]}");
+		CHECK(c.read_line() == "{\"id\":3,\"a\":[1],\"status\":\"ok\"}");
+		CHECK(s.closes.load() == 0);
+	}
+	TEST_CASE("read.max_depth: a deeper first line gets an error and the close") {
+		auto o = tcp_options();
+		o.read.max_depth = 2;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send("{\"cmd\":\"open\",\"a\":[[1]]}");
+		const std::string l = c.read_line();
+		CHECK(has(l, "\"status\":\"error\""));
+		CHECK(has(l, "depth"));
+		CHECK(c.at_eof(5000));
+		CHECK(s.closes.load() == 0);
+	}
 	TEST_CASE("on_close runs once when the client closes") {
 		server_thread s(tcp_options());
 		tcp_client c(loopback(s.tcp_port()));

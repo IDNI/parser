@@ -6,6 +6,7 @@
 #include "utility/repl_json.h"
 #include "testing.h"
 
+#include <cmath>
 #include <sstream>
 #include <string>
 
@@ -182,5 +183,56 @@ TEST_SUITE("repl json: wire_line") {
 	TEST_CASE("the general start stays strict") {
 		CHECK_FALSE(jt::get(std::string_view("")).has_value());
 		CHECK_FALSE(jt::get(std::string_view("  ")).has_value());
+	}
+}
+
+// A request object with a nest of @p levels levels: the object and
+// levels - 1 arrays.
+static std::string nest(size_t levels) {
+	return "{\"id\":1,\"x\":" + std::string(levels - 1, '[')
+		+ std::string(levels - 1, ']') + "}";
+}
+
+TEST_SUITE("repl json: read options") {
+	using diagnostics::code;
+	using label = parser_strings::label;
+
+	static format::json::read_options depth_32() {
+		format::json::read_options r;
+		r.max_depth = 32;
+		return r;
+	}
+
+	TEST_CASE("json_parse_line keeps the depth limit") {
+		auto deep = json_parse_line(nest(33), depth_32());
+		CHECK_FALSE(deep.has_value());
+		CHECK(deep.report().first_error_code() == code::out_of_range);
+		CHECK(deep.report().error_attr(label::depth) == 33);
+		CHECK(json_parse_line(nest(32), depth_32()).has_value());
+		CHECK(json_parse_line(nest(33)).has_value());
+	}
+
+	TEST_CASE("json_parse_line keeps the digit limit") {
+		format::json::read_options o;
+		o.max_int_digits = 4;
+		auto wide = json_parse_line("{\"n\":12345}", o);
+		CHECK_FALSE(wide.has_value());
+		CHECK(wide.report().first_error_code() == code::out_of_range);
+		CHECK(wide.report().error_attr(label::digits) == 5);
+		CHECK(json_parse_line("{\"n\":1234}", o).has_value());
+	}
+
+	TEST_CASE("json_parse_line reads NaN with nonfinite") {
+		format::json::read_options o;
+		o.nonfinite = true;
+		auto r = json_parse_line("{\"x\":NaN,\"y\":-Infinity}", o);
+		REQUIRE(r.has_value());
+		const tref x = jt::get(r.value()).find("x");
+		REQUIRE(x != nullptr);
+		CHECK(std::isnan(jt::get(x).get_number()));
+		CHECK_FALSE(json_parse_line("{\"x\":NaN}").has_value());
+		CHECK(json_parse_line("  ", o).has_value());
+		CHECK(json_parse_line("  ", o).value() == nullptr);
+		CHECK_FALSE(json_parse_line("{\"x\":", o).has_value());
 	}
 }
