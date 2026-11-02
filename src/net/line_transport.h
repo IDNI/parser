@@ -30,6 +30,14 @@ struct line_limits {
 	/// The time that a WebSocket close waits for the close frame of the
 	/// peer.
 	size_t close_timeout_seconds = 5;
+	/// Maximum message count in the receive queue. 0 is no limit.
+	/// Only the browser WebSocket transport keeps this queue. Overflow
+	/// clears it, gives too_long once and closes the connection.
+	size_t max_buffered_messages = 64;
+	/// Maximum payload bytes in the receive queue. 0 is no limit.
+	/// Only the browser WebSocket transport keeps this queue. Overflow
+	/// clears it, gives too_long once and closes the connection.
+	size_t max_buffered_bytes = 16u * 1024 * 1024;
 	/// PEM file of trusted CA certificates for a secure WebSocket
 	/// target. Empty uses SSL_CERT_FILE or SSL_CERT_DIR, else the system CA
 	/// store. Plain transports and the browser ignore it.
@@ -48,7 +56,8 @@ struct line_transport {
 	virtual read_status read_line(std::string& line) = 0;
 	virtual void close() = 0;
 	/// Take new limits for the next reads and writes. A buffered part of
-	/// the next line stays.
+	/// the next line stays. Receive queue limits also apply to messages
+	/// that wait in the queue.
 	virtual void set_limits(const line_limits& limits) = 0;
 };
 
