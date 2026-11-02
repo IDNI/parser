@@ -10,20 +10,9 @@
 
 namespace idni::fs {
 
-/**
- * @brief A file mapped into memory.
- *
- * Opening the file and mapping it into memory are separate steps,
- * moved through by @ref open and @ref map, and undone in turn by
- * @ref unmap and @ref close. Every such call returns a result<bool>:
- * true on success, and on failure a report that carries the reason.
- * This object also keeps that report, so a later caller can inspect
- * a past failure through @ref has_error and @ref report.
- *
- * A redundant close or unmap is not a failure. It records a warning
- * instead of an error, returns false, and leaves @ref has_error
- * false.
- */
+/// A file mapped into memory. open() and map() are separate steps, and
+/// unmap() and close() undo them. The object keeps the report of each
+/// call. docs/filesystem.md gives the states and the redundant calls.
 class memory_map {
 public:
 	/// Default-constructs a memory_map with no file and no mapping.
@@ -49,11 +38,8 @@ public:
 	memory_map(path filename, size_t s=0, mmap_mode m = MMAP_READ,
 		bool do_open=1, bool do_map=1);
 
-	/**
-	 * @brief Closes the file, unmapping it first if needed.
-	 * @post Same effect as calling close(). A temporary file no
-	 * longer exists on disk.
-	 */
+	/// Releases the map with no allocation and no report. It tries to unmap
+	/// the memory, close the file and delete a temporary file.
 	~memory_map();
 
 	/**
@@ -144,15 +130,9 @@ public:
 	 */
 	result<bool> unlink();
 
-	/**
-	 * @brief Unmaps the file if needed, then closes it.
-	 * @return true on success. On a call on an already CLOSED
-	 * object, false, with a warning in the report. On a failing
-	 * unmap, the error unmap reports.
-	 * @post Moves to the CLOSED state. A temporary file no longer
-	 * exists on disk. A failing delete of a temporary file still
-	 * records into the report, but does not fail this call.
-	 */
+	/// Unmaps the file if needed, closes it and deletes a temporary file. A
+	/// CLOSED object gives false and adds nothing to the report. A failed
+	/// unmap is an error. A failed delete goes only into the report.
 	result<bool> close();
 
 	/**
@@ -195,6 +175,8 @@ private:
 	/// a result<bool> holding false: the call did nothing.
 	result<bool> warn(std::string_view message,
 		std::initializer_list<diagnostics::attr_in> extra = {});
+	/// Unmaps, closes, and deletes a temp file with no report entry.
+	void release() noexcept;
 };
 
 /**
