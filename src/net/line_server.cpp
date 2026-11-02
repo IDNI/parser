@@ -268,6 +268,7 @@ struct server_connection : std::enable_shared_from_this<server_connection> {
 	/// Answer with the error @p msg and close after the answer.
 	void refuse(diagnostics::code c, std::string_view msg,
 		std::initializer_list<diagnostics::attr_in> attrs = {});
+	void refuse(diagnostics::report rep);
 	void write_next();
 	void close();
 	void start_linger();
@@ -661,6 +662,10 @@ void server_connection::refuse(diagnostics::code c, std::string_view msg,
 {
 	diagnostics::report rep;
 	rep.error(c, msg, attrs);
+	refuse(std::move(rep));
+}
+
+void server_connection::refuse(diagnostics::report rep) {
 	send_line(error_response(rep));
 	close_after_flush();
 }
@@ -1834,15 +1839,14 @@ void line_server::on_accept(conn_socket sock, peer_info peer) {
 		return;
 	}
 #endif
-	std::optional<std::string> sid = new_session_id();
-	while (sid.has_value() && connections.find(*sid) != connections.end())
-		sid = new_session_id();
+	auto sid = new_session_id(opt.session_random);
+	while (sid.has_value() && connections.find(sid.value()) != connections.end())
+		sid = new_session_id(opt.session_random);
 	if (!sid.has_value()) {
-		c->refuse(diagnostics::code::runtime_error,
-			parser_strings::messages::entropy_failed);
+		c->refuse(std::move(sid).report());
 		return;
 	}
-	c->session.id = std::move(*sid);
+	c->session.id = std::move(sid).value();
 	connections[c->session.id] = c;
 	start_idle_timer();
 	if (opt.raw_lines) {

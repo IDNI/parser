@@ -279,6 +279,20 @@ TEST_SUITE("line server: tcp") {
 		CHECK(c.at_eof(5000));
 		CHECK(s.closes.load() == 0);
 	}
+	TEST_CASE("a failed session id source: one error line, then the close") {
+		auto o = tcp_options();
+		o.session_random = [](std::span<std::byte>) {
+			diagnostics::result<void> r;
+			return r.with_error(diagnostics::code::entropy_unavailable,
+				parser_strings::messages::entropy_unavailable);
+		};
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		const std::string l = c.read_line();
+		CHECK(has(l, "\"status\":\"error\""));
+		CHECK(has(l, parser_strings::messages::entropy_unavailable));
+		CHECK(c.at_eof(5000));
+	}
 	TEST_CASE("authenticate accepts: the handler gets on_open") {
 		auto o = tcp_options();
 		std::atomic<bool> seen{ false };
