@@ -1,7 +1,8 @@
 # cmake/tau-store.cmake
 #
-# The LOCAL dependency store primitive. It is pure CMake and is not wired into
-# any dependency builder.
+# The LOCAL dependency store primitive. It is pure CMake. Dependency builders
+# call it through cmake -P script mode (lookup, publish, staging) and through
+# tau_store_use and tau_store_evict during configure.
 #
 # Layout, under an explicit shared prefix:
 #
@@ -69,14 +70,11 @@ endfunction()
 
 # An input id is exactly 64 lowercase hex characters.
 function(_tau_store_check_id input_id)
-	if(NOT input_id MATCHES "^[0-9a-f]+$")
+	_tau_store_id_valid("${input_id}" _ok)
+	if(NOT _ok)
 		message(FATAL_ERROR
-			"tau-store: input id is not lowercase hex: '${input_id}'")
-	endif()
-	string(LENGTH "${input_id}" _len)
-	if(NOT _len EQUAL 64)
-		message(FATAL_ERROR
-			"tau-store: input id is not 64 hex characters: '${input_id}'")
+			"tau-store: input id is not 64 lowercase hex characters: "
+			"'${input_id}'")
 	endif()
 endfunction()
 
@@ -181,10 +179,11 @@ function(tau_store_publish out_prefix prefix dep input_id staging)
 	tau_store_entry(_entry "${prefix}" "${dep}" "${input_id}")
 	get_filename_component(_entry "${_entry}" ABSOLUTE)
 	get_filename_component(_dep_dir "${_entry}" DIRECTORY)
-	if(NOT EXISTS "${staging}")
-		message(FATAL_ERROR "tau-store: staging does not exist: '${staging}'")
-	endif()
 	get_filename_component(_staging "${staging}" ABSOLUTE)
+	if(NOT IS_DIRECTORY "${_staging}")
+		message(FATAL_ERROR
+			"tau-store: staging is not a directory: '${staging}'")
+	endif()
 	get_filename_component(_staging_parent "${_staging}" DIRECTORY)
 	get_filename_component(_staging_name "${_staging}" NAME)
 	_tau_store_reject_symlink("${_staging}" "staging")
@@ -197,10 +196,6 @@ function(tau_store_publish out_prefix prefix dep input_id staging)
 	if(NOT _staging_name MATCHES "^${input_id}\\.staging")
 		message(FATAL_ERROR "tau-store: staging name must start with "
 			"'${input_id}.staging': '${_staging_name}'")
-	endif()
-	if(NOT IS_DIRECTORY "${_staging}")
-		message(FATAL_ERROR
-			"tau-store: staging is not a directory: '${_staging}'")
 	endif()
 	_tau_store_reject_symlink("${_staging}/manifest.json" "staging manifest")
 	_tau_store_reject_symlink("${_staging}/prefix" "staging prefix")
@@ -310,15 +305,22 @@ function(tau_store_evict prefix keep)
 		_tau_store_reject_symlink("${_entry}" "in-use entry")
 		_tau_store_reject_symlink("${_entry}/manifest.json" "in-use manifest")
 		file(READ "${_entry}/manifest.json" _json)
-		_tau_manifest_fields_block("${_json}" _fields)
-		_tau_manifest_split("${_fields}" _tau_child_line_ _field_count)
-		if(_field_count LESS 1)
+		string(JSON _fields ERROR_VARIABLE _err GET "${_json}" "fields")
+		if(_err)
 			continue()
 		endif()
-		math(EXPR _field_last "${_field_count} - 1")
+		string(JSON _count LENGTH "${_fields}")
+		if(_count LESS 1)
+			continue()
+		endif()
+		math(EXPR _field_last "${_count} - 1")
 		foreach(_i RANGE 0 ${_field_last})
-			_tau_manifest_parse("${_tau_child_line_${_i}}" _key _value)
-			if(NOT _key MATCHES "_package_id$" OR _value STREQUAL "")
+			string(JSON _key MEMBER "${_fields}" ${_i})
+			if(NOT _key MATCHES "_package_id$")
+				continue()
+			endif()
+			string(JSON _value GET "${_fields}" "${_key}")
+			if(_value STREQUAL "")
 				continue()
 			endif()
 			_tau_store_check_id("${_value}")
