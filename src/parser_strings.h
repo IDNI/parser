@@ -296,6 +296,28 @@ struct messages {
 		"A JSON number is NaN or an infinity";
 	static constexpr sv json_integer_text       =
 		"The text is no canonical decimal integer";
+	static constexpr sv xml_mismatched_tag        =
+		"The end tag name does not match the start tag";
+	static constexpr sv xml_duplicate_attribute   =
+		"An attribute name appears more than once on one element";
+	static constexpr sv xml_invalid_comment       =
+		"A comment must not contain two adjacent hyphens";
+	static constexpr sv xml_cdata_end_in_text     =
+		"Character data must not contain the CDATA close sequence";
+	static constexpr sv xml_encoding_not_utf8     =
+		"The XML declaration names an encoding other than UTF-8";
+	static constexpr sv xml_duplicate_entity      =
+		"The internal subset declares the same entity twice";
+	static constexpr sv xml_too_deep              =
+		"An XML element nests deeper than the limit";
+	static constexpr sv xml_invalid_char_ref      =
+		"A numeric character reference names a character that XML forbids";
+	static constexpr sv xml_no_document           =
+		"The input is not a well-formed XML document";
+	static constexpr sv xml_input_too_long        =
+		"The XML input is longer than the limit";
+	static constexpr sv xml_pi_target_xml         =
+		"A processing instruction must not use the xml target name";
 	// decimal integer text errors
 	static constexpr sv decimal_text            =
 		"The text is no decimal integer";
