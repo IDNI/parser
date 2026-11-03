@@ -2,14 +2,50 @@
 set -euo pipefail
 
 DEV_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-source "${DEV_ROOT}/scripts/devrc"
 
-[[ $# -ge 1 ]] || {
-	echo "usage: ./dev specialize <file>.tgf [cmake-args...]"
-	exit 1
+usage() {
+	echo "usage: ./dev specialize <file>.tgf [cmake-args...]" >&2
+	exit "${1:-1}"
 }
 
-TGF_FILE="$(realpath "$1")"
+specialize_help() {
+	cat <<'EOF'
+usage: ./dev specialize <file>.tgf [cmake-args...]
+
+Build a grammar-baked REPL binary from a .tgf file.
+
+Arguments after the grammar file go to the CMake configure step:
+  Debug, RelWithDebInfo, …   build type (default Release)
+  -D…                        CMake cache options
+
+The configure sets -DTAU_PARSER_SPECIALIZE and builds <basename>_grammar.
+EOF
+	exit 0
+}
+
+[[ $# -ge 1 ]] || usage 1
+
+case "$1" in
+	--help|-h) specialize_help ;;
+esac
+
+TGF_ARG="$1"
+if [[ ! -f "$TGF_ARG" ]]; then
+	echo "specialize: not a file: ${TGF_ARG}" >&2
+	exit 1
+fi
+case "$TGF_ARG" in
+	*.tgf) ;;
+	*)
+		echo "specialize: not a .tgf file: ${TGF_ARG}" >&2
+		exit 1
+		;;
+esac
+
+TGF_FILE="$(realpath -- "$TGF_ARG")"
+
+source "${DEV_ROOT}/scripts/devrc"
+
 shift
 dev_entry "$@"
 BASENAME="$(basename "$TGF_FILE" .tgf)"
