@@ -1186,6 +1186,9 @@ if(TAU_TEST_BASH)
 	add_test(NAME specialize_wrapper_library_kind
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/specialize-wrapper-self-check.sh")
+	add_test(NAME specialize_help
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/specialize-help-self-check.sh")
 	# The release workflow must pin a new tag to the built commit.
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"
