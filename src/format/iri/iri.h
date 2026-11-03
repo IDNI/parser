@@ -63,6 +63,15 @@ diagnostics::result<uri_parts> parse_uri(std::string_view text);
 diagnostics::result<std::optional<std::uint16_t>> uri_port(
 	const uri_parts& parts);
 
+/// Removes complete "." and ".." path segments by RFC 3986 section 5.2.4.
+std::string remove_dot_segments(std::string_view path);
+
+/// Resolves @p reference against @p base by RFC 3986 section 5.2. @p base must
+/// be an IRI with a scheme, and @p reference an IRI reference. The same thread
+/// rule applies as for is_iri.
+diagnostics::result<std::string> resolve(std::string_view base,
+	std::string_view reference);
+
 namespace detail {
 
 // RFC 3987 section 4.1: an IRI holds no literal bidi format character.
@@ -102,6 +111,21 @@ bool parse_iri(std::string_view text, F&& visit) {
 	auto& p = iri_parser::instance();
 	iri_parser::parse_options po;
 	po.start = iri_parser::iri;
+	po.max_length = 0;
+	auto r = p.parse(text.data(), text.size(), po);
+	if (!r.found) return false;
+	visit(r.get_shaped_tree2());
+	return true;
+}
+
+// The parse of @p text from the rule iri_reference. @p visit gets the shaped
+// tree while the result lives.
+template <typename F>
+bool parse_iri_reference(std::string_view text, F&& visit) {
+	if (has_bidi_format(text)) return false;
+	auto& p = iri_parser::instance();
+	iri_parser::parse_options po;
+	po.start = iri_parser::iri_reference;
 	po.max_length = 0;
 	auto r = p.parse(text.data(), text.size(), po);
 	if (!r.found) return false;
@@ -223,6 +247,7 @@ inline uri_parts uri_parts_from_tree(tref root, std::string_view text) {
 			return true;
 		case iri_parser::ipath_abempty:
 		case iri_parser::ipath_absolute:
+		case iri_parser::ipath_noscheme:
 		case iri_parser::ipath_rootless:
 		case iri_parser::ipath_empty:
 			if (!path_n) path_n = n;
@@ -245,7 +270,7 @@ inline uri_parts uri_parts_from_tree(tref root, std::string_view text) {
 		if (!s.has_value()) return {};
 		return *s;
 	};
-	out.scheme = require_slice(scheme_n);
+	if (scheme_n) out.scheme = require_slice(scheme_n);
 	if (iauth_n) {
 		out.authority = require_slice(iauth_n);
 		if (iuser_n) out.userinfo = require_slice(iuser_n);
@@ -350,6 +375,163 @@ inline diagnostics::result<std::optional<std::uint16_t>> uri_port(
 				detail::port_too_big, { { label::value, p } });
 	}
 	return r.with_value(static_cast<std::uint16_t>(v));
+}
+
+inline std::string remove_dot_segments(std::string_view path) {
+	std::string output;
+	std::string_view in = path;
+	auto pop_last_segment = [&output]() {
+		const size_t slash = output.rfind('/');
+		if (slash == std::string::npos) output.clear();
+		else output.erase(slash);
+	};
+	while (!in.empty()) {
+		if (in.size() >= 3 && in.compare(0, 3, "../") == 0) {
+			in.remove_prefix(3);
+			continue;
+		}
+		if (in.size() >= 2 && in.compare(0, 2, "./") == 0) {
+			in.remove_prefix(2);
+			continue;
+		}
+		if (in.size() >= 3 && in.compare(0, 3, "/./") == 0) {
+			in.remove_prefix(2);
+			continue;
+		}
+		if (in.size() >= 2 && in.compare(0, 2, "/.") == 0
+			&& (in.size() == 2 || in[2] == '/')) {
+			in = "/";
+			continue;
+		}
+		if (in.size() >= 4 && in.compare(0, 4, "/../") == 0) {
+			in.remove_prefix(3);
+			pop_last_segment();
+			continue;
+		}
+		if (in.size() >= 3 && in.compare(0, 3, "/..") == 0
+			&& (in.size() == 3 || in[3] == '/')) {
+			in = "/";
+			pop_last_segment();
+			continue;
+		}
+		if (in == "." || in == "..") {
+			in = {};
+			continue;
+		}
+		const size_t start = in[0] == '/' ? 1 : 0;
+		const size_t slash = in.find('/', start);
+		if (slash == std::string_view::npos) {
+			output.append(in);
+			in = {};
+		} else {
+			output.append(in.substr(0, slash));
+			in.remove_prefix(slash);
+		}
+	}
+	return output;
+}
+
+namespace detail {
+
+inline std::string merge_paths(const uri_parts& base,
+	std::string_view ref_path)
+{
+	if (base.authority.has_value() && base.path.empty())
+		return std::string("/") + std::string(ref_path);
+	const std::string_view bp = base.path;
+	const size_t slash = bp.rfind('/');
+	if (slash == std::string_view::npos) return std::string(ref_path);
+	return std::string(bp.substr(0, slash + 1)) + std::string(ref_path);
+}
+
+inline std::string recompose_iri(std::string_view scheme,
+	const std::optional<std::string>& authority, std::string_view path,
+	const std::optional<std::string>& query,
+	const std::optional<std::string>& fragment)
+{
+	std::string out;
+	if (!scheme.empty()) {
+		out.append(scheme);
+		out.push_back(':');
+	}
+	if (authority.has_value()) {
+		out.append("//");
+		out.append(*authority);
+	}
+	out.append(path);
+	if (query.has_value()) {
+		out.push_back('?');
+		out.append(*query);
+	}
+	if (fragment.has_value()) {
+		out.push_back('#');
+		out.append(*fragment);
+	}
+	return out;
+}
+
+} // namespace detail
+
+inline diagnostics::result<std::string> resolve(std::string_view base,
+	std::string_view reference)
+{
+	using label = parser_strings::label;
+	diagnostics::result<std::string> r;
+	uri_parts base_p, ref_p;
+	if (!detail::parse_iri(base, [&](tref root) {
+		base_p = detail::uri_parts_from_tree(root, base);
+	}))
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::not_iri, { { label::value, base } });
+	// parse_iri uses rule iri, which always has a scheme; guard a bad walker.
+	if (base_p.scheme.empty())
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::not_iri, { { label::value, base } });
+	if (!detail::parse_iri_reference(reference, [&](tref root) {
+		ref_p = detail::uri_parts_from_tree(root, reference);
+	}))
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::not_iri, { { label::value, reference } });
+	std::string t_scheme, t_path;
+	std::optional<std::string> t_auth, t_query, t_frag;
+	if (!ref_p.scheme.empty()) {
+		t_scheme = std::string(ref_p.scheme);
+		if (ref_p.authority.has_value())
+			t_auth = std::string(*ref_p.authority);
+		t_path = remove_dot_segments(ref_p.path);
+		if (ref_p.query.has_value())
+			t_query = std::string(*ref_p.query);
+	} else {
+		t_scheme = std::string(base_p.scheme);
+		if (ref_p.authority.has_value()) {
+			t_auth = std::string(*ref_p.authority);
+			t_path = remove_dot_segments(ref_p.path);
+			if (ref_p.query.has_value())
+				t_query = std::string(*ref_p.query);
+		} else {
+			if (base_p.authority.has_value())
+				t_auth = std::string(*base_p.authority);
+			if (ref_p.path.empty()) {
+				t_path = std::string(base_p.path);
+				if (ref_p.query.has_value())
+					t_query = std::string(*ref_p.query);
+				else if (base_p.query.has_value())
+					t_query = std::string(*base_p.query);
+			} else {
+				if (ref_p.path.front() == '/')
+					t_path = remove_dot_segments(ref_p.path);
+				else
+					t_path = remove_dot_segments(
+						detail::merge_paths(base_p, ref_p.path));
+				if (ref_p.query.has_value())
+					t_query = std::string(*ref_p.query);
+			}
+		}
+	}
+	if (ref_p.fragment.has_value())
+		t_frag = std::string(*ref_p.fragment);
+	return r.with_value(detail::recompose_iri(t_scheme, t_auth, t_path,
+		t_query, t_frag));
 }
 
 } // namespace idni::format::iri
