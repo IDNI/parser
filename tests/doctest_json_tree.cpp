@@ -358,8 +358,8 @@ TEST_SUITE("json tree: print options") {
 #ifndef __EMSCRIPTEN__
 	// a wasm test under node has no host file system
 	TEST_CASE("sorted keys and ascii_only give the bytes of Python json.dumps") {
-		const auto file = std::filesystem::path(__FILE__).parent_path()
-			/ "data" / "json_vectors.txt";
+		const auto file = std::filesystem::path(PROJECT_SOURCE_DIR)
+			/ "tests" / "data" / "json_vectors.txt";
 		std::ifstream in(file);
 		REQUIRE(in.good());
 		std::string line;
@@ -978,11 +978,13 @@ TEST_SUITE("json tree: the print field nonfinite") {
 TEST_SUITE("json tree: the forms of the Python node") {
 	using policy = print_options::lone_surrogate_policy;
 
+#ifndef __EMSCRIPTEN__
+	// a wasm test under node has no host file system
 	// Each line of a vector file: read the input with the lenient
 	// options, print it with @p o and compare the bytes.
 	static size_t check_form(const char* name, const print_options& o) {
-		const auto file = std::filesystem::path(__FILE__).parent_path()
-			/ "data" / name;
+		const auto file = std::filesystem::path(PROJECT_SOURCE_DIR)
+			/ "tests" / "data" / name;
 		std::ifstream in(file);
 		REQUIRE(in.good());
 		std::string line;
@@ -1013,8 +1015,6 @@ TEST_SUITE("json tree: the forms of the Python node") {
 		return count;
 	}
 
-#ifndef __EMSCRIPTEN__
-	// a wasm test under node has no host file system
 	TEST_CASE("the tx form") {
 		print_options o = print_options::minified();
 		o.sorted_keys = true;
