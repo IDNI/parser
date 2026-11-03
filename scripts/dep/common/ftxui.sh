@@ -139,18 +139,8 @@ _dep_ftxui_producer() {
 	local archive
 	for archive in "$staging_prefix"/lib/*.lib "$staging_prefix"/lib/*.a; do
 		[ -f "$archive" ] || continue
-		if ! "$DEP_PYTHON" - "$archive" "$build" "$work" "$staging" \
-				"$staging_prefix" <<'PY'
-import sys
-path, *olds = sys.argv[1:]
-data = open(path, 'rb').read()
-for old in sorted({p for p in olds if p}, key=len, reverse=True):
-	for b in {old.encode(), old.replace('/', '\\').encode()}:
-		if b in data:
-			data = data.replace(b, b'@' * len(b))
-open(path, 'wb').write(data)
-PY
-		then
+		if ! dep_scrub_baked_paths "$archive" -- "$build" "$work" "$staging" \
+				"$staging_prefix"; then
 			echo "dep-ftxui: cannot rewrite the baked paths in ${archive}" >&2
 			rm -rf "$work"
 			return 1
