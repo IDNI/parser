@@ -356,3 +356,102 @@ dep_build_producer() {
 	shift 2
 	"$producer" "${staging}/prefix" "$@"
 }
+
+# Mask baked build paths in installed files with equal-length @ placeholders.
+dep_scrub_baked_paths() {
+	local python targets=() olds=() expanded=() hexed=() arg seen_sep=0 old target
+	if [ -n "${DEP_PYTHON:-}" ]; then
+		python="$DEP_PYTHON"
+	else
+		python="$(dep_python)" || return 1
+	fi
+	for arg in "$@"; do
+		if [ "$arg" = "--" ]; then
+			seen_sep=1
+			continue
+		fi
+		if [ "$seen_sep" -eq 0 ]; then
+			targets+=("$arg")
+		else
+			olds+=("$arg")
+		fi
+	done
+	if [ "${#targets[@]}" -eq 0 ] || [ "${#olds[@]}" -eq 0 ]; then
+		echo "dep_scrub_baked_paths: usage: dep_scrub_baked_paths " \
+			"<target>... -- <old path>..." >&2
+		return 1
+	fi
+	for target in "${targets[@]}"; do
+		if [ ! -e "$target" ]; then
+			echo "dep_scrub_baked_paths: cannot rewrite ${target}" >&2
+			return 1
+		fi
+	done
+	for old in "${olds[@]}"; do
+		[ -n "$old" ] || continue
+		expanded+=("$old")
+		expanded+=("${old//\//\\}")
+		if command -v cygpath > /dev/null 2>&1; then
+			expanded+=("$(cygpath -w "$old")" "$(cygpath -m "$old")" \
+				"$(cygpath -wl "$old")" "$(cygpath -ml "$old")")
+		fi
+	done
+	# Git Bash rewrites each POSIX path argument of a native program, so the
+	# old paths go to Python in hex and keep their bytes.
+	for old in "${expanded[@]}"; do
+		hexed+=("$(printf '%s' "$old" | od -An -v -tx1 | tr -d ' \n')")
+	done
+	if ! "$python" - "${targets[@]}" -- "${hexed[@]}" <<'PY'
+import os
+import sys
+
+try:
+	sep = sys.argv.index("--")
+except ValueError:
+	sys.exit(1)
+targets = sys.argv[1:sep]
+roots = sys.argv[sep + 1:]
+olds = sorted({bytes.fromhex(r) for r in roots} - {b""}, key=len, reverse=True)
+
+def scrub_file(path):
+	if os.path.islink(path):
+		return
+	try:
+		with open(path, "rb") as fh:
+			data = fh.read()
+		new = data
+		for old in olds:
+			new = new.replace(old, b"@" * len(old))
+		if new == data:
+			return
+		with open(path, "wb") as fh:
+			fh.write(new)
+	except OSError:
+		print(f"dep_scrub_baked_paths: cannot rewrite {path}", file=sys.stderr)
+		sys.exit(1)
+
+for target in targets:
+	if os.path.islink(target):
+		continue
+	if os.path.isfile(target):
+		scrub_file(target)
+		continue
+	if not os.path.isdir(target):
+		print(f"dep_scrub_baked_paths: cannot rewrite {target}", file=sys.stderr)
+		sys.exit(1)
+	for dirpath, dirnames, files in os.walk(target, followlinks=False):
+		dirnames[:] = [
+			d for d in dirnames
+			if not os.path.islink(os.path.join(dirpath, d))
+		]
+		for name in files:
+			path = os.path.join(dirpath, name)
+			if os.path.islink(path):
+				continue
+			scrub_file(path)
+PY
+	then
+		return 1
+	fi
+	return 0
+}

@@ -212,21 +212,9 @@ _dep_parser_producer() {
 			"$staging_prefix/lib/libtauparser_net.a" \
 			"$staging_prefix/lib/tauparser_net.lib"; do
 		[ -f "$archive" ] || continue
-		if ! "$DEP_PYTHON" - "$archive" "$build" "$staging_prefix" "$PARSER_SOURCE" \
-			"$work" "$staging" "$ftxui_prefix" "$unordered_dense_prefix" \
-			"$boost_headers_prefix" <<'PY'
-import sys
-path, *olds = sys.argv[1:]
-data = open(path, 'rb').read()
-for old in sorted(olds, key=len, reverse=True):
-	if not old:
-		continue
-	for b in {old.encode(), old.replace('/', '\\').encode()}:
-		if b in data:
-			data = data.replace(b, b'@' * len(b))
-open(path, 'wb').write(data)
-PY
-		then
+		if ! dep_scrub_baked_paths "$archive" -- "$build" "$staging_prefix" \
+				"$PARSER_SOURCE" "$work" "$staging" "$ftxui_prefix" \
+				"$unordered_dense_prefix" "$boost_headers_prefix"; then
 			echo "dep-parser-sdk: cannot rewrite LTO build paths in ${archive}" >&2
 			rm -rf "$work"
 			return 1
