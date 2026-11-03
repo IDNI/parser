@@ -831,3 +831,187 @@ TEST_CASE("a URI with a non-ASCII byte is an error") {
 }
 
 }
+
+TEST_SUITE("iri: remove_dot_segments") {
+
+using format::iri::remove_dot_segments;
+
+TEST_CASE("RFC 3986 section 5.2.4 examples") {
+	CHECK(remove_dot_segments("/a/b/c/./../../g") == "/a/g");
+	CHECK(remove_dot_segments("mid/content=5/../6") == "mid/6");
+	CHECK(remove_dot_segments("..") == "");
+	CHECK(remove_dot_segments(".") == "");
+	CHECK(remove_dot_segments("/..") == "/");
+	CHECK(remove_dot_segments("") == "");
+}
+
+TEST_CASE("remove_dot_segments is linear on a long path") {
+	std::string path = "/";
+	path.reserve(600000);
+	for (size_t i = 0; i != 100000; ++i)
+		path.append("a/");
+	path.append("b/c/./../../g");
+	const std::string got = remove_dot_segments(path);
+	CHECK(got.size() == 200002);
+	CHECK(got.compare(0, 3, "/a/") == 0);
+	CHECK(got.compare(got.size() - 5, 5, "a/a/g") == 0);
+}
+
+}
+
+TEST_SUITE("iri: resolve") {
+
+using format::iri::is_iri;
+using format::iri::remove_dot_segments;
+using format::iri::resolve;
+
+TEST_CASE("RFC 3986 section 5.4.1 normal examples") {
+	const std::string base = "http://a/b/c/d;p?q";
+	for (const auto& [ref, want] : std::vector<std::pair<const char*,
+		const char*>>{
+		{ "g:h", "g:h" },
+		{ "g", "http://a/b/c/g" },
+		{ "./g", "http://a/b/c/g" },
+		{ "g/", "http://a/b/c/g/" },
+		{ "/g", "http://a/g" },
+		{ "//g", "http://g" },
+		{ "?y", "http://a/b/c/d;p?y" },
+		{ "g?y", "http://a/b/c/g?y" },
+		{ "#s", "http://a/b/c/d;p?q#s" },
+		{ "g#s", "http://a/b/c/g#s" },
+		{ "g?y#s", "http://a/b/c/g?y#s" },
+		{ ";x", "http://a/b/c/;x" },
+		{ "g;x", "http://a/b/c/g;x" },
+		{ "g;x?y#s", "http://a/b/c/g;x?y#s" },
+		{ "", "http://a/b/c/d;p?q" },
+		{ ".", "http://a/b/c/" },
+		{ "./", "http://a/b/c/" },
+		{ "..", "http://a/b/" },
+		{ "../", "http://a/b/" },
+		{ "../g", "http://a/b/g" },
+		{ "../..", "http://a/" },
+		{ "../../", "http://a/" },
+		{ "../../g", "http://a/g" },
+	}) {
+		CAPTURE(ref);
+		auto r = resolve(base, ref);
+		REQUIRE(r.has_value());
+		CHECK(*r == want);
+		CHECK(is_iri(*r));
+	}
+}
+
+TEST_CASE("RFC 3986 section 5.4.2 abnormal examples") {
+	const std::string base = "http://a/b/c/d;p?q";
+	for (const auto& [ref, want] : std::vector<std::pair<const char*,
+		const char*>>{
+		{ "../../../g", "http://a/g" },
+		{ "../../../../g", "http://a/g" },
+		{ "/./g", "http://a/g" },
+		{ "/../g", "http://a/g" },
+		{ "g.", "http://a/b/c/g." },
+		{ ".g", "http://a/b/c/.g" },
+		{ "g..", "http://a/b/c/g.." },
+		{ "..g", "http://a/b/c/..g" },
+		{ "./../g", "http://a/b/g" },
+		{ "./g/.", "http://a/b/c/g/" },
+		{ "g/./h", "http://a/b/c/g/h" },
+		{ "g/../h", "http://a/b/c/h" },
+		{ "g;x=1/./y", "http://a/b/c/g;x=1/y" },
+		{ "g;x=1/../y", "http://a/b/c/y" },
+		{ "g?y/./x", "http://a/b/c/g?y/./x" },
+		{ "g?y/../x", "http://a/b/c/g?y/../x" },
+		{ "g#s/./x", "http://a/b/c/g#s/./x" },
+		{ "g#s/../x", "http://a/b/c/g#s/../x" },
+		{ "http:g", "http:g" },
+	}) {
+		CAPTURE(ref);
+		auto r = resolve(base, ref);
+		REQUIRE(r.has_value());
+		CHECK(*r == want);
+		CHECK(is_iri(*r));
+	}
+}
+
+TEST_CASE("a reference with its own scheme keeps its parts") {
+	for (const std::string base : { "http://a/b/c/d;p?q",
+		"http://x/y#frag" }) {
+		auto r = resolve(base, "urn:A");
+		REQUIRE(r.has_value());
+		CHECK(*r == "urn:A");
+		CHECK(is_iri(*r));
+	}
+}
+
+TEST_CASE("non-ASCII path and a base fragment") {
+	const std::string seg = utf8(0xE9);
+	const std::string base = "http://h/" + seg + "#frag";
+	const std::string ref = "../" + seg + "/x";
+	auto r = resolve(base, ref);
+	REQUIRE(r.has_value());
+	CHECK(*r == "http://h/" + seg + "/x");
+	CHECK(is_iri(*r));
+}
+
+TEST_CASE("invalid base and reference are errors") {
+	auto rel = resolve("//h/p", "g");
+	REQUIRE_FALSE(rel.has_value());
+	CHECK(rel.report().first_error_code()
+		== diagnostics::code::invalid_argument);
+	CHECK(rel.report().first_error_message()
+		== format::iri::detail::not_iri);
+	CHECK(printed(rel.report()).find("//h/p") != std::string::npos);
+
+	const std::string bad_ref = "\x01";
+	auto bad = resolve("http://a/b", bad_ref);
+	REQUIRE_FALSE(bad.has_value());
+	CHECK(bad.report().first_error_code()
+		== diagnostics::code::invalid_argument);
+	CHECK(bad.report().first_error_message()
+		== format::iri::detail::not_iri);
+	CHECK(printed(bad.report()).find(bad_ref) != std::string::npos);
+}
+
+TEST_CASE("a literal bidi format character in the base or the reference") {
+	const std::string base = "http://h/a" + utf8(0x200F) + "/b";
+	auto in_base = resolve(base, "g");
+	REQUIRE_FALSE(in_base.has_value());
+	CHECK(in_base.report().first_error_message()
+		== format::iri::detail::not_iri);
+	CHECK(printed(in_base.report()).find("value=" + base)
+		!= std::string::npos);
+
+	const std::string ref = "g" + utf8(0x202E) + "h";
+	auto in_ref = resolve("http://a/b", ref);
+	REQUIRE_FALSE(in_ref.has_value());
+	CHECK(in_ref.report().first_error_message()
+		== format::iri::detail::not_iri);
+	CHECK(printed(in_ref.report()).find("value=" + ref)
+		!= std::string::npos);
+
+	auto pct = resolve("http://a/b", "%E2%80%AE");
+	REQUIRE(pct.has_value());
+	CHECK(*pct == "http://a/%E2%80%AE");
+	auto next = resolve("http://a/b", utf8(0x202F));
+	REQUIRE(next.has_value());
+	CHECK(*next == "http://a/" + utf8(0x202F));
+}
+
+TEST_CASE("uri_parts_from_tree reads a relative reference") {
+	using format::iri::detail::parse_iri_reference;
+	using format::iri::detail::uri_parts_from_tree;
+	using format::iri::uri_parts;
+	const std::string ref = "../g?y#s";
+	REQUIRE(parse_iri_reference(ref, [&](tref root) {
+		const uri_parts p = uri_parts_from_tree(root, ref);
+		CHECK(p.scheme.empty());
+		CHECK(p.path == "../g");
+		REQUIRE(p.query.has_value());
+		CHECK(*p.query == "y");
+		REQUIRE(p.fragment.has_value());
+		CHECK(*p.fragment == "s");
+		return true;
+	}));
+}
+
+}

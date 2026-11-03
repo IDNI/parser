@@ -132,19 +132,24 @@ Its labels are `rule`, `component` (the grammar name, for example `isegment`) an
 The three functions use the shared IRI parser, so only one thread may call them at a time.
 The same rule applies to `format::json`.
 
-## Read the parts of a URI
+## Read the parts of a URI and resolve a reference
 
-`src/format/iri/iri.h` reads the parts of a URI and its port.
+`src/format/iri/iri.h` reads the parts of a URI and its port, and resolves a reference.
 
 ```
 diagnostics::result<format::iri::uri_parts> format::iri::parse_uri(std::string_view text);
 diagnostics::result<std::optional<std::uint16_t>> format::iri::uri_port(
 	const format::iri::uri_parts& parts);
+diagnostics::result<std::string> format::iri::resolve(std::string_view base,
+	std::string_view reference);
+std::string format::iri::remove_dot_segments(std::string_view path);
 ```
 
 - `parse_uri` reads the parts of `text` when it is a URI of RFC 3986: the whole text is the rule `iri`, and each byte is ASCII.
   A relative reference, for example `//h/p`, is no URI.
 - `uri_port` reads the port of `parts` as a number from 0 to 65535.
+- `resolve` resolves `reference` against `base` by RFC 3986 section 5.2, and gives the target IRI as a new string.
+- `remove_dot_segments` removes complete `.` and `..` path segments by RFC 3986 section 5.2.4.
 
 ### The parts
 
@@ -204,8 +209,44 @@ Each error has the code `invalid_argument`, and the label `value` has the port t
 The grammar allows only digits in a port, so `parse_uri` gives no port with another byte.
 A `uri_parts` that the caller fills can have one.
 
-`parse_uri` uses the shared IRI parser, so only one thread may call it at a time.
-`uri_port` uses no parser.
+### Resolve a reference
+
+A reference with a scheme is absolute: `resolve` keeps its parts and removes only its dot segments.
+`base` must be an IRI with a scheme. A base fragment has no effect.
+`reference` must be an IRI reference: an IRI or a relative reference.
+Both can hold characters other than ASCII.
+The result copies the text of each part as it stands: it decodes no percent triplet and changes no case.
+
+| `reference` against `http://a/b/c/d;p?q` | result |
+|---|---|
+| `g` | `http://a/b/c/g` |
+| `../g` | `http://a/b/g` |
+| `/g` | `http://a/g` |
+| `//g` | `http://g` |
+| `?y` | `http://a/b/c/d;p?y` |
+| `#s` | `http://a/b/c/d;p?q#s` |
+| `g:h` | `g:h` |
+| `http:g` | `http:g` |
+
+```
+auto r = format::iri::resolve("http://a/b/c/d;p?q", "../g");
+// *r == "http://a/b/g"
+```
+
+A `base` that is not the whole rule `iri`, for example `//h/p`, is an error with `base` in the label `value`.
+A `reference` that is not the whole rule `iri_reference` is an error with `reference` in the label `value`.
+Each error has the code `invalid_argument` and the message `not an IRI`.
+
+`remove_dot_segments` takes a path and gives the path with no complete `.` and `..` segments.
+It reads no IRI syntax and gives no error.
+
+```
+format::iri::remove_dot_segments("/a/b/c/./../../g"); // "/a/g"
+format::iri::remove_dot_segments("mid/content=5/../6"); // "mid/6"
+```
+
+`parse_uri` and `resolve` use the shared IRI parser, so only one thread may call them at a time.
+`uri_port` and `remove_dot_segments` use no parser.
 
 
 ## Names
