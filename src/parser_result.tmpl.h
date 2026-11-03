@@ -54,8 +54,8 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 		diag_report(std::move(p.report_)),
 		p(p), in_(std::move(in_)), froot(tree::geth(f))
 {
-	if (!fnd) report_parse_error<C, T>(diag_report, err,
-		p.po.error_verbosity);
+	if (!fnd && p.po.report_syntax_error)
+		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
 	if (!froot) return;
 	auto amb_name = from_str<C>(std::string("__AMB__"));
 	auto& nts = p.get_grammar().nts;
@@ -81,8 +81,8 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 		diag_report(std::move(p.report_)),
 		p(p), in_(std::move(in_)), f(std::move(f))
 {
-	if (!fnd) report_parse_error<C, T>(diag_report, err,
-		p.po.error_verbosity);
+	if (!fnd && p.po.report_syntax_error)
+		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
 	if (is_ambiguous())
 		amb_node = p.get_grammar().nt(from_str<C>(std::string("__AMB__")));
 }

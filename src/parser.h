@@ -1436,6 +1436,9 @@ public:
 		/// report. Plumbed from the CLI/REPL `error-verbosity` option so
 		/// `basic` / `detailed` / `root-cause` settings actually take effect.
 		typename error::info_lvl error_verbosity = error::INFO_DETAILED;
+		/// Record a syntax error into the diagnostics report. A caller that
+		/// reports the error itself, with its own positions, sets false.
+		bool report_syntax_error = true;
 		/// Runtime tree path selection: build forest eagerly (forest_path) or
 		/// build binary tree directly (bintree_path, the default).
 		parse_tree_path tree_path = parse_tree_path::bintree_path;

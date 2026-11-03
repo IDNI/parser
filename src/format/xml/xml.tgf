@@ -1,0 +1,107 @@
+# XML 1.0 document grammar (UTF-8 input). Semantic checks in the reader.
+
+@use char class digit, xdigit, alpha.
+
+@inline char classes,
+	name_start, name_char, xml_char, char_data_char,
+	att_char_dq, att_char_sq, entity_char_dq, entity_char_sq,
+	comment_char, pi_char, pubid_char, pubid_char_sq,
+	system_char_dq, system_char_sq, xml_name.
+
+@trim s.
+
+@highlight keyword : xml_decl, doctype, entity_decl, empty_tag, tag, end_tag.
+@highlight string : att_value, entity_value_dq, entity_value_sq, char_data,
+	cdata_body, comment_body.
+@highlight type : element, document, reference, cdsect, comment, pi.
+
+start          => document.
+document       => prolog element misc*.
+prolog         => xml_decl? misc* (doctype misc*)?.
+misc           => comment | pi | s.
+
+s              => (' ' | '\t' | '\r' | '\n')+ !>(' ' | '\t' | '\r' | '\n').
+
+xml_decl       => '<' '?' "xml" version_info (s encoding)? (s sd)? s? '?' '>'.
+xml_name       => ('X' | 'x') ('M' | 'm') ('L' | 'l').
+version_info   => s "version" eq ('"' version_num '"' | "'" version_num "'").
+encoding       => "encoding" eq ('"' enc_name '"' | "'" enc_name "'").
+enc_name       => alpha (alpha | digit | '.' | '_' | '-')*.
+sd             => "standalone" eq ('"' sd_value '"' | "'" sd_value "'").
+sd_value       => "yes" | "no".
+version_num    => '1' '.' ('0'..'9')+.
+eq             => s? '=' s?.
+
+doctype        => '<' '!' !>'-' "DOCTYPE" s name ext_id? s? (int_subset s?)? '>'.
+ext_id         => s "SYSTEM" s system_literal
+                | s "PUBLIC" s pub_literal s system_literal.
+pub_literal    => '"' pubid_char* '"' | "'" pubid_char_sq* "'".
+system_literal => '"' system_char_dq* '"' | "'" system_char_sq* "'".
+pubid_char     => ' ' | '\r' | '\n' | alpha | digit | '-' | "'" | '(' | ')'
+                | '+' | ',' | '.' | '/' | ':' | '=' | '?' | ';' | '!' | '*'
+                | '#' | '@' | '$' | '_' | '%'.
+pubid_char_sq  => pubid_char & ~("'").
+system_char_dq => xml_char & ~('"').
+system_char_sq => xml_char & ~("'").
+
+int_subset     => '[' s? (int_subset_decl s?)* ']'.
+int_subset_decl=> comment | pi | entity_decl.
+entity_decl    => '<' '!' "ENTITY" s name s entity_def s? '>'.
+entity_def     => '"' entity_value_dq '"' | "'" entity_value_sq "'".
+entity_value_dq=> entity_char_dq*.
+entity_value_sq=> entity_char_sq*.
+entity_char_dq => (xml_char & ~('&' | '"' | '%')) | reference.
+entity_char_sq => (xml_char & ~('&' | "'" | '%')) | reference.
+
+element        => empty_tag | tag content end_tag.
+empty_tag      => '<' name attr* s? '/' '>'.
+tag            => '<' name attr* s? '>'.
+end_tag        => '<' '/' name s? '>'.
+content        => char_data_opt (content_item char_data_opt)*.
+char_data_opt  => null | char_data.
+content_item   => element | cdsect | pi | comment.
+
+attr           => s name eq att_value.
+att_value      => '"' att_value_dq '"' | "'" att_value_sq "'".
+att_value_dq   => att_char_dq*.
+att_value_sq   => att_char_sq*.
+att_char_dq    => (xml_char & ~('<' | '&' | '"')) | reference.
+att_char_sq    => (xml_char & ~('<' | '&' | "'")) | reference.
+
+reference      => entity_ref | char_ref.
+entity_ref     => '&' name ';'.
+char_ref       => '&' '#' digit+ ';' | '&' '#' 'x' xdigit+ ';'.
+
+char_data      => char_data_char+.
+char_data_char => (~('<' | '&') & xml_char) | reference.
+
+cdsect         => '<' '!' "[CDATA[" cdata_body ']' ']' '>'.
+# A run of brackets is one part, so each body has one parse. The tail
+# keeps the brackets that come just before the closing "]]>".
+cdata_body     => cdata_part* cdata_tail.
+cdata_part     => (~(']') & xml_char) | ']' !>']' | ']' ']'+ !>(']' | '>').
+cdata_tail     => ']'*.
+
+comment        => '<' '!' '-' '-' comment_body '-' '-' '>'.
+comment_body   => comment_char*.
+comment_char   => (~('-') & xml_char) | '-' !>'-' | '-' '-' !>'>'.
+
+pi             => '<' '?' pi_target (s pi_data)? '?' '>'.
+pi_target      => name & ~xml_name.
+pi_data        => pi_char*.
+pi_char        => (~('?') & xml_char) | '?' !>'>'.
+
+name           => name_start name_char*.
+name_start     => ':' | '_' | alpha
+                | '\u00C0'..'\u00D6' | '\u00D8'..'\u00F6' | '\u00F8'..'\u02FF'
+                | '\u0370'..'\u037D' | '\u037F'..'\u1FFF'
+                | '\u200C'..'\u200D' | '\u2070'..'\u218F'
+                | '\u2C00'..'\u2FEF' | '\u3001'..'\uD7FF'
+                | '\uF900'..'\uFDCF' | '\uFDF0'..'\uFFFD'
+                | '\U00010000'..'\U000EFFFF'.
+name_char      => name_start | digit | '-' | '.'
+                | '\u00B7' | '\u0300'..'\u036F' | '\u203F'..'\u2040'.
+
+xml_char       => '\t' | '\n' | '\r'
+                | '\u0020'..'\uD7FF' | '\uE000'..'\uFFFD'
+                | '\U00010000'..'\U0010FFFF'.
