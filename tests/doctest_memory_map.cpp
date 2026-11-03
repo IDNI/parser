@@ -394,4 +394,39 @@ TEST_CASE("a failed copy of a report gives no target key a source text") {
 	CHECK(copied);
 }
 
+TEST_CASE("each failed allocation of a JSON read still parses the next document") {
+	case_line("each failed allocation of a JSON read still parses the next document");
+	using format::json::tree;
+	const char* doc2 = R"({"next":true})";
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		bool escaped = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		diagnostics::result<tref> first;
+		diagnostics::result<tref> second;
+		try {
+			allocation_scope allocations(nth);
+			first = tree::get(R"({"key":[42,true,"value"]})");
+			calls = new_calls;
+			oom = first.report().first_error_code() == code::out_of_memory;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			second = tree::get(doc2);
+			REQUIRE(first.has_value());
+			REQUIRE(second.has_value());
+			CHECK(tree::get(second.value()).to_str() == doc2);
+			break;
+		}
+		REQUIRE_FALSE(first.has_value());
+		REQUIRE(oom);
+		second = tree::get(doc2);
+		REQUIRE(second.has_value());
+		CHECK(tree::get(second.value()).to_str() == doc2);
+	}
+}
+
 }

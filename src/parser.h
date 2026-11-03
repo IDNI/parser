@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__PARSER_H__
 #include <array>
 #include <concepts>
+#include <exception>
 #include <variant>
 #include <iostream>
 #include <istream>
@@ -1299,6 +1300,9 @@ public:
 		/// Number of input positions known before the parse, or 0 for an
 		/// unbounded stream.
 		size_t known_length() const;
+		/// Number of input positions of a mapped or an in-memory input, or
+		/// 0 for a stream.
+		size_t fixed_length() const;
 		/// The terminal position of the first terminal that the decoder
 		/// gave as invalid input, SIZE_MAX when there is none.
 		size_t invalid_tpos() const;
@@ -1793,6 +1797,12 @@ private:
 	void prepare();
 	bool found(size_t start = SIZE_MAX);
 	error get_error();
+	/// A dense set allocates in its noexcept move, so the chart grows by
+	/// copy and never moves a row.
+	void ensure_chart_rows(size_t rows);
+	/// Replaces the indexes that an exception left without buckets.
+	void reset_indexes();
+	bool indexes_corrupt_ = false;
 	std::vector<container_t> S;
 	/// reused across fixpoint iterations so the item snapshot allocates once
 	std::vector<item> snapshot_ = {};

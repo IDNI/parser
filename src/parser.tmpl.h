@@ -53,6 +53,17 @@ typename PackSet::value_type pick_best_pack(const PackSet& packs) {
 	});
 }
 
+namespace detail {
+template <typename Cont>
+concept rehashable = requires(Cont& c) { c.rehash(0); };
+// A dense table empties in place, because its move allocates in noexcept.
+template <typename Cont>
+void drop_container(Cont& c) {
+	if constexpr (rehashable<Cont>) c.clear(), c.rehash(0);
+	else { Cont e; std::swap(c, e); }
+}
+} // namespace detail
+
 template <typename C, typename T>
 std::ostream& operator<<(std::ostream& os,
 	const std::pair<lit<C, T>, std::array<size_t, 2>>& obj)
@@ -239,6 +250,11 @@ size_t parser<C, T>::input::known_length() const {
 	return l;
 }
 template <typename C, typename T>
+size_t parser<C, T>::input::fixed_length() const {
+	if (isstream()) return 0;
+	return max_l && max_l < l ? max_l : l;
+}
+template <typename C, typename T>
 size_t parser<C, T>::input::invalid_tpos() const { return bad_tp; }
 template <typename C, typename T>
 size_t parser<C, T>::input::invalid_pos() const { return bad_n; }
@@ -299,7 +315,8 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  report_(std::move(other.report_)),
 	  owned_grammar_(std::move(other.owned_grammar_)), g(other.g),
 	  o(std::move(other.o)), po(std::move(other.po)),
-	  in_(std::move(other.in_)), S(std::move(other.S)),
+	  in_(std::move(other.in_)),
+	  indexes_corrupt_(other.indexes_corrupt_), S(std::move(other.S)),
 	  snapshot_(std::move(other.snapshot_)),
 	  revisit_(std::move(other.revisit_)),
 	  reprocess_epoch_(other.reprocess_epoch_),
@@ -308,6 +325,10 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  possible_nt_(std::move(other.possible_nt_)),
 	  possible_conj_(std::move(other.possible_conj_)),
 	  parked_next_(std::move(other.parked_next_)), pos_(other.pos_),
+	  pos_ch_(other.pos_ch_), pos_at_end_(other.pos_at_end_),
+	  pos_prev_(other.pos_prev_),
+	  empty_memo_(std::move(other.empty_memo_)),
+	  empty_memo_pos_(other.empty_memo_pos_),
 	  cycle_(std::move(other.cycle_)),
 	  fromS(std::move(other.fromS)), need_fromS(other.need_fromS),
 	  cache(std::move(other.cache)), cache_nt(std::move(other.cache_nt)),
@@ -401,6 +422,34 @@ options_repository* parser<C, T>::release_options() {
 	options_repository* repo = options_repo_;
 	unbind_options();
 	return repo;
+}
+
+template <typename C, typename T>
+void parser<C, T>::reset_indexes() {
+	// A copy, because the move of a dense table allocates in noexcept.
+	auto reset = [](auto& c) {
+		const std::decay_t<decltype(c)> empty;
+		c = empty;
+	};
+	reset(groups_), reset(done_nts_), reset(possible_conj_),
+		reset(parked_next_), reset(fromS), reset(cache_nt),
+		reset(waiting_), reset(live_count), reset(live_items),
+		reset(gcready), reset(sorted_citem), reset(rsorted_citem),
+		reset(complete_memo), reset(dyn_child_span), reset(S);
+	snapshot_.clear(), revisit_.clear(), possible_nt_.clear(),
+		cache.clear(), dead_rules.clear(), bin_tnt.clear();
+}
+
+template <typename C, typename T>
+void parser<C, T>::ensure_chart_rows(size_t rows) {
+	if (rows <= S.size()) return;
+	if (rows > S.capacity()) {
+		std::vector<container_t> grown;
+		grown.reserve(std::max(rows, 2 * S.capacity()));
+		for (const container_t& row : S) grown.push_back(row);
+		S.swap(grown);
+	}
+	S.resize(rows);
 }
 
 template <typename C, typename T>
@@ -1043,7 +1092,7 @@ void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
 	// the terminal is scanned and new item j comes next, so the previous
 	// item i can be marked for gc.
 	if (po.enable_gc) gcready.insert(i);
-	if (j.set >= S.size()) S.resize(j.set + 1);
+	ensure_chart_rows(j.set + 1);
 	DBGP(print(std::cout << " +  adding from scan into S[" << j.set <<
 		"]: \t", j) << std::endl;)
 	// a completed conjunct waits for its group, and its count keeps its
@@ -1097,7 +1146,7 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 	item k(n, p, 0, n - (zero_width ? 0 : 1), 1); // complete char functions's char
 	DBGP(print(std::cout << " +  adding from cc scan into S[" << k.set <<
 		"] \t", k) << "\n";)
-	if (S.size() <= k.set) S.resize(k.set + 1);
+	ensure_chart_rows(k.set + 1);
 	S[k.set].insert(k);
 	if (need_fromS) {
 		MC(count(cnt.fromS_writes);)
@@ -1211,6 +1260,18 @@ parser<C, T>::result parser<C, T>::_parse() {
 		po = o.parse_opts;
 		return r;
 	}
+	// An exception can leave a dense index without buckets, so the next
+	// parse replaces the indexes first.
+	if (indexes_corrupt_) reset_indexes(), indexes_corrupt_ = false;
+	struct unwind_mark {
+		parser& p;
+		const int pending = std::uncaught_exceptions();
+		~unwind_mark() {
+			if (std::uncaught_exceptions() <= pending) return;
+			p.indexes_corrupt_ = true;
+			p.po = p.o.parse_opts;
+		}
+	} mark{ *this };
 	std::optional<idni::diagnostics::report::scope_guard> parse_scope;
 	// The nodes of an input error stay, so a failing file open survives
 	// into the report of the parse it failed.
@@ -1287,7 +1348,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 			dyn_child_ids.insert(ch);
 	//pnode::nid().clear();
 	tid = 0;
-	S.resize(1);
+	// A long input grows the chart by copy past this size, so an early
+	// parse error does not reserve a chart for the whole input.
+	constexpr size_t reserved_rows_max = size_t{1} << 20;
+	S.reserve(std::min(in_->fixed_length() + 2, reserved_rows_max));
+	ensure_chart_rows(1);
 	start_lit = po.start != SIZE_MAX ? g.nt(po.start)
 						: g.start_literal();
 	container_t t, c;
@@ -1305,7 +1370,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		ch = in_->tcur(), n = in_->tpos();
 		const bool at_end = in_->teof();
 		if (n > max_item_pos) { too_long = true; break; }
-		if (n >= S.size()) S.resize(n + 1);
+		ensure_chart_rows(n + 1);
 		if (debug && debug_at.second > 0) debug =
 			debug_at.first <= n && n <= debug_at.second;
 		DBGP(std::cout << "\n" << TC.RED() << "=================="
@@ -1582,7 +1647,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 // fragment the heap under the tree allocations.
 template <typename C, typename T>
 void parser<C, T>::release_recognition() {
-	auto drop = [](auto& c) { std::decay_t<decltype(c)> e; std::swap(c, e); };
+	auto drop = [](auto& c) { detail::drop_container(c); };
 	drop(snapshot_), drop(revisit_), drop(fromS),
 	drop(cache), drop(cache_nt), drop(waiting_), drop(live_count),
 	drop(live_items), drop(dead_rules),
@@ -1595,7 +1660,7 @@ void parser<C, T>::release_recognition() {
 // staying in the parser until the next parse.
 template <typename C, typename T>
 void parser<C, T>::release_chart() {
-	auto drop = [](auto& c) { std::decay_t<decltype(c)> e; std::swap(c, e); };
+	auto drop = [](auto& c) { detail::drop_container(c); };
 	drop(S), drop(bin_tnt), drop(sorted_citem), drop(rsorted_citem);
 }
 template <typename C, typename T>
