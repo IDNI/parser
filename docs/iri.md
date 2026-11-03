@@ -132,6 +132,81 @@ Its labels are `rule`, `component` (the grammar name, for example `isegment`) an
 The three functions use the shared IRI parser, so only one thread may call them at a time.
 The same rule applies to `format::json`.
 
+## Read the parts of a URI
+
+`src/format/iri/iri.h` reads the parts of a URI and its port.
+
+```
+diagnostics::result<format::iri::uri_parts> format::iri::parse_uri(std::string_view text);
+diagnostics::result<std::optional<std::uint16_t>> format::iri::uri_port(
+	const format::iri::uri_parts& parts);
+```
+
+- `parse_uri` reads the parts of `text` when it is a URI of RFC 3986: the whole text is the rule `iri`, and each byte is ASCII.
+  A relative reference, for example `//h/p`, is no URI.
+- `uri_port` reads the port of `parts` as a number from 0 to 65535.
+
+### The parts
+
+`uri_parts` holds views into the text passed to `parse_uri`.
+Each view points into that text, so the caller keeps the text alive while it uses the parts.
+A view is the text as it stands: a percent triplet is not decoded.
+An absent optional part and an empty view are different.
+
+| field | type | value |
+|---|---|---|
+| `scheme` | `std::string_view` | the scheme |
+| `authority` | `std::optional<std::string_view>` | absent without `//` |
+| `userinfo` | `std::optional<std::string_view>` | absent without `@` |
+| `host` | `std::optional<std::string_view>` | present with an authority, can be empty |
+| `kind` | `std::optional<host_kind>` | present with a host: `ip_literal`, `ipv4` or `reg_name` |
+| `port` | `std::optional<std::string_view>` | absent without `:`, empty for `host:` |
+| `path` | `std::string_view` | can be empty |
+| `query` | `std::optional<std::string_view>` | absent without `?` |
+| `fragment` | `std::optional<std::string_view>` | absent without `#` |
+
+```
+std::string s = "https://user:pw@example.com:8443/a/b?x=1#top";
+auto r = format::iri::parse_uri(s);
+// r->scheme == "https", *r->userinfo == "user:pw", *r->host == "example.com"
+// *r->kind == host_kind::reg_name, *r->port == "8443", r->path == "/a/b"
+// *r->query == "x=1", *r->fragment == "top"
+```
+
+- `http://[::1]:80` has the kind `ip_literal`, and `http://127.0.0.1` has the kind `ipv4`.
+- `file:///etc` has an empty host of the kind `reg_name`, and the path `/etc`.
+- `mailto:a@b.c` has no authority, no host and no kind. Its path is `a@b.c`.
+- `http://h:` has an empty port. `http://h` has no port.
+
+A text with a byte of 0x80 or more, or a text that is not the whole rule `iri`, is an error.
+Its code is `invalid_argument`, its message is `not an IRI`, and the label `value` has the text.
+
+### The port
+
+`uri_port` gives no value and no error when the port is absent.
+Leading zeros are allowed: the port `0080` is 80.
+
+```
+std::string s = "http://h:0080";
+auto r = format::iri::parse_uri(s);
+auto p = format::iri::uri_port(*r);
+// **p == 80
+```
+
+Each error has the code `invalid_argument`, and the label `value` has the port text.
+
+| message | the port |
+|---|---|
+| `a port is empty` | is empty, for example in `http://h:` |
+| `a port is not decimal digits` | has a byte other than `0` to `9`, for example `8a` |
+| `a port is above 65535` | is above 65535, for example `65536` |
+
+The grammar allows only digits in a port, so `parse_uri` gives no port with another byte.
+A `uri_parts` that the caller fills can have one.
+
+`parse_uri` uses the shared IRI parser, so only one thread may call it at a time.
+`uri_port` uses no parser.
+
 
 ## Names
 
