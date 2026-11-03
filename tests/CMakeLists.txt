@@ -1147,6 +1147,22 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/version-license-stale-self-check.cmake")
+	set(_tau_test_tgf_arg "")
+	if(TARGET tgf)
+		set(_tau_test_tgf_arg "-DTGF=$<TARGET_FILE:tgf>")
+	endif()
+	add_test(NAME header_only_include_consumer
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/header-only-include-consumer"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			${_tau_test_tgf_arg}
+			${_tau_test_compiler_launcher_args}
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/header-only-include-self-check.cmake")
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 	add_test(NAME sdk_consumer_wasm_net
