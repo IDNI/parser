@@ -638,3 +638,196 @@ TEST_SUITE("iri: bidi_ok") {
 		CHECK(printed(r.report()).find("//h/p") != std::string::npos);
 	}
 }
+
+TEST_SUITE("iri: parse_uri and uri_port") {
+
+using format::iri::host_kind;
+using format::iri::parse_uri;
+using format::iri::uri_parts;
+using format::iri::uri_port;
+using format::iri::detail::parse_iri;
+using format::iri::detail::uri_parts_from_tree;
+
+TEST_CASE("uri_parts_from_tree maps code point spans to bytes") {
+	const std::string host = "r" + utf8(0xE9) + "sum.example.org";
+	const std::string iri = "http://" + host + "/p";
+	REQUIRE(parse_iri(iri, [&](tref root) {
+		const uri_parts p = uri_parts_from_tree(root, iri);
+		CHECK(p.scheme == "http");
+		REQUIRE(p.host.has_value());
+		CHECK(*p.host == host);
+		CHECK(p.path == "/p");
+		return true;
+	}));
+}
+
+TEST_CASE("each part of a hierarchical URI") {
+	const std::string uri =
+		"https://user:pw@example.com:8443/a/b?x=1#top";
+	auto r = parse_uri(uri);
+	REQUIRE(r.has_value());
+	const uri_parts& p = *r;
+	CHECK(p.scheme == "https");
+	REQUIRE(p.authority.has_value());
+	CHECK(*p.authority == "user:pw@example.com:8443");
+	REQUIRE(p.userinfo.has_value());
+	CHECK(*p.userinfo == "user:pw");
+	REQUIRE(p.host.has_value());
+	CHECK(*p.host == "example.com");
+	REQUIRE(p.kind.has_value());
+	CHECK(*p.kind == host_kind::reg_name);
+	REQUIRE(p.port.has_value());
+	CHECK(*p.port == "8443");
+	CHECK(p.path == "/a/b");
+	REQUIRE(p.query.has_value());
+	CHECK(*p.query == "x=1");
+	REQUIRE(p.fragment.has_value());
+	CHECK(*p.fragment == "top");
+}
+
+TEST_CASE("absent and empty parts") {
+	auto mailto = parse_uri("mailto:a@b.c");
+	REQUIRE(mailto.has_value());
+	CHECK_FALSE(mailto->authority.has_value());
+	CHECK_FALSE(mailto->host.has_value());
+	CHECK_FALSE(mailto->kind.has_value());
+	CHECK(mailto->path == "a@b.c");
+
+	auto file = parse_uri("file:///etc");
+	REQUIRE(file.has_value());
+	REQUIRE(file->authority.has_value());
+	REQUIRE(file->host.has_value());
+	CHECK(file->host->empty());
+	REQUIRE(file->kind.has_value());
+	CHECK(*file->kind == host_kind::reg_name);
+	CHECK(file->path == "/etc");
+
+	auto empty_port = parse_uri("http://h:");
+	REQUIRE(empty_port.has_value());
+	REQUIRE(empty_port->port.has_value());
+	CHECK(empty_port->port->empty());
+
+	auto no_port = parse_uri("http://h");
+	REQUIRE(no_port.has_value());
+	CHECK_FALSE(no_port->port.has_value());
+
+	auto empty_user = parse_uri("http://@h");
+	REQUIRE(empty_user.has_value());
+	REQUIRE(empty_user->userinfo.has_value());
+	CHECK(empty_user->userinfo->empty());
+
+	auto empty_query = parse_uri("http://h?");
+	REQUIRE(empty_query.has_value());
+	REQUIRE(empty_query->query.has_value());
+	CHECK(empty_query->query->empty());
+
+	auto empty_frag = parse_uri("http://h#");
+	REQUIRE(empty_frag.has_value());
+	REQUIRE(empty_frag->fragment.has_value());
+	CHECK(empty_frag->fragment->empty());
+}
+
+TEST_CASE("each host kind") {
+	auto v6 = parse_uri("http://[::1]:80");
+	REQUIRE(v6.has_value());
+	REQUIRE(v6->kind.has_value());
+	CHECK(*v6->kind == host_kind::ip_literal);
+
+	auto v4 = parse_uri("http://127.0.0.1");
+	REQUIRE(v4.has_value());
+	REQUIRE(v4->kind.has_value());
+	CHECK(*v4->kind == host_kind::ipv4);
+
+	auto name = parse_uri("http://example.com");
+	REQUIRE(name.has_value());
+	REQUIRE(name->kind.has_value());
+	CHECK(*name->kind == host_kind::reg_name);
+}
+
+TEST_CASE("uri_port reads and rejects ports") {
+	uri_parts no_port;
+	CHECK(uri_port(no_port).has_value());
+	CHECK_FALSE(*uri_port(no_port));
+
+	uri_parts zero;
+	zero.port = std::string_view("0");
+	REQUIRE(uri_port(zero).has_value());
+	CHECK(**uri_port(zero) == 0);
+
+	uri_parts max;
+	max.port = std::string_view("65535");
+	REQUIRE(uri_port(max).has_value());
+	CHECK(**uri_port(max) == 65535);
+
+	uri_parts lead;
+	lead.port = std::string_view("0080");
+	REQUIRE(uri_port(lead).has_value());
+	CHECK(**uri_port(lead) == 80);
+
+	uri_parts empty;
+	empty.port = std::string_view("");
+	auto empty_r = uri_port(empty);
+	REQUIRE_FALSE(empty_r.has_value());
+	CHECK(empty_r.report().first_error_code()
+		== diagnostics::code::invalid_argument);
+	CHECK(empty_r.report().first_error_message()
+		== format::iri::detail::port_empty);
+
+	uri_parts bad_digit;
+	bad_digit.port = std::string_view("8a");
+	auto digit_r = uri_port(bad_digit);
+	REQUIRE_FALSE(digit_r.has_value());
+	CHECK(digit_r.report().first_error_code()
+		== diagnostics::code::invalid_argument);
+	CHECK(digit_r.report().first_error_message()
+		== format::iri::detail::port_non_digit);
+	CHECK(printed(digit_r.report()).find("8a") != std::string::npos);
+
+	uri_parts high;
+	high.port = std::string_view("65536");
+	auto high_r = uri_port(high);
+	REQUIRE_FALSE(high_r.has_value());
+	CHECK(high_r.report().first_error_code()
+		== diagnostics::code::invalid_argument);
+	CHECK(high_r.report().first_error_message()
+		== format::iri::detail::port_too_big);
+	CHECK(printed(high_r.report()).find("65536") != std::string::npos);
+
+	uri_parts huge;
+	huge.port = std::string_view("99999999999999999999");
+	auto huge_r = uri_port(huge);
+	REQUIRE_FALSE(huge_r.has_value());
+	CHECK(huge_r.report().first_error_code()
+		== diagnostics::code::invalid_argument);
+	CHECK(printed(huge_r.report()).find("99999999999999999999")
+		!= std::string::npos);
+}
+
+TEST_CASE("uri_port through parse_uri") {
+	auto r = parse_uri("http://h:0080");
+	REQUIRE(r.has_value());
+	auto p = uri_port(*r);
+	REQUIRE(p.has_value());
+	CHECK(**p == 80);
+}
+
+TEST_CASE("a text that is not a URI is an error") {
+	auto r = parse_uri("//h/p");
+	REQUIRE_FALSE(r.has_value());
+	CHECK(r.report().first_error_code()
+		== diagnostics::code::invalid_argument);
+	CHECK(r.report().first_error_message() == format::iri::detail::not_iri);
+	CHECK(printed(r.report()).find("//h/p") != std::string::npos);
+}
+
+TEST_CASE("a URI with a non-ASCII byte is an error") {
+	const std::string uri = "http://h/" + utf8(0xE9);
+	auto r = parse_uri(uri);
+	REQUIRE_FALSE(r.has_value());
+	CHECK(r.report().first_error_code()
+		== diagnostics::code::invalid_argument);
+	CHECK(r.report().first_error_message() == format::iri::detail::not_iri);
+	CHECK(printed(r.report()).find(uri) != std::string::npos);
+}
+
+}

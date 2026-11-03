@@ -4,6 +4,9 @@
 #ifndef __IDNI__PARSER__FORMAT__IRI_H__
 #define __IDNI__PARSER__FORMAT__IRI_H__
 
+#include <cstdint>
+#include <cassert>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,6 +35,34 @@ bool is_uri(std::string_view text);
 /// same thread rule applies as for is_iri.
 diagnostics::result<void> bidi_ok(std::string_view text);
 
+/// Kind of the host when host is present.
+enum class host_kind { ip_literal, ipv4, reg_name };
+
+/// Views into the @p text passed to parse_uri; the caller keeps that text
+/// alive. An absent optional part and an empty view are different.
+struct uri_parts {
+	std::string_view scheme;
+	std::optional<std::string_view> authority; // absent without "//"
+	std::optional<std::string_view> userinfo;  // absent without '@'
+	std::optional<std::string_view> host;       // present with authority, can be empty
+	std::optional<host_kind> kind;              // present with a host
+	std::optional<std::string_view> port;       // absent without ':', empty for "host:"
+	std::string_view path;                      // can be empty
+	std::optional<std::string_view> query;      // absent without '?'
+	std::optional<std::string_view> fragment;   // absent without '#'
+};
+
+/// Reads the parts of @p text when it is a URI of RFC 3986. Each view points
+/// into @p text; the caller keeps @p text alive. The same thread rule applies
+/// as for is_iri.
+diagnostics::result<uri_parts> parse_uri(std::string_view text);
+
+/// Reads the port of @p parts as a number from 0 to 65535. It gives no value
+/// when the port is absent. An empty port or a value above 65535 is an error
+/// with the port text in label::value. Leading zeros are allowed.
+diagnostics::result<std::optional<std::uint16_t>> uri_port(
+	const uri_parts& parts);
+
 namespace detail {
 
 // RFC 3987 section 4.1: an IRI holds no literal bidi format character.
@@ -52,6 +83,10 @@ inline constexpr std::string_view bidi_start =
 	"a right-to-left component does not start with a right-to-left character";
 inline constexpr std::string_view bidi_end =
 	"a right-to-left component does not end with a right-to-left character";
+inline constexpr std::string_view port_empty = "a port is empty";
+inline constexpr std::string_view port_non_digit =
+	"a port is not decimal digits";
+inline constexpr std::string_view port_too_big = "a port is above 65535";
 
 // One component of RFC 3987 section 4.2, with the name of its rule.
 struct bidi_component {
@@ -126,6 +161,115 @@ inline bool is_rtl(char32_t cp) {
 	return c == bidi_class::R || c == bidi_class::AL;
 }
 
+// Half-open code-point span [cp_from, cp_to) as byte offsets in UTF-8 @p text.
+inline std::optional<std::pair<size_t, size_t>> byte_span_for_code_points(
+	std::string_view text, size_t cp_from, size_t cp_to)
+{
+	if (cp_from > cp_to) return std::nullopt;
+	const auto* bytes = reinterpret_cast<const utf8char*>(text.data());
+	size_t i = 0, cp = 0;
+	auto advance = [&]() -> bool {
+		if (i >= text.size()) return false;
+		char32_t ch;
+		const size_t n = peek_codepoint(bytes + i, text.size() - i, ch);
+		if (!n) return false;
+		i += n;
+		++cp;
+		return true;
+	};
+	while (cp < cp_from) if (!advance()) return std::nullopt;
+	const size_t byte_from = i;
+	while (cp < cp_to) if (!advance()) return std::nullopt;
+	return std::pair{ byte_from, i };
+}
+
+// A substring of @p text for one parse node. Node spans count decoded code
+// points; the slice is the matching UTF-8 byte range in @p text.
+inline std::optional<std::string_view> text_slice(std::string_view text,
+	tref n)
+{
+	if (!n) return std::nullopt;
+	const auto& loc = iri_parser::tree::get(n).value.second;
+	auto span = byte_span_for_code_points(text, loc[0], loc[1]);
+	if (!span) return std::nullopt;
+	return text.substr(span->first, span->second - span->first);
+}
+
+// Fills uri_parts from the shaped tree of one iri parse of @p text.
+inline uri_parts uri_parts_from_tree(tref root, std::string_view text) {
+	using pnode = iri_parser::pnode;
+	uri_parts out;
+	tref scheme_n = nullptr, iauth_n = nullptr, iuser_n = nullptr;
+	tref ihost_n = nullptr, port_n = nullptr, path_n = nullptr;
+	tref iquery_n = nullptr, ifrag_n = nullptr;
+	auto visit = [&](tref n) {
+		const auto& t = iri_parser::tree::get(n);
+		if (!t.is_nt()) return true;
+		switch (t.get_nt()) {
+		case iri_parser::scheme:
+			if (!scheme_n) scheme_n = n;
+			return true;
+		case iri_parser::iauthority:
+			if (!iauth_n) iauth_n = n;
+			return true;
+		case iri_parser::iuserinfo:
+			if (!iuser_n) iuser_n = n;
+			return true;
+		case iri_parser::ihost:
+			if (!ihost_n) ihost_n = n;
+			return true;
+		case iri_parser::port:
+			if (!port_n) port_n = n;
+			return true;
+		case iri_parser::ipath_abempty:
+		case iri_parser::ipath_absolute:
+		case iri_parser::ipath_rootless:
+		case iri_parser::ipath_empty:
+			if (!path_n) path_n = n;
+			return true;
+		case iri_parser::iquery:
+			if (!iquery_n) iquery_n = n;
+			return true;
+		case iri_parser::ifragment:
+			if (!ifrag_n) ifrag_n = n;
+			return true;
+		default:
+			return true;
+		}
+	};
+	pre_order<pnode>(root).search(visit);
+	auto require_slice = [&](tref n) -> std::string_view {
+		assert(n);
+		const auto s = text_slice(text, n);
+		assert(s.has_value());
+		if (!s.has_value()) return {};
+		return *s;
+	};
+	out.scheme = require_slice(scheme_n);
+	if (iauth_n) {
+		out.authority = require_slice(iauth_n);
+		if (iuser_n) out.userinfo = require_slice(iuser_n);
+		if (ihost_n) {
+			out.host = require_slice(ihost_n);
+			const auto& ht = iri_parser::tree::get(ihost_n);
+			if (tref c = ht.first()) {
+				const auto& ct = iri_parser::tree::get(c);
+				if (ct.is(iri_parser::ip_literal))
+					out.kind = host_kind::ip_literal;
+				else if (ct.is(iri_parser::ipv4address))
+					out.kind = host_kind::ipv4;
+				else if (ct.is(iri_parser::ireg_name))
+					out.kind = host_kind::reg_name;
+			}
+		}
+		if (port_n) out.port = require_slice(port_n);
+	}
+	if (path_n) out.path = require_slice(path_n);
+	if (iquery_n) out.query = require_slice(iquery_n);
+	if (ifrag_n) out.fragment = require_slice(ifrag_n);
+	return out;
+}
+
 } // namespace detail
 
 inline bool is_iri(std::string_view text) {
@@ -168,6 +312,44 @@ inline diagnostics::result<void> bidi_ok(std::string_view text) {
 	}
 	if (failed) return r;
 	return r.with_value();
+}
+
+inline diagnostics::result<uri_parts> parse_uri(std::string_view text) {
+	using label = parser_strings::label;
+	diagnostics::result<uri_parts> r;
+	for (char c : text)
+		if (static_cast<unsigned char>(c) >= 0x80)
+			return r.with_error(diagnostics::code::invalid_argument,
+				detail::not_iri, { { label::value, text } });
+	if (!detail::parse_iri(text, [&r, text](tref root) {
+		r = r.with_value(detail::uri_parts_from_tree(root, text));
+	}))
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::not_iri, { { label::value, text } });
+	return r;
+}
+
+inline diagnostics::result<std::optional<std::uint16_t>> uri_port(
+	const uri_parts& parts)
+{
+	using label = parser_strings::label;
+	diagnostics::result<std::optional<std::uint16_t>> r;
+	if (!parts.port.has_value()) return r.with_value(std::nullopt);
+	const std::string_view p = *parts.port;
+	if (p.empty())
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::port_empty, { { label::value, p } });
+	std::uint32_t v = 0;
+	for (char c : p) {
+		if (c < '0' || c > '9')
+			return r.with_error(diagnostics::code::invalid_argument,
+				detail::port_non_digit, { { label::value, p } });
+		v = v * 10u + static_cast<std::uint32_t>(c - '0');
+		if (v > 65535u)
+			return r.with_error(diagnostics::code::invalid_argument,
+				detail::port_too_big, { { label::value, p } });
+	}
+	return r.with_value(static_cast<std::uint16_t>(v));
 }
 
 } // namespace idni::format::iri
