@@ -24,6 +24,13 @@ set(TAU_PARSER_HEADERS
 	format/iri/iri.h
 	format/iri/iri_ip.h
 	format/iri/iri_parser.generated.h
+	format/xml/xml.h
+	format/xml/xml.tmpl.h
+	format/xml/xml_options.h
+	format/xml/xml_parser.generated.h
+	format/xml/xml_tree.tmpl.h
+	format/xml/xml_tree_builders.tmpl.h
+	format/xml/xml_tree_from_parser.tmpl.h
 	format/json/json_tree.tmpl.h
 	format/json/json_tree_builders.tmpl.h
 	format/json/json_tree_from_parser.tmpl.h
@@ -107,6 +114,7 @@ set(TAU_PARSER_SOURCES
 	format/tgf/tgf_parser.generated.cpp
 	format/json/json_parser.generated.cpp
 	format/iri/iri_parser.generated.cpp
+	format/xml/xml_parser.generated.cpp
 )
 
 set(TAU_PARSER_LIBS unordered_dense)

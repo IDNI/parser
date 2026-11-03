@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<!DOCTYPE rdf:RDF [
+  <!ENTITY owl "http://www.w3.org/2002/07/owl#" >
+  <!ENTITY rdf "http://www.w3.org/1999/02/22-rdf-syntax-ns#" >
+]>
+<rdf:RDF xmlns:rdf="&rdf;"
+     xmlns:owl="&owl;">
+  <owl:Ontology rdf:about=""/>
+</rdf:RDF>

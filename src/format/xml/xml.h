@@ -1,0 +1,131 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+#ifndef __IDNI__PARSER__FORMAT__XML_H__
+#define __IDNI__PARSER__FORMAT__XML_H__
+
+#include <array>
+#include <compare>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "../../utility/diagnostics.h"
+#include "../../utility/tree.h"
+#include "../../parser_strings.h"
+#include "xml_parser.generated.h"
+#include "xml_options.h"
+
+namespace idni::format::xml {
+
+using code  = idni::diagnostics::code;
+using label = idni::parser_strings::label;
+
+using parse_tree = xml_parser::tree;
+using trv  = parse_tree::traverser;
+
+struct read_options {
+	bool keep_comments = false;
+	size_t max_depth = 0;
+	size_t max_entity_expansion = 0;
+	size_t max_input = 0;
+	static read_options lenient(size_t max_depth, size_t max_entity_expansion);
+};
+
+struct node {
+	using type = xml_parser::nonterminal;
+
+	const type nt;
+	const uint64_t data;
+	const std::string str;
+	const uint64_t hash;
+
+	explicit node(type nt = xml_parser::document, uint64_t data = 0,
+		std::string str = {});
+
+	static const std::string& name(size_t nt);
+	const std::string& name() const;
+	size_t get_nt() const;
+	uint64_t hashit() const;
+	std::weak_ordering operator<=>(const node& that) const;
+	bool operator==(const node& that) const;
+};
+
+struct document {
+	tref root = nullptr;
+};
+
+namespace detail {
+
+// A text and the offsets of the CR that the line-end normalization removed.
+// Each joined offset is the offset of the LF that follows the removed CR.
+struct source_map {
+	std::string_view text;
+	std::vector<size_t> joined_cp;
+	std::vector<size_t> joined_byte;
+
+	size_t code_point_at(size_t byte) const;
+	size_t input_code_point(size_t cp) const;
+	size_t input_byte(size_t byte) const;
+	std::array<diagnostics::attr_in, 3> pos(size_t cp) const;
+};
+
+} // namespace detail
+
+struct tree : public lcrs_tree<node> {
+	using node_type = node;
+	using base_t    = lcrs_tree<node>;
+	using type      = node::type;
+
+	tref get() const;
+	static const tree& get(const tref id);
+	static const tree& get(const htref& h);
+	static htref geth(tref id);
+
+	static tref get(const node& v);
+	static tref get(const node& v, tref ch);
+	static tref get(const node& v, const trefs& ch, tref r = nullptr);
+	static tref get(type nt, const trefs& ch, tref r = nullptr);
+
+	tref_range<node> children() const;
+	const tree& child_tree(size_t n) const;
+	bool is(size_t nt) const;
+	type get_type() const;
+	const std::string& get_string() const { return value.str; }
+
+	static tref build_element(std::string_view qname, const trefs& ch);
+	static tref build_attr(std::string_view name, tref value);
+	static tref build_text(std::string_view text);
+	static tref build_cdata(std::string_view text);
+	static tref build_comment(std::string_view text);
+	static tref build_pi(std::string_view target, tref data);
+	static tref build_document(const trefs& ch);
+
+	// @p source holds the text that the parser read.
+	static diagnostics::result<tref> from_parse(const parse_tree& t,
+		const detail::source_map& source, const read_options& o = {});
+
+	static diagnostics::result<tref> get(std::string_view text,
+		const read_options& o = {});
+
+	std::ostream& print_tree(std::ostream& os, size_t s = 0) const;
+};
+
+diagnostics::result<document> read(std::string_view text,
+	const read_options& o = {});
+
+bool is(tref n, size_t nt);
+
+} // namespace idni::format::xml
+
+#include "xml.tmpl.h"
+#include "xml_tree.tmpl.h"
+#include "xml_tree_builders.tmpl.h"
+#include "xml_tree_from_parser.tmpl.h"
+
+#endif // __IDNI__PARSER__FORMAT__XML_H__
