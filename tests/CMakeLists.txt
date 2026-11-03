@@ -218,6 +218,7 @@ foreach(X IN LISTS DOCTESTS)
 	)
 	if((N STREQUAL "doctest_highlight"
 			OR N STREQUAL "doctest_char_classes"
+			OR N STREQUAL "doctest_json_tree"
 			OR N STREQUAL "doctest_tgf_cli") AND NOT EMSCRIPTEN)
 		target_compile_definitions(${N} PRIVATE
 			PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
