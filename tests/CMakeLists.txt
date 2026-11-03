@@ -1057,6 +1057,9 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
 			ci-runs)
+	add_test(NAME dep_scrub_baked_paths
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/dep-scrub-baked-paths-self-check.sh")
 endif()
 
 if(TAU_PARSER_BUILD_NET AND NOT EMSCRIPTEN)
