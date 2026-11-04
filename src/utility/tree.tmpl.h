@@ -540,19 +540,22 @@ std::vector<const bintree<T>*>& bintree<T>::handled() {
 
 template <typename T>
 size_t& bintree<T>::get_hits() {
-	static size_t n = 0;
+	// a parse reads the counters as deltas of its own thread
+	thread_local size_t n = 0;
 	return n;
 }
 
 template <typename T>
 size_t& bintree<T>::get_misses() {
-	static size_t n = 0;
+	// a parse reads the counters as deltas of its own thread
+	thread_local size_t n = 0;
 	return n;
 }
 
 template <typename T>
 size_t& bintree<T>::geth_calls() {
-	static size_t n = 0;
+	// a parse reads the counters as deltas of its own thread
+	thread_local size_t n = 0;
 	return n;
 }
 
