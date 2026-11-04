@@ -64,6 +64,19 @@ These are errors, and the load gives no grammar. Each error names the range, its
 - A grammar with `char` terminals has an end above U+007F. Use `char32_t` terminals for a Unicode range.
   The `tgf` tool uses `char32_t` terminals in `parse` and `repl`, and in `gen` with `--utf8`.
 
+Put the suffix `/i` directly after a string or a character terminal, with no space, to match each ASCII letter in both cases.
+```
+select_kw => "select"/i !>word_char.
+a_or_b    => 'a'/i | 'b'/i.
+```
+`"select"/i` matches `select`, `SELECT`, `Select` and `sElEcT`. `'a'/i` matches `a` and `A`.
+Only the ASCII letters `A` to `Z` and `a` to `z` change. Each other character matches only itself, also a non-ASCII letter: `"é"/i` does not match `É`.
+A range takes no suffix: `'a'..'z'/i` is an error.
+`'a'/i` matches one character, so it can be the argument of a lookahead: `x => 'x' !>'a'/i.`. `"select"/i` matches more than one character, so it cannot.
+A literal with `/i` and no ASCII letter, for example `'_'/i` or `"12"/i`, is a plain literal. The printers show it with no suffix.
+The loader makes a rule only for a literal with at least one ASCII letter: `__E_icase_a` for `'a'/i`, and `__E_icase_0073_0065_006C_0065_0063_0074` for `"select"/i`, with the code point of each character in its lower case.
+Shaping inlines these rules, so the parse tree shows only the terminals. The grammar printers show the source form, for example `"select"/i`.
+
 ### null
 
 Null terminal has a special keyword `null`. It means that a production rule can be satisfied if the match is empty, ie. the parsed item can have 0 length.

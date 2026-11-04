@@ -4,6 +4,7 @@
 #ifndef __IDNI__PARSER__TGF_H__
 #define __IDNI__PARSER__TGF_H__
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <memory>
 #include <streambuf>
@@ -241,8 +242,8 @@ private:
 		/// char class names coming from @use char class ..., in the order
 		/// of the file, so that the class nonterminals keep their ids
 		std::vector<std::string> cc_names{};
-		/// the letters that have their __E_icase_ rule
-		std::set<char> icase_letters_{};
+		/// the names of the __E_icase_ rules of the grammar
+		std::set<std::string> icase_rules_{};
 		/// @use char class <class> as <name>, by the class
 		std::map<std::string, std::string> cc_renames{};
 		/// every <class> as <name> of @use, in the order of the file
@@ -1177,30 +1178,44 @@ private:
 			}
 			return prods_t(from_str<C>(bytes));
 		}
-		// One shared rule for each letter, so the char class analysis
-		// can make it a class, and 'a'/i can be a lookahead argument.
-		prods_t icase_letter(T lower) {
-			const T upper = static_cast<T>(lower - T('a') + T('A'));
-			prods_t nn(nts(from_str<C>(std::string("__E_icase_")
-				+ static_cast<char>(lower))));
-			if (icase_letters_.insert(static_cast<char>(lower)).second)
-				ps(nn, prods_t(lower) | prods_t(upper));
+		/// The shared rule @p name with the body @p body.
+		prods_t icase_rule(const std::string& name, const prods_t& body) {
+			prods_t nn(nts(from_str<C>(name)));
+			if (icase_rules_.insert(name).second) ps(nn, body);
 			return nn;
 		}
+		// One rule for each letter, so the char class analysis can make
+		// it a class, and 'a'/i can be a lookahead argument.
+		prods_t icase_letter(T lower) {
+			const T upper = static_cast<T>(lower - T('a') + T('A'));
+			return icase_rule(std::string("__E_icase_")
+				+ static_cast<char>(lower),
+				prods_t(lower) | prods_t(upper));
+		}
 		/// @p p with each ASCII letter as the alternative of its cases.
+		/// A literal of more characters is one rule, so a printer can
+		/// show its source form.
 		prods_t icase(const prods_t& p) {
 			const auto& d = top<C, T>(p);
 			if (d.size() != 1 || d.begin()->size() != 1) return p;
 			prods_t r{};
+			std::string name = "__E_icase";
+			size_t count = 0;
+			bool letter = false;
 			for (const lit_t& l : *d.begin()->begin()) {
-				if (l.nt() || l.is_null()) { r = r + prods_t(l); continue; }
+				if (l.nt() || l.is_null()) return p;
 				T c = l.t();
 				if (c >= T('A') && c <= T('Z'))
 					c = static_cast<T>(c - T('A') + T('a'));
-				r = r + (c >= T('a') && c <= T('z')
-					? icase_letter(c) : prods_t(l));
+				const bool is_letter = c >= T('a') && c <= T('z');
+				letter = letter || is_letter;
+				r = r + (is_letter ? icase_letter(c) : prods_t(l));
+				char hex[16];
+				std::snprintf(hex, sizeof hex, "_%04X", static_cast<
+					unsigned>(static_cast<std::make_unsigned_t<T>>(c)));
+				name += hex, ++count;
 			}
-			return r;
+			return letter && count > 1 ? icase_rule(name, r) : r;
 		}
 		prods_t terminal(const trv& t) {
 			//print_node(std::cout << "terminal: ", t.value()) << "\n";
