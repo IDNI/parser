@@ -1117,6 +1117,36 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-parser-sdk-self-check.cmake")
 	# The producer builds nothing, so a run past two minutes is a hang.
 	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES TIMEOUT 120)
+	# The producer of the tgf package needs the parser commit. The build fills
+	# the store, so the test only resolves the package.
+	if(EXISTS "${PROJECT_SOURCE_DIR}/.git"
+			OR NOT "$ENV{TAU_PARSER_COMMIT}" STREQUAL "")
+		add_custom_target(tau_test_host_tgf ALL
+			COMMAND "${CMAKE_COMMAND}"
+				"-DSOURCE=${PROJECT_SOURCE_DIR}"
+				"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tau-test-host-tgf"
+				"-DGENERATOR=${CMAKE_GENERATOR}"
+				"-DCXX=${CMAKE_CXX_COMPILER}"
+				"-DCC=${CMAKE_C_COMPILER}"
+				"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+				-DFILL_ONLY=ON
+				-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake"
+			COMMENT "Filling the store with the host tgf package"
+			USES_TERMINAL
+			VERBATIM)
+	endif()
+	add_test(NAME tau_deps_host_tgf
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tau-deps-host-tgf"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DEMSCRIPTEN_DIR=${_emscripten_dir}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake")
+	set_tests_properties(tau_deps_host_tgf PROPERTIES
+		SKIP_REGULAR_EXPRESSION "tau-deps host-tgf: cross skipped")
 	add_test(NAME tau_deps_doctest_consumer
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
