@@ -178,8 +178,8 @@ if(TARGET tgf_connect_core AND NOT EMSCRIPTEN)
 	list(APPEND DOCTESTS tgf_connect_core)
 endif()
 
-# The JSON document tree on the tree library.
-list(APPEND DOCTESTS json_tree forest_threads grammar_threads)
+# The JSON document tree on the tree library, and its reads on threads.
+list(APPEND DOCTESTS json_tree json_threads forest_threads grammar_threads)
 
 list(APPEND DOCTESTS secret_bytes process_hardening filesystem
 	secret_prompt)
