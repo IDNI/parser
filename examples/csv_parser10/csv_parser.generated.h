@@ -191,6 +191,11 @@ struct csv_parser : public idni::parser<char, char32_t>, public csv_parser_nonte
 		static csv_parser inst;
 		return inst;
 	}
+	// not safe for a grammar with dynamic grow: all objects share the grammar
+	static csv_parser& thread_instance() {
+		thread_local csv_parser inst;
+		return inst;
+	}
 	csv_parser() : idni::parser<char_type, terminal_type>(
 		csv_parser_data::grammar(),
 		csv_parser_data::make_parser_options()) {}

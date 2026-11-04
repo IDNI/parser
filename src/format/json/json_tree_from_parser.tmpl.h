@@ -259,7 +259,7 @@ inline diagnostics::result<tref> tree::get(std::string_view text,
 {
 	return diagnostics::guarded<tref>([&] {
 		diagnostics::result<tref> R;
-		parser<char, char32_t>* p = &json_parser::instance();
+		parser<char, char32_t>* p = &json_parser::thread_instance();
 		if (o.nonfinite) {
 			auto np = R.merge_take(detail::nonfinite_parser());
 			if (!np) return R;
@@ -290,8 +290,9 @@ inline diagnostics::result<parser<char, char32_t>*> variant_parser::get() {
 	return std::move(R).with_value(&p);
 }
 
+// The parser fills its members on each parse, so a thread needs its own.
 inline variant_parser& nonfinite_variant() {
-	static variant_parser v("nonfinite");
+	thread_local variant_parser v("nonfinite");
 	return v;
 }
 
