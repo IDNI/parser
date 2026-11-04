@@ -1010,6 +1010,17 @@ TEST_SUITE("format ast: the generator") {
 		for (const auto& x : r.quiet) CHECK_FALSE(has(warnings, x));
 	}
 
+	// A string shape reads the elements of a rule by their places.
+	TEST_CASE("a null in the sequence of a string keeps its text") {
+		string tgf = body_form("@trim par.\n");
+		const string from = "quoted => '\"' body '\"'.";
+		const size_t at = tgf.find(from);
+		REQUIRE(at != string::npos);
+		tgf.replace(at, from.size(),
+			"quoted => '\"' null body \"\" '\"'.");
+		check_row({ "null in a string", tgf, want::text });
+	}
+
 	TEST_CASE("the shaping table: a string body") {
 		const string some = "quoted | digit", alt = "(part | '_')+";
 		const vector<shaping_row> rows{

@@ -158,13 +158,15 @@ lits<C, T> operator+(const lits<C, T>& x, const lit<C, T>& l) {
 	if (x.neg && !x.empty()) a.neg_in_sequence = true;
 	return a.push_back(l), a;
 }
-// the sum keeps only the flag of x, so a negated operand is marked
+// The sum keeps only the flags of x, so a negated operand is marked. A
+// lookahead of y stays on the sum, which find_lookaheads() then rejects.
 template <typename C, typename T>
 lits<C, T> operator+(const lits<C, T>& x, const lits<C, T>& y) {
 	lits<C, T> a(x);
 	if (y.neg_in_sequence || (y.neg && !x.empty())
 		|| (x.neg && !x.empty() && !y.empty()))
 			a.neg_in_sequence = true;
+	if (a.la == lookahead::none) a.la = y.la;
 	for (const lit<C, T>& l : y) a.push_back(l);
 	return a;
 }

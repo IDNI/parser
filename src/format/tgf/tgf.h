@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "tgf_parser.generated.h"
@@ -297,11 +298,15 @@ private:
 		struct piece { size_t part; trv statement; };
 		// the char-classes entries of the ranges, which g() adds at once
 		std::vector<std::string> range_entries_;
+		/// A group has a generated head, so the message names the rule of
+		/// the text that holds it.
 		struct negation_only_place {
-			std::string name; size_t line, col;
+			std::string head, rule; size_t line, col;
 			const source_unit* unit;
 		};
 		std::vector<negation_only_place> negation_only_places_{};
+		/// The production or the shorthand rule that the load reads.
+		std::string rule_{};
 		using element = rule_element<C, T>;
 		using form = typename element::form;
 		/// The rule descriptions, null unless describe-rules is true
@@ -638,14 +643,15 @@ private:
 			const std::string name_of_start = start.to_std_string();
 			const bool start_valid = !start.nt()
 				|| !gr.negation_only_errors(start).contains(start.n());
-			for (const auto& [name, line, col, u] : negation_only_places_)
-				if (name == name_of_start && start_valid)
+			for (const auto& [head, rule, line, col, u]
+				: negation_only_places_)
+				if (head == name_of_start && start_valid)
 					report_at(u, false, code::warning,
 						messages::negation_only, line, col,
-						{ label::name, name });
+						{ label::name, rule });
 				else report_at(u, true, code::invalid_argument,
 					messages::negation_only_below_start, line, col,
-					{ label::name, name });
+					{ label::name, rule });
 		}
 		escape_state escape() const {
 			return { escape_name_, string_profile_, char_profile_ };
@@ -1634,15 +1640,29 @@ private:
 			const bool rec = descs_ != nullptr;
 			if (rec) frames_.push_back({ .alts = &describe(sym).alts,
 				.guard = guard });
+			rule_ = sym.to_lit().to_std_string();
 			alternation(sym, t | tgf_parser::alternation);
 			if (rec) frames_.pop_back();
 		}
 		void alternation(const prods_t& sym, const trv& t) {
 			//print_node(std::cout << "alternation: ", t.value()) << "\n";
-			for (auto& c : (t || tgf_parser::conjunction)()) {
+			auto cs = (t || tgf_parser::conjunction)();
+			// an alternation with negations only is one mistake
+			const bool one = std::all_of(cs.begin(), cs.end(),
+				[this](const trv& c) { return negations_only(c); });
+			for (size_t i = 0; i != cs.size(); ++i) {
 				if (recording()) open_alternative();
-				ps(sym, conjunction(sym, c));
+				ps(sym, conjunction(sym, cs[i]));
+				if (one ? i == 0 : negations_only(cs[i]))
+					add_negation_only_place(sym, cs[i]);
 			}
+		}
+		/// Only the end of the load knows the start, which can have
+		/// negations only.
+		void add_negation_only_place(const prods_t& head, const trv& at) {
+			auto [line, col] = position(at);
+			negation_only_places_.push_back({
+				head.to_lit().to_std_string(), rule_, line, col, unit_ });
 		}
 		bool recording() const { return descs_ && !frames_.empty(); }
 		rule_description<C, T>& describe(const prods_t& head) {
@@ -1961,7 +1981,8 @@ private:
 				}
 			}
 			flush();
-			return r;
+			// an empty quoted string matches no character, as null does
+			return r.empty() ? nul : r;
 		}
 		prods_t terminal_hex(const trv& t) {
 			auto digits = dir_arg_text(t | tgf_parser::hex_bytes);
@@ -2060,7 +2081,10 @@ private:
 			auto s = dir_arg_text(t | tgf_parser::sym);
 			auto nt = nts(head_name(s, t | tgf_parser::sym).value_or(s));
 			last_.reset();
+			std::string outer = std::exchange(rule_, nt.to_std_string());
 			ps(nt, factor(sym, f));
+			if (is_negation(f)) add_negation_only_place(nt, t);
+			rule_ = std::move(outer);
 			if (recording() && last_) describe_label(prods_t(nt));
 			return nt;
 		}
@@ -2110,10 +2134,15 @@ private:
 			case tgf_parser::behind:         wrap_last(form::lookahead); break;
 			default: break;
 			}
+			// null repeated is null, and a helper rule of it is ambiguous
+			const bool null_term = trm.to_lit().is_null();
 			switch (nt) {
-			case tgf_parser::optional:       return optional(sym, trm);
-			case tgf_parser::repeat:         return repeat(sym, trm);
-			case tgf_parser::none_or_repeat: return none_or_repeat(sym, trm);
+			case tgf_parser::optional:
+				return null_term ? trm : optional(sym, trm);
+			case tgf_parser::repeat:
+				return null_term ? trm : repeat(sym, trm);
+			case tgf_parser::none_or_repeat:
+				return null_term ? trm : none_or_repeat(sym, trm);
 			case tgf_parser::neg:            return ~trm;
 			case tgf_parser::not_ahead:
 				return lookahead_rule(sym, trm, lookahead::not_ahead);
@@ -2188,25 +2217,37 @@ private:
 			prods_t r{};
 			for (auto& f : fs) {
 				last_.reset();
-				r = r + factor(sym, f, fs.size() > 1);
-				append_last();
+				const prods_t x = factor(sym, f, fs.size() > 1);
+				// null matches no character, so a sequence leaves it out
+				// of the rule and of its description
+				if (fs.size() == 1 || !x.to_lit().is_null())
+					r = r + x, append_last();
+				else last_.reset();
 			}
-			return r;
+			return r.empty() ? nul : r;
 		}
 		/// True when @p t, a concatenation, is one negation of a term
 		/// that matches characters.
 		bool lone_negation(const trv& t) {
 			auto fs = (t || tgf_parser::factor)();
-			if (fs.size() != 1) return false;
-			auto f = fs[0] | trv::only_child;
+			return fs.size() == 1 && is_negation(fs[0]);
+		}
+		bool is_negation(const trv& t) {
+			auto f = t | trv::only_child;
 			return (f | trv::nonterminal) == tgf_parser::neg
 				&& !lookahead_only(f | tgf_parser::term
 							| trv::only_child);
 		}
+		/// True when no conjunct of @p t, a conjunction, gives the span
+		/// that its negations check.
+		bool negations_only(const trv& t) {
+			auto cs = (t || tgf_parser::concatenation)();
+			return std::all_of(cs.begin(), cs.end(),
+				[this](const trv& c) { return lone_negation(c); });
+		}
 		prods_t conjunction(const prods_t& sym,	const trv& t) {
 			//print_node(std::cout << "conjunction: ", t.value()) << "\n";
 			prods_t r{};
-			bool negations_only = true;
 			auto cs = (t || tgf_parser::concatenation)();
 			// the description keeps the first positive conjunct, which
 			// gives the children of the node
@@ -2218,19 +2259,10 @@ private:
 				(*frames_.back().alts)[frames_.back().cur]
 					.conjunction = true;
 			for (size_t i = 0; i != cs.size(); ++i) {
-				negations_only = negations_only && lone_negation(cs[i]);
 				const bool mute = rec ? frames_.back().mute : false;
 				if (rec && i != kept) frames_.back().mute = true;
 				r &= concatenation(sym, cs[i]);
 				if (rec) frames_.back().mute = mute;
-			}
-			// the positive conjunct gives the span the negations check, and
-			// the start is known only at the end of the load
-			if (negations_only) {
-				auto [line, col] = position(t);
-				negation_only_places_.push_back({
-					sym.to_lit().to_std_string(), line, col,
-					unit_ });
 			}
 			return r;
 		}

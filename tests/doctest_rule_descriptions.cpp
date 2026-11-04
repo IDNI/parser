@@ -65,7 +65,8 @@ string show(const element& e) {
 		return e.sym.is_null() ? "null"
 			: (e.label ? ":" : "") + e.sym.to_std_string();
 	case form::terminal:
-		for (const auto& l : e.text) text += l.t();
+		// the empty string "" holds the null literal
+		for (const auto& l : e.text) if (!l.is_null()) text += l.t();
 		return "'" + text + "'";
 	case form::group:     return "(" + show_alts(e.alts) + ")";
 	case form::optional:  return "[" + show_alts(e.alts) + "]";
@@ -100,8 +101,8 @@ TEST_SUITE("rule descriptions") {
 	}
 
 	TEST_CASE("a plain sequence") {
-		auto d = load("start => a 'x' b null.\na => 'a'.\nb => 'b'.\n");
-		CHECK(show(*d, "start") == "a 'x' b null");
+		auto d = load("start => a 'x' b.\na => 'a'.\nb => 'b'.\n");
+		CHECK(show(*d, "start") == "a 'x' b");
 		CHECK(show(*d, "a") == "'a'");
 		const auto& r = rule(*d, "start");
 		CHECK(r.head.to_std_string() == "start");
@@ -114,8 +115,18 @@ TEST_SUITE("rule descriptions") {
 	}
 
 	TEST_CASE("an empty string terminal") {
-		auto d = load(R"(start => "" 'a'.)");
-		CHECK(show(*d, "start") == "'' 'a'");
+		auto d = load(R"(start => "".)");
+		CHECK(show(*d, "start") == "''");
+	}
+
+	// The parse gives a null of a sequence no child.
+	TEST_CASE("a null in a sequence has no element") {
+		auto d = load("start => s | n | z.\n"
+			"s => 'a' null b \"\" \"\"* c null?.\n"
+			"b => 'b'.\nc => 'c'.\nn => null.\nz => null \"\".\n");
+		CHECK(show(*d, "s") == "'a' b c");
+		CHECK(show(*d, "n") == "null");
+		CHECK(show(*d, "z") == "");
 	}
 
 	TEST_CASE("a range gives the symbol of its class") {

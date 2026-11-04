@@ -103,6 +103,7 @@ Shaping inlines these rules, so the parse tree shows only the terminals. The gra
 ### null
 
 Null terminal has a special keyword `null`. It means that a production rule can be satisfied if the match is empty, ie. the parsed item can have 0 length.
+The quoted string `""` is the same as `null`. A repeat, an optional form and a body of this string load as `null`.
 
 With null and recursion we can say that a `program` consists of `statements` and `statements` can be empty (`null`) or any number of statements (`statements` are repeated after a `statement` but again they can be `null`).
 ```
@@ -155,7 +156,7 @@ identifier => chars & ~keyword.
 
 A negation is a conjunct of a production. A negation inside a sequence, as in `a => 'b' ~'c'.`, has no span of its own, so the grammar load gives an error. Put the negation into its own production or group, as in `a => 'b' c. c => d & ~'c'.`.
 
-The positive conjunct of a production gives the span that its negations check. A production with negations only, as in `a => ~b & ~c.`, has no such span. The grammar load gives an error for it.
+The positive conjunct of a production gives the span that its negations check. A production with negations only, as in `a => ~b & ~c.`, has no such span. The grammar load gives an error for it. This is also true for a group, as in `a => 'x' (~b & ~c).`, and for a shorthand rule, as in `a => 'x' ~b:n.`. The error names the rule of the text that holds the negations: `a` for the group and `n` for the shorthand rule. An alternation with negations only gives one error.
 
 A production of the start rule of a parse is the one exception, because its span is the whole input. A start production with negations only, as in `start => ~b & ~c.`, accepts each input that neither `b` nor `c` matches. The grammar load gives a warning for it.
 

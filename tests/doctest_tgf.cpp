@@ -19,6 +19,7 @@
 #include <fstream>
 #include <regex>
 #include <sstream>
+#include <string_view>
 
 using namespace std;
 using namespace idni;
@@ -186,6 +187,38 @@ TEST_SUITE("tgf: basic") {
 
 	TEST_CASE("multi-char string terminal") {
 		expect_tgf_parses(" start => \"ab\". ", "ab");
+	}
+
+	TEST_CASE("an empty string is the null literal") {
+		expect_tgf_parses(" start => \"\". ", "");
+		expect_tgf_parses(" start => 'a' \"\" 'b'. ", "ab");
+	}
+
+	TEST_CASE("an empty string with + loads") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			string(" start => 'a' | \"\"+ 'b'. "));
+		REQUIRE(gr.has_value());
+		expect_tgf_parses(" start => \"\"+. ", "");
+		expect_tgf_parses(" start => \"\"*. ", "");
+		expect_tgf_parses(" start => 'a' \"\"* 'b'. ", "ab");
+	}
+
+	TEST_CASE("an empty string with ? loads") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			string(" start => 'a' | \"\"? 'b'. "));
+		REQUIRE(gr.has_value());
+		expect_tgf_parses(" start => \"\"?. ", "");
+	}
+
+	TEST_CASE("an empty string with . loads") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			string(" start => 'a' | \"\". "));
+		REQUIRE(gr.has_value());
+		expect_tgf_parses(" start => 'a' | \"\". ", "a");
+		expect_tgf_parses(" start => 'a' | \"\". ", "");
 	}
 }
 
@@ -2324,6 +2357,107 @@ TEST_SUITE("tgf: the place of a negation") {
 				!= string::npos);
 			CHECK(p.find("line=" + to_string(line)) != string::npos);
 			CHECK(p.find("col=" + to_string(col)) != string::npos);
+		}
+	}
+
+	struct named { string src, name; int64_t line, col; };
+
+	// The number of the messages @p part in the printed report @p text.
+	static size_t count_of(const string& text, string_view part) {
+		size_t n = 0;
+		for (size_t at = 0; (at = text.find(part, at)) != string::npos;
+			at += part.size()) ++n;
+		return n;
+	}
+
+	TEST_CASE("a group or a shorthand rule with negations only gives one "
+		"error with the rule of the text")
+	{
+		const std::vector<named> cases{
+			{ "start => 'a' w.\nw => ~'b':x.\n", "x", 2, 6 },
+			{ "start => 'a' ~'b':x.\n", "x", 1, 14 },
+			{ "start => (~'b' & ~'c'):w.\n", "w", 1, 11 },
+			{ "start => ((~'b' & ~'c')):w.\n", "w", 1, 12 },
+			{ "start => ('x' | ~'b'):w.\n", "w", 1, 17 },
+			{ "start => (~'b').\n", "start", 1, 11 },
+			{ "start => 'a' (~'b' & ~'c').\n", "start", 1, 15 },
+			{ "start => 'a' ((~'b' & ~'c')).\n", "start", 1, 16 },
+			{ "start => 'a' ('x' | ~'b' & ~'c').\n", "start", 1, 21 },
+			{ "start => 'a' (~'b' | ~'c').\n", "start", 1, 15 },
+			{ "start => 'a' [~'b' & ~'c'].\n", "start", 1, 15 },
+			{ "start => 'a' {~'b' & ~'c'}.\n", "start", 1, 15 },
+			{ "start => 'a' (~'b')*.\n", "start", 1, 15 },
+			{ "start => 'a':n 'b' (~'c').\n", "start", 1, 21 },
+			{ "start => 'a' w.\nw => ~'b' | ~'c' & ~'d' | ~'e'.\n",
+				"w", 2, 6 },
+			{ "start => __E_x 'c'.\n__E_x => ~'a' & ~'b'.\n", "__E_x",
+				2, 10 } };
+		for (const auto& [src, name, line, col] : cases) {
+			for (bool presplit : { false, true }) {
+				CAPTURE(src);
+				CAPTURE(presplit);
+				nonterminals<char> nts;
+				auto gr = presplit
+					? tgf<char>::from_string_presplit(nts, src)
+					: tgf<char>::from_string(nts, src);
+				CHECK_FALSE(gr.has_value());
+				const auto& r = gr.report();
+				CHECK(r.error_attr(parser_strings::label::line)
+					== line);
+				CHECK(r.error_attr(parser_strings::label::col)
+					== col);
+				ostringstream printed;
+				r.print(printed);
+				const string p = printed.str();
+				INFO(p);
+				CHECK(count_of(p, parser_strings::messages
+					::negation_only_below_start) == 1);
+				CHECK(p.find("(name=" + name + " line="
+					+ to_string(line) + " col=" + to_string(col)
+					+ ")") != string::npos);
+				CHECK((name == "__E_x"
+					|| p.find("__E_") == string::npos));
+			}
+		}
+	}
+
+	TEST_CASE("each mixed alternative with negations only has its error") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"start => 'a' (~'b' | 'x' | ~'c').\n");
+		CHECK_FALSE(gr.has_value());
+		ostringstream printed;
+		gr.report().print(printed);
+		CHECK(count_of(printed.str(), parser_strings::messages
+			::negation_only_below_start) == 2);
+	}
+
+	TEST_CASE("a start with negations only in each alternative warns once") {
+		for (const string src : { "start => ~'b' | ~'c'.\n",
+			"@start s.\nx => 'a' ~'b':s.\n" })
+		{
+			CAPTURE(src);
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, src);
+			CHECK(gr.has_value());
+			ostringstream printed;
+			gr.report().print(printed);
+			const string p = printed.str();
+			INFO(p);
+			CHECK(count_of(p, parser_strings::messages::negation_only)
+				== 1);
+		}
+	}
+
+	TEST_CASE("a shorthand rule with a positive conjunct loads") {
+		for (const string src : { "start => 'a' ('b' & ~'c'):w.\n",
+			"start => 'a' 'b':w.\n" })
+		{
+			CAPTURE(src);
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, src);
+			CHECK(gr.has_value());
+			CHECK_FALSE(gr.report().has_error());
 		}
 	}
 }
