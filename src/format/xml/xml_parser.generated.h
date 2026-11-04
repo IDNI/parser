@@ -833,6 +833,11 @@ struct xml_parser : public idni::parser<char, char32_t>, public xml_parser_nonte
 		static xml_parser inst;
 		return inst;
 	}
+	// not safe for a grammar with dynamic grow: all objects share the grammar
+	static xml_parser& thread_instance() {
+		thread_local xml_parser inst;
+		return inst;
+	}
 	xml_parser() : idni::parser<char_type, terminal_type>(
 		xml_parser_data::grammar(),
 		xml_parser_data::make_parser_options()) {}
