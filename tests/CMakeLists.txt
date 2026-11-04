@@ -110,10 +110,6 @@ if(TAU_PARSER_IS_GNU_OR_CLANG)
 endif()
 add_compile_definitions(DOCTEST_CONFIG_ASSERTION_PARAMETERS_BY_VALUE)
 
-if (NOT EMSCRIPTEN AND TAU_PARSER_IS_GNU_OR_CLANG)
-	add_link_options("-flto")
-endif()
-
 enable_testing()
 
 set(_unicode_norm_fixture
@@ -184,6 +180,11 @@ foreach(X IN LISTS DOCTESTS)
 	# through PROJECT_SOURCE_DIR and are not WASM-runnable.
 	if(EMSCRIPTEN AND (X STREQUAL "highlight"
 			OR X STREQUAL "char_classes"))
+		continue()
+	endif()
+	# their own operator new conflicts with the operator new of the TSan runtime
+	if(TAU_PARSER_THREAD_SANITIZER AND (X STREQUAL "guarded"
+			OR X STREQUAL "memory_map" OR X STREQUAL "filesystem"))
 		continue()
 	endif()
 	# The JSON API test drives the evaluator, so it needs tgf_cli_core.

@@ -150,6 +150,7 @@ Default preset name is `release` if omitted. Every build-type preset has
 | `release-static`, `release-shared` | static/shared + install | `build/release` |
 | `release-measure`, `debug-measure` | + instrumentation | same |
 | `debug-asan` | + address sanitizer | `build/debug` |
+| `release-tsan` | `release-tests` + thread sanitizer | `build/release-tsan` |
 | `relwithdebinfo` (+ `-tests`, `-tgf`, …) | RelWithDebInfo variants | `build/relwithdebinfo` |
 | `release-w64`, `debug-w64` (+ `devel-w64`) | Windows cross-compile | `build/release-w64`, … |
 | `release-w64-packages`, `release-w64-packages-zip` | MinGW + cpack (NSIS or ZIP) | `build/release-w64` |
