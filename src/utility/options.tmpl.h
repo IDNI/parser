@@ -442,6 +442,7 @@ inline void options_repository::unbind(std::string_view name) {
 }
 
 inline void options_repository::reset_at(std::size_t i) {
+	given_[i] = false;
 	if (!bindings_[i]) {
 		DBG(assert_owner_thread();)
 		values_[i].reset();
