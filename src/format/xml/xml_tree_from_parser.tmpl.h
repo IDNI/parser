@@ -79,44 +79,229 @@ inline std::optional<uint32_t> char_ref_value(std::string_view digits) {
 	return cp;
 }
 
-// @p base is the code point offset of the first character of @p raw.
+// Name characters of section 2.3 of XML 1.0.
+inline bool is_xml_name_start(char32_t c) {
+	return c == ':' || c == '_' || (c >= 'A' && c <= 'Z')
+		|| (c >= 'a' && c <= 'z') || (c >= 0xC0 && c <= 0xD6)
+		|| (c >= 0xD8 && c <= 0xF6) || (c >= 0xF8 && c <= 0x2FF)
+		|| (c >= 0x370 && c <= 0x37D) || (c >= 0x37F && c <= 0x1FFF)
+		|| (c >= 0x200C && c <= 0x200D) || (c >= 0x2070 && c <= 0x218F)
+		|| (c >= 0x2C00 && c <= 0x2FEF) || (c >= 0x3001 && c <= 0xD7FF)
+		|| (c >= 0xF900 && c <= 0xFDCF) || (c >= 0xFDF0 && c <= 0xFFFD)
+		|| (c >= 0x10000 && c <= 0xEFFFF);
+}
+
+inline bool is_xml_name_char(char32_t c) {
+	return is_xml_name_start(c) || c == '-' || c == '.'
+		|| (c >= '0' && c <= '9') || c == 0xB7
+		|| (c >= 0x300 && c <= 0x36F) || (c >= 0x203F && c <= 0x2040);
+}
+
+// True when @p body (the text between '&' and ';') is a name, "#" and
+// decimal digits, or "#x" and hexadecimal digits.
+inline bool is_reference_body(std::string_view body) {
+	if (body.empty()) return false;
+	if (body[0] == '#') {
+		const bool hex = body.size() > 1 && body[1] == 'x';
+		const std::string_view d = body.substr(hex ? 2 : 1);
+		if (d.empty()) return false;
+		for (const char c : d)
+			if (!(c >= '0' && c <= '9') && !(hex && ((c >= 'a' && c <= 'f')
+					|| (c >= 'A' && c <= 'F'))))
+				return false;
+		return true;
+	}
+	const std::u32string n = to_u32string(std::string(body));
+	if (n.empty() || !is_xml_name_start(n[0])) return false;
+	for (const char32_t c : n) if (!is_xml_name_char(c)) return false;
+	return true;
+}
+
+inline std::optional<char> predefined_entity(std::string_view name) {
+	if (name == "lt") return '<';
+	if (name == "gt") return '>';
+	if (name == "amp") return '&';
+	if (name == "apos") return '\'';
+	if (name == "quot") return '"';
+	return std::nullopt;
+}
+
+// The replacement text of an internal entity (section 4.5 of XML 1.0):
+// character references expanded, entity references kept.
+struct entity {
+	std::string name;
+	std::string replacement;
+	bool has_lt = false;
+	bool has_cdata_end = false;
+	bool bad_reference = false;
+};
+
+struct string_hash {
+	using is_transparent = void;
+	size_t operator()(std::string_view s) const {
+		return std::hash<std::string_view>{}(s);
+	}
+};
+
+// The internal entities of one document and the state of their expansion.
+struct entity_table {
+	std::vector<entity> entities;
+	std::unordered_map<std::string, size_t, string_hash, std::equal_to<>>
+		index;
+	std::vector<bool> active;
+	// Bytes of replacement text that the references include, for the whole
+	// document. An entity with an empty replacement text adds nothing, but
+	// the text that names it counts, so the work stays bounded.
+	size_t included = 0;
+	size_t limit = 0;
+	bool external_subset = false;
+	bool standalone = false;
+
+	// The rule "Entity Declared" of section 4.1. The reader reads no
+	// external subset, so without standalone="yes" a name can be declared
+	// there.
+	bool must_declare() const { return !external_subset || standalone; }
+};
+
+// @p base is the code point offset of the first character of @p literal.
+inline diagnostics::result<entity> make_entity(std::string name,
+	std::string_view literal, const source_map& source, size_t base)
+{
+	diagnostics::result<entity> R;
+	entity e;
+	e.name = std::move(name);
+	e.replacement.reserve(literal.size());
+	for (size_t i = 0; i < literal.size();) {
+		const size_t semi = literal[i] == '&' && i + 1 < literal.size()
+				&& literal[i + 1] == '#'
+			? literal.find(';', i) : std::string_view::npos;
+		if (semi == std::string_view::npos) {
+			e.replacement += literal[i++];
+			continue;
+		}
+		const auto cp = char_ref_value(literal.substr(i + 2, semi - i - 2));
+		if (!cp) {
+			const auto pa = source.pos(
+				base + count_code_points(literal.substr(0, i)));
+			return R.with_error(code::parse_error,
+				parser_strings::messages::xml_invalid_char_ref,
+				{ pa[0], pa[1], pa[2], { label::name, e.name } });
+		}
+		e.replacement += to_std_string(std::u32string(1,
+			static_cast<char32_t>(*cp)));
+		i = semi + 1;
+	}
+	const std::string_view t = e.replacement;
+	e.has_lt = t.find('<') != std::string_view::npos;
+	e.has_cdata_end = t.find("]]>") != std::string_view::npos;
+	for (size_t i = t.find('&'); i != std::string_view::npos && !e.bad_reference;
+			i = t.find('&', i + 1)) {
+		const size_t semi = t.find(';', i);
+		e.bad_reference = semi == std::string_view::npos
+			|| !is_reference_body(t.substr(i + 1, semi - i - 1));
+	}
+	return std::move(R).with_value(std::move(e));
+}
+
+// @p base is the code point offset of the first character of @p raw. The
+// expansion uses one stack of frames: each frame reads one replacement text.
 inline diagnostics::result<std::string> expand_xml_refs(
 	std::string_view raw, const source_map& source, size_t base,
-	white_space ws)
+	white_space ws, entity_table& table)
 {
+	struct frame {
+		std::string_view text;
+		size_t i;
+		size_t entity;
+	};
+	constexpr size_t document = SIZE_MAX;
 	diagnostics::result<std::string> R;
 	std::string out;
 	out.reserve(raw.size());
-	for (size_t i = 0; i < raw.size();) {
-		if (raw[i] != '&') { append_normalized(out, raw[i++], ws); continue; }
-		const size_t semi = raw.find(';', i + 1);
-		if (semi == std::string_view::npos) {
-			out += raw[i++];
+	std::vector<frame> stack{ { raw, 0, document } };
+	size_t outer = 0;
+	auto at_outer = [&] {
+		return source.pos(base + count_code_points(raw.substr(0, outer)));
+	};
+	auto fail = [&](code c, std::string_view msg, std::string_view name,
+		size_t limit = 0)
+	{
+		for (const frame& f : stack)
+			if (f.entity != document) table.active[f.entity] = false;
+		const auto pa = at_outer();
+		const size_t depth = stack.size() - 1;
+		if (limit != 0)
+			return R.with_error(c, msg, { pa[0], pa[1], pa[2],
+				{ label::name, name }, { label::depth, depth },
+				{ label::limit, limit } });
+		return R.with_error(c, msg, { pa[0], pa[1], pa[2],
+			{ label::name, name }, { label::depth, depth } });
+	};
+	while (!stack.empty()) {
+		frame& f = stack.back();
+		if (f.i == f.text.size()) {
+			if (f.entity != document) table.active[f.entity] = false;
+			stack.pop_back();
 			continue;
 		}
-		const std::string_view ent = raw.substr(i + 1, semi - i - 1);
-		if (ent == "lt") out += '<';
-		else if (ent == "gt") out += '>';
-		else if (ent == "amp") out += '&';
-		else if (ent == "apos") out += '\'';
-		else if (ent == "quot") out += '"';
-		else if (!ent.empty() && ent[0] == '#') {
+		if (f.text[f.i] != '&') {
+			append_normalized(out, f.text[f.i++], ws);
+			continue;
+		}
+		const size_t semi = f.text.find(';', f.i + 1);
+		if (semi == std::string_view::npos) {
+			out += f.text[f.i++];
+			continue;
+		}
+		if (stack.size() == 1) outer = f.i;
+		const std::string_view ent = f.text.substr(f.i + 1, semi - f.i - 1);
+		const std::string_view in = f.entity == document
+			? std::string_view{} : table.entities[f.entity].name;
+		f.i = semi + 1;
+		if (const auto c = predefined_entity(ent); c) {
+			out += *c;
+			continue;
+		}
+		if (!ent.empty() && ent[0] == '#') {
 			const auto cp = char_ref_value(ent.substr(1));
-			if (!cp) {
-				const auto pa = source.pos(
-					base + count_code_points(raw.substr(0, i)));
-				return R.with_error(code::parse_error,
-					parser_strings::messages::xml_invalid_char_ref,
-					{ pa[0], pa[1], pa[2] });
-			}
+			if (!cp) return fail(code::parse_error,
+				parser_strings::messages::xml_invalid_char_ref, in);
 			out += to_std_string(std::u32string(1,
 				static_cast<char32_t>(*cp)));
-		} else {
+			continue;
+		}
+		const auto it = table.index.find(ent);
+		if (it == table.index.end()) {
+			if (table.must_declare()) return fail(code::not_found,
+				parser_strings::messages::xml_undeclared_entity, ent);
+			const auto pa = at_outer();
+			R.report().warning(parser_strings::messages::xml_undeclared_entity,
+				{ pa[0], pa[1], pa[2], { label::name, ent } });
 			out += '&';
 			out.append(ent);
 			out += ';';
+			continue;
 		}
-		i = semi + 1;
+		const size_t e = it->second;
+		const entity& en = table.entities[e];
+		if (table.active[e]) return fail(code::parse_error,
+			parser_strings::messages::xml_entity_cycle, ent);
+		if (en.has_lt) return fail(code::parse_error,
+			ws == white_space::attribute
+				? parser_strings::messages::xml_lt_in_attribute_entity
+				: parser_strings::messages::xml_entity_markup, ent);
+		if (ws == white_space::text && en.has_cdata_end)
+			return fail(code::parse_error,
+				parser_strings::messages::xml_cdata_end_in_text, ent);
+		if (en.bad_reference) return fail(code::parse_error,
+			parser_strings::messages::xml_entity_bad_reference, ent);
+		table.included += en.replacement.size();
+		if (table.limit != 0 && table.included > table.limit)
+			return fail(code::out_of_range,
+				parser_strings::messages::xml_entity_expansion_too_long, ent,
+				table.limit);
+		table.active[e] = true;
+		stack.push_back({ en.replacement, 0, e });
 	}
 	return std::move(R).with_value(std::move(out));
 }
@@ -137,7 +322,7 @@ inline std::string char_data_raw(tref p) {
 }
 
 inline diagnostics::result<std::string> char_data_text(tref p,
-	const source_map& source)
+	const source_map& source, entity_table& table)
 {
 	const std::string raw = char_data_raw(p);
 	if (const size_t at = raw.find("]]>"); at != std::string::npos) {
@@ -148,11 +333,12 @@ inline diagnostics::result<std::string> char_data_text(tref p,
 			parser_strings::messages::xml_cdata_end_in_text,
 			{ pa[0], pa[1], pa[2] });
 	}
-	return expand_xml_refs(raw, source, start_of(p), white_space::text);
+	return expand_xml_refs(raw, source, start_of(p), white_space::text,
+		table);
 }
 
 inline diagnostics::result<std::string> att_value_text(tref p,
-	const source_map& source)
+	const source_map& source, entity_table& table)
 {
 	std::string raw;
 	if (auto dq = parse_tree::traverser(p)
@@ -167,7 +353,7 @@ inline diagnostics::result<std::string> att_value_text(tref p,
 		raw = terminal_text(p);
 	// The value starts after its opening quote.
 	return expand_xml_refs(raw, source, start_of(p) + 1,
-		white_space::attribute);
+		white_space::attribute, table);
 }
 
 inline bool encoding_is_utf8(std::string_view enc) {
@@ -276,7 +462,18 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 	diagnostics::result<tref> R;
 	subtree_unordered_map<pnode, tref> m;
 	std::unordered_map<tref, size_t> depth;
-	std::unordered_set<std::string> entity_names;
+	detail::entity_table entities;
+	entities.limit = o.max_entity_expansion;
+	// The report of an expansion can hold warnings, so it joins R also on
+	// success.
+	auto expanded = [&](diagnostics::result<std::string>&& r)
+		-> std::optional<std::string>
+	{
+		std::optional<std::string> v;
+		if (r.has_value()) v = std::move(r.value());
+		R.append(std::move(r).report());
+		return v;
+	};
 	auto mapped = [&](tref p) -> tref {
 		auto it = m.find(p);
 		return it == m.end() ? nullptr : it->second;
@@ -313,11 +510,9 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 		tref x = nullptr;
 		switch (pt.get_nt()) {
 		case xml_parser::char_data: {
-			auto tx = detail::char_data_text(p, source);
-			if (!tx.has_value()) {
-				R.append(std::move(tx).report());
-				return false;
-			}
+			const auto tx = expanded(
+				detail::char_data_text(p, source, entities));
+			if (!tx) return false;
 			x = build_text(*tx);
 			break;
 		}
@@ -363,18 +558,31 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 		}
 		case xml_parser::entity_decl: {
 			const std::string en = detail::name_text(p);
-			if (!entity_names.insert(en).second) {
-				err_pos(code::parse_error,
+			// Section 4.2: the first declaration of an entity is binding.
+			if (entities.index.contains(en)) {
+				const auto pa = source.pos(detail::start_of(p));
+				R.report().warning(
 					parser_strings::messages::xml_duplicate_entity,
-					detail::start_of(p));
-				return false;
+					{ pa[0], pa[1], pa[2], { label::name, en } });
+				break;
 			}
 			const auto def = parse_tree::traverser(p) | nt(xml_parser::entity_def);
+			auto ev = def | nt(xml_parser::entity_value_dq);
+			if (!ev) ev = def | nt(xml_parser::entity_value_sq);
 			std::string value;
-			if (auto ev = def | nt(xml_parser::entity_value_dq); ev)
+			size_t value_at = 0;
+			if (ev) {
 				value = detail::terminal_text(ev.value());
-			else if (auto ev = def | nt(xml_parser::entity_value_sq); ev)
-				value = detail::terminal_text(ev.value());
+				value_at = detail::start_of(ev.value());
+			}
+			auto e = detail::make_entity(en, value, source, value_at);
+			if (!e.has_value()) {
+				R.append(std::move(e).report());
+				return false;
+			}
+			entities.index.emplace(en, entities.entities.size());
+			entities.entities.push_back(std::move(e.value()));
+			entities.active.push_back(false);
 			x = get(node(xml_parser::entity_decl, 0, en), build_text(value));
 			break;
 		}
@@ -385,10 +593,15 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 					|| nt(xml_parser::int_subset_decl)
 					|| nt(xml_parser::entity_decl)).values())
 				if (tref d = mapped(c); d) decls.push_back(d);
+			if (parse_tree::traverser(p) | nt(xml_parser::ext_id))
+				entities.external_subset = true;
 			x = get(node(xml_parser::doctype, 0, detail::name_text(p)), decls);
 			break;
 		}
 		case xml_parser::xml_decl: {
+			if (auto sd = parse_tree::traverser(p) | nt(xml_parser::sd)
+					| nt(xml_parser::sd_value); sd)
+				entities.standalone = detail::terminal_text(sd.value()) == "yes";
 			if (auto en = parse_tree::traverser(p) | nt(xml_parser::encoding)
 					| nt(xml_parser::enc_name); en
 					&& !detail::encoding_is_utf8(
@@ -447,11 +660,9 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 				}
 				auto av = parse_tree::traverser(a) | nt(xml_parser::att_value);
 				if (!av) continue;
-				auto val = detail::att_value_text(av.value(), source);
-				if (!val.has_value()) {
-					R.append(std::move(val).report());
-					return false;
-				}
+				const auto val = expanded(
+					detail::att_value_text(av.value(), source, entities));
+				if (!val) return false;
 				kids.push_back(build_attr(an, build_text(*val)));
 			}
 			if (!empty) {
