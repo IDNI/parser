@@ -17,6 +17,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <sstream>
 
 using namespace std;
@@ -1571,6 +1572,19 @@ TEST_SUITE("tgf: case-insensitive literals") {
 		expect_tgf_rejects(g, "xA");
 	}
 
+	TEST_CASE("a string literal with /i is no lookahead argument") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			string("start => 'x' !>\"select\"/i.\n"));
+		CHECK(!gr.has_value());
+		ostringstream printed;
+		gr.report().print(printed);
+		CHECK(printed.str().find(
+			parser_strings::messages::lookahead_argument)
+				!= string::npos);
+		CHECK(printed.str().find("name=\"select\"/i") != string::npos);
+	}
+
 	TEST_CASE("a character that is no letter matches only itself") {
 		const char* g = "start => \"is_iri2\"/i.";
 		expect_tgf_parses(g, "is_iri2");
@@ -1649,6 +1663,43 @@ TEST_SUITE("tgf: case-insensitive literals") {
 		auto gr = tgf<char>::from_string(nts,
 			string("start => 'a'..'z'/i.\n"));
 		CHECK_FALSE(gr.has_value());
+	}
+
+	// The internal grammar of `g_tgf` as TGF text: no ids, sorted lines.
+	static string printed_tgf(const string& g_tgf) {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, g_tgf);
+		REQUIRE(gr.has_value());
+		ostringstream out;
+		gr.value().print_internal_grammar(out);
+		const string text = regex_replace(regex_replace(out.str(),
+			regex("\\(\\d+\\)"), ""), regex(" +"), " ");
+		vector<string> lines;
+		istringstream in(text);
+		for (string l; getline(in, l); ) lines.push_back(l);
+		std::sort(lines.begin(), lines.end());
+		string r;
+		for (const auto& l : lines) r += l + "\n";
+		return r;
+	}
+
+	TEST_CASE("the printer shows the source form of a literal with /i") {
+		const string printed = printed_tgf("start => \"select\"/i x.\n"
+			"x => 'a'/i !>'b'/i | \"Is_IRI2\"/i.\n");
+		CHECK(printed.find("start => \"select\"/i x.") != string::npos);
+		CHECK(printed.find("x => 'a'/i !>'b'/i.") != string::npos);
+		CHECK(printed.find("x => \"is_iri2\"/i.") != string::npos);
+		CHECK(printed.find("__E_icase_") == string::npos);
+	}
+
+	TEST_CASE("a printed grammar with /i loads to the same grammar") {
+		const string first = printed_tgf("start => \"select\"/i sep 'a'/i"
+			" sep \"is_iri2\"/i | 'x'.\nsep => ' '.\n");
+		const string second = printed_tgf(first);
+		CHECK(first == second);
+		CHECK(first.find("\"select\"/i") != string::npos);
+		expect_tgf_parses(second.c_str(), "SELECT A Is_Iri2");
+		expect_tgf_rejects(second.c_str(), "SELECT B is_iri2");
 	}
 
 	TEST_CASE("the presplit loader reads the suffix") {

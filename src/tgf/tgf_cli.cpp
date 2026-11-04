@@ -483,6 +483,8 @@ std::string tgf_repl_evaluator::production_string(size_t p) const {
 			s += look, look = "";
 			if (l.nt() && g().is_lookahead_fn(l.n()))
 				s += g().lookaround_form(l.n());
+			else if (l.nt() && g().is_icase_literal(l.n()))
+				s += g().icase_form(l.n());
 			else if (l.nt()) s += l.to_std_string();
 			else if (l.is_null()) s += "null";
 			else s += l.to_std_string();
@@ -498,7 +500,8 @@ tref tgf_repl_evaluator::production_id_entry(size_t p) const {
 	for (const auto& c : g()[p]) {
 		trefs conj;
 		for (const auto& l : c)
-			conj.push_back(l.nt() ? jt::build_number(
+			conj.push_back(l.nt() && !g().is_icase_literal(l.n())
+				? jt::build_number(
 				static_cast<double>(l.n())) : jt::_null());
 		body.push_back(jt::build_array(conj));
 	}
@@ -520,6 +523,8 @@ tref tgf_repl_evaluator::productions_value(const char* key,
 {
 	trefs prods, pids;
 	for (size_t p : ps) {
+		// a literal with /i shows in its source form, so its rule hides
+		if (g().is_icase_literal(g()(p).n())) continue;
 		prods.push_back(jt::build_string(production_string(p)));
 		pids.push_back(production_id_entry(p));
 	}

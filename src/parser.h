@@ -743,6 +743,11 @@ public:
 	/// The lookaround class n in words, for example "next is not
 	/// word_char", for an error report.
 	std::string lookaround_words(size_t n) const;
+	/// True when the nonterminal n is the rule of a TGF literal with the
+	/// suffix /i.
+	bool is_icase_literal(size_t n) const;
+	/// The TGF form of the literal rule n, for example "select"/i.
+	std::string icase_form(size_t n) const;
 	std::set<size_t> reachable_productions(const lit<C, T>& l) const;
 	std::set<size_t> unreachable_productions(const lit<C, T>& l) const;
 	/// Returns one entry for each nullable recursive production: the head
