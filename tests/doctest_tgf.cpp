@@ -1537,6 +1537,132 @@ TEST_SUITE("tgf: code point ranges") {
 	}
 }
 
+
+// ---------------------------------------------------------------------------
+// TEST SUITE: the suffix /i
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("tgf: case-insensitive literals") {
+
+	TEST_CASE("a string literal with /i matches each ASCII letter case") {
+		const char* g = "start => \"select\"/i.";
+		expect_tgf_parses(g, "select");
+		expect_tgf_parses(g, "SELECT");
+		expect_tgf_parses(g, "Select");
+		expect_tgf_parses(g, "sElEcT");
+		expect_tgf_rejects(g, "selec");
+		expect_tgf_rejects(g, "selects");
+	}
+
+	TEST_CASE("a char literal with /i matches both cases of a letter") {
+		const char* g = "start => 'a'/i.";
+		expect_tgf_parses(g, "a");
+		expect_tgf_parses(g, "A");
+		expect_tgf_rejects(g, "b");
+		expect_tgf_parses("start => 'Z'/i 'z'/i.", "zZ");
+	}
+
+	TEST_CASE("a char literal with /i is a lookahead argument") {
+		const char* g = "start => x w.\nx => 'x' !>'a'/i.\n"
+			"w => ('a' | 'A' | 'b')?.\n";
+		expect_tgf_parses(g, "x");
+		expect_tgf_parses(g, "xb");
+		expect_tgf_rejects(g, "xa");
+		expect_tgf_rejects(g, "xA");
+	}
+
+	TEST_CASE("a character that is no letter matches only itself") {
+		const char* g = "start => \"is_iri2\"/i.";
+		expect_tgf_parses(g, "is_iri2");
+		expect_tgf_parses(g, "IS_IRI2");
+		expect_tgf_parses(g, "Is_Iri2");
+		expect_tgf_rejects(g, "is-iri2");
+		expect_tgf_rejects(g, "is_iri3");
+		expect_tgf_parses("start => '_'/i.", "_");
+		expect_tgf_rejects("start => '_'/i.", "-");
+	}
+
+	TEST_CASE("a non-ASCII letter keeps its case") {
+		expect_tgf_parses("start => \"\xC3\xA9\"/i.", "\xC3\xA9");
+		expect_tgf_rejects("start => \"\xC3\xA9\"/i.", "\xC3\x89");
+		nonterminals<char, char32_t> nts;
+		auto gr = tgf<char, char32_t>::from_string(nts,
+			string("start => 'e'/i \"\xC3\xA9\"/i.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char, char32_t> g = std::move(gr).value();
+		parser<char, char32_t> p(g,
+			default_parser_options<char, char32_t>());
+		auto parses = [&p](const string& in) {
+			return p.parse(in.c_str(), in.size()).found;
+		};
+		CHECK(parses("E\xC3\xA9"));
+		CHECK_FALSE(parses("E\xC3\x89"));
+	}
+
+	TEST_CASE("both forms in a group, a repetition and an option") {
+		const char* g = "start => (\"ab\"/i | 'c'/i)+ 'x'/i* ['y'/i].";
+		expect_tgf_parses(g, "AbcCaB");
+		expect_tgf_parses(g, "abXxY");
+		expect_tgf_rejects(g, "abd");
+	}
+
+	TEST_CASE("a keyword with /i before a lookahead") {
+		const char* g = "@use char class alnum.\n"
+			"start => select_kw rest.\n"
+			"select_kw => \"select\"/i !>word_char.\n"
+			"word_char => alnum | '_'.\n"
+			"rest => (alnum | '_' | ' ')*.\n";
+		expect_tgf_parses(g, "SELECT x");
+		expect_tgf_parses(g, "Select x");
+		expect_tgf_rejects(g, "selection");
+		expect_tgf_rejects(g, "SELECT_x");
+	}
+
+	TEST_CASE("two SPARQL queries in any keyword case") {
+		const char* g = "@use char class alnum, alpha, space.\n"
+			"start => select_kw __ var __ where_kw _ '{' _ triple"
+			" (__ filter)? _ '}'.\n"
+			"select_kw => \"select\"/i !>word_char.\n"
+			"where_kw => \"where\"/i !>word_char.\n"
+			"filter => \"filter\"/i _ '(' _ \"isiri\"/i _ '(' _ var _"
+			" ')' _ ')'.\n"
+			"triple => var __ 'a' __ ':' alpha+.\n"
+			"var => '?' alpha+.\n"
+			"word_char => alnum | '_'.\n"
+			"_ => space*.\n"
+			"__ => space+.\n";
+		expect_tgf_parses(g,
+			"SELECT ?x WHERE { ?x a :C FILTER(isIRI(?x)) }");
+		expect_tgf_parses(g, "Select ?x Where { ?x a :C }");
+		expect_tgf_rejects(g, "Selec ?x Where { ?x a :C }");
+	}
+
+	TEST_CASE("a slash in a literal keeps its meaning") {
+		const char* g = "start => '/' \"a/i\".";
+		expect_tgf_parses(g, "/a/i");
+		expect_tgf_rejects(g, "/A/I");
+		expect_tgf_rejects(g, "/a");
+	}
+
+	TEST_CASE("a range takes no suffix") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			string("start => 'a'..'z'/i.\n"));
+		CHECK_FALSE(gr.has_value());
+	}
+
+	TEST_CASE("the presplit loader reads the suffix") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string_presplit(nts,
+			string("start => x.\nx => \"ab\"/i '.'/i.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g);
+		CHECK(p.parse("aB.", 3).found);
+		CHECK_FALSE(p.parse("aB,", 3).found);
+	}
+}
+
 TEST_SUITE("tgf: the load builds the shaped tree") {
 	// A load with no shaping in the build makes the raw tree and a shaped
 	// copy, as a parse and a shaping of a text of the same form do.

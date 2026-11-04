@@ -48,8 +48,10 @@ term                   => ('(' _ alternation _ ')'):group
                         |                           sym.
 
 # literals
-terminal               => terminal_char | terminal_string | terminal_hex
-                        | terminal_range.
+# the suffix sits outside the literal, so a directive pattern keeps its meaning
+terminal               => terminal_char [icase] | terminal_string [icase]
+                        | terminal_hex | terminal_range.
+icase                  => "/i".
 terminal_range         => terminal_char ".." terminal_char.
 terminal_hex           => '0' 'x' (xdigit | (xdigit xdigit)+):hex_bytes.
 sym                    => (alpha | '_') (alnum | '_')*.
