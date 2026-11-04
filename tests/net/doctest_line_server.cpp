@@ -20,6 +20,7 @@
 #include <future>
 #include <iterator>
 #include <iostream>
+#include <latch>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -2963,5 +2964,57 @@ TEST_SUITE("line server: refusals") {
 		const std::string frame_start = std::string{ '\x81', '\x7f',
 			0, 0, 0, 0, '\x02', 0, 0, 0 } + "xxxx";
 		CHECK(has(answer, frame_start));
+	}
+}
+
+// Holds the request while a gc runs on another thread. The reply is the
+// request text when the store kept every node, else {"freed":true}.
+struct gc_during_line_handler : session_handler {
+	void on_open(tref first_line, reply_sink& out) override {
+		out.write(jt::set_member(first_line, "status",
+			jt::build_string("ok")));
+	}
+	void on_line(tref request, reply_sink& out) override {
+		const size_t before = jt::m_size();
+		std::latch gc_done(1);
+		std::thread gc_thread([&gc_done] {
+			jt::gc();
+			gc_done.count_down();
+		});
+		gc_done.wait();
+		gc_thread.join();
+		if (jt::m_size() != before) {
+			out.write(std::string("{\"freed\":true}"));
+			return;
+		}
+		out.write(jt::get(request).to_str());
+	}
+};
+
+TEST_SUITE("line server: gc pause") {
+	TEST_CASE("a gc on another thread keeps the request of a running handler") {
+		auto o = tcp_options();
+		o.make_handler = [](const line_session&) {
+			return std::make_unique<gc_during_line_handler>();
+		};
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send("{\"cmd\":\"open\"}");
+		CHECK(c.read_line() == "{\"cmd\":\"open\",\"status\":\"ok\"}");
+		c.send("{\"id\":2,\"cmd\":\"held\",\"list\":[1,2,3]}");
+		CHECK(c.read_line() == "{\"id\":2,\"cmd\":\"held\",\"list\":[1,2,3]}");
+	}
+	TEST_CASE("a posted closure runs inside a gc pause") {
+		server_thread s(tcp_options());
+		s.tcp_port();
+		std::atomic<int> depth{ -1 };
+		REQUIRE(line_server_post([&depth] {
+			depth = bintree<format::json::node>::gc_pause_depth.load();
+		}));
+		const auto deadline = std::chrono::steady_clock::now()
+			+ std::chrono::seconds(10);
+		while (depth.load() < 0 && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		CHECK(depth.load() > 0);
 	}
 }
