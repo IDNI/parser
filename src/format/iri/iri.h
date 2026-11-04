@@ -103,8 +103,9 @@ struct bidi_component {
 	std::u32string text;
 };
 
-// The parse of the whole @p text from the rule iri. @p visit gets the
-// shaped tree while the result lives.
+// The parse of the whole @p text from the rule iri. @p visit gets the parse
+// tree while the result lives. The walkers skip the helper nodes, so the tree
+// needs no shaping, which costs about a third of a parse.
 template <typename F>
 bool parse_iri(std::string_view text, F&& visit) {
 	if (has_bidi_format(text)) return false;
@@ -114,12 +115,12 @@ bool parse_iri(std::string_view text, F&& visit) {
 	po.max_length = 0;
 	auto r = p.parse(text.data(), text.size(), po);
 	if (!r.found) return false;
-	visit(r.get_shaped_tree2());
+	visit(r.get_tree2());
 	return true;
 }
 
-// The parse of @p text from the rule iri_reference. @p visit gets the shaped
-// tree while the result lives.
+// The parse of @p text from the rule iri_reference. @p visit gets the parse
+// tree while the result lives, as for parse_iri.
 template <typename F>
 bool parse_iri_reference(std::string_view text, F&& visit) {
 	if (has_bidi_format(text)) return false;
@@ -129,7 +130,7 @@ bool parse_iri_reference(std::string_view text, F&& visit) {
 	po.max_length = 0;
 	auto r = p.parse(text.data(), text.size(), po);
 	if (!r.found) return false;
-	visit(r.get_shaped_tree2());
+	visit(r.get_tree2());
 	return true;
 }
 
@@ -146,7 +147,7 @@ inline std::string_view bidi_component_name(size_t nt) {
 	}
 }
 
-// The components of the shaped tree @p root, in source order.
+// The components of the parse tree @p root, in source order.
 inline std::vector<bidi_component> bidi_components(tref root) {
 	using pnode = iri_parser::pnode;
 	std::vector<bidi_component> out;
@@ -219,50 +220,52 @@ inline std::optional<std::string_view> text_slice(std::string_view text,
 	return text.substr(span->first, span->second - span->first);
 }
 
-// Fills uri_parts from the shaped tree of one iri parse of @p text.
+// Fills uri_parts from the parse tree of one iri parse of @p text.
 inline uri_parts uri_parts_from_tree(tref root, std::string_view text) {
 	using pnode = iri_parser::pnode;
 	uri_parts out;
 	tref scheme_n = nullptr, iauth_n = nullptr, iuser_n = nullptr;
 	tref ihost_n = nullptr, port_n = nullptr, path_n = nullptr;
 	tref iquery_n = nullptr, ifrag_n = nullptr;
+	// Only iauthority holds a component that the walk reads, so the walk
+	// skips the subtree of each other component.
 	auto visit = [&](tref n) {
 		const auto& t = iri_parser::tree::get(n);
-		if (!t.is_nt()) return true;
+		if (!t.is_nt()) return false;
 		switch (t.get_nt()) {
 		case iri_parser::scheme:
 			if (!scheme_n) scheme_n = n;
-			return true;
+			return false;
 		case iri_parser::iauthority:
 			if (!iauth_n) iauth_n = n;
 			return true;
 		case iri_parser::iuserinfo:
 			if (!iuser_n) iuser_n = n;
-			return true;
+			return false;
 		case iri_parser::ihost:
 			if (!ihost_n) ihost_n = n;
-			return true;
+			return false;
 		case iri_parser::port:
 			if (!port_n) port_n = n;
-			return true;
+			return false;
 		case iri_parser::ipath_abempty:
 		case iri_parser::ipath_absolute:
 		case iri_parser::ipath_noscheme:
 		case iri_parser::ipath_rootless:
 		case iri_parser::ipath_empty:
 			if (!path_n) path_n = n;
-			return true;
+			return false;
 		case iri_parser::iquery:
 			if (!iquery_n) iquery_n = n;
-			return true;
+			return false;
 		case iri_parser::ifragment:
 			if (!ifrag_n) ifrag_n = n;
-			return true;
+			return false;
 		default:
 			return true;
 		}
 	};
-	pre_order<pnode>(root).search(visit);
+	pre_order<pnode>(root).visit(visit);
 	auto require_slice = [&](tref n) -> std::string_view {
 		assert(n);
 		const auto s = text_slice(text, n);

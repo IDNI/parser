@@ -1015,3 +1015,278 @@ TEST_CASE("uri_parts_from_tree reads a relative reference") {
 }
 
 }
+
+namespace {
+
+std::string optional_part(const std::optional<std::string_view>& v) {
+	return v ? "[" + std::string(*v) + "]" : "-";
+}
+
+std::string printed(const format::iri::uri_parts& p) {
+	using format::iri::host_kind;
+	std::string k = "-";
+	if (p.kind) k = *p.kind == host_kind::ip_literal ? "ip_literal"
+		: *p.kind == host_kind::ipv4 ? "ipv4" : "reg_name";
+	return "scheme[" + std::string(p.scheme) + "] authority"
+		+ optional_part(p.authority) + " userinfo"
+		+ optional_part(p.userinfo) + " host" + optional_part(p.host)
+		+ " kind[" + k + "] port" + optional_part(p.port) + " path["
+		+ std::string(p.path) + "] query" + optional_part(p.query)
+		+ " fragment" + optional_part(p.fragment);
+}
+
+std::string printed(
+	const std::vector<format::iri::detail::bidi_component>& cs)
+{
+	std::string o;
+	for (const auto& c : cs)
+		o += std::string(c.name) + "[" + to_std_string(c.text) + "] ";
+	return o;
+}
+
+struct walk_case {
+	const char* text;
+	const char* parts;
+	const char* bidi; // nullptr when the text is no IRI
+};
+
+// The examples of RFC 3986 sections 1.1.2, 3 and 5.4, authority forms and
+// IRIs of RFC 3987, with their components and bidi components.
+const walk_case walk_cases[] = {
+	{ "ftp://ftp.is.co.za/rfc/rfc1808.txt",
+		"scheme[ftp] authority[ftp.is.co.za] userinfo- host[ftp.is.co.za] kind[reg_name] port- path[/rfc/rfc1808.txt] query- fragment-",
+		"ireg_name[ftp] ireg_name[is] ireg_name[co] ireg_name[za] isegment[rfc] isegment[rfc1808.txt] " },
+	{ "http://www.ietf.org/rfc/rfc2396.txt",
+		"scheme[http] authority[www.ietf.org] userinfo- host[www.ietf.org] kind[reg_name] port- path[/rfc/rfc2396.txt] query- fragment-",
+		"ireg_name[www] ireg_name[ietf] ireg_name[org] isegment[rfc] isegment[rfc2396.txt] " },
+	{ "ldap://[2001:db8::7]/c=GB?objectClass?one",
+		"scheme[ldap] authority[[2001:db8::7]] userinfo- host[[2001:db8::7]] kind[ip_literal] port- path[/c=GB] query[objectClass?one] fragment-",
+		"isegment[c=GB] iquery[objectClass?one] " },
+	{ "mailto:John.Doe@example.com",
+		"scheme[mailto] authority- userinfo- host- kind[-] port- path[John.Doe@example.com] query- fragment-",
+		"isegment_nz[John.Doe@example.com] " },
+	{ "news:comp.infosystems.www.servers.unix",
+		"scheme[news] authority- userinfo- host- kind[-] port- path[comp.infosystems.www.servers.unix] query- fragment-",
+		"isegment_nz[comp.infosystems.www.servers.unix] " },
+	{ "tel:+1-816-555-1212",
+		"scheme[tel] authority- userinfo- host- kind[-] port- path[+1-816-555-1212] query- fragment-",
+		"isegment_nz[+1-816-555-1212] " },
+	{ "telnet://192.0.2.16:80/",
+		"scheme[telnet] authority[192.0.2.16:80] userinfo- host[192.0.2.16] kind[ipv4] port[80] path[/] query- fragment-",
+		"isegment[] " },
+	{ "urn:oasis:names:specification:docbook:dtd:xml:4.1.2",
+		"scheme[urn] authority- userinfo- host- kind[-] port- path[oasis:names:specification:docbook:dtd:xml:4.1.2] query- fragment-",
+		"isegment_nz[oasis:names:specification:docbook:dtd:xml:4.1.2] " },
+	{ "foo://example.com:8042/over/there?name=ferret#nose",
+		"scheme[foo] authority[example.com:8042] userinfo- host[example.com] kind[reg_name] port[8042] path[/over/there] query[name=ferret] fragment[nose]",
+		"ireg_name[example] ireg_name[com] isegment[over] isegment[there] iquery[name=ferret] ifragment[nose] " },
+	{ "urn:example:animal:ferret:nose",
+		"scheme[urn] authority- userinfo- host- kind[-] port- path[example:animal:ferret:nose] query- fragment-",
+		"isegment_nz[example:animal:ferret:nose] " },
+	{ "http://a/b/c/d;p?q",
+		"scheme[http] authority[a] userinfo- host[a] kind[reg_name] port- path[/b/c/d;p] query[q] fragment-",
+		"ireg_name[a] isegment[b] isegment[c] isegment[d;p] iquery[q] " },
+	{ "g:h",
+		"scheme[g] authority- userinfo- host- kind[-] port- path[h] query- fragment-",
+		"isegment_nz[h] " },
+	{ "g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g] query- fragment-",
+		nullptr },
+	{ "./g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[./g] query- fragment-",
+		nullptr },
+	{ "g/",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g/] query- fragment-",
+		nullptr },
+	{ "/g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[/g] query- fragment-",
+		nullptr },
+	{ "//g",
+		"scheme[] authority[g] userinfo- host[g] kind[reg_name] port- path[] query- fragment-",
+		nullptr },
+	{ "?y",
+		"scheme[] authority- userinfo- host- kind[-] port- path[] query[y] fragment-",
+		nullptr },
+	{ "g?y",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g] query[y] fragment-",
+		nullptr },
+	{ "#s",
+		"scheme[] authority- userinfo- host- kind[-] port- path[] query- fragment[s]",
+		nullptr },
+	{ "g#s",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g] query- fragment[s]",
+		nullptr },
+	{ "g?y#s",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g] query[y] fragment[s]",
+		nullptr },
+	{ ";x",
+		"scheme[] authority- userinfo- host- kind[-] port- path[;x] query- fragment-",
+		nullptr },
+	{ "g;x",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g;x] query- fragment-",
+		nullptr },
+	{ "g;x?y#s",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g;x] query[y] fragment[s]",
+		nullptr },
+	{ "",
+		"scheme[] authority- userinfo- host- kind[-] port- path[] query- fragment-",
+		nullptr },
+	{ ".",
+		"scheme[] authority- userinfo- host- kind[-] port- path[.] query- fragment-",
+		nullptr },
+	{ "./",
+		"scheme[] authority- userinfo- host- kind[-] port- path[./] query- fragment-",
+		nullptr },
+	{ "..",
+		"scheme[] authority- userinfo- host- kind[-] port- path[..] query- fragment-",
+		nullptr },
+	{ "../",
+		"scheme[] authority- userinfo- host- kind[-] port- path[../] query- fragment-",
+		nullptr },
+	{ "../g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[../g] query- fragment-",
+		nullptr },
+	{ "../..",
+		"scheme[] authority- userinfo- host- kind[-] port- path[../..] query- fragment-",
+		nullptr },
+	{ "../../",
+		"scheme[] authority- userinfo- host- kind[-] port- path[../../] query- fragment-",
+		nullptr },
+	{ "../../g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[../../g] query- fragment-",
+		nullptr },
+	{ "../../../g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[../../../g] query- fragment-",
+		nullptr },
+	{ "../../../../g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[../../../../g] query- fragment-",
+		nullptr },
+	{ "/./g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[/./g] query- fragment-",
+		nullptr },
+	{ "/../g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[/../g] query- fragment-",
+		nullptr },
+	{ "g.",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g.] query- fragment-",
+		nullptr },
+	{ ".g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[.g] query- fragment-",
+		nullptr },
+	{ "g..",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g..] query- fragment-",
+		nullptr },
+	{ "..g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[..g] query- fragment-",
+		nullptr },
+	{ "./../g",
+		"scheme[] authority- userinfo- host- kind[-] port- path[./../g] query- fragment-",
+		nullptr },
+	{ "./g/.",
+		"scheme[] authority- userinfo- host- kind[-] port- path[./g/.] query- fragment-",
+		nullptr },
+	{ "g/./h",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g/./h] query- fragment-",
+		nullptr },
+	{ "g/../h",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g/../h] query- fragment-",
+		nullptr },
+	{ "g;x=1/./y",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g;x=1/./y] query- fragment-",
+		nullptr },
+	{ "g;x=1/../y",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g;x=1/../y] query- fragment-",
+		nullptr },
+	{ "g?y/./x",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g] query[y/./x] fragment-",
+		nullptr },
+	{ "g?y/../x",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g] query[y/../x] fragment-",
+		nullptr },
+	{ "g#s/./x",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g] query- fragment[s/./x]",
+		nullptr },
+	{ "g#s/../x",
+		"scheme[] authority- userinfo- host- kind[-] port- path[g] query- fragment[s/../x]",
+		nullptr },
+	{ "http:g",
+		"scheme[http] authority- userinfo- host- kind[-] port- path[g] query- fragment-",
+		"isegment_nz[g] " },
+	{ "https://user:pw@example.com:8443/a/b?x=1#top",
+		"scheme[https] authority[user:pw@example.com:8443] userinfo[user:pw] host[example.com] kind[reg_name] port[8443] path[/a/b] query[x=1] fragment[top]",
+		"iuserinfo[user:pw] ireg_name[example] ireg_name[com] isegment[a] isegment[b] iquery[x=1] ifragment[top] " },
+	{ "http://[v7.fe80::1]/",
+		"scheme[http] authority[[v7.fe80::1]] userinfo- host[[v7.fe80::1]] kind[ip_literal] port- path[/] query- fragment-",
+		"isegment[] " },
+	{ "http://[::ffff:192.0.2.1]:/",
+		"scheme[http] authority[[::ffff:192.0.2.1]:] userinfo- host[[::ffff:192.0.2.1]] kind[ip_literal] port[] path[/] query- fragment-",
+		"isegment[] " },
+	{ "file:///etc/hosts",
+		"scheme[file] authority[] userinfo- host[] kind[reg_name] port- path[/etc/hosts] query- fragment-",
+		"ireg_name[] isegment[etc] isegment[hosts] " },
+	{ "http://example.com",
+		"scheme[http] authority[example.com] userinfo- host[example.com] kind[reg_name] port- path[] query- fragment-",
+		"ireg_name[example] ireg_name[com] " },
+	{ "//h:/p",
+		"scheme[] authority[h:] userinfo- host[h] kind[reg_name] port[] path[/p] query- fragment-",
+		nullptr },
+	{ "http://192.0.2.1.5/",
+		"scheme[http] authority[192.0.2.1.5] userinfo- host[192.0.2.1.5] kind[reg_name] port- path[/] query- fragment-",
+		"ireg_name[192] ireg_name[0] ireg_name[2] ireg_name[1] ireg_name[5] isegment[] " },
+	{ "http://256.1.1.1/",
+		"scheme[http] authority[256.1.1.1] userinfo- host[256.1.1.1] kind[reg_name] port- path[/] query- fragment-",
+		"ireg_name[256] ireg_name[1] ireg_name[1] ireg_name[1] isegment[] " },
+	{ "x://@h",
+		"scheme[x] authority[@h] userinfo[] host[h] kind[reg_name] port- path[] query- fragment-",
+		"iuserinfo[] ireg_name[h] " },
+	{ "http://r\u00E9sum\u00E9.example.org",
+		"scheme[http] authority[r\u00E9sum\u00E9.example.org] userinfo- host[r\u00E9sum\u00E9.example.org] kind[reg_name] port- path[] query- fragment-",
+		"ireg_name[r\u00E9sum\u00E9] ireg_name[example] ireg_name[org] " },
+	{ "http://www.example.org/red%09ros\u00E9#red",
+		"scheme[http] authority[www.example.org] userinfo- host[www.example.org] kind[reg_name] port- path[/red%09ros\u00E9] query- fragment[red]",
+		"ireg_name[www] ireg_name[example] ireg_name[org] isegment[red%09ros\u00E9] ifragment[red] " },
+	{ "http://\u7D0D\u8C46.example.org/%E2%80%AE",
+		"scheme[http] authority[\u7D0D\u8C46.example.org] userinfo- host[\u7D0D\u8C46.example.org] kind[reg_name] port- path[/%E2%80%AE] query- fragment-",
+		"ireg_name[\u7D0D\u8C46] ireg_name[example] ireg_name[org] isegment[%E2%80%AE] " },
+	{ "http://example.com/\U00010000/?\uE000#\u00A0",
+		"scheme[http] authority[example.com] userinfo- host[example.com] kind[reg_name] port- path[/\U00010000/] query[\uE000] fragment[\u00A0]",
+		"ireg_name[example] ireg_name[com] isegment[\U00010000] isegment[] iquery[\uE000] ifragment[\u00A0] " },
+	{ "http://ab.\u05D0\u05D1\u05D2.ij/kl/\u05D3\u05D4/op.html",
+		"scheme[http] authority[ab.\u05D0\u05D1\u05D2.ij] userinfo- host[ab.\u05D0\u05D1\u05D2.ij] kind[reg_name] port- path[/kl/\u05D3\u05D4/op.html] query- fragment-",
+		"ireg_name[ab] ireg_name[\u05D0\u05D1\u05D2] ireg_name[ij] isegment[kl] isegment[\u05D3\u05D4] isegment[op.html] " },
+	{ "http://\u05D0\u05D1\u05D2:\u05D3@\u05D4.example/\u05D5?\u05D6#\u05D7",
+		"scheme[http] authority[\u05D0\u05D1\u05D2:\u05D3@\u05D4.example] userinfo[\u05D0\u05D1\u05D2:\u05D3] host[\u05D4.example] kind[reg_name] port- path[/\u05D5] query[\u05D6] fragment[\u05D7]",
+		"iuserinfo[\u05D0\u05D1\u05D2:\u05D3] ireg_name[\u05D4] ireg_name[example] isegment[\u05D5] iquery[\u05D6] ifragment[\u05D7] " },
+	{ "\u00E9/a?b#c",
+		"scheme[] authority- userinfo- host- kind[-] port- path[\u00E9/a] query[b] fragment[c]",
+		nullptr },
+};
+
+} // namespace
+
+TEST_SUITE("iri: the walkers read the parse tree") {
+	TEST_CASE("the components of the RFC examples") {
+		using format::iri::detail::bidi_components;
+		using format::iri::detail::parse_iri;
+		using format::iri::detail::parse_iri_reference;
+		using format::iri::detail::uri_parts_from_tree;
+		for (const auto& c : walk_cases) {
+			const std::string text = c.text;
+			CAPTURE(text);
+			std::string parts;
+			REQUIRE(parse_iri_reference(text, [&](tref root) {
+				parts = printed(uri_parts_from_tree(root, text));
+			}));
+			CHECK(parts == c.parts);
+			std::string iri_parts, bidi;
+			const bool is_iri = parse_iri(text, [&](tref root) {
+				iri_parts = printed(uri_parts_from_tree(root, text));
+				bidi = printed(bidi_components(root));
+			});
+			CHECK(is_iri == (c.bidi != nullptr));
+			if (!is_iri) continue;
+			CHECK(iri_parts == c.parts);
+			CHECK(bidi == c.bidi);
+		}
+	}
+}
