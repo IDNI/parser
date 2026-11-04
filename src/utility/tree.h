@@ -352,7 +352,7 @@ struct bintree {
 
 	// Public so parser code can snapshot/read these around a parse; counted
 	// in get() beside M(), guarded by MC() so they cost nothing when off.
-	// Never reset, so they also serve as whole-process totals.
+	// Never reset, so they also serve as the totals of the calling thread.
 	static size_t& get_hits();
 	static size_t& get_misses();
 	static size_t& geth_calls();
