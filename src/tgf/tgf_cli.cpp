@@ -50,10 +50,9 @@ static tref range_value(const std::array<size_t, 2>& range) {
 		jt::build_number(static_cast<double>(range[1])) });
 }
 
-// bintree<pnode>::M() and its hit/miss/geth counters are process-wide
-// statics (shared by grammar loading, the target parse and post-parse
-// tree shaping), so they are read here once, not folded into per-parse
-// diagnostics::report counters.
+// bintree<pnode>::M() and its hit/miss/geth counters are shared by grammar
+// loading, the target parse and post-parse tree shaping, which all run on
+// this thread, so they are read here once, not in per-parse counters.
 static void print_bintree_process_totals() {
 	using tree_t = tgf_repl_evaluator::parser_type::tree;
 	const auto st = tree_t::store_stats();

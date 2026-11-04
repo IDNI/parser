@@ -1319,8 +1319,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 		report_.reset(label::parse);
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 	cnt = idni::parser_strings::counters{};
-	// Snapshot, don't reset: the tree statics accumulate for the whole
-	// process (post-parse shaping and other parsers share them), so
+	// Snapshot, don't reset: the tree counters accumulate for the whole
+	// thread (post-parse shaping and other parsers share them), so
 	// bintree_get_hits/misses/geth_calls below are read back as deltas.
 	size_t bintree_hits_before   = tree::get_hits();
 	size_t bintree_misses_before = tree::get_misses();
@@ -1658,8 +1658,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 		else f->root(pnode(start_lit, { 0, in_->tpos() }));
 	}
 	// Read after build_bintree/init_forest, where tree::get() interning
-	// actually happens; deltas cover only this parse. bintree_nodes and
-	// the tree statics themselves stay process-wide (see snapshot above).
+	// actually happens; deltas cover only this parse. bintree_nodes stays
+	// process-wide, the tree counters count for each thread.
 	MC(if (po.measure_counters) {
 		cnt.bintree_get_hits   = tree::get_hits()   - bintree_hits_before;
 		cnt.bintree_get_misses = tree::get_misses() - bintree_misses_before;
