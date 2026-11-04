@@ -627,6 +627,8 @@ struct tgf_repl_parser : public idni::parser<char, char32_t>, public tgf_repl_pa
 	}
 	// not safe for a grammar with dynamic grow: all objects share the grammar
 	static tgf_repl_parser& thread_instance() {
+		[[maybe_unused]] thread_local const bool checked =
+			(assert(::idni::thread_use_ok()), true);
 		thread_local tgf_repl_parser inst;
 		return inst;
 	}
