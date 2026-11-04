@@ -11,6 +11,8 @@
 #include <streambuf>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "repl_history.h"
 
@@ -39,8 +41,6 @@ struct repl_eval_widget {
 private:
 	void finish();
 	void drain_output(bool flush_partial);
-	std::mutex& out_mutex() { return out_mutex_; }
-	std::mutex& err_mutex() { return err_mutex_; }
 
 	evaluator_t& evaluator_;
 	ftxui::ScreenInteractive* screen_ = nullptr;
@@ -60,10 +60,10 @@ private:
 	std::chrono::steady_clock::time_point started_{};
 	std::streambuf* saved_cout_buf_ = nullptr;
 	std::streambuf* saved_cerr_buf_ = nullptr;
-	std::string out_buf_;
-	std::string err_buf_;
-	std::mutex out_mutex_;
-	std::mutex err_mutex_;
+	// What the worker wrote, in the order it wrote it: each run of text
+	// with whether it went to the error stream.
+	std::vector<std::pair<bool, std::string>> written_;
+	std::mutex written_mutex_;
 	std::unique_ptr<thread_routing_streambuf> out_tsb_;
 	std::unique_ptr<thread_routing_streambuf> err_tsb_;
 	std::unique_lock<std::mutex> stream_lock_;
@@ -105,6 +105,9 @@ struct repl_ftxui {
 
 	/// Sets the prompt (used by the evaluator's reprompt()).
 	void set_prompt(const std::string& p);
+	/// Sets the prompt of the lines after the first while the input is
+	/// incomplete; empty (the default) indents them under the prompt.
+	void set_continuation_prompt(const std::string& p);
 
 	/// Clears the terminal while the interactive screen is temporarily restored.
 	void clear();
@@ -123,12 +126,16 @@ private:
 
 	void store_history(const std::string& s);
 	std::mutex& prompt_mutex() { return prompt_mutex_; }
+	/// Gutter of input row `row`: the prompt on the first, the continuation
+	/// prompt on the others, both padded to one width.
+	std::string gutter(size_t row);
 	void apply_eval_result(int result, const std::string& text,
 		int cursor, bool store, bool allow_incomplete);
 
 	evaluator_t& re_;
 	repl_eval_widget<evaluator_t> eval_widget_;
 	std::string  prompt_;
+	std::string  continuation_prompt_;
 	mutable std::mutex prompt_mutex_;
 	repl_history history_;
 
