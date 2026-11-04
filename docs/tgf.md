@@ -51,6 +51,20 @@ A grammar with `char32_t` terminals takes a range of any Unicode code points.
 A grammar with `char` terminals takes a range up to U+007F.
 See [terminals](tau_grammar_format.md#terminals).
 
+The suffix `/i` after a string or a character terminal matches each ASCII letter in both cases:
+```
+grammar g = diagnostics::exit_on_fail(tgf<char>::from_string(
+		"start => \"select\"/i."));
+parser p(g);
+auto r = p.parse("SELECT"); // r.found == true
+     r = p.parse("sElEcT"); // r.found == true
+     r = p.parse("selec");  // r.found == false
+```
+A non-ASCII letter keeps its case, and a range takes no suffix.
+A literal with `/i` and no ASCII letter, for example `'_'/i`, is a plain literal. The printers show it with no suffix.
+`'x'/i` can be the argument of a lookahead. `"select"/i` cannot, because it matches more than one character.
+See [terminals](tau_grammar_format.md#terminals).
+
 ## special keywords
 
 ### `null` — epsilon (the empty production)
