@@ -241,6 +241,8 @@ private:
 		/// char class names coming from @use char class ..., in the order
 		/// of the file, so that the class nonterminals keep their ids
 		std::vector<std::string> cc_names{};
+		/// the letters that have their __E_icase_ rule
+		std::set<char> icase_letters_{};
 		/// @use char class <class> as <name>, by the class
 		std::map<std::string, std::string> cc_renames{};
 		/// every <class> as <name> of @use, in the order of the file
@@ -1175,17 +1177,42 @@ private:
 			}
 			return prods_t(from_str<C>(bytes));
 		}
+		// One shared rule for each letter, so the char class analysis
+		// can make it a class, and 'a'/i can be a lookahead argument.
+		prods_t icase_letter(T lower) {
+			const T upper = static_cast<T>(lower - T('a') + T('A'));
+			prods_t nn(nts(from_str<C>(std::string("__E_icase_")
+				+ static_cast<char>(lower))));
+			if (icase_letters_.insert(static_cast<char>(lower)).second)
+				ps(nn, prods_t(lower) | prods_t(upper));
+			return nn;
+		}
+		/// @p p with each ASCII letter as the alternative of its cases.
+		prods_t icase(const prods_t& p) {
+			const auto& d = top<C, T>(p);
+			if (d.size() != 1 || d.begin()->size() != 1) return p;
+			prods_t r{};
+			for (const lit_t& l : *d.begin()->begin()) {
+				if (l.nt() || l.is_null()) { r = r + prods_t(l); continue; }
+				T c = l.t();
+				if (c >= T('A') && c <= T('Z'))
+					c = static_cast<T>(c - T('A') + T('a'));
+				r = r + (c >= T('a') && c <= T('z')
+					? icase_letter(c) : prods_t(l));
+			}
+			return r;
+		}
 		prods_t terminal(const trv& t) {
 			//print_node(std::cout << "terminal: ", t.value()) << "\n";
-			auto c = t | trv::only_child;
+			auto c = t | trv::first;
 			auto nt = c | trv::nonterminal;
-			if (nt == tgf_parser::terminal_char)
-				return terminal_char(c);
 			if (nt == tgf_parser::terminal_hex)
 				return terminal_hex(c);
 			if (nt == tgf_parser::terminal_range)
 				return terminal_range(c);
-			return terminal_string(c);
+			prods_t r = nt == tgf_parser::terminal_char
+				? terminal_char(c) : terminal_string(c);
+			return (t | tgf_parser::icase).has_value() ? icase(r) : r;
 		}
 		prods_t term(const prods_t& sym, const trv& t) {
 			//print_node(std::cout << "term: ", t.value()) << "\n";
