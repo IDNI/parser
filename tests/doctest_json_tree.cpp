@@ -16,6 +16,12 @@
 #include <string>
 #include <vector>
 
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+#	define JSON_TREE_TEST_THREADS 1
+#	include <latch>
+#	include <thread>
+#endif
+
 using namespace idni;
 using namespace idni::format::json;
 
@@ -1699,3 +1705,49 @@ TEST_SUITE("json tree: the print field nonfinite of a parse") {
 			CHECK_FALSE(o.nonfinite);
 	}
 }
+
+#ifdef JSON_TREE_TEST_THREADS
+TEST_SUITE("json tree: threads") {
+	TEST_CASE("thread_use_ok needs the tree store lock on a second thread") {
+		const bool lock_was = tree_store_lock;
+		CHECK(thread_use_ok());
+		auto on_thread = [](bool lock) {
+			tree_store_lock = lock;
+			bool ok = false;
+			std::thread t([&ok] { ok = thread_use_ok(); });
+			t.join();
+			return ok;
+		};
+		CHECK_FALSE(on_thread(false));
+		CHECK(on_thread(true));
+		tree_store_lock = lock_was;
+		CHECK(thread_use_ok());
+	}
+
+	TEST_CASE("each thread reads with its own parser object") {
+		// both threads make trees in the shared store
+		const bool lock_was = tree_store_lock;
+		tree_store_lock = true;
+		const json_parser* addr[2] = { nullptr, nullptr };
+		bool ok[2] = { false, false };
+		// both threads live while each takes its address, so no thread
+		// storage of an ended thread comes back
+		std::latch both(2);
+		auto read = [&](size_t i, std::string_view text) {
+			addr[i] = &json_parser::thread_instance();
+			both.arrive_and_wait();
+			ok[i] = jt::get(text).has_value();
+		};
+		std::thread a(read, 0, R"({"a": [1, 2, 3]})");
+		std::thread b(read, 1, R"(["x", {"y": null}])");
+		a.join();
+		b.join();
+		tree_store_lock = lock_was;
+		CHECK(addr[0] != nullptr);
+		CHECK(addr[1] != nullptr);
+		CHECK(addr[0] != addr[1]);
+		CHECK(ok[0]);
+		CHECK(ok[1]);
+	}
+}
+#endif
