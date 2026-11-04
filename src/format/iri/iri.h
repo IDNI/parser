@@ -25,6 +25,15 @@ namespace idni::format::iri {
 /// shared IRI parser, so only one thread may call it at a time.
 bool is_iri(std::string_view text);
 
+/// True when the whole of @p text is the rule iri_reference of RFC 3987: an
+/// IRI or a relative reference. The same thread rule applies as for is_iri.
+bool is_iri_reference(std::string_view text);
+
+/// Converts an LEIRI to an IRI reference, as XML Base section 3.1 asks. Each
+/// character that RFC 3987 section 2.2 does not allow outside a query, such as
+/// a space, becomes percent triplets of its UTF-8 bytes. A '%' stays as it is.
+std::string leiri_to_iri(std::string_view text);
+
 /// True when @p text is an IRI and each byte of it is ASCII, so the text is
 /// a URI of RFC 3986. A percent triplet is syntax, so its octets need not
 /// form UTF-8. The same thread rule applies as for is_iri.
@@ -70,6 +79,31 @@ std::string remove_dot_segments(std::string_view path);
 /// be an IRI with a scheme, and @p reference an IRI reference. The same thread
 /// rule applies as for is_iri.
 diagnostics::result<std::string> resolve(std::string_view base,
+	std::string_view reference);
+
+/// The components of a base IRI that a resolution by RFC 3986 section 5.2.2
+/// reads. A base fragment has no effect, so it is not here.
+struct base_components {
+	std::string scheme;
+	std::optional<std::string> authority;
+	std::string path;
+	std::optional<std::string> query;
+};
+
+/// The result of a resolution as text, and as the components for the next
+/// resolution against it, so a chain of bases parses each base once.
+struct resolution {
+	std::string text;
+	base_components components;
+};
+
+/// Reads the components of @p base, an IRI with a scheme. The same thread
+/// rule applies as for is_iri.
+diagnostics::result<base_components> parse_base(std::string_view base);
+
+/// Resolves @p reference against the components of a base, as resolve()
+/// does. Only @p reference is parsed.
+diagnostics::result<resolution> resolve(const base_components& base,
 	std::string_view reference);
 
 namespace detail {
@@ -304,6 +338,49 @@ inline bool is_iri(std::string_view text) {
 	return detail::parse_iri(text, [](tref) {});
 }
 
+inline bool is_iri_reference(std::string_view text) {
+	return detail::parse_iri_reference(text, [](tref) {});
+}
+
+namespace detail {
+
+// unreserved, reserved and '%' of RFC 3986 section 2, and ucschar of RFC 3987
+// section 2.2. The private-use characters are legal in a query only.
+inline bool iri_keeps(char32_t c) {
+	if (c < 0x80)
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			|| (c >= '0' && c <= '9')
+			|| std::u32string_view(U"-._~:/?#[]@!$&'()*+,;=%").find(c)
+				!= std::u32string_view::npos;
+	if ((c >= 0xA0 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFDCF)
+			|| (c >= 0xFDF0 && c <= 0xFFEF))
+		return true;
+	if (c >= 0xE1000 && c <= 0xEFFFD) return true;
+	return c >= 0x10000 && c < 0xE0000 && (c & 0xFFFF) <= 0xFFFD;
+}
+
+} // namespace detail
+
+inline std::string leiri_to_iri(std::string_view text) {
+	static constexpr char hex[] = "0123456789ABCDEF";
+	std::string out;
+	out.reserve(text.size());
+	for (const char32_t c : to_u32string(std::string(text))) {
+		const std::string bytes = to_std_string(std::u32string(1, c));
+		if (detail::iri_keeps(c)) {
+			out += bytes;
+			continue;
+		}
+		for (const char b : bytes) {
+			const auto u = static_cast<unsigned char>(b);
+			out += '%';
+			out += hex[u >> 4];
+			out += hex[u & 0xF];
+		}
+	}
+	return out;
+}
+
 inline bool is_uri(std::string_view text) {
 	for (char c : text)
 		if (static_cast<unsigned char>(c) >= 0x80) return false;
@@ -436,7 +513,7 @@ inline std::string remove_dot_segments(std::string_view path) {
 
 namespace detail {
 
-inline std::string merge_paths(const uri_parts& base,
+inline std::string merge_paths(const base_components& base,
 	std::string_view ref_path)
 {
 	if (base.authority.has_value() && base.path.empty())
@@ -475,66 +552,96 @@ inline std::string recompose_iri(std::string_view scheme,
 
 } // namespace detail
 
-inline diagnostics::result<std::string> resolve(std::string_view base,
-	std::string_view reference)
-{
+inline diagnostics::result<base_components> parse_base(std::string_view base) {
 	using label = parser_strings::label;
-	diagnostics::result<std::string> r;
-	uri_parts base_p, ref_p;
+	diagnostics::result<base_components> r;
+	uri_parts p;
 	if (!detail::parse_iri(base, [&](tref root) {
-		base_p = detail::uri_parts_from_tree(root, base);
+		p = detail::uri_parts_from_tree(root, base);
 	}))
 		return r.with_error(diagnostics::code::invalid_argument,
 			detail::not_iri, { { label::value, base } });
 	// parse_iri uses rule iri, which always has a scheme; guard a bad walker.
-	if (base_p.scheme.empty())
+	if (p.scheme.empty())
 		return r.with_error(diagnostics::code::invalid_argument,
 			detail::not_iri, { { label::value, base } });
+	base_components c;
+	c.scheme = std::string(p.scheme);
+	if (p.authority.has_value()) c.authority = std::string(*p.authority);
+	c.path = std::string(p.path);
+	if (p.query.has_value()) c.query = std::string(*p.query);
+	return std::move(r).with_value(std::move(c));
+}
+
+inline diagnostics::result<resolution> resolve(const base_components& base,
+	std::string_view reference)
+{
+	using label = parser_strings::label;
+	diagnostics::result<resolution> r;
+	uri_parts ref_p;
 	if (!detail::parse_iri_reference(reference, [&](tref root) {
 		ref_p = detail::uri_parts_from_tree(root, reference);
 	}))
 		return r.with_error(diagnostics::code::invalid_argument,
 			detail::not_iri, { { label::value, reference } });
-	std::string t_scheme, t_path;
-	std::optional<std::string> t_auth, t_query, t_frag;
+	base_components t;
+	std::optional<std::string> t_frag;
 	if (!ref_p.scheme.empty()) {
-		t_scheme = std::string(ref_p.scheme);
+		t.scheme = std::string(ref_p.scheme);
 		if (ref_p.authority.has_value())
-			t_auth = std::string(*ref_p.authority);
-		t_path = remove_dot_segments(ref_p.path);
+			t.authority = std::string(*ref_p.authority);
+		t.path = remove_dot_segments(ref_p.path);
 		if (ref_p.query.has_value())
-			t_query = std::string(*ref_p.query);
+			t.query = std::string(*ref_p.query);
 	} else {
-		t_scheme = std::string(base_p.scheme);
+		t.scheme = base.scheme;
 		if (ref_p.authority.has_value()) {
-			t_auth = std::string(*ref_p.authority);
-			t_path = remove_dot_segments(ref_p.path);
+			t.authority = std::string(*ref_p.authority);
+			t.path = remove_dot_segments(ref_p.path);
 			if (ref_p.query.has_value())
-				t_query = std::string(*ref_p.query);
+				t.query = std::string(*ref_p.query);
 		} else {
-			if (base_p.authority.has_value())
-				t_auth = std::string(*base_p.authority);
+			t.authority = base.authority;
 			if (ref_p.path.empty()) {
-				t_path = std::string(base_p.path);
+				t.path = base.path;
 				if (ref_p.query.has_value())
-					t_query = std::string(*ref_p.query);
-				else if (base_p.query.has_value())
-					t_query = std::string(*base_p.query);
+					t.query = std::string(*ref_p.query);
+				else t.query = base.query;
 			} else {
 				if (ref_p.path.front() == '/')
-					t_path = remove_dot_segments(ref_p.path);
+					t.path = remove_dot_segments(ref_p.path);
 				else
-					t_path = remove_dot_segments(
-						detail::merge_paths(base_p, ref_p.path));
+					t.path = remove_dot_segments(
+						detail::merge_paths(base, ref_p.path));
 				if (ref_p.query.has_value())
-					t_query = std::string(*ref_p.query);
+					t.query = std::string(*ref_p.query);
 			}
 		}
 	}
 	if (ref_p.fragment.has_value())
 		t_frag = std::string(*ref_p.fragment);
-	return r.with_value(detail::recompose_iri(t_scheme, t_auth, t_path,
-		t_query, t_frag));
+	resolution out;
+	out.text = detail::recompose_iri(t.scheme, t.authority, t.path, t.query,
+		t_frag);
+	out.components = std::move(t);
+	return std::move(r).with_value(std::move(out));
+}
+
+inline diagnostics::result<std::string> resolve(std::string_view base,
+	std::string_view reference)
+{
+	diagnostics::result<std::string> r;
+	auto b = parse_base(base);
+	if (!b.has_value()) {
+		r.append(std::move(b).report());
+		return r;
+	}
+	auto x = resolve(b.value(), reference);
+	if (!x.has_value()) {
+		r.append(std::move(x).report());
+		return r;
+	}
+	return std::move(r).with_value(std::move(x.value().text));
 }
 
 } // namespace idni::format::iri

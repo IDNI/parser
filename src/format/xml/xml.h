@@ -34,6 +34,9 @@ struct read_options {
 	size_t max_depth = 0;
 	size_t max_entity_expansion = default_max_entity_expansion;
 	size_t max_input = 0;
+	size_t max_base_bytes = default_max_base_bytes;
+	// The base IRI of the document entity, empty when it is not known.
+	std::string base_iri = {};
 	static read_options lenient(size_t max_depth, size_t max_entity_expansion);
 };
 
@@ -99,7 +102,11 @@ struct tree : public lcrs_tree<node> {
 	const std::string& get_string() const { return value.str; }
 
 	static tref build_element(std::string_view qname, const trefs& ch);
-	static tref build_attr(std::string_view name, tref value);
+	static tref build_attr(std::string_view name, tref value,
+		tref name_info = nullptr);
+	static tref build_name_info(std::string_view namespace_iri,
+		const std::optional<std::string_view>& base_iri,
+		const std::optional<std::string_view>& language = std::nullopt);
 	static tref build_text(std::string_view text);
 	static tref build_cdata(std::string_view text);
 	static tref build_comment(std::string_view text);
@@ -120,6 +127,19 @@ diagnostics::result<document> read(std::string_view text,
 	const read_options& o = {});
 
 bool is(tref n, size_t nt);
+
+// These functions hide the layout of the name parts. An element starts with a
+// child `name` with its namespace IRI, base IRI and language. A namespaced
+// attribute has that child after its value.
+std::string_view prefix(tref n);
+std::string_view local_name(tref n);
+// "" when the element or the attribute is in no namespace.
+std::string_view namespace_iri(tref n);
+std::optional<std::string_view> base_iri(tref element);
+// The inherited xml:lang of an element, none for no language.
+std::optional<std::string_view> language(tref element);
+template <typename F> void for_each_attribute(tref element, F&& f);
+template <typename F> void for_each_content(tref element, F&& f);
 
 } // namespace idni::format::xml
 

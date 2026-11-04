@@ -14,6 +14,10 @@ struct read_options;
 // default. A caller can set 0 for no limit.
 inline constexpr size_t default_max_entity_expansion = 16777216;
 
+// A chain of nested relative xml:base values makes bases that grow with the
+// depth, so their total length has a limit. A caller can set 0 for no limit.
+inline constexpr size_t default_max_base_bytes = 16777216;
+
 inline const option_set& xml_option_set() {
 	static const option_set v = { .options = {
 		{ "xml-keep-comments", "xml", false,
@@ -22,6 +26,8 @@ inline const option_set& xml_option_set() {
 			"maximum element nesting depth (0 = unlimited)" },
 		{ "xml-max-entity-expansion", "xml", default_max_entity_expansion,
 			"maximum bytes that entity references include (0 = unlimited)" },
+		{ "xml-max-base-bytes", "xml", default_max_base_bytes,
+			"maximum total bytes of the resolved base IRIs (0 = unlimited)" },
 		{ "xml-max-input", "xml", size_t(0),
 			"maximum input size in bytes (0 = unlimited)" },
 	} };
