@@ -10,14 +10,18 @@ namespace idni::format::xml {
 
 struct read_options;
 
+// The reader reads input from outside, so entity expansion has a limit by
+// default. A caller can set 0 for no limit.
+inline constexpr size_t default_max_entity_expansion = 16777216;
+
 inline const option_set& xml_option_set() {
 	static const option_set v = { .options = {
 		{ "xml-keep-comments", "xml", false,
 			"keep comments and processing instructions in the tree" },
 		{ "xml-max-depth", "xml", size_t(0),
 			"maximum element nesting depth (0 = unlimited)" },
-		{ "xml-max-entity-expansion", "xml", size_t(0),
-			"maximum bytes after entity expansion (0 = unlimited)" },
+		{ "xml-max-entity-expansion", "xml", default_max_entity_expansion,
+			"maximum bytes that entity references include (0 = unlimited)" },
 		{ "xml-max-input", "xml", size_t(0),
 			"maximum input size in bytes (0 = unlimited)" },
 	} };

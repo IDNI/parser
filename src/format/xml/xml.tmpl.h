@@ -246,11 +246,10 @@ inline diagnostics::result<tref> tree::get(std::string_view text,
 		if (!r.report().empty()) R.append(std::move(r.report()));
 		auto x = from_parse(parse_tree::get(r.get_shaped_tree2()), parsed,
 			opts);
-		if (!x.has_value()) {
-			R.append(std::move(x).report());
-			return R;
-		}
-		return std::move(R).with_value(x.value());
+		const tref root = x.has_value() ? x.value() : nullptr;
+		R.append(std::move(x).report());
+		if (root == nullptr) return R;
+		return std::move(R).with_value(root);
 	}, code::internal_error, diagnostics::code_name(code::internal_error));
 }
 
