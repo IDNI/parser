@@ -85,6 +85,9 @@ namespace ssl = ba::ssl;
 using ba::ip::tcp;
 using boost::system::error_code;
 using jt = format::json::tree;
+// A gc on another thread frees each JSON node that no pause and no htref
+// holds, so the server holds each raw tref inside one of these.
+using json_gc_pause = bintree<format::json::node>::gc_pause;
 using format::json::string_member;
 using ws_stream = beast::websocket::stream<tcp::socket>;
 using tls_stream = beast::ssl_stream<tcp::socket>;
@@ -560,6 +563,7 @@ void server_connection::handle_line(std::string& l) {
 	if (l.empty()) return;
 	session.last_traffic = std::chrono::steady_clock::now();
 	if (!session.authenticated) { handle_first_line(l); return; }
+	json_gc_pause pause;
 	auto req = parse_line(l);
 	if (!req.has_value()) {
 		send_line(error_response(req.report()));
@@ -580,6 +584,7 @@ diagnostics::result<tref> server_connection::parse_line(std::string& l) {
 }
 
 void server_connection::handle_text(std::string& l) {
+	json_gc_pause pause;
 	session.last_traffic = std::chrono::steady_clock::now();
 	if (logs_lines()) log_write(line_log::text("in", l));
 	in_handler = true;
@@ -588,6 +593,7 @@ void server_connection::handle_text(std::string& l) {
 }
 
 void server_connection::handle_first_line(std::string& l) {
+	json_gc_pause pause;
 	auto req = parse_line(l);
 	if (!req.has_value()) {
 		send_line(error_response(req.report()));
@@ -638,6 +644,7 @@ bool server_connection::start_session() {
 
 void server_connection::handle_too_long() {
 	if (closed || close_when_drained) return;
+	json_gc_pause pause;
 	if (session.authenticated) {
 		if (srv->opt.handler_logs) {
 			// The handler owns the session log, so it gets the event.
@@ -671,6 +678,7 @@ void server_connection::refuse(diagnostics::code c, std::string_view msg,
 }
 
 void server_connection::refuse(diagnostics::report rep) {
+	json_gc_pause pause;
 	send_line(error_response(rep));
 	close_after_flush();
 }
@@ -691,6 +699,7 @@ void server_connection::send_line(tref v) {
 }
 
 void server_connection::send_text(std::string text) {
+	json_gc_pause pause;
 	session.last_traffic = std::chrono::steady_clock::now();
 	if (session.authenticated) log_write(line_log::text("out", text));
 	text += srv->opt.reply_line_end.of(session.peer.kind);
@@ -810,6 +819,7 @@ void server_connection::close() {
 		}
 	}, socket);
 	if (session.handler) {
+		json_gc_pause pause;
 		session.handler->on_close();
 		log_session_event("detach");
 	}
@@ -887,6 +897,7 @@ void connection_sink::log(tref event) {
 
 void server_connection::log_session_event(std::string_view event) {
 	if (srv->opt.handler_logs) return;
+	json_gc_pause pause;
 	srv->log_event(line_log::session_event(event, session.id), this);
 }
 
@@ -994,6 +1005,7 @@ void line_server::print_debug(tref v, const std::string& session) {
 
 void line_server::print_start() {
 	if (opt.json) {
+		json_gc_pause pause;
 		for (const auto& a : bound) {
 			trefs m{ jt::build_pair("kind",
 				jt::build_string(kind_name(a.kind))) };
@@ -1303,8 +1315,10 @@ void line_server::accept_tcp(size_t i) {
 				// handshake costs a private key step, so a login wait
 				// closes before it too.
 				const bool waits = refusing(a.kind);
-				if (waits)
+				if (waits) {
+					json_gc_pause pause;
 					log_event(login_event("login-wait", a.kind, ""), nullptr);
+				}
 				if (waits || pending() >= opt.max_pending) {
 					// No answer to drain, so it takes no refusal place.
 					error_code e;
@@ -1771,6 +1785,7 @@ void tls_accept::on_handshake(error_code ec) {
 	timer.cancel();
 	if (srv->stopping) return;
 	if (ec || timed_out) {
+		json_gc_pause pause;
 		srv->log_event(login_event(timed_out ? "tls-handshake-timeout"
 			: "tls-handshake-failed", peer.kind, ""),
 			nullptr);
@@ -1822,6 +1837,7 @@ void line_server::on_accept(conn_socket sock, peer_info peer) {
 	auto c = std::make_shared<server_connection>(this, std::move(sock),
 		std::move(peer));
 	if (refusing(c->session.peer.kind)) {
+		json_gc_pause pause;
 		log_event(login_event("login-wait", c->session.peer.kind, ""),
 			nullptr);
 		c->refuse(diagnostics::code::out_of_range,
@@ -1968,6 +1984,7 @@ void line_server::check_idle() {
 			idle.push_back(kv.second);
 	}
 	for (auto& c : silent) {
+		json_gc_pause pause;
 		log_event(login_event("first-line-timeout",
 			c->session.peer.kind, c->session.id), nullptr);
 		c->close();
@@ -2048,7 +2065,10 @@ bool line_server_post(std::function<void()> fn) {
 	std::lock_guard lock(running_mutex);
 	line_server* s = running.load();
 	if (!s) return false;
-	ba::post(s->io, std::move(fn));
+	ba::post(s->io, [fn = std::move(fn)] {
+		json_gc_pause pause;
+		fn();
+	});
 	return true;
 }
 
