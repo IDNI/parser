@@ -571,6 +571,8 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		"	}\n"
 		"	// not safe for a grammar with dynamic grow: all objects share the grammar\n"
 		"	static " << opt.name << "& thread_instance() {\n"
+		"		[[maybe_unused]] thread_local const bool checked =\n"
+		"			(assert(::idni::thread_use_ok()), true);\n"
 		"		thread_local " << opt.name << " inst;\n"
 		"		return inst;\n"
 		"	}\n"

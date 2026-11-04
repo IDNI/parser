@@ -397,6 +397,8 @@ struct treemr_parser : public idni::parser<char, char32_t>, public treemr_parser
 	}
 	// not safe for a grammar with dynamic grow: all objects share the grammar
 	static treemr_parser& thread_instance() {
+		[[maybe_unused]] thread_local const bool checked =
+			(assert(::idni::thread_use_ok()), true);
 		thread_local treemr_parser inst;
 		return inst;
 	}
