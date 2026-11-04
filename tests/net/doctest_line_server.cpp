@@ -1155,6 +1155,41 @@ struct posting_handler : session_handler {
 	}
 };
 
+// The worker reads its reply as JSON inside a gc pause, keeps it with an
+// htref, runs a gc and posts the handle. The request goes to it as text.
+struct reading_worker_handler : session_handler {
+	std::shared_ptr<std::atomic<reply_sink*>> sink
+		= std::make_shared<std::atomic<reply_sink*>>(nullptr);
+	std::vector<std::thread> workers;
+	void on_open(tref, reply_sink& out) override {
+		*sink = &out;
+	}
+	void on_line(tref request, reply_sink&) override {
+		const std::string* cmd = format::json::string_member(request, "cmd");
+		const std::string text = "{\"done\":\"" + (cmd ? *cmd : std::string())
+			+ "\",\"list\":[1,2,{\"x\":\"y\"}]}";
+		workers.emplace_back([s = sink, text] {
+			htref reply;
+			{
+				bintree<format::json::node>::gc_pause pause;
+				auto r = jt::get(std::string_view(text));
+				if (r.has_value()) reply = jt::geth(r.value());
+			}
+			jt::gc();
+			line_server_post([s, reply] {
+				reply_sink* o = s->load();
+				if (!o) return;
+				if (reply) o->write(reply->get());
+				else o->write(std::string("{\"read\":\"failed\"}"));
+			});
+		});
+	}
+	void on_close() override { *sink = nullptr; }
+	~reading_worker_handler() override {
+		for (auto& w : workers) w.join();
+	}
+};
+
 // Records the events that the server gives with handler_logs.
 struct event_handler : session_handler {
 	explicit event_handler(std::atomic<int>& e) : events(e) {}
@@ -1314,6 +1349,18 @@ TEST_SUITE("line server: limits") {
 		c.send("{\"cmd\":\"open\"}");
 		c.send("{\"cmd\":\"work\"}");
 		CHECK(c.read_line() == "{\"posted\":\"yes\"}");
+	}
+	TEST_CASE("a worker reads its reply in a pause and posts the htref") {
+		auto o = tcp_options();
+		o.make_handler = [](const line_session&) {
+			return std::make_unique<reading_worker_handler>();
+		};
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send("{\"cmd\":\"open\"}");
+		c.send("{\"cmd\":\"work\"}");
+		CHECK(c.read_line()
+			== "{\"done\":\"work\",\"list\":[1,2,{\"x\":\"y\"}]}");
 	}
 	TEST_CASE("line_server_post with no running server is false") {
 		CHECK_FALSE(line_server_post([] {}));
