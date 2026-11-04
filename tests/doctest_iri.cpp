@@ -1075,6 +1075,77 @@ TEST_CASE("uri_parts_from_tree reads a relative reference") {
 
 }
 
+TEST_SUITE("iri: leiri_to_iri and is_iri_reference") {
+	TEST_CASE("leiri_to_iri escapes what an IRI does not allow") {
+		using format::iri::leiri_to_iri;
+		CHECK(leiri_to_iri("http://e/a b") == "http://e/a%20b");
+		CHECK(leiri_to_iri("<>\"{}|\\^`") == "%3C%3E%22%7B%7D%7C%5C%5E%60");
+		CHECK(leiri_to_iri(std::string("a\x01\x7F", 3)) == "a%01%7F");
+		CHECK(leiri_to_iri("http://e/\u00E9") == "http://e/\u00E9");
+		CHECK(leiri_to_iri("\u0085") == "%C2%85");
+		CHECK(leiri_to_iri("\uE000") == "%EE%80%80");
+		CHECK(leiri_to_iri("\U000F0000") == "%F3%B0%80%80");
+		CHECK(leiri_to_iri("\uFFF0") == "%EF%BF%B0");
+		CHECK(leiri_to_iri("\U0001FFFE") == "%F0%9F%BF%BE");
+		CHECK(leiri_to_iri("a%20b?q=1#f") == "a%20b?q=1#f");
+		CHECK(leiri_to_iri("") == "");
+	}
+
+	TEST_CASE("is_iri_reference takes a relative reference") {
+		using format::iri::is_iri_reference;
+		for (const std::string s : { "", "x/", "../a?b#c", "//h/p",
+				"http://e/a" }) {
+			CAPTURE(s);
+			CHECK(is_iri_reference(s));
+		}
+		for (const std::string s : { "a b", "http://e/%zz", "<x>" }) {
+			CAPTURE(s);
+			CHECK_FALSE(is_iri_reference(s));
+		}
+	}
+}
+
+TEST_SUITE("iri: parse_base and resolve on components") {
+	TEST_CASE("resolve on components gives the result of resolve on text") {
+		using format::iri::parse_base;
+		using format::iri::resolve;
+		const std::string base = "http://a/b/c/d;p?q";
+		const auto b = parse_base(base);
+		REQUIRE(b.has_value());
+		CHECK(b.value().scheme == "http");
+		CHECK(b.value().authority == std::optional<std::string>("a"));
+		CHECK(b.value().path == "/b/c/d;p");
+		CHECK(b.value().query == std::optional<std::string>("q"));
+		for (const char* ref : { "g:h", "g", "./g", "/g", "//g", "?y", "#s",
+				"", ".", "../..", "../../../g", "g;x?y#s" }) {
+			CAPTURE(ref);
+			const auto t = resolve(base, ref);
+			const auto c = resolve(b.value(), ref);
+			REQUIRE(t.has_value());
+			REQUIRE(c.has_value());
+			CHECK(c.value().text == t.value());
+		}
+	}
+
+	TEST_CASE("a chain of resolutions reads the components of the result") {
+		using format::iri::parse_base;
+		using format::iri::resolve;
+		auto b = parse_base("http://e/");
+		REQUIRE(b.has_value());
+		format::iri::base_components c = b.value();
+		std::string text;
+		for (const char* ref : { "a/", "b/", "../c", "?q", "#f" }) {
+			auto r = resolve(c, ref);
+			REQUIRE(r.has_value());
+			text = r.value().text;
+			c = r.value().components;
+		}
+		CHECK(text == "http://e/a/c?q#f");
+		CHECK_FALSE(parse_base("x/").has_value());
+		CHECK_FALSE(resolve(c, "%zz").has_value());
+	}
+}
+
 namespace {
 
 std::string optional_part(const std::optional<std::string_view>& v) {

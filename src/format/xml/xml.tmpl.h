@@ -194,6 +194,7 @@ inline read_options merge_xml_read_options(const read_options& caller) {
 	limit(o.max_depth, "xml-max-depth");
 	limit(o.max_entity_expansion, "xml-max-entity-expansion");
 	limit(o.max_input, "xml-max-input");
+	limit(o.max_base_bytes, "xml-max-base-bytes");
 	return o;
 }
 
