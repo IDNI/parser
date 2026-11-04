@@ -357,6 +357,11 @@ struct json_parser : public idni::parser<char, char32_t>, public json_parser_non
 		static json_parser inst;
 		return inst;
 	}
+	// not safe for a grammar with dynamic grow: all objects share the grammar
+	static json_parser& thread_instance() {
+		thread_local json_parser inst;
+		return inst;
+	}
 	json_parser() : idni::parser<char_type, terminal_type>(
 		json_parser_data::grammar(),
 		json_parser_data::make_parser_options()) {}
