@@ -60,6 +60,48 @@ static int64_t error_attr(const diagnostics::report& rep, auto l) {
 	return rep.error_attr(l).value_or(-1);
 }
 
+static std::optional<size_t> warning_index(const diagnostics::report& rep,
+	std::string_view msg)
+{
+	for (size_t i = 0; i < rep.nodes().size(); ++i)
+		if (diagnostics::is_warning(rep.nodes()[i].tag)
+				&& rep.format_message(i).find(msg) != std::string::npos)
+			return i;
+	return std::nullopt;
+}
+
+static const tree& root_element(const document& d);
+
+// The text children of the root element, joined.
+static std::string text_of(const document& d) {
+	std::string t;
+	for (tref c : root_element(d).children())
+		if (tree::get(c).is(xml_parser::char_data)) t += tree::get(c).get_string();
+	return t;
+}
+
+static std::string attr_of(const document& d, std::string_view name) {
+	for (tref c : root_element(d).children())
+		if (tree::get(c).is(xml_parser::attr) && tree::get(c).get_string() == name)
+			return child_text(c);
+	return "none";
+}
+
+static std::string doc(std::string_view decls, std::string_view body) {
+	return "<!DOCTYPE r [" + std::string(decls) + "]>\n" + std::string(body);
+}
+
+// Ten entities: a0 is "lol", and each other one names the one before ten times.
+static std::string laughs(std::string_view first, size_t levels = 10) {
+	std::string d = "<!ENTITY a0 \"" + std::string(first) + "\">";
+	for (size_t i = 1; i < levels; ++i) {
+		d += "<!ENTITY a" + std::to_string(i) + " \"";
+		for (int k = 0; k < 10; ++k) d += "&a" + std::to_string(i - 1) + ";";
+		d += "\">";
+	}
+	return d;
+}
+
 static const tree& root_element(const document& d) {
 	for (tref c : tree::get(d.root).children())
 		if (tree::get(c).is(xml_parser::element))
@@ -129,24 +171,33 @@ TEST_SUITE("xml reader: slice 1") {
 		CHECK(ok);
 	}
 
-	TEST_CASE("general entity stays literal in slice 1") {
+	TEST_CASE("general entity expands in text") {
 		auto r = parsed("<!DOCTYPE d [<!ENTITY e \"v\">]><t>&e;</t>");
 		REQUIRE(r.has_value());
 		bool ok = false;
 		for (tref c : root_element(r.value()).children())
 			if (tree::get(c).is(xml_parser::char_data)
-					&& tree::get(c).get_string() == "&e;")
+					&& tree::get(c).get_string() == "v")
 				ok = true;
 		CHECK(ok);
 	}
 
 	TEST_CASE("duplicate entity declaration") {
-		auto r = parsed(
-			"<!DOCTYPE d [<!ENTITY e \"a\"><!ENTITY e \"b\">]><d/>");
-		REQUIRE_FALSE(r.has_value());
-		require_line_col(r.report());
-		CHECK(r.report().first_error_message()
-			== parser_strings::messages::xml_duplicate_entity);
+		const std::string xml =
+			"<!DOCTYPE d [<!ENTITY e \"a\"><!ENTITY e \"b\">]><d>&e;</d>";
+		auto r = parsed(xml);
+		REQUIRE(r.has_value());
+		CHECK_FALSE(r.report().has_error());
+		const auto w = warning_index(r.report(),
+			parser_strings::messages::xml_duplicate_entity);
+		REQUIRE(w);
+		CHECK(r.report().num_attr(*w, label::line) == 1);
+		CHECK(r.report().num_attr(*w, label::col) == static_cast<int64_t>(
+			xml.find("<!ENTITY", xml.find("<!ENTITY") + 1) + 1));
+		CHECK(text_of(r.value()) == "a");
+		for (tref c : tree::get(r.value().root).children())
+			if (tree::get(c).is(xml_parser::doctype))
+				CHECK(tree::get(c).children_size() == 1);
 	}
 
 	TEST_CASE("max depth") {
@@ -850,5 +901,221 @@ TEST_SUITE("xml reader: slice 1") {
 					got = tree::get(c).get_string();
 			CHECK(got == v);
 		}
+	}
+}
+
+TEST_SUITE("xml reader: slice 2") {
+	TEST_CASE("entities expand in text and in attribute values") {
+		struct expand_case {
+			std::string decls, body, text, attr;
+		};
+		const std::vector<expand_case> cases = {
+			{ "<!ENTITY e \"v\">", "<r x=\"a&e;b\">a&e;b</r>", "avb", "avb" },
+			{ "<!ENTITY a \"&b;!\"><!ENTITY b \"&c;?\"><!ENTITY c \"x\">",
+				"<r x=\"&a;\">&a;</r>", "x?!", "x?!" },
+			{ "<!ENTITY a \"&b;\"><!ENTITY b \"x\">", "<r x=\"&a;\">&a;</r>",
+				"x", "x" },
+			{ "<!ENTITY q '\"'>", "<r x=\"&q;\">&q;</r>", "\"", "\"" },
+			{ "<!ENTITY t \"a&#10;b\">", "<r x=\"&t;\">&t;</r>", "a\nb", "a b" },
+			{ "<!ENTITY t \"a&#38;#10;b\">", "<r x=\"&t;\">&t;</r>",
+				"a\nb", "a\nb" },
+			{ "<!ENTITY e \"a&lt;b\">", "<r x=\"&e;\">&e;</r>", "a<b", "a<b" },
+			{ "<!ENTITY e \"&#38;#38;\">", "<r x=\"&e;\">&e;</r>", "&", "&" },
+			{ "<!ENTITY e \"]]&#62;\">", "<r x=\"&e;\"/>", "", "]]>" },
+			{ "<!ENTITY lt \"&#38;#60;\"><!ENTITY amp \"x\">",
+				"<r x=\"&amp;&lt;\">&lt;&amp;</r>", "<&", "&<" },
+			{ "<!ENTITY a \"&x;\">", "<r x=\"v\">v</r>", "v", "v" },
+		};
+		for (const auto& c : cases) {
+			const std::string xml = doc(c.decls, c.body);
+			CAPTURE(xml);
+			auto r = parsed(xml);
+			REQUIRE(r.has_value());
+			CHECK(text_of(r.value()) == c.text);
+			CHECK(attr_of(r.value(), "x") == c.attr);
+		}
+	}
+
+	TEST_CASE("entity errors") {
+		struct error_case {
+			std::string xml;
+			std::string_view msg;
+			diagnostics::code code;
+			int64_t line, col;
+			std::string name;
+		};
+		using diagnostics::code;
+		using m = parser_strings::messages;
+		const std::vector<error_case> cases = {
+			{ doc("<!ENTITY e 'v'>", "<r>&x;</r>"), m::xml_undeclared_entity,
+				code::not_found, 2, 4, "x" },
+			{ "<r>\n<a b='&x;'/></r>", m::xml_undeclared_entity,
+				code::not_found, 2, 7, "x" },
+			{ doc("<!ENTITY a \"&x;\">", "<r>&a;</r>"),
+				m::xml_undeclared_entity, code::not_found, 2, 4, "x" },
+			{ doc("<!ENTITY a \"&a;\">", "<r>&a;</r>"), m::xml_entity_cycle,
+				code::parse_error, 2, 4, "a" },
+			{ doc("<!ENTITY a \"&b;\"><!ENTITY b \"&a;\">", "<r>x&a;</r>"),
+				m::xml_entity_cycle, code::parse_error, 2, 5, "a" },
+			{ doc("<!ENTITY a \"&b;\"><!ENTITY b \"&c;\"><!ENTITY c \"&a;\">",
+				"<r>&a;</r>"), m::xml_entity_cycle, code::parse_error, 2, 4, "a" },
+			{ doc("<!ENTITY a \"&b;\"><!ENTITY b \"&a;\">", "<r x=\"&a;\"/>"),
+				m::xml_entity_cycle, code::parse_error, 2, 7, "a" },
+			{ doc("<!ENTITY e \"a<b\">", "<r x=\"&e;\"/>"),
+				m::xml_lt_in_attribute_entity, code::parse_error, 2, 7, "e" },
+			{ doc("<!ENTITY e \"a&#60;b\">", "<r x=\"&e;\"/>"),
+				m::xml_lt_in_attribute_entity, code::parse_error, 2, 7, "e" },
+			{ doc("<!ENTITY a \"&e;\"><!ENTITY e \"a<b\">", "<r x=\"&a;\"/>"),
+				m::xml_lt_in_attribute_entity, code::parse_error, 2, 7, "e" },
+			{ doc("<!ENTITY e \"<b/>\">", "<r>&e;</r>"), m::xml_entity_markup,
+				code::parse_error, 2, 4, "e" },
+			{ doc("<!ENTITY e \"]]&#62;\">", "<r>&e;</r>"),
+				m::xml_cdata_end_in_text, code::parse_error, 2, 4, "e" },
+			{ doc("<!ENTITY e \"&#38;\">", "<r>&e;</r>"),
+				m::xml_entity_bad_reference, code::parse_error, 2, 4, "e" },
+			{ doc("<!ENTITY e \"&#38;1;\">", "<r x='&e;'/>"),
+				m::xml_entity_bad_reference, code::parse_error, 2, 7, "e" },
+			{ doc("<!ENTITY e \"&#38;#0;\">", "<r>&e;</r>"),
+				m::xml_invalid_char_ref, code::parse_error, 2, 4, "e" },
+			{ doc("<!ENTITY e \"a&#0;\">", "<r/>"), m::xml_invalid_char_ref,
+				code::parse_error, 1, 27, "e" },
+		};
+		for (const auto& c : cases) {
+			CAPTURE(c.xml);
+			auto r = parsed(c.xml);
+			REQUIRE_FALSE(r.has_value());
+			CHECK(r.report().first_error_message() == c.msg);
+			CHECK(r.report().first_error_code() == c.code);
+			CHECK(error_attr(r.report(), label::line) == c.line);
+			CHECK(error_attr(r.report(), label::col) == c.col);
+			CHECK(r.report().error_text_attr(label::name) == c.name);
+		}
+	}
+
+	TEST_CASE("the depth label counts the entities on the stack") {
+		auto r = parsed(doc(
+			"<!ENTITY a \"&b;\"><!ENTITY b \"&c;\"><!ENTITY c \"&a;\">",
+			"<r>&a;</r>"));
+		REQUIRE_FALSE(r.has_value());
+		CHECK(error_attr(r.report(), label::depth) == 3);
+	}
+
+	TEST_CASE("an undeclared entity with an external subset") {
+		auto r = parsed("<!DOCTYPE r SYSTEM \"r.dtd\" [<!ENTITY e \"v\">]>\n"
+			"<r x=\"&x;\">&e;&x;</r>");
+		REQUIRE(r.has_value());
+		CHECK(text_of(r.value()) == "v&x;");
+		CHECK(attr_of(r.value(), "x") == "&x;");
+		const auto w = warning_index(r.report(),
+			parser_strings::messages::xml_undeclared_entity);
+		REQUIRE(w);
+		CHECK(r.report().num_attr(*w, label::line) == 2);
+		CHECK(r.report().num_attr(*w, label::col) == 15);
+		auto s = parsed("<?xml version=\"1.0\" standalone=\"yes\"?>"
+			"<!DOCTYPE r SYSTEM \"r.dtd\">\n<r>&x;</r>");
+		REQUIRE_FALSE(s.has_value());
+		CHECK(s.report().first_error_code() == diagnostics::code::not_found);
+		auto n = parsed("<?xml version=\"1.0\" standalone=\"no\"?>"
+			"<!DOCTYPE r SYSTEM \"r.dtd\">\n<r>&x;</r>");
+		CHECK(n.has_value());
+	}
+
+	TEST_CASE("billion laughs with a limit of 1 MiB") {
+		for (const std::string body : { "<r>&a9;</r>", "<r x='&a9;'/>" }) {
+			CAPTURE(body);
+			auto r = parsed(doc(laughs("lol"), body),
+				{ .max_entity_expansion = 1 << 20 });
+			REQUIRE_FALSE(r.has_value());
+			CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+			CHECK(r.report().first_error_message()
+				== parser_strings::messages::xml_entity_expansion_too_long);
+			CHECK(error_attr(r.report(), label::limit) == 1 << 20);
+			CHECK(error_attr(r.report(), label::line) == 2);
+		}
+	}
+
+	TEST_CASE("empty entities count the text that names them") {
+		auto r = parsed(doc(laughs(""), "<r>&a9;</r>"),
+			{ .max_entity_expansion = 1 << 20 });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+	}
+
+	TEST_CASE("the limit allows an expansion below it") {
+		auto r = parsed(doc(laughs("lol", 4), "<r>&a3;</r>"),
+			{ .max_entity_expansion = 1 << 20 });
+		REQUIRE(r.has_value());
+		CHECK(text_of(r.value()).size() == 3000);
+		auto u = parsed(doc(laughs("lol", 4), "<r>&a3;</r>"),
+			{ .max_entity_expansion = 0 });
+		REQUIRE(u.has_value());
+		CHECK(text_of(u.value()).size() == 3000);
+	}
+
+	TEST_CASE("the limit counts over the whole document") {
+		const std::string e(100, 'v');
+		const std::string xml = doc("<!ENTITY e \"" + e + "\">",
+			"<r x=\"&e;\">&e;<a/>&e;</r>");
+		CHECK(parsed(xml, { .max_entity_expansion = 300 }).has_value());
+		auto r = parsed(xml, { .max_entity_expansion = 250 });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+		// The attribute of r expands after the two text nodes, so it goes over.
+		CHECK(error_attr(r.report(), label::col) == 7);
+		options_repository own;
+		options_scope scope(own);
+		REQUIRE(ensure_xml_options_declared().has_value());
+		REQUIRE(own.set_text("xml-max-entity-expansion", "250").has_value());
+		CHECK_FALSE(parsed(xml).has_value());
+		CHECK_FALSE(parsed(xml, { .max_entity_expansion = 1000 }).has_value());
+	}
+
+	TEST_CASE("chain of 10000 entities") {
+		std::string d;
+		const size_t n = 10000;
+		for (size_t i = 0; i < n; ++i)
+			d += "<!ENTITY e" + std::to_string(i) + " \"&e"
+				+ std::to_string(i + 1) + ";\">";
+		d += "<!ENTITY e" + std::to_string(n) + " \"x\">";
+		auto r = parsed(doc(d, "<r>&e0;</r>"));
+		REQUIRE(r.has_value());
+		CHECK(text_of(r.value()) == "x");
+	}
+
+	TEST_CASE("text with 50000 references") {
+		std::string body = "<r>";
+		for (int i = 0; i < 50000; ++i) body += "&e;";
+		body += "</r>";
+		auto r = parsed(doc("<!ENTITY e \"ab\">", body));
+		REQUIRE(r.has_value());
+		CHECK(text_of(r.value()).size() == 100000);
+	}
+
+	TEST_CASE("rdf fixture expands the entities in its attributes") {
+		const std::string path = TAU_XML_RDF_MINI_FILE;
+		REQUIRE_FALSE(path.empty());
+		std::ifstream in(path, std::ios::binary);
+		REQUIRE(in.good());
+		std::ostringstream ss;
+		ss << in.rdbuf();
+		auto r = parsed(ss.str());
+		REQUIRE(r.has_value());
+		CHECK(attr_of(r.value(), "xmlns:rdf")
+			== "http://www.w3.org/1999/02/22-rdf-syntax-ns#");
+		CHECK(attr_of(r.value(), "xmlns:owl") == "http://www.w3.org/2002/07/owl#");
+	}
+
+	TEST_CASE("the default limit stops billion laughs") {
+		CHECK(read_options{}.max_entity_expansion == 16777216);
+		auto r = parsed(doc(laughs("lol"), "<r>&a9;</r>"));
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+		CHECK(error_attr(r.report(), label::limit) == 16777216);
+		// 3 * 10^7 bytes: over the default limit, and complete with no limit.
+		const std::string big = doc(laughs("lol", 8), "<r>&a7;</r>");
+		CHECK_FALSE(parsed(big).has_value());
+		auto u = parsed(big, { .max_entity_expansion = 0 });
+		REQUIRE(u.has_value());
+		CHECK(text_of(u.value()).size() == 30000000);
 	}
 }
