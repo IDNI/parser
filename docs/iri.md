@@ -62,7 +62,7 @@ diagnostics::result<std::array<uint8_t, 16>> format::iri::ipv6_bytes(std::string
 - A dotted tail gives the last two 16-bit groups. A `::` gives the missing zero groups.
 - The bytes are in network order: each 16-bit group gives its high byte first.
 - The two functions use the shared IRI parser, so only one thread may call them at a time.
-  The same rule applies to `format::json`.
+  `format::json` reads with a parser object for each thread, see [Threads and the tree store](threads.md).
 - Each different address text adds nodes to the shared tree pool, and `iri_parser::tree::gc()` frees the nodes that no handle keeps.
 
 | text | bytes |
