@@ -450,6 +450,32 @@ same driver, `cmake/tau-deps.cmake`. The driver needs CMake 3.22.1.
 - `MSYS2_ARG_CONV_EXCL` and `MSYS2_ENV_CONV_EXCL` stop Git Bash from changing
   the flag arguments and the flag variables.
 
+A cross build, for example a wasm build, generates parsers at build time. It
+cannot run a tgf of its own target. `tau_deps_resolve_host_tgf` gives the path
+of a tgf that runs on the build machine:
+
+```cmake
+include("<parser>/cmake/tau-deps.cmake")
+tau_deps_resolve_host_tgf(TGF_EXECUTABLE
+	PARSER_DIR "<parser>"
+	UNICODE_VERSION 17.0.0)
+```
+
+The function runs the `parser-sdk` producer with `-DTAU_PARSER_PACKAGE=tgf`
+and gives `<prefix>/bin/tgf` of that package (`tgf.exe` on a Windows host).
+
+- Cross build: configure with the Emscripten toolchain, for example
+  `cmake -S . -B build-wasm -DCMAKE_TOOLCHAIN_FILE=<emsdk>/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake`.
+  The function builds the tgf package for the host target, for example
+  `linux-x86_64`. The host compilers come from `HOST_C_COMPILER` and
+  `HOST_CXX_COMPILER`, then from `TAU_HOST_C_COMPILER` and
+  `TAU_HOST_CXX_COMPILER`, then from `clang` and `clang++` in `PATH`.
+- Native build: configure with no toolchain file. The function builds the tgf
+  package for the target of the configure, with the compilers of the configure.
+
+The function stops with an error when the host has no store target, or when
+the package has no tgf.
+
 The SDK package holds the license file of each library that its libraries
 compile in or link, in `share/licenses/<name>`: `parser-sdk` (the parser,
 `LICENSE.md`), `unordered_dense`, `unicode_tables`, `boost` (with the net
