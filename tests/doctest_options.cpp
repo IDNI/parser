@@ -484,6 +484,35 @@ TEST_CASE("reset_option writes the default into a bound field") {
 	f.repo.unbind("force");
 }
 
+TEST_CASE("reset_option makes an option not given") {
+	fixture f;
+	bool force = true;
+	REQUIRE(f.repo.bind("force", force).has_value());
+	REQUIRE(f.repo.set_text("force", "true").has_value());
+	REQUIRE(f.repo.set_text("count", "5").has_value());
+	REQUIRE(f.repo.given("force"));
+	REQUIRE(f.repo.given("count"));
+	REQUIRE(f.repo.reset_option("force").has_value());
+	REQUIRE(f.repo.reset_option("count").has_value());
+	CHECK_FALSE(f.repo.given("force"));
+	CHECK_FALSE(f.repo.given("count"));
+	f.repo.unbind("force");
+}
+
+TEST_CASE("reset makes the options of one owner not given") {
+	fixture f;
+	bool force = true;
+	REQUIRE(f.repo.bind("force", force).has_value());
+	REQUIRE(f.repo.set_text("force", "true").has_value());
+	REQUIRE(f.repo.set_text("count", "5").has_value());
+	REQUIRE(f.repo.given("force"));
+	REQUIRE(f.repo.given("count"));
+	f.repo.reset("run");
+	CHECK_FALSE(f.repo.given("force"));
+	CHECK_FALSE(f.repo.given("count"));
+	f.repo.unbind("force");
+}
+
 TEST_CASE("reset_option of an unknown name is an error") {
 	fixture f;
 	auto r = f.repo.reset_option("nope");
