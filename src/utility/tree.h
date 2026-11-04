@@ -23,6 +23,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <atomic>
+#include <thread>
 #include "ankerl/unordered_dense.h"
 #include "../defs.h"
 #include "tree_types.h"
@@ -180,6 +181,16 @@ private:
 /// Switch of the lock of the tree store of every node type, off by default.
 /// A program turns it on at its start, before a second thread.
 inline bool tree_store_lock = false;
+
+/// True on the first thread that calls it. True on each other thread
+/// only while tree_store_lock is on, because two threads share the tree store.
+inline bool thread_use_ok() {
+	static std::atomic<std::thread::id> first{};
+	const std::thread::id self = std::this_thread::get_id();
+	std::thread::id seen{};
+	if (first.compare_exchange_strong(seen, self)) return true;
+	return seen == self || tree_store_lock;
+}
 
 /**
  * @brief Binary tree (each node has left and right child)

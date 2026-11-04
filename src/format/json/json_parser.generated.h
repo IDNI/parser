@@ -359,6 +359,8 @@ struct json_parser : public idni::parser<char, char32_t>, public json_parser_non
 	}
 	// not safe for a grammar with dynamic grow: all objects share the grammar
 	static json_parser& thread_instance() {
+		[[maybe_unused]] thread_local const bool checked =
+			(assert(::idni::thread_use_ok()), true);
 		thread_local json_parser inst;
 		return inst;
 	}
