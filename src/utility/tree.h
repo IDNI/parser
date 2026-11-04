@@ -276,7 +276,8 @@ struct bintree {
 	 */
 	struct gc_pause {
 		gc_pause();
-		~gc_pause() { gc_pause_depth.fetch_sub(1, std::memory_order_relaxed); }
+		// release: the paused reads happen before the erase of the next gc
+		~gc_pause() { gc_pause_depth.fetch_sub(1, std::memory_order_release); }
 		gc_pause(const gc_pause&) = delete;
 		gc_pause& operator=(const gc_pause&) = delete;
 	};
