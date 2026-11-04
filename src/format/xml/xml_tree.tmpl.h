@@ -83,6 +83,70 @@ inline bool is(tref n, size_t nt) {
 	return n != nullptr && tree::get(n).is(nt);
 }
 
+namespace detail {
+
+inline constexpr uint64_t name_info_has_base = 1;
+inline constexpr uint64_t name_info_has_language = 2;
+
+inline tref name_info(tref n) {
+	const tree& t = tree::get(n);
+	tref c = t.left_child();
+	if (t.is(xml_parser::attr) && c != nullptr) c = tree::get(c).right_sibling();
+	return is(c, xml_parser::nonterminal::name) ? c : nullptr;
+}
+
+} // namespace detail
+
+inline std::string_view prefix(tref n) {
+	const std::string& q = tree::get(n).get_string();
+	const size_t c = q.find(':');
+	return c == std::string::npos ? std::string_view{}
+		: std::string_view(q).substr(0, c);
+}
+
+inline std::string_view local_name(tref n) {
+	const std::string& q = tree::get(n).get_string();
+	const size_t c = q.find(':');
+	return c == std::string::npos ? std::string_view(q)
+		: std::string_view(q).substr(c + 1);
+}
+
+inline std::string_view namespace_iri(tref n) {
+	const tref i = detail::name_info(n);
+	return i == nullptr ? std::string_view{}
+		: std::string_view(tree::get(i).get_string());
+}
+
+inline std::optional<std::string_view> base_iri(tref element) {
+	const tref i = detail::name_info(element);
+	if (i == nullptr
+			|| !(tree::get(i).value.data & detail::name_info_has_base))
+		return std::nullopt;
+	return std::string_view(
+		tree::get(tree::get(i).left_child()).get_string());
+}
+
+inline std::optional<std::string_view> language(tref element) {
+	const tref i = detail::name_info(element);
+	if (i == nullptr) return std::nullopt;
+	const tree& t = tree::get(i);
+	if (!(t.value.data & detail::name_info_has_language)) return std::nullopt;
+	tref c = t.left_child();
+	if (t.value.data & detail::name_info_has_base) c = tree::get(c).right_sibling();
+	return std::string_view(tree::get(c).get_string());
+}
+
+template <typename F> void for_each_attribute(tref element, F&& f) {
+	for (tref c : tree::get(element).children())
+		if (is(c, xml_parser::attr)) f(c);
+}
+
+template <typename F> void for_each_content(tref element, F&& f) {
+	for (tref c : tree::get(element).children())
+		if (!is(c, xml_parser::attr) && !is(c, xml_parser::nonterminal::name))
+			f(c);
+}
+
 inline std::ostream& operator<<(std::ostream& os, const node& n) {
 	return os << n.name() << (n.str.empty() ? "" : " \"" + n.str + "\"");
 }
