@@ -535,6 +535,8 @@ struct messages {
 		"The TLS handshake failed";
 	static constexpr sv net_remote_needs_tls =
 		"A remote address needs TLS";
+	static constexpr sv net_remote_serve_needs_tls =
+		"A remote server address needs TLS";
 	static constexpr sv net_tls_check_failed =
 		"The TLS check of the address failed";
 	static constexpr sv net_remote_listener_needs_tls =
