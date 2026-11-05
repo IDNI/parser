@@ -1177,6 +1177,35 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/version-license-stale-self-check.cmake")
+	# The build installs the SDK with tgf one time. The test builds only its
+	# consumer.
+	set(_tau_test_sdk_dir "${CMAKE_CURRENT_BINARY_DIR}/tau-test-sdk")
+	add_custom_target(tau_test_sdk ALL
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${_tau_test_sdk_dir}"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			${_tau_test_compiler_launcher_args}
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-test-install.cmake"
+		COMMENT "Installing the SDK of the SDK consumer tests"
+		USES_TERMINAL
+		VERBATIM)
+	add_test(NAME sdk_generate_parser_consumer
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/sdk-generate-parser-consumer"
+			"-DSDK_DIR=${_tau_test_sdk_dir}"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			${_tau_test_compiler_launcher_args}
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-generate-parser-self-check.cmake")
 	set(_tau_test_tgf_arg "")
 	if(TARGET tgf)
 		set(_tau_test_tgf_arg "-DTGF=$<TARGET_FILE:tgf>")

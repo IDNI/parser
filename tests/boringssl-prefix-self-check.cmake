@@ -95,6 +95,7 @@ configure_package_config_file(\"${_config_in}\"
 	INSTALL_DESTINATION cmake INSTALL_PREFIX \"\${_sdk}\"
 	PATH_VARS CMAKE_INSTALL_LIBDIR CMAKE_INSTALL_INCLUDEDIR)
 file(WRITE \"\${_sdk}/cmake/tauparserTargets.cmake\" \"\")
+file(WRITE \"\${_sdk}/cmake/generate-parser.cmake\" \"\")
 ${_outer}find_package(tauparser CONFIG REQUIRED PATHS \"\${_sdk}/cmake\"
 	NO_DEFAULT_PATH)
 message(STATUS \"sdk config: found\")
