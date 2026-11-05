@@ -549,6 +549,8 @@ void parser<C, T>::reset_indexes() {
 	}
 	snapshot_.clear(), revisit_.clear(), possible_nt_.clear(),
 		cache.clear(), dead_rules.clear(), bin_tnt.clear();
+	// the kept LR(0) automata hold dense tables too
+	lr0_.reset(), detail::drop_container(lr0_automata_);
 }
 
 template <typename C, typename T>

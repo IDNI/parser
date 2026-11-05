@@ -123,8 +123,12 @@ uint32_t lr0_automaton<C, T>::intern(std::vector<std::uint64_t> v,
 			&& stepped.insert(key_of(l)).second)
 			s.steps.push_back({ key_of(l), l, k });
 	}
-	std::stable_sort(s.waits.begin(), s.waits.end(),
-		[](const wait& a, const wait& b) { return a.nt < b.nt; });
+	// stable_sort takes a nothrow buffer and hides its allocation failure
+	std::sort(s.waits.begin(), s.waits.end(),
+		[](const wait& a, const wait& b) {
+			return std::tie(a.nt, a.prod, a.dot)
+				< std::tie(b.nt, b.prod, b.dot);
+		});
 	if (predicted) for (symbol& y : s.steps) {
 		if (y.k != kind::items && y.k != kind::mixed) continue;
 		y.guard_lo = static_cast<uint32_t>(s.guards.size());
@@ -134,8 +138,11 @@ uint32_t lr0_automaton<C, T>::intern(std::vector<std::uint64_t> v,
 					s.guards.push_back(static_cast<uint32_t>(prod_of(x)));
 		y.guard_n = static_cast<uint32_t>(s.guards.size()) - y.guard_lo;
 	}
-	s.items = std::move(v);
-	states.push_back(std::move(s));
+	// no move of a go map, because that move can fail in noexcept
+	state& t = states.emplace_back();
+	t.items = std::move(v), t.done = std::move(s.done);
+	t.ends = std::move(s.ends), t.steps = std::move(s.steps);
+	t.guards = std::move(s.guards), t.waits = std::move(s.waits);
 	return it->second;
 }
 template <typename C, typename T>
@@ -149,7 +156,6 @@ uint32_t lr0_automaton<C, T>::go(uint32_t s, std::uint64_t key) {
 		if (d < b.size() && key_of(b[d]) == key) v.push_back(x + 1);
 	}
 	const uint32_t r = intern(std::move(v), closes(key));
-	// intern can move the states, so the map is found again
 	states[s].go.emplace(key, r);
 	if (r != none) ++n_transitions;
 	return r;
@@ -294,12 +300,12 @@ struct lr0_recognizer {
 			return { blocks[r->block].data() + r->offset, r->size };
 		}
 		// true when the dead elements outgrow the live ones
-		bool kill(size_t k) requires sparse {
+		bool kill(size_t k, size_t compact_min) requires sparse {
 			auto it = refs.find(static_cast<uint32_t>(k));
 			if (it == refs.end()) return false;
 			dead += it->second.size, live -= it->second.size;
 			refs.erase(it);
-			return dead > live && dead >= block;
+			return dead > live && dead >= compact_min;
 		}
 		// An old block is freed as soon as its last live set has moved.
 		void compact() requires sparse {
@@ -319,6 +325,10 @@ struct lr0_recognizer {
 				place(*r, { old[ob].data() + r->offset, r->size });
 			}
 			dead = 0;
+		}
+		void drop() {
+			detail::drop_container(refs), detail::drop_container(blocks);
+			sets = live = dead = block_bytes = 0;
 		}
 		size_t bytes() const {
 			size_t r = block_bytes;
@@ -350,7 +360,7 @@ struct lr0_recognizer {
 	// complete no rule, so its waiters and its memo are dead.
 	std::vector<uint32_t> claims;
 	std::vector<size_t> dying;
-	size_t dead_origins = 0, peak_bytes = 0;
+	size_t dead_origins = 0, compactions = 0, peak_bytes = 0;
 	std::vector<uint32_t> done_here;
 	ankerl::unordered_dense::set<uint32_t> done_set;
 	ankerl::unordered_dense::set<std::uint64_t> predicted_here;
@@ -814,12 +824,12 @@ struct lr0_recognizer {
 				if (e.from < d) release(e.from);
 			for (const item& it : waiting_items.at(d))
 				if (it.from < d) release(it.from);
-			entries_full |= waiting.kill(d);
-			items_full |= waiting_items.kill(d);
+			entries_full |= waiting.kill(d, p.po.lr0_compact_min);
+			items_full |= waiting_items.kill(d, p.po.lr0_compact_min);
 		}
 		if (entries_full) waiting.compact();
 		if (items_full) waiting_items.compact();
-		if (entries_full || items_full) sweep_memo();
+		if (entries_full || items_full) ++compactions, sweep_memo();
 	}
 	// A key of a dead origin gives no more completions.
 	void sweep_memo() {
@@ -835,8 +845,9 @@ struct lr0_recognizer {
 			li.insert(li.end(), memo_items.begin() + t.items,
 				memo_items.begin() + t.items + t.n_items);
 		}
-		std::swap(memo, live), std::swap(memo_entries, le);
-		std::swap(memo_items, li);
+		// a copy, because the move of a dense table allocates in noexcept
+		memo = live;
+		std::swap(memo_entries, le), std::swap(memo_items, li);
 	}
 	size_t closed_bytes() const {
 		return memo.size() * (sizeof(std::uint64_t) + sizeof(targets))
@@ -848,8 +859,8 @@ struct lr0_recognizer {
 	// The build reads only the completed items and the automaton.
 	void finish() {
 		auto drop = [](auto& c) {
-			std::decay_t<decltype(c)> e;
-			std::swap(c, e);
+			if constexpr (requires { c.drop(); }) c.drop();
+			else detail::drop_container(c);
 		};
 		drop(waiting), drop(waiting_items), drop(open), drop(memo),
 		drop(memo_entries), drop(memo_items), drop(claims), drop(dying),
@@ -936,6 +947,7 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 		cnt.lr0_chart_kb = lr->chart_bytes() / 1024;
 		cnt.lr0_chart_peak_kb = lr->peak_bytes / 1024;
 		cnt.lr0_dead_origins = lr->dead_origins;
+		cnt.lr0_compactions = lr->compactions;
 	}
 #endif
 	if (tree) lr->finish(), lr0_ = std::move(lr);
