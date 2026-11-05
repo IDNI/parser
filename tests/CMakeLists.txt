@@ -65,7 +65,8 @@ if(EMSCRIPTEN)
 		target_compile_features(${target} PRIVATE cxx_std_23)
 		target_include_directories(${target} PRIVATE
 			${PROJECT_SOURCE_DIR}/src
-			${PROJECT_SOURCE_DIR}/src/tgf)
+			${PROJECT_SOURCE_DIR}/src/tgf
+			${TAU_PARSER_GENERATED_INCLUDE_DIR})
 		if(TARGET unordered_dense)
 			target_link_libraries(${target} PRIVATE unordered_dense)
 		endif()
@@ -123,7 +124,8 @@ foreach(X IN LISTS TESTS)
 	endif()
 endforeach()
 
-set(DOCTEST_HEADER "${PROJECT_SOURCE_DIR}/src/doctest.h" CACHE PATH "Doctest header")
+set(DOCTEST_HEADER "${TAU_PARSER_GENERATED_INCLUDE_DIR}/doctest.h"
+	CACHE PATH "Doctest header")
 if (NOT EXISTS "${DOCTEST_HEADER}")
 	set(DOCTEST_VERSION "2.4.11")
 	set(DOCTEST_URL
@@ -144,6 +146,8 @@ if (NOT EXISTS "${DOCTEST_HEADER}")
 endif ()
 
 add_library(doctest INTERFACE)
+get_filename_component(_doctest_dir "${DOCTEST_HEADER}" DIRECTORY)
+target_include_directories(doctest INTERFACE "${_doctest_dir}")
 target_compile_definitions(doctest INTERFACE TAU_USE_DOCTEST)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 	# clang accepts an unknown -Wno-* silently, so probe the positive form
@@ -1098,6 +1102,15 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
+	add_test(NAME version_license_stale
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/version-license-stale"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/version-license-stale-self-check.cmake")
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 	add_test(NAME sdk_consumer_wasm_net
