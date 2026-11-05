@@ -600,6 +600,7 @@ endif()
 # file and REPL commands. Requires the tgf tool and a configured release wasm
 # tree, whose tgf.js the dev run builds before ctest.
 if(TARGET tgf AND NOT WIN32)
+	include("${PROJECT_SOURCE_DIR}/cmake/wasm-host-test.cmake")
 	include("${PROJECT_SOURCE_DIR}/cmake/emsdk-node.cmake")
 	tau_parser_wasm_tree_node(_wasm_node
 		"${PROJECT_SOURCE_DIR}/build/release-wasm")
@@ -612,24 +613,32 @@ if(TARGET tgf AND NOT WIN32)
 	endif()
 	if(_wasm_node)
 		message(STATUS "native wasm tests run under ${_wasm_node}")
+		set(_tgf_wasm_js "${PROJECT_SOURCE_DIR}/build/release-wasm/tgf.js")
+		tau_wasm_host_skip_prefix(_wasm_skip_prefix "${_tgf_wasm_js}")
 		add_test(NAME tgf_wasm_parity
-			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_parity.sh"
+			COMMAND ${_wasm_skip_prefix}
+				sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_parity.sh"
 				$<TARGET_FILE:tgf>
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf"
 				${_wasm_node} --
 				"grammar" "p x = 0 || y = 1" "p x = 2" "quit")
+		tau_wasm_host_skip_properties(tgf_wasm_parity)
 		add_test(NAME tgf_wasm_reload
-			COMMAND ${_wasm_node}
+			COMMAND ${_wasm_skip_prefix}
+				${_wasm_node}
 				"${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_reload.js"
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny.tgf"
 				"${PROJECT_SOURCE_DIR}/src/format/json/json.tgf")
+		tau_wasm_host_skip_properties(tgf_wasm_reload)
 		# The real tgf.js program (not require()), run from host paths
 		# under /tmp; the grammar mount and the cwd both cover /tmp.
 		add_test(NAME tgf_wasm_cli_paths
-			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_cli_paths.sh"
+			COMMAND ${_wasm_skip_prefix}
+				sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_cli_paths.sh"
 				"${PROJECT_SOURCE_DIR}/build/release-wasm/tgf.js"
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny.tgf"
 				${_wasm_node})
+		tau_wasm_host_skip_properties(tgf_wasm_cli_paths)
 	elseif(EXISTS "${PROJECT_SOURCE_DIR}/build/release-wasm/CMakeCache.txt")
 		message(STATUS "native wasm tests skipped: no node command was found")
 	else()
