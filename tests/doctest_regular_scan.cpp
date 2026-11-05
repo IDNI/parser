@@ -8,6 +8,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "parser.h"
+#include "recoders.h"
 #include "grammar_inspector.h"
 
 #include <fstream>
@@ -36,25 +37,34 @@ size_t counter(const diagnostics::report& rep, const string& name) {
 	return regex_search(text, m, re) ? stoul(m[1]) : 0;
 }
 
+template<typename Tt>
+string tree_text(tref t) {
+	return t ? parser<char, Tt>::tree::get(t).print_to_str() : string();
+}
+
 string text(tref t) {
-	return t ? parser<char>::tree::get(t).print_to_str() : string();
+	return tree_text<char>(t);
 }
 
 // Parses each input with the scan off and on, and compares the trees.
+template<typename Tt>
 void compare(const string& src, const vector<string>& inputs, tally& t,
 	bool build_shaping = false)
 {
 	options_repository repo;
 	options_scope scope(repo);
-	nonterminals<char> nts;
-	auto gr = tgf<char>::from_string(nts, src);
+	nonterminals<char, Tt> nts;
+	auto gr = tgf<char, Tt>::from_string(nts, src);
 	ostringstream rep;
 	gr.report().print(rep);
 	INFO(rep.str());
 	REQUIRE(gr.has_value());
-	grammar<char> g(std::move(gr).value());
+	grammar<char, Tt> g(std::move(gr).value());
 	REQUIRE(g.bind_options().has_value());
-	parser<char> p(g);
+	typename parser<char, Tt>::options popt{};
+	if constexpr (std::is_same_v<Tt, char32_t>)
+		popt = default_parser_options<char, char32_t>();
+	parser<char, Tt> p(g, popt);
 	REQUIRE(p.bind_options().has_value());
 	REQUIRE(repo.set("build-shaping", option_value(build_shaping))
 		.has_value());
@@ -64,13 +74,15 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 		REQUIRE(repo.set("regular-scan", option_value(false)).has_value());
 		// a tref of one parse is not valid after the next parse
 		auto off = p.parse(in.data(), in.size());
-		const string off_raw = text(off.found ? off.get_bintree() : nullptr);
-		const string off_shaped = text(off.found
+		const string off_raw = tree_text<Tt>(
+			off.found ? off.get_bintree() : nullptr);
+		const string off_shaped = tree_text<Tt>(off.found
 			? off.get_shaped_bintree() : nullptr);
 		REQUIRE(repo.set("regular-scan", option_value(true)).has_value());
 		auto on = p.parse(in.data(), in.size());
-		const string on_raw = text(on.found ? on.get_bintree() : nullptr);
-		const string on_shaped = text(on.found
+		const string on_raw = tree_text<Tt>(
+			on.found ? on.get_bintree() : nullptr);
+		const string on_shaped = tree_text<Tt>(on.found
 			? on.get_shaped_bintree() : nullptr);
 		t.span_parses += counter(on.report(), "regular span parses");
 		t.found += off.found;
@@ -168,10 +180,16 @@ TEST_SUITE("regular scan: the grammar test files") {
 		tally t, ts;
 		for (const auto& [grammar_file, test_file] : files) {
 			const auto inputs = test_inputs(test_file);
+			const string src = read_file(grammar_file);
 			CAPTURE(test_file);
 			CHECK(!inputs.empty());
-			compare(read_file(grammar_file), inputs, t);
-			compare(read_file(grammar_file), inputs, ts, true);
+			if (grammar_file == string("tests/fixtures/lookahead.tgf")) {
+				compare<char32_t>(src, inputs, t);
+				compare<char32_t>(src, inputs, ts, true);
+			} else {
+				compare<char>(src, inputs, t);
+				compare<char>(src, inputs, ts, true);
+			}
 		}
 		check(t);
 		check(ts, false);
@@ -186,8 +204,8 @@ TEST_SUITE("regular scan: the cases") {
 		const string g = "@trim children e.\n"
 			"start => 'a' e 'b'.\n"
 			"e => 'x'*.\n";
-		compare(g, words("abx", 4), t);
-		compare(g, words("abx", 4), ts, true);
+		compare<char>(g, words("abx", 4), t);
+		compare<char>(g, words("abx", 4), ts, true);
 		check(t);
 		check(ts, false);
 	}
@@ -197,8 +215,8 @@ TEST_SUITE("regular scan: the cases") {
 		const string g = "@trim children w.\n"
 			"start => w ('b' | 'c')?.\n"
 			"w => 'a'+ !>'b'.\n";
-		compare(g, words("abc", 4), t);
-		compare(g, words("abc", 4), ts, true);
+		compare<char>(g, words("abc", 4), t);
+		compare<char>(g, words("abc", 4), ts, true);
 		check(t);
 		check(ts, false);
 	}
@@ -208,8 +226,8 @@ TEST_SUITE("regular scan: the cases") {
 		const string g = "@trim children w.\n"
 			"start => 'b'? w.\n"
 			"w => <!'b' 'a'+.\n";
-		compare(g, words("ab", 4), t);
-		compare(g, words("ab", 4), ts, true);
+		compare<char>(g, words("ab", 4), t);
+		compare<char>(g, words("ab", 4), ts, true);
 		check(t);
 		check(ts, false);
 	}
@@ -220,8 +238,8 @@ TEST_SUITE("regular scan: the cases") {
 			"@trim children w.\n"
 			"start => w 'b'?.\n"
 			"w => 'a'+ eof | 'a'.\n";
-		compare(g, words("ab", 4), t);
-		compare(g, words("ab", 4), ts, true);
+		compare<char>(g, words("ab", 4), t);
+		compare<char>(g, words("ab", 4), ts, true);
 		check(t);
 		check(ts, false);
 	}
@@ -232,8 +250,8 @@ TEST_SUITE("regular scan: the cases") {
 			"start => w & ~kw.\n"
 			"w => 'a'+ 'b'*.\n"
 			"kw => \"ab\".\n";
-		compare(g, words("ab", 4), t);
-		compare(g, words("ab", 4), ts, true);
+		compare<char>(g, words("ab", 4), t);
+		compare<char>(g, words("ab", 4), ts, true);
 		check(t);
 		check(ts, false);
 	}
@@ -244,8 +262,8 @@ TEST_SUITE("regular scan: the cases") {
 			"start => x & ~w.\n"
 			"x => ('a' | 'b')+.\n"
 			"w => 'a'+.\n";
-		compare(g, words("ab", 4), t);
-		compare(g, words("ab", 4), ts, true);
+		compare<char>(g, words("ab", 4), t);
+		compare<char>(g, words("ab", 4), ts, true);
 		check(t);
 		check(ts, false);
 	}
@@ -256,8 +274,8 @@ TEST_SUITE("regular scan: the cases") {
 			"start => x ' ' w | x.\n"
 			"x => 'a'+.\n"
 			"w => ~'b'.\n";
-		compare(g, words("ab ", 4), t);
-		compare(g, words("ab ", 4), ts, true);
+		compare<char>(g, words("ab ", 4), t);
+		compare<char>(g, words("ab ", 4), ts, true);
 		check(t);
 		check(ts, false);
 	}
@@ -270,8 +288,8 @@ TEST_SUITE("regular scan: the cases") {
 		auto inputs = words("abc|", 4);
 		inputs.push_back("a|bxx");
 		inputs.push_back("a|bc");
-		compare(g, inputs, t);
-		compare(g, inputs, ts, true);
+		compare<char>(g, inputs, t);
+		compare<char>(g, inputs, ts, true);
 		check(t);
 		check(ts);
 	}
@@ -282,8 +300,8 @@ TEST_SUITE("regular scan: the cases") {
 			"start => w (' ' w)* ('-' | '+')? x.\n"
 			"w => ('a' | 'b')+ 'c'?.\n"
 			"x => ('a' 'b')* 'c'.\n";
-		compare(g, words("ab -c", 4), t);
-		compare(g, words("ab -c", 4), ts, true);
+		compare<char>(g, words("ab -c", 4), t);
+		compare<char>(g, words("ab -c", 4), ts, true);
 		check(t);
 		check(ts, false);
 	}
@@ -297,8 +315,8 @@ TEST_SUITE("regular scan: the cases") {
 			"tr => 'a'+.\n"
 			"c => 'b' 'b'?.\n"
 			"ct => 'c'+.\n";
-		compare(g, words("abc", 5), t);
-		compare(g, words("abc", 5), ts, true);
+		compare<char>(g, words("abc", 5), t);
+		compare<char>(g, words("abc", 5), ts, true);
 		check(t);
 		check(ts, false);
 	}
@@ -309,8 +327,8 @@ TEST_SUITE("regular scan: the cases") {
 			"start => (id & ew) \"+\".\n"
 			"id => alpha+.\n"
 			"ew => any* alpha.\n";
-		compare(g, { "ab+", "if+" }, t);
-		compare(g, { "ab+", "if+" }, ts, true);
+		compare<char>(g, { "ab+", "if+" }, t);
+		compare<char>(g, { "ab+", "if+" }, ts, true);
 		check(t);
 		check(ts);
 	}
@@ -323,8 +341,8 @@ TEST_SUITE("regular scan: the cases") {
 			"item => digit+ | '(' _ list _ ')'.\n"
 			"_ => space*.\n";
 		const vector<string> inputs{ "1", "1,2", "12 , (3, 4), 5", "((1))" };
-		compare(g, inputs, t);
-		compare(g, inputs, ts, true);
+		compare<char>(g, inputs, t);
+		compare<char>(g, inputs, ts, true);
 		check(t);
 		check(ts);
 	}
@@ -334,8 +352,8 @@ TEST_SUITE("regular scan: the cases") {
 		const string g = "start => x (' ' x)*.\n"
 			"x => w ('-' w)?.\n"
 			"w => 'a'+ !>'b' | 'b'.\n";
-		compare(g, words("ab -", 4), t);
-		compare(g, words("ab -", 4), ts, true);
+		compare<char>(g, words("ab -", 4), t);
+		compare<char>(g, words("ab -", 4), ts, true);
 		check(t);
 		check(ts, false);
 	}
