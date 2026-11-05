@@ -16,13 +16,47 @@ cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 # cycle -- the tool cannot generate the parser it needs in order to exist.
 # Those parsers' generated files stay committed in the source tree instead.
 function(generate_parser tgf_filename)
-	if(NOT TARGET ${TAU_TGF_DEPEND})
+	if(CMAKE_CROSSCOMPILING AND NOT TAU_TGF_EXECUTABLE)
 		message(FATAL_ERROR
-			"generate_parser(${tgf_filename}): no '${TAU_TGF_DEPEND}' target -- "
-			"enable TAU_PARSER_BUILD_TGF before anything links a generated parser")
+			"generate_parser(${tgf_filename}): set TAU_TGF_EXECUTABLE to a "
+			"host tgf; resolve one with tau_deps_resolve_host_tgf() from "
+			"cmake/tau-deps.cmake")
+	endif()
+	if(NOT TAU_TGF_EXECUTABLE AND NOT TAU_TGF_DEPEND)
+		message(FATAL_ERROR
+			"generate_parser(${tgf_filename}): the SDK has no tgf; set "
+			"TAU_TGF_EXECUTABLE or install the SDK with tgf")
+	endif()
+
+	set(_tgf_cmd "${TAU_TGF_EXECUTABLE}")
+	set(_tgf_depends "")
+	if(TAU_TGF_EXECUTABLE AND NOT TAU_TGF_DEPEND)
+		if(NOT IS_ABSOLUTE "${TAU_TGF_EXECUTABLE}")
+			message(FATAL_ERROR
+				"generate_parser(${tgf_filename}): TAU_TGF_EXECUTABLE "
+				"must be an absolute path")
+		endif()
+		if(NOT EXISTS "${TAU_TGF_EXECUTABLE}")
+			message(FATAL_ERROR
+				"generate_parser(${tgf_filename}): TAU_TGF_EXECUTABLE "
+				"'${TAU_TGF_EXECUTABLE}' is missing")
+		endif()
+		set(_tgf_depends "${TAU_TGF_EXECUTABLE}")
+	elseif(TARGET ${TAU_TGF_DEPEND})
+		if(NOT _tgf_cmd)
+			set(_tgf_cmd "$<TARGET_FILE:${TAU_TGF_DEPEND}>")
+		endif()
+		set(_tgf_depends ${TAU_TGF_DEPEND})
+	else()
+		message(FATAL_ERROR
+			"generate_parser(${tgf_filename}): no usable tgf; set "
+			"TAU_TGF_EXECUTABLE or install the SDK with tgf")
 	endif()
 
 	get_filename_component(_stem "${tgf_filename}" NAME_WE)
+	get_filename_component(_tgf_abs "${tgf_filename}" ABSOLUTE)
+	get_filename_component(_tgf_dir "${_tgf_abs}" DIRECTORY)
+	get_filename_component(_tgf_base "${_tgf_abs}" NAME)
 	set(_out_dir "${CMAKE_BINARY_DIR}/generated/parser/${_stem}")
 	set(_header "${_out_dir}/${_stem}_parser.generated.h")
 	set(_source "${_out_dir}/${_stem}_parser.generated.cpp")
@@ -30,9 +64,10 @@ function(generate_parser tgf_filename)
 	add_custom_command(
 		OUTPUT "${_header}" "${_source}"
 		COMMAND ${CMAKE_COMMAND} -E make_directory "${_out_dir}"
-		COMMAND ${TAU_TGF_EXECUTABLE} "${tgf_filename}" gen
+		COMMAND ${_tgf_cmd} "${_tgf_base}" gen
 			--header-only false --output-dir "${_out_dir}"
-		DEPENDS ${TAU_TGF_DEPEND} "${tgf_filename}"
+		DEPENDS ${_tgf_depends} "${_tgf_abs}"
+		WORKING_DIRECTORY "${_tgf_dir}"
 		COMMENT "Generating parser from ${_stem}.tgf"
 		VERBATIM)
 
