@@ -160,6 +160,89 @@ static std::string report_text(const diagnostics::report& rep) {
 	return os.str();
 }
 
+static bool report_has_remote_tls_refusal(const diagnostics::report& rep) {
+	return report_text(rep).find(parser_strings::messages::net_remote_serve_needs_tls)
+		!= std::string::npos;
+}
+
+static const htref& bad_attach_session_fields() {
+	static const htref fields = jt::geth(jt::build_object({
+		jt::build_pair("session",
+			jt::build_string(std::string(32, '0'))) }));
+	return fields;
+}
+
+static tgf_connect_options connect_opt(connect_target target) {
+	tgf_connect_options opt;
+	opt.client.target = std::move(target);
+	opt.client.open_fields = bad_attach_session_fields();
+	opt.status = false;
+	return opt;
+}
+
+TEST_SUITE("connect: require tls for a remote host") {
+	using msg = parser_strings::messages;
+	constexpr const char* remote_host = "192.0.2.1";
+
+	TEST_CASE("plain remote host needs tls") {
+		tgf_connect_options opt;
+		opt.client.target = { .kind = line_transport_kind::tcp,
+			.host = remote_host, .port = 1 };
+		auto r = tgf_connect_run(opt);
+		CHECK_FALSE(r.has_value());
+		CHECK(report_text(r.report()).find(msg::net_remote_serve_needs_tls)
+			!= std::string::npos);
+	}
+
+	TEST_CASE("tgf:// remote address needs tls") {
+		auto t = parse_connect_iri("tgf://192.0.2.1:1");
+		REQUIRE(t.has_value());
+		tgf_connect_options opt;
+		opt.client.target = std::move(t).value();
+		auto r = tgf_connect_run(opt);
+		CHECK_FALSE(r.has_value());
+		CHECK(report_text(r.report()).find(msg::net_remote_serve_needs_tls)
+			!= std::string::npos);
+	}
+
+	TEST_CASE("loopback names pass the check") {
+		serve_fixture f;
+		for (const char* host : { "127.0.0.1", "localhost", "::1" }) {
+			CAPTURE(host);
+			auto ok = tgf_connect_run(connect_opt({ .kind =
+				line_transport_kind::tcp, .host = host,
+				.port = f.bound_port() }));
+			CHECK_FALSE(report_has_remote_tls_refusal(ok.report()));
+		}
+		auto bad = tgf_connect_run(connect_opt({ .kind =
+			line_transport_kind::tcp, .host = remote_host, .port = 1 }));
+		CHECK_FALSE(bad.has_value());
+		CHECK(report_has_remote_tls_refusal(bad.report()));
+	}
+
+	TEST_CASE("ws:// remote address needs tls") {
+		auto t = parse_connect_iri("ws://192.0.2.1:1/");
+		REQUIRE(t.has_value());
+		auto r = tgf_connect_run(connect_opt(std::move(t).value()));
+		CHECK_FALSE(r.has_value());
+		CHECK(report_has_remote_tls_refusal(r.report()));
+	}
+
+	TEST_CASE("tgfs:// to a remote address passes the check") {
+		auto secure = parse_connect_iri("tgfs://192.0.2.1:1");
+		REQUIRE(secure.has_value());
+		tgf_connect_options opt = connect_opt(std::move(secure).value());
+		opt.client.limits.connect_timeout_seconds = 2;
+		auto ok = tgf_connect_run(opt);
+		CHECK_FALSE(report_has_remote_tls_refusal(ok.report()));
+		auto plain = parse_connect_iri("tgf://192.0.2.1:1");
+		REQUIRE(plain.has_value());
+		auto bad = tgf_connect_run(connect_opt(std::move(plain).value()));
+		CHECK_FALSE(bad.has_value());
+		CHECK(report_has_remote_tls_refusal(bad.report()));
+	}
+}
+
 TEST_CASE("connect: grammar, load, parse, quit and attach again") {
 	serve_fixture f;
 
@@ -664,5 +747,11 @@ TEST_CASE("tgf-connect: the inputs it refuses") {
 		.find("one server address at most") != std::string::npos);
 	CHECK(stderr_of({ "localhost:1", "-p", "1" })
 		.find("either as an address argument") != std::string::npos);
+	CHECK(stderr_of({ "-H", "192.0.2.1", "-p", "1" })
+		.find(parser_strings::messages::net_remote_serve_needs_tls)
+		!= std::string::npos);
+	CHECK(stderr_of({ "tgf://192.0.2.1:1" })
+		.find(parser_strings::messages::net_remote_serve_needs_tls)
+		!= std::string::npos);
 }
 #endif

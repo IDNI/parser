@@ -122,13 +122,15 @@ A SIGINT or SIGTERM stops the server and ends its sessions.
 
     tgf connect
     tgf connect -p 5000
-    tgf connect tgf://example.org:5000
+    tgf connect tgfs://example.org:5000
     tgf connect [::1]:5000
     tgf g.tgf connect --session 0123456789abcdef0123456789abcdef
 
 `connect` reaches the server at `--host` (`-H`, `localhost` by default)
-on `--port` (`-p`, 4000 by default). Port 0 is an error. An address
-argument gives the host and the port instead. It has one of these forms:
+on `--port` (`-p`, 4000 by default). That path is plain TCP and accepts
+a loopback host only. A remote server needs a `tgfs://` or `wss://`
+address argument. Port 0 is an error. An address argument gives the host
+and the port instead. It has one of these forms:
 
 - `tgf://<host>[:<port>][/]`
 - `tgfs://<host>[:<port>][/]`, the same over TLS
@@ -139,7 +141,10 @@ argument gives the host and the port instead. It has one of these forms:
 A missing port is 4000. Another scheme, a path, a query, a fragment, user
 info or a bad port is an error that names the address. An address argument
 together with `--host` or `--port` is an error. Only the command line
-counts here, not a default or an environment value. The client resolves the
+counts here, not a default or an environment value. A plain `tgf://`,
+`ws://` or `--host` target that is not a loopback address is an error
+before any connect attempt. Use `tgfs://` or `wss://` for a remote host.
+The client resolves the
 host and tries each of its addresses. A host that does not resolve gives
 an error with the host. A failed connect gives an error with the host and
 the port. On glibc, a non-ASCII host name resolves through IDN. Without
@@ -206,7 +211,7 @@ headers, the same as `TAU_PARSER_BUILD_SERVE`.
         [--session ID] [--json] [--colors BOOL] [--legacy-repl]
 
     tgf-connect -p 5000
-    tgf-connect g.tgf tgf://example.org:5000
+    tgf-connect g.tgf tgfs://example.org:5000
 
 The options and the address forms are those of `tgf connect`. An argument
 that names a file or ends in `.tgf` is the grammar file. Any other argument
