@@ -130,11 +130,16 @@ if(_websocket_wasm_net)
 	if(NOT _websocket_probe STREQUAL "0")
 		message(FATAL_ERROR "The wasm test emulator needs JSPI and the browser-style WebSocket API.")
 	endif()
+	include("${PROJECT_SOURCE_DIR}/cmake/wasm-host-test.cmake")
 	set(_websocket_wasm "${_websocket_wasm_dir}/tests/net/doctest_line_websocket_wasm.js")
+	tau_wasm_host_skip_prefix(_wasm_skip_prefix "${_websocket_wasm}")
 	add_test(NAME doctest_line_websocket_wasm
-		COMMAND ${_websocket_emulator} "${CMAKE_CURRENT_SOURCE_DIR}/run_websocket_test.cjs"
+		COMMAND ${_wasm_skip_prefix}
+			${_websocket_emulator}
+			"${CMAKE_CURRENT_SOURCE_DIR}/run_websocket_test.cjs"
 			--peer $<TARGET_FILE:line_websocket_peer>
 			--wasm "${_websocket_wasm}" -- ${_websocket_emulator})
+	tau_wasm_host_skip_properties(doctest_line_websocket_wasm)
 	# The launcher gives 77 while the wasm build has no test output.
 	set_tests_properties(doctest_line_websocket_wasm PROPERTIES TIMEOUT 120
 		SKIP_RETURN_CODE 77)
