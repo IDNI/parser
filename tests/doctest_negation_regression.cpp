@@ -589,7 +589,7 @@ struct g13_result {
 };
 
 static g13_result g13_parse(const string& input, bool gc,
-	bool scan_off = false)
+	bool scan_off = false, bool lr0 = parse_defaults().lr0_states)
 {
 	g13_result out;
 	nonterminals<char> nts;
@@ -600,6 +600,7 @@ static g13_result g13_parse(const string& input, bool gc,
 	parser<char>::parse_options popt = {
 		.measure_counters = true, .enable_gc = gc, .gc_lag = 1 };
 	if (scan_off) popt.regular_scan = false;
+	popt.lr0_states = lr0;
 	auto r = p.parse(input.data(), input.size(), popt);
 	out.found = r.found;
 	for (const auto& n : r.report().nodes())
@@ -607,13 +608,13 @@ static g13_result g13_parse(const string& input, bool gc,
 			out.attempts = n.value;
 	if (!r.found) return out;
 	const size_t plain = g.nt("plain").n(), quant = g.nt("quant").n();
-	auto count = [&](tref c) {
+	auto count_nt = [&](tref c) {
 		const auto& t = parser<char>::tree::get(c);
 		if (t.is_nt() && t.value.first.n() == plain) ++out.plain;
 		if (t.is_nt() && t.value.first.n() == quant) ++out.quant;
 		return true;
 	};
-	pre_order<parser<char>::pnode>(r.get_shaped_tree2()).visit(count);
+	pre_order<parser<char>::pnode>(r.get_shaped_tree2()).visit(count_nt);
 	return out;
 }
 
@@ -630,10 +631,12 @@ TEST_CASE("G13: each statement keeps its reading") {
 
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 TEST_CASE("G13: conjunction attempts grow linearly with the input") {
-	auto half = g13_parse(g13_input(10), false, true);
-	auto full = g13_parse(g13_input(20), false, true);
-	REQUIRE(half.attempts > 0);
-	CHECK(full.attempts <= 2 * half.attempts + 20);
+	for (bool lr0 : { false, true }) {
+		auto half = g13_parse(g13_input(10), false, true, lr0);
+		auto full = g13_parse(g13_input(20), false, true, lr0);
+		REQUIRE(half.attempts > 0);
+		CHECK(full.attempts <= 2 * half.attempts + 20);
+	}
 }
 #endif
 
