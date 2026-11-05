@@ -645,6 +645,13 @@ struct lr0_recognizer {
 		auto& grp = it->second;
 		if (fresh && x.from == n) grp.value = p.conjuncts_empty_here(x.prod)
 			? conj_value::yes : conj_value::no;
+		// a negated conjunct that matches the span fails it at once, so a
+		// negation open since an early position costs no solver run here
+		if (grp.value == conj_value::unknown && p.negative(x)) {
+			MC(p.count(p.cnt.conjunction_failures);)
+			grp.value = conj_value::no;
+			grp.items.clear();
+		}
 		if (grp.value == conj_value::yes) return false;
 		if (grp.value == conj_value::no) return true;
 		if (std::find(grp.items.begin(), grp.items.end(), x)
