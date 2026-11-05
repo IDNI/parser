@@ -1926,10 +1926,12 @@ TEST_SUITE("AMB wrapping with TGF shaping") {
 			for (auto& pack : kv.second) {
 				for (auto& pn : pack) {
 					if (!pn->first.nt()) continue;
-					INFO("pack member " << pn->first
+					std::ostringstream pack_msg;
+					pack_msg << "pack member " << pn->first
 						<< " [" << pn->second[0]
 						<< "," << pn->second[1]
-						<< "] missing from forest");
+						<< "] missing from forest";
+					INFO(pack_msg.str());
 					CHECK(fo->g.count(pn) > 0);
 				}
 			}
@@ -4105,8 +4107,8 @@ TEST_SUITE("parser tree: chart index") {
 		for (auto tp : { parse_tree_path::bintree_path,
 			parse_tree_path::forest_path })
 		{
-			INFO("binarize " << bin << ", tree path "
-				<< static_cast<int>(tp));
+			INFO((string("binarize ") + to_string(bin) + ", tree path "
+				+ to_string(static_cast<int>(tp))));
 			parser<char>::options o;
 			o.binarize = bin;
 			parser<char> p(g, o);
@@ -4123,7 +4125,7 @@ TEST_SUITE("parser tree: chart index") {
 			for (std::string_view name : { "sorted_citem",
 				"rsorted_citem" })
 			{
-				INFO("index " << name);
+				INFO((string("index ") + string(name)));
 				std::vector<int64_t> sizes;
 				for (size_t i = 0; i != rep.nodes().size(); ++i)
 					if (rep.str(rep.nodes()[i].key) == name)

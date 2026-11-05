@@ -207,7 +207,7 @@ TEST_CASE("a node that two alternatives share keeps its tree") {
 	nonterminals<char> nts;
 	auto g = load(nts, listed_list);
 	for (bool gc : { false, true }) {
-		INFO("gc " << gc);
+		INFO((std::string("gc ") + std::to_string(gc)));
 		auto two = build(g, "abc;abc;", gc);
 		REQUIRE(two.found);
 		CHECK(two.trees == 4);
@@ -234,7 +234,7 @@ TEST_CASE("a cycle cut keeps the tree of each open path") {
 		"a => b | 'x'.\n"
 		"b => a | 'x'.\n");
 	for (bool gc : { false, true }) {
-		INFO("gc " << gc);
+		INFO((std::string("gc ") + std::to_string(gc)));
 		auto r = build(g, "x", gc);
 		REQUIRE(r.found);
 		CHECK(r.trees == 2);
@@ -249,7 +249,7 @@ TEST_CASE("a lifted helper of a listed node keeps the shared nodes") {
 		"list => item+.\n"
 		"item => \"abc;\" | \"abc\" | ';'.\n");
 	for (bool gc : { false, true }) {
-		INFO("gc " << gc);
+		INFO((std::string("gc ") + std::to_string(gc)));
 		auto r = build(g, "abc;abc;", gc);
 		REQUIRE(r.found);
 		CHECK(r.trees == 2);
