@@ -141,11 +141,27 @@ std::optional<std::string_view> language(tref element);
 template <typename F> void for_each_attribute(tref element, F&& f);
 template <typename F> void for_each_content(tref element, F&& f);
 
+struct c14n_options {
+	// When true, write @p element and its descendants; else only its content.
+	bool whole_element = true;
+	bool with_comments = false;
+	// InclusiveNamespaces PrefixList tokens, including #default when needed.
+	std::vector<std::string> inclusive_prefixes;
+	// An ancestor of the element; its namespace declarations seed the walk.
+	tref namespace_context = nullptr;
+};
+
+// Exclusive XML Canonicalization 1.0 of an element subtree.
+// Read with read_options.keep_comments to keep processing instructions.
+std::string exclusive_canonical(tref element,
+	const c14n_options& o = {});
+
 } // namespace idni::format::xml
 
 #include "xml.tmpl.h"
 #include "xml_tree.tmpl.h"
 #include "xml_tree_builders.tmpl.h"
 #include "xml_tree_from_parser.tmpl.h"
+#include "xml_c14n.tmpl.h"
 
 #endif // __IDNI__PARSER__FORMAT__XML_H__
