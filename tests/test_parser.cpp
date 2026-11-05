@@ -620,18 +620,33 @@ int main(int argc, char **argv)
 		, string("a"));
 
 		TEST("stress", "input")
-		ifstream t("./tests/stress_test.txt");
-		stringstream input;
-		input << t.rdbuf();
-		run_test_tgf("start => '(' start ')' start | null.",
-			input.str());
-		t.close();
+		const string stress_input_path =
+			string(PROJECT_SOURCE_DIR) + "/tests/stress_test.txt";
+		ifstream t(stress_input_path);
+		if (!t.is_open()) {
+			cout << "\t# FAILED stress input missing: "
+				<< stress_input_path << endl;
+			testing::failed = true;
+		} else {
+			stringstream input;
+			input << t.rdbuf();
+			run_test_tgf("start => '(' start ')' start | null.",
+				input.str());
+		}
 
 		TEST("stress", "gram_long")
-		ifstream t1("./tests/stress_test1.txt");
-		stringstream gram;
-		gram << t1.rdbuf();
-		run_test_tgf(gram.str().c_str(), "");
+		const string stress_grammar_path =
+			string(PROJECT_SOURCE_DIR) + "/tests/stress_test1.txt";
+		ifstream t1(stress_grammar_path);
+		if (!t1.is_open()) {
+			cout << "\t# FAILED stress grammar missing: "
+				<< stress_grammar_path << endl;
+			testing::failed = true;
+		} else {
+			stringstream gram;
+			gram << t1.rdbuf();
+			run_test_tgf(gram.str().c_str(), "");
+		}
 
 		if (testing::verbosity > 0)
 			cout << "stress test finished" << endl;
