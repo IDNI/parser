@@ -93,6 +93,21 @@
 			"binaryDir": "${sourceDir}/build/release-tsan"
 		},
 		{
+			"name": "_build_dir-release-asan",
+			"hidden": true,
+			"binaryDir": "${sourceDir}/build/release-asan"
+		},
+		{
+			"name": "_build_dir-debug-asan",
+			"hidden": true,
+			"binaryDir": "${sourceDir}/build/debug-asan"
+		},
+		{
+			"name": "_build_dir-devel-asan",
+			"hidden": true,
+			"binaryDir": "${sourceDir}/build/devel-asan"
+		},
+		{
 			"name": "_build_dir-debug",
 			"hidden": true,
 			"binaryDir": "${sourceDir}/build/debug"
@@ -1233,9 +1248,9 @@
 		{
 			"name": "release-asan",
 			"inherits": [
-				"release",
-				"_sanitize-address",
-				"_build-type-release"
+				"_build_dir-release-asan",
+				"release-tests",
+				"_sanitize-address"
 			]
 		},
 		{
@@ -1249,17 +1264,17 @@
 		{
 			"name": "debug-asan",
 			"inherits": [
-				"debug",
-				"_sanitize-address",
-				"_build-type-debug"
+				"_build_dir-debug-asan",
+				"debug-tests",
+				"_sanitize-address"
 			]
 		},
 		{
 			"name": "devel-asan",
 			"inherits": [
-				"devel",
-				"_sanitize-address",
-				"_build-type-devel"
+				"_build_dir-devel-asan",
+				"devel-tests",
+				"_sanitize-address"
 			]
 		},
 		{
