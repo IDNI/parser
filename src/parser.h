@@ -1327,7 +1327,8 @@ private:
 	uint32_t closure(std::vector<size_t> todo);
 	grammar<C, T>& g;
 	std::function<bool(size_t)> scanned;
-	std::vector<state> states;
+	// a growth moves no state, because a moved go map can fail in noexcept
+	std::deque<state> states;
 	ankerl::unordered_dense::map<std::vector<std::uint64_t>, uint32_t,
 		items_hash> ids;
 	ankerl::unordered_dense::map<size_t, uint32_t> starts;
