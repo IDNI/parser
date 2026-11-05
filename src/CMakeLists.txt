@@ -158,6 +158,7 @@ if(TAU_PARSER_BUILD_HEADER_ONLY)
 	add_library(tauparser INTERFACE)
 	target_include_directories(tauparser INTERFACE
 		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+		$<BUILD_INTERFACE:${TAU_PARSER_GENERATED_INCLUDE_DIR}>
 		$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 	)
 	target_compile_definitions(tauparser INTERFACE TAU_PARSER_BUILD_HEADER_ONLY)
@@ -179,6 +180,7 @@ else()
 		endif()
 		target_include_directories(tauparser_static PUBLIC
 			$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+			$<BUILD_INTERFACE:${TAU_PARSER_GENERATED_INCLUDE_DIR}>
 			$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 		)
 		tauparser_setup(tauparser_static PUBLIC "")
@@ -192,6 +194,7 @@ else()
 		)
 		target_include_directories(tauparser_shared PUBLIC
 			$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+			$<BUILD_INTERFACE:${TAU_PARSER_GENERATED_INCLUDE_DIR}>
 			$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 		)
 		tauparser_setup(tauparser_shared PUBLIC "")
@@ -234,6 +237,8 @@ if(TAU_PARSER_INSTALL)
 			PATTERN "tls_trust.h" EXCLUDE
 			PATTERN "tgf" EXCLUDE
 			PATTERN "doctest*.h" EXCLUDE
+			# A stale copy holds a wrong version, so the SDK does not ship it.
+			PATTERN "version_license.h" EXCLUDE
 			PATTERN "CMakeFiles" EXCLUDE
 			PATTERN "CMakeLists.txt" EXCLUDE
 			PATTERN "*.cmake*" EXCLUDE
@@ -245,6 +250,11 @@ if(TAU_PARSER_INSTALL)
 		DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}/format
 		COMPONENT "Library"
 		FILES_MATCHING PATTERN "*.h"
+	)
+	install(FILES
+		"${TAU_PARSER_GENERATED_INCLUDE_DIR}/tau_parser_version_license.h"
+		DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
+		COMPONENT "Library"
 	)
 	# Install targets based on what was built
 	if(TAU_PARSER_BUILD_STATIC_LIBRARY)
