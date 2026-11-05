@@ -83,25 +83,25 @@ struct tally {
 // Parses each input with the option off, on, and on in the check mode,
 // with the regular scan on and off. It compares the accept, the tree, the
 // error and the report.
-template <typename T = char>
+template<typename Tt = char>
 void compare(const string& src, const vector<string>& inputs, tally& t,
 	const string& variant = "", bool first_sets = true)
 {
 	options_repository repo;
 	options_scope scope(repo);
-	nonterminals<char, T> nts;
-	auto gr = tgf<char, T>::from_string(nts, src);
+	nonterminals<char, Tt> nts;
+	auto gr = tgf<char, Tt>::from_string(nts, src);
 	ostringstream rep;
 	gr.report().print(rep);
 	INFO(rep.str());
 	REQUIRE(gr.has_value());
-	grammar<char, T> g(std::move(gr).value());
+	grammar<char, Tt> g(std::move(gr).value());
 	if (!variant.empty()) REQUIRE_FALSE(g.set_variant(variant).has_error());
 	REQUIRE(g.bind_options().has_value());
-	typename parser<char, T>::options popt{};
-	if constexpr (std::is_same_v<T, char32_t>)
+	typename parser<char, Tt>::options popt{};
+	if constexpr (std::is_same_v<Tt, char32_t>)
 		popt = default_parser_options<char, char32_t>();
-	parser<char, T> p(g, popt);
+	parser<char, Tt> p(g, popt);
 	REQUIRE(p.bind_options().has_value());
 	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
 	REQUIRE(repo.set("first-sets", option_value(first_sets)).has_value());
@@ -112,19 +112,19 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 		REQUIRE(repo.set("lr0-states", option_value(false)).has_value());
 		// a tref of one parse is not valid after the next parse
 		auto off = p.parse(in.data(), in.size());
-		const string off_tree = text<T>(off.found ? off.get_bintree()
+		const string off_tree = text<Tt>(off.found ? off.get_bintree()
 			: nullptr);
 		const string off_error = error_text(off);
 		REQUIRE(repo.set("lr0-states", option_value(true)).has_value());
 		auto on = p.parse(in.data(), in.size());
-		const string on_tree = text<T>(on.found ? on.get_bintree()
+		const string on_tree = text<Tt>(on.found ? on.get_bintree()
 			: nullptr);
 		const string on_error = error_text(on);
 		const size_t runs = counter(on.report(), "lr0 runs");
 		const size_t accepts = counter(on.report(), "lr0 accepts");
 		REQUIRE(repo.set("lr0-check", option_value(true)).has_value());
 		auto both = p.parse(in.data(), in.size());
-		const string both_tree = text<T>(both.found ? both.get_bintree()
+		const string both_tree = text<Tt>(both.found ? both.get_bintree()
 			: nullptr);
 		REQUIRE(repo.set("lr0-check", option_value(false)).has_value());
 		t.runs += runs, t.found += off.found, t.failed += !off.found;
