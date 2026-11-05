@@ -11,15 +11,79 @@
 #include "recoders.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <new>
 #include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "utility/diagnostics.h"
+
 using namespace std;
 using namespace idni;
+
+using code = diagnostics::code;
+
+namespace {
+
+namespace lr0_alloc {
+
+std::atomic<std::size_t> new_calls = 0;
+std::atomic<bool> count_new = false;
+std::atomic<std::size_t> fail_at = 0;
+
+struct allocation_scope {
+	explicit allocation_scope(std::size_t nth) {
+		new_calls = 0;
+		fail_at = nth;
+		count_new = true;
+	}
+	~allocation_scope() {
+		count_new = false;
+		fail_at = 0;
+	}
+};
+
+void* allocate(std::size_t n) noexcept {
+	if (count_new && ++new_calls == fail_at) return nullptr;
+	return std::malloc(n ? n : 1);
+}
+
+} // namespace lr0_alloc
+
+} // namespace
+
+void* operator new(std::size_t n) {
+	if (void* p = lr0_alloc::allocate(n)) return p;
+	throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) {
+	if (void* p = lr0_alloc::allocate(n)) return p;
+	throw std::bad_alloc();
+}
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
+	return lr0_alloc::allocate(n);
+}
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
+	return lr0_alloc::allocate(n);
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace {
 
@@ -577,6 +641,94 @@ TEST_SUITE("lr0 states: the cases") {
 		p.unbind_options();
 		g.unbind_options();
 	}
+}
+
+namespace {
+
+const char* words_src =
+	"@use char classes alpha.\n"
+	"start => stmt ('.' stmt)*.\n"
+	"stmt => word.\n"
+	"word => alpha+.\n";
+const string words_input = "ex.ab.cd.exa.b.a.ex.b.ex.ab.cd.exa.b.a.ex.b";
+
+// Fails each allocation of a parse in turn, until a parse needs no more.
+void sweep(parser<char>& p, const string& in,
+	const parser<char>::parse_options& po, const string& tree)
+{
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		bool escaped = false;
+		bool success = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		string got;
+		try {
+			lr0_alloc::allocation_scope allocations(nth);
+			auto r = diagnostics::guarded<bool>([&] {
+				diagnostics::result<bool> R;
+				auto pr = p.parse(in.data(), in.size(), po);
+				R.append(std::move(pr.report()));
+				if (!pr.found) return R;
+				got = text(pr.get_bintree());
+				return std::move(R).with_value(true);
+			}, code::internal_error,
+				diagnostics::code_name(code::internal_error));
+			calls = lr0_alloc::new_calls;
+			success = r.has_value();
+			oom = r.report().first_error_code() == code::out_of_memory;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			REQUIRE(success);
+			CHECK(got == tree);
+			return;
+		}
+		REQUIRE_FALSE(success);
+		REQUIRE(oom);
+	}
+}
+
+void sweep_twice(const parser<char>::parse_options& po) {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, words_src);
+	parser<char> p(g);
+	string tree;
+	{
+		auto r = p.parse(words_input.data(), words_input.size(), po);
+		REQUIRE(r.found);
+		tree = text(r.get_bintree());
+	}
+	sweep(p, words_input, po, tree);
+	sweep(p, words_input, po, tree);
+}
+
+} // namespace
+
+TEST_SUITE("lr0 states: allocation failure") {
+
+TEST_CASE("each failed allocation gives out_of_memory and the next parse accepts") {
+	sweep_twice({ .lr0_states = true });
+}
+
+TEST_CASE("each failed allocation in a compaction gives out_of_memory") {
+	const parser<char>::parse_options po{ .regular_scan = false,
+		.lr0_states = true, .lr0_compact_min = 16 };
+	{
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, words_src);
+		parser<char> p(g);
+		auto measured = po;
+		measured.measure_counters = true;
+		auto r = p.parse(words_input.data(), words_input.size(), measured);
+		REQUIRE(r.found);
+		REQUIRE(counter(r.report(), "lr0 compactions") > 0);
+	}
+	sweep_twice(po);
+}
+
 }
 
 #ifdef PROJECT_SOURCE_DIR
