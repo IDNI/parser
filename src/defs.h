@@ -62,6 +62,6 @@ using int_t = int32_t;
 
 //-----------------------------------------------------------------------------
 
-#include "./version_license.h" // include generated version and license constants
+#include "tau_parser_version_license.h" // include generated version and license constants
 
 #endif // __IDNI__PARSER__DEFS_H__

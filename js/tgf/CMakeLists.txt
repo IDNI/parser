@@ -28,6 +28,7 @@ target_compile_features(tgf_standalone PRIVATE cxx_std_23)
 target_include_directories(tgf_standalone PRIVATE
     ${TOP_SRC}/src
     ${TOP_SRC}/src/tgf
+    ${TAU_PARSER_GENERATED_INCLUDE_DIR}
 )
 
 # The vendored unordered_dense.h is set up as an INTERFACE target by the
