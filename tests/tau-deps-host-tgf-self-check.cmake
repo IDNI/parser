@@ -80,5 +80,15 @@ if(CC AND CXX)
 endif()
 check_consumer(cross ${_cross})
 
+find_program(_path_clang clang)
+find_program(_path_clangxx clang++)
+if(NOT _path_clang OR NOT _path_clangxx)
+	message(STATUS "tau-deps host-tgf: cross-path skipped, clang or clang++ "
+		"not in PATH")
+else()
+	set(_cross_path "-DCMAKE_TOOLCHAIN_FILE=${_toolchain}")
+	check_consumer(cross-path ${_cross_path})
+endif()
+
 file(REMOVE_RECURSE "${WORK}")
 message(STATUS "tau-deps host-tgf: native and cross passed")
