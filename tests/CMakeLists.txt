@@ -1050,6 +1050,16 @@ add_test(NAME tau_toolchain_guard
 		"${PROJECT_SOURCE_DIR}/cmake/tau-toolchain-guard.cmake"
 		"${CMAKE_CURRENT_BINARY_DIR}")
 
+add_test(NAME examples_cache_keep
+	COMMAND ${CMAKE_COMMAND}
+		-DSOURCE=${PROJECT_SOURCE_DIR}
+		-DTMPDIR=${CMAKE_CURRENT_BINARY_DIR}
+		-DPython3_EXECUTABLE=${Python3_EXECUTABLE}
+		-DGENERATOR=${CMAKE_GENERATOR}
+		-DCXX=${CMAKE_CXX_COMPILER}
+		-DCC=${CMAKE_C_COMPILER}
+		-P ${CMAKE_CURRENT_SOURCE_DIR}/examples-cache-self-check.cmake)
+
 # LOCAL store primitive: another pure, hermetic self-check with the same
 # build-local temp dir.
 add_test(NAME tau_store_local
