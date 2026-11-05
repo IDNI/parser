@@ -129,6 +129,12 @@ foreach(X IN LISTS TESTS)
 	endif()
 endforeach()
 
+# a wasm build with pthreads builds no test_parser
+if(TARGET test_parser)
+	target_compile_definitions(test_parser PRIVATE
+		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+endif()
+
 add_library(doctest INTERFACE)
 target_include_directories(doctest SYSTEM INTERFACE
 	"${TAU_PARSER_DOCTEST_PREFIX}/include")
