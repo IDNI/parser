@@ -109,6 +109,24 @@ void drop_trailing_cr(std::string& line) {
 
 // Asio retries a blocking read that a socket timeout ends, so each
 // operation runs asynchronously and the run of the context is bounded.
+template <typename Finished, typename Cancel>
+bool wait_bounded(ba::io_context& io, size_t seconds, Finished finished,
+	Cancel cancel)
+{
+	io.restart();
+	// A read that peer_closed leaves running must not hold this wait.
+	const auto deadline = std::chrono::steady_clock::now()
+		+ std::chrono::seconds(seconds);
+	while (!finished())
+		if ((seconds == 0 ? io.run_one() : io.run_one_until(deadline)) == 0)
+			break;
+	if (finished()) return true;
+	cancel();
+	io.restart();
+	io.run();
+	return false;
+}
+
 template <typename Start, typename Cancel>
 error_code run_bounded(ba::io_context& io, size_t seconds, Start start,
 	Cancel cancel, size_t& n)
@@ -118,14 +136,40 @@ error_code run_bounded(ba::io_context& io, size_t seconds, Start start,
 		done = ec;
 		n = bytes;
 	});
-	io.restart();
-	if (seconds == 0) io.run();
-	else io.run_for(std::chrono::seconds(seconds));
-	if (done) return *done;
-	cancel();
-	io.restart();
-	io.run();
+	if (wait_bounded(io, seconds, [&done] { return done.has_value(); },
+			cancel))
+		return *done;
 	return ba::error::timed_out;
+}
+
+// A read with no wait keeps each byte in the buffer of the next read.
+template <typename Socket>
+bool stream_peer_closed(Socket& sock, line_streambuf* buf)
+{
+	auto& lowest = beast::get_lowest_layer(sock);
+	if (!buf || !lowest.is_open()) return true;
+	if (buf->size() > 0) return false;
+	error_code ec;
+	if constexpr (requires { lowest.non_blocking(true, ec); }) {
+		const bool was = lowest.non_blocking();
+		lowest.non_blocking(true, ec);
+		if (ec) return true;
+		const size_t n = sock.read_some(buf->prepare(
+			std::min(size_t{ 4096 }, buf->max_size())), ec);
+		buf->commit(n);
+		error_code ignored;
+		lowest.non_blocking(was, ignored);
+		if (n > 0) return false;
+		return ec && ec != ba::error::would_block;
+	} else {
+#ifdef _WIN32
+		DWORD available = 0;
+		return !PeekNamedPipe(lowest.native_handle(), nullptr, 0, nullptr,
+			&available, nullptr);
+#else
+		return false;
+#endif
+	}
 }
 
 // True for an IPv4 or IPv6 literal. The address parser strips the
@@ -297,6 +341,10 @@ struct stream_line_transport final : line_transport {
 			ba::buffer(end.data(), end.size()) });
 	}
 
+	bool peer_closed() override {
+		return stream_peer_closed(sock, buf.get());
+	}
+
 	read_status read_line(std::string& line) override {
 		line.clear();
 		if (!beast::get_lowest_layer(sock).is_open() || !buf)
@@ -368,6 +416,9 @@ struct websocket_line_transport final : line_transport {
 	beast::websocket::stream<NextLayer> ws;
 	line_limits limits;
 	std::optional<message_buffer> buf;
+	// the result of the message read that is done or still running
+	std::optional<error_code> read_result;
+	bool reading = false;
 
 	explicit websocket_line_transport(const line_limits& l,
 			std::unique_ptr<ssl::context> ctx = nullptr)
@@ -428,13 +479,40 @@ struct websocket_line_transport final : line_transport {
 		return write(ba::buffer(line.data(), line.size()));
 	}
 
+	void start_read() {
+		reading = true;
+		ws.async_read(*buf, [this](error_code ec, size_t) {
+			reading = false;
+			read_result = ec;
+		});
+	}
+
+	// The read stays running after the call, so read_line takes its message.
+	bool peer_closed() override {
+		if (!buf || !beast::get_lowest_layer(ws).is_open()) return true;
+		if (!read_result && !reading) {
+			if (!ws.is_open()) return true;
+			start_read();
+		}
+		io.restart();
+		io.poll();
+		if (read_result) return static_cast<bool>(*read_result);
+		return !ws.is_open();
+	}
+
 	read_status read_line(std::string& line) override {
 		line.clear();
-		if (!ws.is_open() || !buf) return read_status::closed;
-		size_t n = 0;
-		const auto ec = run_bounded(io, limits.timeout_seconds,
-			[this](auto done) { ws.async_read(*buf, done); },
-			[this] { cancel(); }, n);
+		if (!read_result) {
+			if (!reading) {
+				if (!ws.is_open() || !buf) return read_status::closed;
+				start_read();
+			}
+			if (!wait_bounded(io, limits.timeout_seconds,
+					[this] { return read_result.has_value(); },
+					[this] { cancel(); }))
+				read_result = ba::error::timed_out;
+		}
+		const error_code ec = *std::exchange(read_result, std::nullopt);
 		if (ec) {
 			close();
 			if (ec == ba::error::timed_out) return read_status::timeout;
@@ -466,6 +544,10 @@ struct websocket_line_transport final : line_transport {
 			error_code ignored;
 			sock.close(ignored);
 		}
+		// a read that peer_closed started ends here with an error
+		io.restart();
+		io.poll();
+		read_result.reset();
 		buf.reset();
 	}
 

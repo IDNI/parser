@@ -84,6 +84,9 @@ target_compile_definitions(doctest_tls_trust PRIVATE
 tau_parser_use_boringssl(doctest_tls_trust PRIVATE)
 
 tau_parser_use_boringssl(doctest_line_tls PRIVATE)
+tau_parser_use_boringssl(doctest_line_transport PRIVATE)
+target_compile_definitions(doctest_line_transport PRIVATE
+	LINE_TLS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tls")
 if(WIN32)
 	target_link_libraries(doctest_line_tls PRIVATE iphlpapi)
 endif()
