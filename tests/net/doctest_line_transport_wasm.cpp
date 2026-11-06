@@ -506,6 +506,41 @@ TEST_SUITE("browser transport: controlled WebSocket") {
 		test_late();
 		CHECK(test_clean());
 	}
+	TEST_CASE("peer_closed is false on an open connection") {
+		reset();
+		auto t = connected();
+		CHECK_FALSE(t->peer_closed());
+		CHECK(t->send_line("open").has_value());
+		CHECK_FALSE(t->peer_closed());
+		read_ok(*t, "open");
+		CHECK_FALSE(t->peer_closed());
+	}
+	TEST_CASE("peer_closed sees a close with an empty queue") {
+		reset();
+		auto t = connected();
+		test_event(0);
+		CHECK(t->peer_closed());
+		read_failed(*t, read_status::closed);
+	}
+	TEST_CASE("peer_closed keeps an unread message before a close") {
+		reset();
+		auto t = connected();
+		const std::string_view binary("\xff\0x", 3);
+		receive(binary, true);
+		test_event(0);
+		CHECK_FALSE(t->peer_closed());
+		read_ok(*t, binary);
+		CHECK(t->peer_closed());
+		read_failed(*t, read_status::closed);
+	}
+	TEST_CASE("peer_closed is true after a local close") {
+		reset();
+		auto t = connected();
+		receive("queued");
+		t->close();
+		CHECK(t->peer_closed());
+		CHECK(test_clean());
+	}
 	TEST_CASE("release resolves a pending read and ignores late events") {
 		reset();
 		auto t = connected();

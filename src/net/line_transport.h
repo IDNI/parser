@@ -69,6 +69,10 @@ struct line_transport {
 	/// Read one line without its line end. A trailing carriage return is dropped.
 	/// ok gives a line. Each other value names the one cause.
 	virtual read_status read_line(std::string& line) = 0;
+	/// True when a read with no wait shows that the peer ended the connection.
+	/// Bytes stay for the next read. Unread bytes or a close on the way give
+	/// false.
+	virtual bool peer_closed() = 0;
 	virtual void close() = 0;
 	/// Take new limits for the next reads and writes. A buffered part of
 	/// the next line stays. Receive queue limits also apply to messages
