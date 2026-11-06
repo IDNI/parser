@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -36,8 +37,12 @@
 #endif
 
 #include <boost/asio.hpp>
+#include <boost/asio/ssl.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/websocket.hpp>
+
+#include <openssl/bio.h>
+#include <openssl/ssl.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -231,6 +236,284 @@ TEST_SUITE("line transport: test peer time limit") {
 		CHECK(p->expired);
 		CHECK(got == "<error>");
 	}
+}
+
+// A close can still be on the way, so wait a short time for peer_closed.
+static bool sees_peer_closed(line_transport& link) {
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (!link.peer_closed()) {
+		if (std::chrono::steady_clock::now() > end) return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	return true;
+}
+
+// peer_closed stays false for a short time while a line waits unread.
+static bool stays_open(line_transport& link) {
+	for (int i = 0; i < 20; ++i) {
+		if (link.peer_closed()) return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	return true;
+}
+
+static ba::ssl::context tls_server_context() {
+	ba::ssl::context context(ba::ssl::context::tls_server);
+	const std::filesystem::path fixtures(LINE_TLS_FIXTURES);
+	context.use_certificate_chain_file((fixtures / "server.pem").string());
+	context.use_private_key_file((fixtures / "server-key.pem").string(),
+		ba::ssl::context::pem);
+	// BoringSSL sends its session tickets with the first write, so a sealed
+	// payload holds more than one record.
+	SSL_CTX_set_num_tickets(context.native_handle(), 0);
+	return context;
+}
+
+static line_limits tls_client_limits() {
+	line_limits limits;
+	limits.timeout_seconds = 2;
+	limits.close_timeout_seconds = 1;
+	limits.ca_file = (std::filesystem::path(LINE_TLS_FIXTURES) / "ca.pem")
+		.string();
+	return limits;
+}
+
+// A TLS server on memory buffers, so the test controls each byte on the wire.
+struct tls_memory_peer {
+	tcp::socket& sock;
+	SSL* ssl;
+
+	tls_memory_peer(ba::ssl::context& context, tcp::socket& s)
+		: sock(s), ssl(SSL_new(context.native_handle()))
+	{
+		SSL_set_bio(ssl, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+		SSL_set_accept_state(ssl);
+	}
+	~tls_memory_peer() { SSL_free(ssl); }
+
+	std::string take_sealed() {
+		BIO* out = SSL_get_wbio(ssl);
+		std::string bytes(BIO_ctrl_pending(out), '\0');
+		if (!bytes.empty())
+			BIO_read(out, bytes.data(), static_cast<int>(bytes.size()));
+		return bytes;
+	}
+	template <typename Step>
+	bool drive(Step step) {
+		for (;;) {
+			const int r = step();
+			peer_write(sock, take_sealed());
+			if (r > 0) return true;
+			if (SSL_get_error(ssl, r) != SSL_ERROR_WANT_READ) return false;
+			char data[4096];
+			error_code ec;
+			const size_t n = sock.read_some(ba::buffer(data), ec);
+			if (ec) return false;
+			BIO_write(SSL_get_rbio(ssl), data, static_cast<int>(n));
+		}
+	}
+	bool handshake() { return drive([this] { return SSL_do_handshake(ssl); }); }
+	std::string read_line() {
+		std::string line;
+		char c = 0;
+		while (drive([&] { return SSL_read(ssl, &c, 1); }) && c != '\n')
+			line.push_back(c);
+		return line;
+	}
+	std::string seal(std::string_view plain) {
+		SSL_write(ssl, plain.data(), static_cast<int>(plain.size()));
+		return take_sealed();
+	}
+	void shutdown() {
+		SSL_shutdown(ssl);
+		peer_write(sock, take_sealed());
+	}
+};
+
+// The peer holds the second half of one TLS record until peer_closed returns.
+template <typename Read>
+static void check_split_tls_record(std::string_view payload, Read read)
+{
+	using namespace std::chrono_literals;
+	auto context = tls_server_context();
+	std::promise<void> half_sent, probed;
+	auto half = half_sent.get_future();
+	auto probe = probed.get_future();
+	size_t record_length = 0, record_size = 1;
+	std::unique_ptr<tcp_peer> p(make_tcp_peer());
+	p->start([&](tcp::socket& s) {
+		tls_memory_peer tls(context, s);
+		if (!tls.handshake() || tls.read_line() != "go") {
+			half_sent.set_value();
+			return;
+		}
+		const std::string record = tls.seal(payload);
+		const size_t cut = record.size() / 2;
+		record_length = record.size() < 5 ? 0 : 5
+			+ (static_cast<size_t>(static_cast<unsigned char>(record[3])) << 8)
+			+ static_cast<unsigned char>(record[4]);
+		record_size = record.size();
+		peer_write(s, std::string_view(record).substr(0, cut));
+		half_sent.set_value();
+		// a probe that waits for the rest ends after this wait and fails
+		probe.wait_for(5s);
+		peer_write(s, std::string_view(record).substr(cut));
+		tls.shutdown();
+	});
+	auto target = tcp_target(p->acceptor.local_endpoint().port());
+	target.secure = true;
+	auto t = line_connect(target, tls_client_limits());
+	REQUIRE(t.has_value());
+	auto& link = *t.value();
+	CHECK(link.send_line("go").has_value());
+	REQUIRE(half.wait_for(5s) == std::future_status::ready);
+	std::this_thread::sleep_for(50ms);
+	const auto start = std::chrono::steady_clock::now();
+	CHECK_FALSE(link.peer_closed());
+	CHECK(std::chrono::steady_clock::now() - start < 500ms);
+	probed.set_value();
+	CHECK(read(link) == payload);
+	CHECK(sees_peer_closed(link));
+	link.close();
+	p.reset();
+	// the sealed bytes are exactly one record, so the cut splits that record
+	CHECK(record_length == record_size);
+}
+
+TEST_SUITE("line transport: peer closed") {
+	TEST_CASE("TLS keeps a split record for the next read_line") {
+		std::string line;
+		for (unsigned i = 0; i < 256; ++i)
+			if (i != '\n') line.push_back(static_cast<char>(i));
+		line.push_back('\n');
+		check_split_tls_record(line, [](line_transport& link) {
+			std::string got;
+			CHECK(link.read_line(got) == read_status::ok);
+			return got + '\n';
+		});
+	}
+	TEST_CASE("an open tcp connection gives false") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->start([](tcp::socket& s) {
+			ba::streambuf buf;
+			peer_read(s, buf);
+		});
+		auto t = line_connect(tcp_target(p->acceptor.local_endpoint().port()),
+			{ .timeout_seconds = 2 });
+		REQUIRE(t.has_value());
+		CHECK(stays_open(*t.value()));
+		t.value()->close();
+	}
+	TEST_CASE("tcp reports a closed peer before the next send") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->start([](tcp::socket& s) {
+			error_code ec;
+			s.close(ec);
+		});
+		auto t = line_connect(tcp_target(p->acceptor.local_endpoint().port()),
+			{ .timeout_seconds = 2 });
+		REQUIRE(t.has_value());
+		p.reset();
+		CHECK(sees_peer_closed(*t.value()));
+	}
+	TEST_CASE("tcp leaves a buffered line readable") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->start([](tcp::socket& s) {
+			peer_write(s, "one\ntwo\n");
+			error_code ec;
+			s.close(ec);
+		});
+		auto t = line_connect(tcp_target(p->acceptor.local_endpoint().port()),
+			{ .timeout_seconds = 2 });
+		REQUIRE(t.has_value());
+		auto& link = *t.value();
+		std::string line;
+		CHECK(link.read_line(line) == read_status::ok);
+		CHECK(line == "one");
+		CHECK_FALSE(link.peer_closed());
+		CHECK(link.read_line(line) == read_status::ok);
+		CHECK(line == "two");
+		CHECK(sees_peer_closed(link));
+	}
+	TEST_CASE("TLS keeps a line readable and reports a close notification") {
+		auto context = tls_server_context();
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->start([&](tcp::socket& s) {
+			ba::ssl::stream<tcp::socket> tls(std::move(s), context);
+			error_code ec;
+			tls.handshake(ba::ssl::stream_base::server, ec);
+			if (ec) return;
+			ba::streambuf buf;
+			if (peer_read(tls, buf) != "go") return;
+			peer_write(tls, "one\n");
+			// the client answers the close notification in its close()
+			tls.shutdown(ec);
+		});
+		auto target = tcp_target(p->acceptor.local_endpoint().port());
+		target.secure = true;
+		auto t = line_connect(target, tls_client_limits());
+		REQUIRE(t.has_value());
+		auto& link = *t.value();
+		CHECK(stays_open(link));
+		CHECK(link.send_line("go").has_value());
+		CHECK(stays_open(link));
+		std::string line;
+		CHECK(link.read_line(line) == read_status::ok);
+		CHECK(line == "one");
+		CHECK(sees_peer_closed(link));
+		link.close();
+		p.reset();
+	}
+	TEST_CASE("WebSocket keeps a line readable and reports a close frame") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->start([](tcp::socket& s) {
+			beast::websocket::stream<tcp::socket> ws(std::move(s));
+			error_code ec;
+			ws.accept(ec);
+			if (ec) return;
+			beast::flat_buffer buf;
+			ws.read(buf, ec);
+			if (ec) return;
+			ws.text(true);
+			ws.write(ba::buffer(std::string_view("one")), ec);
+			if (ec) return;
+			ws.close(beast::websocket::close_code::normal, ec);
+		});
+		auto t = line_connect({ .kind = line_transport_kind::websocket,
+			.host = "127.0.0.1", .port = p->acceptor.local_endpoint().port(),
+			.ws_path = "/" }, { .timeout_seconds = 2 });
+		REQUIRE(t.has_value());
+		auto& link = *t.value();
+		CHECK(stays_open(link));
+		CHECK(link.send_line("go").has_value());
+		CHECK(stays_open(link));
+		std::string line;
+		CHECK(link.read_line(line) == read_status::ok);
+		CHECK(line == "one");
+		CHECK(sees_peer_closed(link));
+		link.close();
+		p.reset();
+	}
+#ifndef _WIN32
+	TEST_CASE("a local socket reports a closed peer before the next send") {
+		using local = ba::local::stream_protocol;
+		const std::string path =
+			line_client_test::socket_path("line_transport_pc");
+		std::filesystem::remove(path);
+		{
+			one_peer<local::acceptor> peer{ local::endpoint(path) };
+			peer.start([](local::socket& s) {
+				error_code ec;
+				s.close(ec);
+			});
+			auto t = line_connect({ .kind = line_transport_kind::local_socket,
+				.path = path }, { .timeout_seconds = 2 });
+			REQUIRE(t.has_value());
+			CHECK(sees_peer_closed(*t.value()));
+		}
+		std::filesystem::remove(path);
+	}
+#endif
 }
 
 TEST_SUITE("line transport: secure targets") {
