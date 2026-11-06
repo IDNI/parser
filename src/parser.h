@@ -1389,6 +1389,8 @@ public:
 		std::vector<T> ctxt;
 		/// Terminal which was scanned in a place where it was not expected.
 		lits<C, T> unexp;
+		/// For byte input, the unexpected token as valid UTF-8 (see locate()).
+		std::string unexp_display;
 		typedef struct _exp_prod {
 			std::string exp;
 			std::string prod_nt;
