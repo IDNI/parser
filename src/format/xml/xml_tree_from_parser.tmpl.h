@@ -135,6 +135,7 @@ struct entity {
 	bool has_lt = false;
 	bool has_cdata_end = false;
 	bool bad_reference = false;
+	bool markup_body = false;
 };
 
 struct string_hash {
@@ -150,6 +151,8 @@ struct entity_table {
 	std::unordered_map<std::string, size_t, string_hash, std::equal_to<>>
 		index;
 	std::vector<bool> active;
+	// Code point of the reference that activated each entity (cycle errors).
+	std::vector<size_t> ref_at;
 	// Bytes of replacement text that the references include, for the whole
 	// document. An entity with an empty replacement text adds nothing, but
 	// the text that names it counts, so the work stays bounded.
@@ -157,6 +160,12 @@ struct entity_table {
 	size_t limit = 0;
 	bool external_subset = false;
 	bool standalone = false;
+	// Parsed markup replacement trees, one slot per entity index.
+	std::vector<tref> markup_roots;
+	// The result of each entity stays valid over searches, because all
+	// declarations come before the content.
+	enum class reach : unsigned char { unknown, plain, markup };
+	std::vector<reach> markup_reach;
 
 	// The rule "Entity Declared" of section 4.1. The reader reads no
 	// external subset, so without standalone="yes" a name can be declared
@@ -194,6 +203,8 @@ inline diagnostics::result<entity> make_entity(std::string name,
 	}
 	const std::string_view t = e.replacement;
 	e.has_lt = t.find('<') != std::string_view::npos;
+	// The content parser checks a text with markup in its parsed context.
+	if (e.has_lt) return std::move(R).with_value(std::move(e));
 	e.has_cdata_end = t.find("]]>") != std::string_view::npos;
 	for (size_t i = t.find('&'); i != std::string_view::npos && !e.bad_reference;
 			i = t.find('&', i + 1)) {
@@ -285,12 +296,19 @@ inline diagnostics::result<std::string> expand_xml_refs(
 		}
 		const size_t e = it->second;
 		const entity& en = table.entities[e];
-		if (table.active[e]) return fail(code::parse_error,
-			parser_strings::messages::xml_entity_cycle, ent);
-		if (en.has_lt) return fail(code::parse_error,
-			ws == white_space::attribute
-				? parser_strings::messages::xml_lt_in_attribute_entity
-				: parser_strings::messages::xml_entity_markup, ent);
+		if (table.active[e]) {
+			const auto pa = source.pos(table.ref_at[e]);
+			const size_t depth = stack.size() - 1;
+			return R.with_error(code::parse_error,
+				parser_strings::messages::xml_entity_cycle,
+				{ pa[0], pa[1], pa[2],
+					{ label::name, ent }, { label::depth, depth } });
+		}
+		if (en.has_lt && ws == white_space::attribute)
+			return fail(code::parse_error,
+				parser_strings::messages::xml_lt_in_attribute_entity, ent);
+		if (en.has_lt && !en.markup_body) return fail(code::parse_error,
+			parser_strings::messages::xml_entity_markup, ent);
 		if (ws == white_space::text && en.has_cdata_end)
 			return fail(code::parse_error,
 				parser_strings::messages::xml_cdata_end_in_text, ent);
@@ -301,6 +319,7 @@ inline diagnostics::result<std::string> expand_xml_refs(
 			return fail(code::out_of_range,
 				parser_strings::messages::xml_entity_expansion_too_long, ent,
 				table.limit);
+		table.ref_at[e] = base + count_code_points(raw.substr(0, outer));
 		table.active[e] = true;
 		stack.push_back({ en.replacement, 0, e });
 	}
@@ -484,25 +503,38 @@ inline tref map_content_item(tref p,
 	return nullptr;
 }
 
+inline void push_char_data_built(tref c,
+		const subtree_unordered_map<xml_parser::pnode, tref>& built,
+		const std::unordered_map<tref, trefs>& split, trefs& kids)
+{
+	if (auto s = split.find(c); s != split.end()) {
+		for (tref n : s->second) kids.push_back(n);
+		return;
+	}
+	if (auto it = built.find(c); it != built.end() && it->second)
+		kids.push_back(it->second);
+}
+
 inline void push_char_data_opt(tref opt, trefs& kids,
-		const subtree_unordered_map<xml_parser::pnode, tref>& built)
+		const subtree_unordered_map<xml_parser::pnode, tref>& built,
+		const std::unordered_map<tref, trefs>& split)
 {
 	for (tref c : parse_tree::get(opt).children()) {
 		if (!parse_tree::get(c).is(
 				static_cast<size_t>(xml_parser::nonterminal::char_data)))
 			continue;
-		if (auto it = built.find(c); it != built.end() && it->second)
-			kids.push_back(it->second);
+		push_char_data_built(c, built, split, kids);
 	}
 }
 
 inline void append_content_children(tref content, trefs& kids,
-		const subtree_unordered_map<xml_parser::pnode, tref>& built)
+		const subtree_unordered_map<xml_parser::pnode, tref>& built,
+		const std::unordered_map<tref, trefs>& split)
 {
 	for (tref c : parse_tree::get(content).children()) {
 		const parse_tree& ct = parse_tree::get(c);
 		if (ct.is(static_cast<size_t>(xml_parser::nonterminal::char_data_opt)))
-			push_char_data_opt(c, kids, built);
+			push_char_data_opt(c, kids, built, split);
 		else if (ct.is(static_cast<size_t>(
 				xml_parser::nonterminal::content_item)))
 			if (tref v = map_content_item(c, built); v) kids.push_back(v);
@@ -544,6 +576,8 @@ inline void append_prolog_parts(tref prolog,
 	}
 }
 
+#include "xml_entity_markup.tmpl.h"
+
 } // namespace detail
 
 inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
@@ -552,12 +586,14 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 	using pnode = xml_parser::pnode;
 	diagnostics::result<tref> R;
 	subtree_unordered_map<pnode, tref> m;
-	std::unordered_map<tref, size_t> depth;
+	std::unordered_map<tref, trefs> split_char_data;
 	detail::entity_table entities;
 	entities.limit = o.max_entity_expansion;
 	detail::name_scope scope;
 	scope.base_limit = o.max_base_bytes;
 	bool failed = false;
+	detail::xml_read_ctx xctx{ R, entities, scope, source, o, &m,
+		&split_char_data, SIZE_MAX, {}, {} };
 	// The report of an expansion can hold warnings, so it joins R also on
 	// success.
 	auto expanded = [&](diagnostics::result<std::string>&& r)
@@ -569,27 +605,8 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 		return v;
 	};
 	auto mapped = [&](tref p) -> tref {
-		auto it = m.find(p);
-		return it == m.end() ? nullptr : it->second;
-	};
-	auto nest = [&](tref parse_node, tref x, const trefs& ch) {
-		if (o.max_depth == 0) return true;
-		size_t d = 0;
-		for (tref c : ch)
-			if (get(c).is(xml_parser::element)) {
-				if (auto it = depth.find(c); it != depth.end())
-					d = std::max(d, it->second);
-			}
-		if (++d > o.max_depth) {
-			const auto pa = source.pos(detail::start_of(parse_node));
-			R.error(code::out_of_range,
-				parser_strings::messages::xml_too_deep,
-				{ pa[0], pa[1], pa[2], { label::depth, d },
-					{ label::limit, o.max_depth } });
-			return false;
-		}
-		depth.emplace(x, d);
-		return true;
+		auto it = xctx.built->find(p);
+		return it == xctx.built->end() ? nullptr : it->second;
 	};
 	auto err_pos = [&](code c, std::string_view msg, size_t at) {
 		const auto pa = source.pos(at);
@@ -598,18 +615,11 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 	auto nt = [](xml_parser::nonterminal n) {
 		return static_cast<size_t>(n);
 	};
-	auto transform = [&](tref p) {
+	auto transform_node = [&](tref p) {
 		const parse_tree& pt = parse_tree::get(p);
 		if (!pt.is_nt()) return true;
 		tref x = nullptr;
 		switch (pt.get_nt()) {
-		case xml_parser::char_data: {
-			const auto tx = expanded(
-				detail::char_data_text(p, source, entities));
-			if (!tx) return false;
-			x = build_text(*tx);
-			break;
-		}
 		case xml_parser::cdsect: {
 			if (auto b = parse_tree::traverser(p) | nt(xml_parser::cdata_body); b)
 				x = build_cdata(detail::terminal_text(b.value()));
@@ -689,9 +699,15 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 				R.append(std::move(e).report());
 				return false;
 			}
+			detail::entity ent = std::move(e.value());
+			const tref markup = ent.has_lt
+				? detail::parse_entity_markup(ent.replacement) : nullptr;
+			ent.markup_body = markup != nullptr;
 			entities.index.emplace(en, entities.entities.size());
-			entities.entities.push_back(std::move(e.value()));
+			entities.entities.push_back(std::move(ent));
+			entities.markup_roots.push_back(markup);
 			entities.active.push_back(false);
+			entities.ref_at.push_back(SIZE_MAX);
 			x = get(node(xml_parser::entity_decl, 0, en), build_text(value));
 			break;
 		}
@@ -735,10 +751,10 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 			kids.push_back(f.info);
 			kids.insert(kids.end(), f.attrs.begin(), f.attrs.end());
 			if (auto ct = parse_tree::traverser(p) | nt(xml_parser::content); ct)
-				detail::append_content_children(ct.value(), kids, m);
+				detail::append_content_children(ct.value(), kids,
+					*xctx.built, *xctx.split);
 			x = build_element(f.qname, kids);
 			scope.close();
-			if (!nest(p, x, kids)) return false;
 			break;
 		}
 		case xml_parser::start:
@@ -778,11 +794,36 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 		}
 		default: return true;
 		}
-		if (x != nullptr) m.emplace(p, x);
+		if (x != nullptr) xctx.built->emplace(p, x);
+		return true;
+	};
+	xctx.transform_node = transform_node;
+	auto transform = [&](tref p) {
+		const parse_tree& pt = parse_tree::get(p);
+		if (!pt.is_nt() || !pt.is(nt(xml_parser::char_data)))
+			return transform_node(p);
+		auto nodes = detail::expand_content(p, xctx);
+		R.append(std::move(nodes).report());
+		if (!nodes.has_value()) return false;
+		if (nodes->size() == 1) m.emplace(p, nodes->front());
+		else split_char_data.emplace(p, std::move(*nodes));
 		return true;
 	};
 	// An element with its attributes opens a scope before its content.
 	auto open_element = [&](tref p) -> bool {
+		// Elements from entity markup open scopes too, so this is the real
+		// depth.
+		if (o.max_depth != 0 && scope.frames.size() + 1 > o.max_depth) {
+			const size_t at = xctx.ref_cp != SIZE_MAX ? xctx.ref_cp
+				: detail::start_of(p);
+			const auto pa = source.pos(at);
+			R.error(code::out_of_range,
+				parser_strings::messages::xml_too_deep,
+				{ pa[0], pa[1], pa[2],
+					{ label::depth, scope.frames.size() + 1 },
+					{ label::limit, o.max_depth } });
+			return false;
+		}
 		const auto et = parse_tree::traverser(p) | nt(xml_parser::empty_tag);
 		const bool empty = et.has_value();
 		const auto tg = empty ? et : parse_tree::traverser(p) | nt(xml_parser::tag);
@@ -958,6 +999,7 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 		scope.frames.push_back(std::move(f));
 		return true;
 	};
+	xctx.open_element = open_element;
 	if (!o.base_iri.empty()) {
 		auto c = iri::parse_base(o.base_iri);
 		if (!c.has_value()) {
