@@ -9,6 +9,7 @@
 #include "utility/options.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -969,8 +970,6 @@ TEST_SUITE("xml reader: slice 2") {
 				m::xml_lt_in_attribute_entity, code::parse_error, 2, 7, "e" },
 			{ doc("<!ENTITY a \"&e;\"><!ENTITY e \"a<b\">", "<r x=\"&a;\"/>"),
 				m::xml_lt_in_attribute_entity, code::parse_error, 2, 7, "e" },
-			{ doc("<!ENTITY e \"<b/>\">", "<r>&e;</r>"), m::xml_entity_markup,
-				code::parse_error, 2, 4, "e" },
 			{ doc("<!ENTITY e \"]]&#62;\">", "<r>&e;</r>"),
 				m::xml_cdata_end_in_text, code::parse_error, 2, 4, "e" },
 			{ doc("<!ENTITY e \"&#38;\">", "<r>&e;</r>"),
@@ -1485,6 +1484,239 @@ TEST_SUITE("xml reader: slice 3") {
 	}
 }
 
+TEST_SUITE("xml entity markup") {
+	static bool has_element_child(tref el, std::string_view qname) {
+		for (tref c : tree::get(el).children()) {
+			if (!is(c, xml_parser::element)) continue;
+			if (tree::get(c).get_string() == qname) return true;
+		}
+		return false;
+	}
+
+	TEST_CASE("an element from an entity") {
+		auto r = parsed(doc("<!ENTITY e \"<b/>\">", "<r>&e;</r>"));
+		REQUIRE(r.has_value());
+		CHECK(has_element_child(root_element(r.value()).get(), "b"));
+	}
+
+	TEST_CASE("a nested entity with markup") {
+		auto r = parsed(doc("<!ENTITY a \"x&b;y\"><!ENTITY b \"<i/>\">",
+			"<r>&a;</r>"));
+		REQUIRE(r.has_value());
+		const tref root = root_element(r.value()).get();
+		CHECK(text_of(r.value()).find('x') != std::string::npos);
+		CHECK(has_element_child(root, "i"));
+	}
+
+	TEST_CASE("a cycle through markup") {
+		auto r = parsed(doc("<!ENTITY a \"<t>&b;</t>\"><!ENTITY b \"<t>&a;</t>\">",
+			"<r>&a;</r>"));
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_entity_cycle);
+		CHECK(error_attr(r.report(), label::line) == 2);
+		CHECK(error_attr(r.report(), label::col) == 4);
+		CHECK(r.report().error_text_attr(label::name) == "a");
+	}
+
+	TEST_CASE("depth counts elements from entity markup") {
+		auto r = parsed(doc("<!ENTITY e \"<a><b/></a>\">", "<r>&e;</r>"),
+			{ .max_depth = 2 });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_too_deep);
+		CHECK(error_attr(r.report(), label::depth) == 3);
+	}
+
+	TEST_CASE("expansion limit counts entity markup bytes") {
+		auto r = parsed(doc("<!ENTITY e \"<b x='1234567890'/>\">",
+			"<r>&e;</r>"), { .max_entity_expansion = 10 });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_entity_expansion_too_long);
+		CHECK(error_attr(r.report(), label::line) == 2);
+		CHECK(error_attr(r.report(), label::col) == 4);
+	}
+
+	TEST_CASE("markup in an attribute entity value is rejected") {
+		auto r = parsed(doc("<!ENTITY e \"<b/>\">", "<r a=\"&e;\"/>"));
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_lt_in_attribute_entity);
+	}
+
+	TEST_CASE("deep entity chain hits expansion limit without overflow") {
+		std::string decls;
+		for (int i = 0; i < 5000; ++i)
+			decls += "<!ENTITY e" + std::to_string(i) + " \"&e"
+				+ std::to_string(i + 1) + ";\">";
+		decls += "<!ENTITY e5000 \"xy\">";
+		auto r = parsed(doc(decls, "<r>&e0;</r>"),
+			{ .max_entity_expansion = 64 });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+	}
+
+	// The text and element children of an element, as "text:x" or "el:b".
+	static std::vector<std::string> content_of(tref el) {
+		std::vector<std::string> v;
+		for (tref c : tree::get(el).children()) {
+			const tree& t = tree::get(c);
+			if (t.is(xml_parser::char_data)) v.push_back("text:" + t.get_string());
+			else if (t.is(xml_parser::element))
+				v.push_back("el:" + t.get_string());
+			else if (t.is(xml_parser::cdsect))
+				v.push_back("cdata:" + t.get_string());
+			else if (t.is(xml_parser::comment))
+				v.push_back("comment:" + t.get_string());
+		}
+		return v;
+	}
+
+	static std::string markup_chain(size_t n) {
+		std::string d;
+		for (size_t i = 0; i < n; ++i)
+			d += "<!ENTITY a" + std::to_string(i) + " \"<t>&a"
+				+ std::to_string(i + 1) + ";</t>\">";
+		d += "<!ENTITY a" + std::to_string(n) + " \"<t/>\">";
+		return d;
+	}
+
+	TEST_CASE("deep markup entity chain stops at the depth limit") {
+		auto r = parsed(doc(markup_chain(3000), "<r>&a0;</r>"),
+			{ .max_depth = 50 });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_too_deep);
+		CHECK(error_attr(r.report(), label::depth) == 51);
+		CHECK(error_attr(r.report(), label::line) == 2);
+		CHECK(error_attr(r.report(), label::col) == 4);
+	}
+
+	TEST_CASE("deep markup entity chain stops at the expansion limit") {
+		auto r = parsed(doc(markup_chain(3000), "<r>&a0;</r>"),
+			{ .max_entity_expansion = 1000 });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_entity_expansion_too_long);
+	}
+
+	TEST_CASE("text around markup in an entity stays in order") {
+		auto r = parsed(doc("<!ENTITY e \"x<b/>y\">", "<r>&e;</r>"));
+		REQUIRE(r.has_value());
+		CHECK(content_of(root_element(r.value()).get())
+			== std::vector<std::string>{ "text:x", "el:b", "text:y" });
+		auto n = parsed(doc("<!ENTITY t \"z\"><!ENTITY e \"x&t;<b/>y\">",
+			"<r>&e;</r>"));
+		REQUIRE(n.has_value());
+		CHECK(content_of(root_element(n.value()).get())
+			== std::vector<std::string>{ "text:xz", "el:b", "text:y" });
+		auto d = parsed(doc("<!ENTITY e \"<b/>\">", "<r>a&e;c</r>"));
+		REQUIRE(d.has_value());
+		CHECK(content_of(root_element(d.value()).get())
+			== std::vector<std::string>{ "text:a", "el:b", "text:c" });
+	}
+
+	TEST_CASE("depth counts entity elements one time") {
+		auto r = parsed(doc("<!ENTITY e \"<a><b/></a>\">", "<r>&e;</r>"),
+			{ .max_depth = 3 });
+		CHECK(r.has_value());
+	}
+
+	TEST_CASE("an error after a nested inclusion points at the reference") {
+		auto r = parsed(doc("<!ENTITY x \"<t>&y;<u><v/></u></t>\">"
+			"<!ENTITY y \"<w/>\">", "<r>&x;</r>"), { .max_depth = 3 });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_too_deep);
+		CHECK(error_attr(r.report(), label::depth) == 4);
+		CHECK(error_attr(r.report(), label::line) == 2);
+		CHECK(error_attr(r.report(), label::col) == 4);
+	}
+
+	TEST_CASE("one markup entity in two namespace contexts") {
+		auto r = parsed(doc("<!ENTITY p \"<p:t/>\">",
+			"<r><x xmlns:p=\"urn:1\">&p;</x><y xmlns:p=\"urn:2\">&p;</y></r>"));
+		REQUIRE(r.has_value());
+		const auto kids = elements_of(root_element(r.value()).get());
+		REQUIRE(kids.size() == 2);
+		const auto t1 = elements_of(kids[0]);
+		const auto t2 = elements_of(kids[1]);
+		REQUIRE(t1.size() == 1);
+		REQUIRE(t2.size() == 1);
+		CHECK(namespace_iri(t1[0]) == "urn:1");
+		CHECK(namespace_iri(t2[0]) == "urn:2");
+	}
+
+	TEST_CASE("malformed markup after a markup entity is rejected") {
+		const std::string decls =
+			"<!ENTITY good \"<b/>\"><!ENTITY bad \"<i>\"><!ENTITY t \"a&bad;\">";
+		auto r = parsed(doc(decls, "<r>&good;&bad;</r>"));
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_entity_markup);
+		CHECK(r.report().error_text_attr(label::name) == "bad");
+		CHECK(error_attr(r.report(), label::line) == 2);
+		CHECK(error_attr(r.report(), label::col) == 10);
+		auto n = parsed(doc(decls, "<r>&good;&t;</r>"));
+		REQUIRE_FALSE(n.has_value());
+		CHECK(n.report().first_error_message()
+			== parser_strings::messages::xml_entity_markup);
+		CHECK(n.report().error_text_attr(label::name) == "bad");
+		CHECK(error_attr(n.report(), label::line) == 2);
+		CHECK(error_attr(n.report(), label::col) == 10);
+	}
+
+	TEST_CASE("CDATA and comments in entity markup keep their text") {
+		auto c = parsed(doc("<!ENTITY e \"<![CDATA[x]]>\">", "<r>&e;</r>"));
+		REQUIRE(c.has_value());
+		CHECK(content_of(root_element(c.value()).get())
+			== std::vector<std::string>{ "cdata:x" });
+		auto a = parsed(doc("<!ENTITY e \"<![CDATA[&#38;]]>\">", "<r>&e;</r>"));
+		REQUIRE(a.has_value());
+		CHECK(content_of(root_element(a.value()).get())
+			== std::vector<std::string>{ "cdata:&" });
+		auto m = parsed(doc("<!ENTITY e \"<!-- &#38; -->\">", "<r>&e;</r>"),
+			{ .keep_comments = true });
+		REQUIRE(m.has_value());
+		CHECK(content_of(root_element(m.value()).get())
+			== std::vector<std::string>{ "comment: & " });
+	}
+
+	TEST_CASE("a CDATA end in entity text is rejected") {
+		auto t = parsed(doc("<!ENTITY e \"a]]>b\">", "<r>&e;</r>"));
+		REQUIRE_FALSE(t.has_value());
+		CHECK(t.report().first_error_message()
+			== parser_strings::messages::xml_cdata_end_in_text);
+		auto m = parsed(doc("<!ENTITY e \"<b>]]></b>\">", "<r>&e;</r>"));
+		REQUIRE_FALSE(m.has_value());
+		CHECK(m.report().first_error_message()
+			== parser_strings::messages::xml_cdata_end_in_text);
+		CHECK(error_attr(m.report(), label::line) == 2);
+		CHECK(error_attr(m.report(), label::col) == 4);
+	}
+
+	TEST_CASE("branching entity chain stops at the expansion limit at once") {
+		std::string decls = "<!ENTITY e0 \"x\">";
+		for (int i = 1; i <= 30; ++i) {
+			const std::string prev = "&e" + std::to_string(i - 1) + ";";
+			decls += "<!ENTITY e" + std::to_string(i) + " \"" + prev + prev
+				+ "\">";
+		}
+		const auto start = std::chrono::steady_clock::now();
+		auto r = parsed(doc(decls, "<r>&e30;</r>"),
+			{ .max_entity_expansion = 1 });
+		const auto took = std::chrono::steady_clock::now() - start;
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_entity_expansion_too_long);
+		CHECK(took < std::chrono::seconds(1));
+	}
+}
+
 TEST_SUITE("xml exclusive canonicalization") {
 	static std::string c14n_of(std::string_view xml, tref el = nullptr) {
 		auto r = read(xml);
@@ -1564,17 +1796,14 @@ TEST_SUITE("xml exclusive canonicalization") {
 
 	TEST_CASE("character and attribute value escapes") {
 		const std::string xml =
-			"<r a=\"&#x9;&amp;&lt;&quot;&#xD;\" b=\"&quot;\">"
+			"<r a=\"&#x9;&#xA;&#xD;\" b=\"&quot;\">"
 			"\t&amp;&lt;&gt;&#xD;</r>";
 		auto d = read(xml);
 		REQUIRE(d.has_value());
 		const tref r = root_of(d.value());
-		const std::string got = exclusive_canonical(r);
-		CHECK(got.find("&lt;") != std::string::npos);
-		CHECK(got.find("&amp;") != std::string::npos);
-		CHECK(got.find("&#xD;") != std::string::npos);
-		CHECK(got.find("<r ") == 0);
-		CHECK(got.find("</r>") != std::string::npos);
+		CHECK(exclusive_canonical(r)
+			== "<r a=\"&#x9;&#xA;&#xD;\" b=\"&quot;\">"
+			"\t&amp;&lt;&gt;&#xD;</r>");
 	}
 
 	TEST_CASE("xml:lang on the literal element") {
@@ -1613,5 +1842,57 @@ TEST_SUITE("xml exclusive canonicalization") {
 		c14n_options o;
 		o.whole_element = false;
 		CHECK(exclusive_canonical(r, o) == "<a></a><b></b>");
+	}
+
+	TEST_CASE("sibling elements restore namespace context on close") {
+		const std::string xml =
+			"<r><p:a xmlns:p=\"urn:p\"/><p:b xmlns:p=\"urn:p\"/></r>";
+		CHECK(c14n_of(xml) == "<r><p:a xmlns:p=\"urn:p\"></p:a>"
+			"<p:b xmlns:p=\"urn:p\"></p:b></r>");
+	}
+
+	TEST_CASE("inclusive PrefixList uses inherited namespace bindings") {
+		const std::string xml = "<r xmlns:p=\"urn:p\"><c/></r>";
+		auto d = read(xml);
+		REQUIRE(d.has_value());
+		const tref r = root_of(d.value());
+		const tref c = elements_of(r)[0];
+		c14n_options o;
+		o.inclusive_prefixes = { "p" };
+		o.namespace_context = r;
+		CHECK(exclusive_canonical(c, o) == "<c xmlns:p=\"urn:p\"></c>");
+	}
+
+	TEST_CASE("inclusive PrefixList skips unknown prefixes") {
+		const std::string xml = "<r><c/></r>";
+		auto d = read(xml);
+		REQUIRE(d.has_value());
+		const tref c = elements_of(root_of(d.value()))[0];
+		c14n_options o;
+		o.inclusive_prefixes = { "missing" };
+		CHECK(exclusive_canonical(c, o) == "<c></c>");
+	}
+
+	TEST_CASE("namespace declarations sort by prefix not URI") {
+		const std::string xml =
+			"<r xmlns:a=\"urn:z\" xmlns:b=\"urn:a\" a:x=\"1\" b:y=\"2\"/>";
+		CHECK(c14n_of(xml) == "<r xmlns:a=\"urn:z\" xmlns:b=\"urn:a\" "
+			"b:y=\"2\" a:x=\"1\"></r>");
+	}
+
+	TEST_CASE("unprefixed attribute does not add xmlns empty") {
+		const std::string xml =
+			"<r xmlns=\"urn:r\"><p:c xmlns:p=\"urn:p\" a=\"v\"/></r>";
+		CHECK(c14n_of(xml) == "<r xmlns=\"urn:r\"><p:c xmlns:p=\"urn:p\" "
+			"a=\"v\"></p:c></r>");
+	}
+
+	TEST_CASE("processing instruction serialized without comment option") {
+		auto d = read("<r><?p data?></r>", { .keep_comments = true });
+		REQUIRE(d.has_value());
+		const tref r = root_of(d.value());
+		c14n_options o;
+		o.with_comments = false;
+		CHECK(exclusive_canonical(r, o) == "<r><?p data?></r>");
 	}
 }
