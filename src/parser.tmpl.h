@@ -2587,7 +2587,8 @@ bool parser<C, T>::pack_less::operator()(const std::vector<pnode>& a,
 {
 	return std::lexicographical_compare(a.begin(), a.end(),
 		b.begin(), b.end(), [](const pnode& x, const pnode& y) {
-			return x.hash != y.hash ? x.hash < y.hash : x < y;
+			return x.hash != y.hash ? (x.hash) < (y.hash)
+				: x < y;
 		});
 }
 // collects all possible variations of the given item's rhs while respecting the
