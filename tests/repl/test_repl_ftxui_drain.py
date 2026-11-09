@@ -6,6 +6,7 @@ Usage:
 """
 
 import argparse
+import os
 import sys
 import time
 
@@ -100,7 +101,10 @@ def main():
     parser.add_argument("grammar")
     args = parser.parse_args()
 
-    tester = ReplTester(args.tgf_bin, args.grammar)
+    # The prompt shows the grammar argument, so a long path wraps the echo.
+    grammar = os.path.abspath(args.grammar)
+    tester = ReplTester(os.path.abspath(args.tgf_bin),
+        os.path.basename(grammar), cwd=os.path.dirname(grammar))
     try:
         if not tester.wait_ready():
             fail("initial prompt did not appear", tester)

@@ -56,6 +56,7 @@ class ReplTester:
         cols: int = 120,
         timeout: int = 180,
         legacy: bool = False,
+        cwd: str | None = None,
     ):
         self.prompt = prompt
         self.rows = rows
@@ -74,6 +75,7 @@ class ReplTester:
             encoding=None,  # raw bytes for pyte
             timeout=timeout,
             env=self._clean_env(),
+            cwd=cwd,
         )
         self.child.logfile_read = self.feeder
 
