@@ -1926,6 +1926,8 @@ template <typename C, typename T>
 std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 	if (ctxt.size() == 0) return "";
 	std::stringstream ss;
+	// A partial text must not become the report of a syntax error.
+	ss.exceptions(std::ios::badbit);
 	bool eof = at_eof();
 	if (!eof && !invalid_input) {
 		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>)
@@ -1935,7 +1937,7 @@ std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 			if (s.size() >= 2) ss << s.substr(1, s.size() - 2);
 		}
 	}
-	std::string s{ ss.str() }; ss = {};
+	std::string s{ ss.str() }; ss.str("");
 	ss << "Syntax Error";
 	if (invalid_input) ss << ": Unexpected invalid UTF-8";
 	else if (eof || s.empty()) ss << ": Unexpected end of file";
@@ -2036,6 +2038,7 @@ std::string parser<C, T>::lit_text(const lit<C, T>& l) const {
 	if (l.nt() && g.is_lookahead_fn(l.n())) return g.lookaround_form(l.n());
 	if (l.nt() && g.is_icase_literal(l.n())) return g.icase_form(l.n());
 	std::stringstream ss;
+	ss.exceptions(std::ios::badbit);
 	ss << l;
 	return ss.str();
 }
@@ -2050,6 +2053,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 	error err;
 	auto& in = *in_;
 	std::stringstream es;
+	es.exceptions(std::ios::badbit);
 	// A byte literal of the grammar can hold any byte, as the input can.
 	auto field = [](std::string s) {
 		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
