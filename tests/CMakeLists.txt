@@ -136,6 +136,7 @@ set(DOCTESTS
 	memory_map
 	repl_history
 	repl_evaluator_base
+	repl_evaluator_threads
 	repl_json
 	tree
 	tree_traversal1
@@ -201,7 +202,8 @@ foreach(X IN LISTS DOCTESTS)
 			continue()
 		endif()
 	endif()
-	if(X STREQUAL "tgf_serve" OR X STREQUAL "tgf_connect")
+	if(X STREQUAL "tgf_serve" OR X STREQUAL "tgf_connect"
+			OR X STREQUAL "repl_evaluator_threads")
 		if(NOT TARGET tgf_cli_core)
 			continue()
 		endif()
@@ -227,6 +229,8 @@ foreach(X IN LISTS DOCTESTS)
 	elseif(X STREQUAL "tgf_serve")
 		tauparser_setup(${N} PRIVATE tgf_cli_core)
 	elseif(X STREQUAL "tgf_connect")
+		tauparser_setup(${N} PRIVATE tgf_cli_core)
+	elseif(X STREQUAL "repl_evaluator_threads")
 		tauparser_setup(${N} PRIVATE tgf_cli_core)
 	else()
 		tauparser_setup(${N} PRIVATE "")
@@ -354,7 +358,8 @@ foreach(X IN LISTS DOCTESTS)
 	# The options tests run a few threads. A wasm build without
 	# TAU_PARSER_WASM_PTHREADS skips its thread cases instead.
 	if((${N} STREQUAL "doctest_options"
-			OR ${N} STREQUAL "doctest_program_args")
+			OR ${N} STREQUAL "doctest_program_args"
+			OR ${N} STREQUAL "doctest_repl_evaluator_threads")
 			AND (NOT EMSCRIPTEN OR TAU_PARSER_WASM_PTHREADS))
 		find_package(Threads REQUIRED)
 		target_link_libraries(${N} PRIVATE Threads::Threads)
