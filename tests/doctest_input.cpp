@@ -9,6 +9,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <type_traits>
 
 using namespace std;
 using namespace idni;
@@ -402,6 +403,24 @@ TEST_SUITE("input: binarize (char -> bool)") {
 		CHECK(r.parse_error.to_str(
 			parser<char, bool>::error::info_lvl::INFO_BASIC)
 			== "Syntax Error: Unexpected end of file at 1:3 (3): 001");
+	}
+
+	TEST_CASE("prods with bool terminals: a string literal and a bool value") {
+		using bool_prods = prods<char, bool>;
+		const bool_prods from_literal("abc");
+		REQUIRE(from_literal.size() == 1);
+		CHECK(from_literal[0].second.begin()->begin()->size() == 3);
+		CHECK(from_literal[0] == bool_prods(std::string("abc"))[0]);
+		const bool_prods from_true(true), from_false(false);
+		REQUIRE(from_true.size() == 1);
+		CHECK(from_true.to_lit() == lit<char, bool>(true));
+		CHECK(from_false.to_lit() == lit<char, bool>(false));
+		CHECK(from_true.to_lit() != from_false.to_lit());
+		char buf[] = "abc";
+		CHECK(bool_prods(buf)[0] == from_literal[0]);
+		CHECK(std::is_constructible_v<bool_prods, char*>);
+		CHECK_FALSE(std::is_constructible_v<bool_prods, const int*>);
+		CHECK_FALSE(std::is_constructible_v<bool_prods, std::nullptr_t>);
 	}
 }
 

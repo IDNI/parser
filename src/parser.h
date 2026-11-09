@@ -6,6 +6,7 @@
 #include <array>
 #include <bitset>
 #include <concepts>
+#include <type_traits>
 #include <exception>
 #include <variant>
 #include <iostream>
@@ -254,6 +255,16 @@ struct prods : public std::vector<prod<C, T>> {
 	template <std::integral U>
 		requires (sizeof(U) > sizeof(T))
 	prods(U) = delete;
+	/// A string literal builds a string and not the bool value of a pointer.
+	prods(const C* s) requires std::same_as<T, bool>;
+	/// A pointer that is no text converts to bool with no warning, but it is
+	/// no terminal.
+	template <typename P>
+		requires (std::same_as<T, bool>
+			&& ((std::is_pointer_v<P>
+				&& !std::convertible_to<P, const C*>)
+				|| std::is_null_pointer_v<P>))
+	prods(P) = delete;
 	/**
 	 * Same as previous constructor but instead of a single literal l in body
 	 * of the rule it represents a sequence of terminal literals from the
