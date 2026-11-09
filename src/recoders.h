@@ -48,6 +48,7 @@ inline std::basic_string<char> u32_to_utf8_conv(
 	const std::vector<char32_t>& ts)
 {
 	std::stringstream ss;
+	ss.exceptions(std::ios::badbit);
 	for (auto t : ts) ss << idni::to_string(t);
 	return ss.str();
 }
