@@ -124,6 +124,7 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// cerr; errors and warnings go into the returned report.
 	cmd_result run(const trv& n);
 	/// Run one request text and return the data of each statement.
+	/// Call it inside a json gc_pause when another thread can run a gc.
 	eval_result run(const std::string& src);
 
 	/// Every session option and its value as one object, in the order
