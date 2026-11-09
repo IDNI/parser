@@ -89,7 +89,7 @@ inline bool ip_pieces(std::string_view text, size_t start,
 		out.push_back({ t.value.second[0], !h16, v });
 		return false;
 	};
-	pre_order<pnode>(r.get_shaped_tree2()).visit(visit);
+	pre_order<pnode>(r.get_tree2()).visit(visit);
 	return ok;
 }
 

@@ -321,9 +321,68 @@ void check_refused(const R& r, std::string_view text,
 		!= std::string::npos);
 }
 
+// The pieces of @p text as "h:value@at" for a group and "o:value@at" for an
+// octet, so a table can check the value and the place of each piece.
+std::string ip_pieces_text(std::string_view text, size_t start) {
+	std::vector<format::iri::detail::ip_piece> pieces;
+	if (!format::iri::detail::ip_pieces(text, start, pieces)) return "refused";
+	std::string out;
+	for (const auto& p : pieces) {
+		if (!out.empty()) out += ' ';
+		out += (p.octet ? "o:" : "h:") + std::to_string(p.value) + '@'
+			+ std::to_string(p.at);
+	}
+	return out;
+}
+
 } // namespace
 
 TEST_SUITE("iri: ip bytes") {
+
+	TEST_CASE("the value and the place of each IP piece") {
+		const std::pair<std::string, std::string> v4[] = {
+			{ "0.9.10.99", "o:0@0 o:9@2 o:10@4 o:99@7" },
+			{ "100.199.200.249", "o:100@0 o:199@4 o:200@8 o:249@12" },
+			{ "250.255.1.0", "o:250@0 o:255@4 o:1@8 o:0@10" },
+		};
+		for (const auto& [text, pieces] : v4) {
+			CAPTURE(text);
+			CHECK(ip_pieces_text(text, iri_parser::ipv4address) == pieces);
+		}
+		const std::pair<std::string, std::string> v6[] = {
+			{ "1:12:123:1234:a:Ab:aBc:ABCD", "h:1@0 h:18@2 h:291@5 h:4660@9 "
+				"h:10@14 h:171@16 h:2748@19 h:43981@23" },
+			{ "::", "" },
+			{ "::1", "h:1@2" },
+			{ "1::", "h:1@0" },
+			{ "12::34", "h:18@0 h:52@4" },
+			{ "::ffff:1.2.3.4", "h:65535@2 o:1@7 o:2@9 o:3@11 o:4@13" },
+			{ "1:2:3:4:5:6:10.20.30.40", "h:1@0 h:2@2 h:3@4 h:4@6 h:5@8 "
+				"h:6@10 o:10@12 o:20@15 o:30@18 o:40@21" },
+		};
+		for (const auto& [text, pieces] : v6) {
+			CAPTURE(text);
+			CHECK(ip_pieces_text(text, iri_parser::ipv6address) == pieces);
+		}
+	}
+
+	TEST_CASE("bad IP forms of each piece") {
+		for (const std::string_view text : { "1.2.3", "256.1.1.1", "01.1.1.1",
+			"1.2.3.4 ", "1.2.3.", "a.2.3.4" })
+		{
+			CAPTURE(std::string(text));
+			check_refused(format::iri::ipv4_bytes(text), text,
+				"not an IPv4 address");
+		}
+		for (const std::string_view text : { "12345::", "g::",
+			"1:2:3:4:5:6:7:8:9", ":1", "1:::2", "::1.2.3", "::1.2.3.256",
+			"::01.2.3.4" })
+		{
+			CAPTURE(std::string(text));
+			check_refused(format::iri::ipv6_bytes(text), text,
+				"not an IPv6 address");
+		}
+	}
 
 	TEST_CASE("IPv4 bytes") {
 		const std::pair<std::string, bytes4> cases[] = {
