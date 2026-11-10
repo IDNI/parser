@@ -16,7 +16,7 @@ inline static constexpr size_t nt_bits = 3;
 
 inline const std::vector<std::string>& symbol_names() {
 	static const std::vector<std::string> v{
-	"", "low", "__E_range_00E0_00E5", "high", "wrap", "start", 
+	"", "low", "__E_range_00E0_00E5", "high", "wrap", "start", "__AMB__", 
 };
 	return v;
 }
@@ -116,11 +116,19 @@ inline ::idni::grammar<char_type, terminal_type>& grammar() {
 	return v;
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_grammar()
+{
+	return std::make_shared<::idni::grammar<char_type,
+		terminal_type>>(nts(), productions(), start_symbol(),
+		char_classes(), grammar_options());
+}
+
 } // namespace range_test_parser_data
 
 struct range_test_parser_nonterminals {
 	enum nonterminal {
-		nul, low, __E_range_00E0_00E5, high, wrap, start, 
+		nul, low, __E_range_00E0_00E5, high, wrap, start, __AMB__, 
 	};
 };
 
@@ -134,15 +142,20 @@ struct range_test_parser : public idni::parser<char, char32_t>, public range_tes
 		static range_test_parser inst;
 		return inst;
 	}
-	// not safe for a grammar with dynamic grow: all objects share the grammar
+	// each thread owns its grammar, because a parse writes into it
 	static range_test_parser& thread_instance() {
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
-		thread_local range_test_parser inst;
+		thread_local range_test_parser inst(
+			range_test_parser_data::make_grammar());
 		return inst;
 	}
 	range_test_parser() : idni::parser<char_type, terminal_type>(
 		range_test_parser_data::grammar(),
+		range_test_parser_data::make_parser_options()) {}
+	explicit range_test_parser(std::shared_ptr<
+		::idni::grammar<char_type, terminal_type>> g)
+		: idni::parser<char_type, terminal_type>(std::move(g),
 		range_test_parser_data::make_parser_options()) {}
 	size_t id(const std::basic_string<char_type>& name) {
 		return range_test_parser_data::nts().get(name);

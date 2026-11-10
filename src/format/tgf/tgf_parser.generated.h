@@ -29,7 +29,7 @@ inline const std::vector<std::string>& symbol_names() {
 	"dir_list", "__E_dir_pair_47", "dir_arg", "__E_dir_list_48", "__E_dir_list_49", "dir_alias", "tree_path", "dir_sym", "treemr_pattern", "__E_dir_arg_50", 
 	"pat_word", "__E___E_dir_arg_50_51", "pat_space", "__E___E___E_dir_arg_50_51_52", "__E___E_dir_arg_50_53", "__E_tree_path_54", "__E_tree_path_55", "__E_dir_sym_56", "__E_dir_sym_57", "__E_dir_sym_58", 
 	"pat_unit", "__E_treemr_pattern_59", "__E___E_treemr_pattern_59_60", "__E_treemr_pattern_61", "pat_char", "__E_pat_char_62", "comment", "__E_comment_63", "__E_comment_64", "__E_comment_65", 
-	"__N_0", "__N_1", "__N_2", "__N_3", 
+	"__N_0", "__N_1", "__N_2", "__N_3", "__AMB__", 
 };
 	return v;
 }
@@ -584,6 +584,14 @@ inline ::idni::grammar<char_type, terminal_type>& grammar() {
 	return v;
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_grammar()
+{
+	return std::make_shared<::idni::grammar<char_type,
+		terminal_type>>(nts(), productions(), start_symbol(),
+		char_classes(), grammar_options());
+}
+
 } // namespace tgf_parser_data
 
 struct tgf_parser_nonterminals {
@@ -601,7 +609,7 @@ struct tgf_parser_nonterminals {
 		dir_list, __E_dir_pair_47, dir_arg, __E_dir_list_48, __E_dir_list_49, dir_alias, tree_path, dir_sym, treemr_pattern, __E_dir_arg_50, 
 		pat_word, __E___E_dir_arg_50_51, pat_space, __E___E___E_dir_arg_50_51_52, __E___E_dir_arg_50_53, __E_tree_path_54, __E_tree_path_55, __E_dir_sym_56, __E_dir_sym_57, __E_dir_sym_58, 
 		pat_unit, __E_treemr_pattern_59, __E___E_treemr_pattern_59_60, __E_treemr_pattern_61, pat_char, __E_pat_char_62, comment, __E_comment_63, __E_comment_64, __E_comment_65, 
-		__N_0, __N_1, __N_2, __N_3, 
+		__N_0, __N_1, __N_2, __N_3, __AMB__, 
 	};
 };
 
@@ -615,15 +623,20 @@ struct tgf_parser : public idni::parser<char, char32_t>, public tgf_parser_nonte
 		static tgf_parser inst;
 		return inst;
 	}
-	// not safe for a grammar with dynamic grow: all objects share the grammar
+	// each thread owns its grammar, because a parse writes into it
 	static tgf_parser& thread_instance() {
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
-		thread_local tgf_parser inst;
+		thread_local tgf_parser inst(
+			tgf_parser_data::make_grammar());
 		return inst;
 	}
 	tgf_parser() : idni::parser<char_type, terminal_type>(
 		tgf_parser_data::grammar(),
+		tgf_parser_data::make_parser_options()) {}
+	explicit tgf_parser(std::shared_ptr<
+		::idni::grammar<char_type, terminal_type>> g)
+		: idni::parser<char_type, terminal_type>(std::move(g),
 		tgf_parser_data::make_parser_options()) {}
 	size_t id(const std::basic_string<char_type>& name) {
 		return tgf_parser_data::nts().get(name);

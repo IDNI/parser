@@ -28,7 +28,7 @@ inline const std::vector<std::string>& symbol_names() {
 	"__E_option_name_31", "option_word", "__E_option_value_32", "__E_option_value_33", "__E_option_word_34", "option_char", "__E_option_word_35", "__E_option_char_36", "__E_symbol_37", "__E_symbol_38", 
 	"__E_symbol_39", "quoted_string_char", "__E_quoted_string_40", "unescaped_s", "escaped_s", "__E_unescaped_s_41", "__E_unescaped_s_42", "__E_escaped_s_43", "escape_char", "esc_hex", 
 	"esc_u4", "esc_U8", "__E_esc_hex_44", "__E_esc_hex_45", "__E___46", "__E____47", "comment", "__E_comment_48", "__E_comment_49", "__E_comment_50", 
-	"__N_0", "__N_1", 
+	"__N_0", "__N_1", "__AMB__", 
 };
 	return v;
 }
@@ -595,6 +595,14 @@ inline ::idni::grammar<char_type, terminal_type>& grammar() {
 	return v;
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_grammar()
+{
+	return std::make_shared<::idni::grammar<char_type,
+		terminal_type>>(nts(), productions(), start_symbol(),
+		char_classes(), grammar_options());
+}
+
 } // namespace tgf_repl_parser_data
 
 struct tgf_repl_parser_nonterminals {
@@ -611,7 +619,7 @@ struct tgf_repl_parser_nonterminals {
 		__E_option_name_31, option_word, __E_option_value_32, __E_option_value_33, __E_option_word_34, option_char, __E_option_word_35, __E_option_char_36, __E_symbol_37, __E_symbol_38, 
 		__E_symbol_39, quoted_string_char, __E_quoted_string_40, unescaped_s, escaped_s, __E_unescaped_s_41, __E_unescaped_s_42, __E_escaped_s_43, escape_char, esc_hex, 
 		esc_u4, esc_U8, __E_esc_hex_44, __E_esc_hex_45, __E___46, __E____47, comment, __E_comment_48, __E_comment_49, __E_comment_50, 
-		__N_0, __N_1, 
+		__N_0, __N_1, __AMB__, 
 	};
 };
 
@@ -625,15 +633,20 @@ struct tgf_repl_parser : public idni::parser<char, char32_t>, public tgf_repl_pa
 		static tgf_repl_parser inst;
 		return inst;
 	}
-	// not safe for a grammar with dynamic grow: all objects share the grammar
+	// each thread owns its grammar, because a parse writes into it
 	static tgf_repl_parser& thread_instance() {
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
-		thread_local tgf_repl_parser inst;
+		thread_local tgf_repl_parser inst(
+			tgf_repl_parser_data::make_grammar());
 		return inst;
 	}
 	tgf_repl_parser() : idni::parser<char_type, terminal_type>(
 		tgf_repl_parser_data::grammar(),
+		tgf_repl_parser_data::make_parser_options()) {}
+	explicit tgf_repl_parser(std::shared_ptr<
+		::idni::grammar<char_type, terminal_type>> g)
+		: idni::parser<char_type, terminal_type>(std::move(g),
 		tgf_repl_parser_data::make_parser_options()) {}
 	size_t id(const std::basic_string<char_type>& name) {
 		return tgf_repl_parser_data::nts().get(name);

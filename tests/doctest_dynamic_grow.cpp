@@ -857,6 +857,42 @@ TEST_SUITE("dynamic grow: opt.dynamic host values survive sync") {
 	}
 }
 
+TEST_SUITE("dynamic grow: a setup call keeps the committed values") {
+
+	TEST_CASE("add_dynamic cuts the run-time productions and keeps the "
+		"committed value as one production")
+	{
+		def_fixture f;
+		parser<char> p(f.g, f.popt);
+		const lit<char> alpha_l = f.g.nt("alpha");
+		const string in = "t Point=X";
+		REQUIRE(p.parse(in.c_str(), in.size()).found);
+		CHECK(f.g.prod_ids_of_literal(f.type_name_l).size() == 1);
+		// each letter of the parse adds one char-class production
+		const size_t letters = f.g.prod_ids_of_literal(alpha_l).size();
+		REQUIRE(letters > 0);
+
+		REQUIRE(f.g.add_dynamic("other", { "Q" }).has_value());
+		CHECK(f.g.prod_ids_of_literal(alpha_l).empty());
+		CHECK(f.g.prod_ids_of_literal(f.type_name_l).size() == 1);
+		CHECK(f.probes_ok(p, "Point"));
+		REQUIRE(p.parse(in.c_str(), in.size()).found);
+		CHECK(f.g.prod_ids_of_literal(alpha_l).size() == letters);
+		CHECK(f.g.prod_ids_of_literal(f.type_name_l).size() == 1);
+
+		// the committed value becomes a host value
+		REQUIRE(f.g.add_dynamic("type_name", { "Point" }).has_value());
+		CHECK(f.g.prod_ids_of_literal(f.type_name_l).size() == 1);
+		CHECK(f.probes_ok(p, "Point"));
+		REQUIRE(p.parse(in.c_str(), in.size()).found);
+		CHECK(f.g.prod_ids_of_literal(f.type_name_l).size() == 1);
+		CHECK(f.g.prod_ids_of_literal(alpha_l).size() == letters);
+		parser<char>::parse_options o;
+		o.start = alpha_l.n();
+		CHECK(p.parse("P", 1, o).found);
+	}
+}
+
 TEST_SUITE("dynamic grow: add_dynamic dedupe") {
 
 	TEST_CASE("a duplicated value in one add_dynamic call puts one "
