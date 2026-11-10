@@ -1142,11 +1142,11 @@ idni::diagnostics::result<void> grammar<C, T>::add_dynamic(
 	auto& idx_for_l = dynamic_idx_[l];
 	auto& kept = opt_.dynamic[nt_name];
 	std::set<std::basic_string<C>> seen;
+	// a committed value becomes a host value, so the option must list it
 	for (const auto& v : values) {
 		auto it = idx_for_l.find(v);
 		bool already = it != idx_for_l.end() &&
-			(dynamic_[it->second].st == dynamic_entry::state::host ||
-			dynamic_[it->second].st == dynamic_entry::state::committed);
+			dynamic_[it->second].st == dynamic_entry::state::host;
 		if (!already && seen.insert(v).second) kept.push_back(v);
 	}
 	// a new setup production would sit above the run-time ones
