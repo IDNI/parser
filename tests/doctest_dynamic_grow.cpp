@@ -891,6 +891,36 @@ TEST_SUITE("dynamic grow: a setup call keeps the committed values") {
 		o.start = alpha_l.n();
 		CHECK(p.parse("P", 1, o).found);
 	}
+
+	TEST_CASE("a committed value that add_dynamic names again stays "
+		"after a change of the option dynamic")
+	{
+		options_repository repo;
+		options_scope scope(repo);
+		def_fixture f;
+		REQUIRE(f.g.bind_options().has_value());
+		parser<char> p(f.g, f.popt);
+		const string in = "t Point=X";
+		REQUIRE(p.parse(in.c_str(), in.size()).found);
+		REQUIRE(f.probes_ok(p, "Point"));
+
+		REQUIRE(f.g.add_dynamic("type_name", { "Point" }).has_value());
+		auto it = f.g.opt().dynamic.find("type_name");
+		REQUIRE(it != f.g.opt().dynamic.end());
+		CHECK(it->second == vector<string>{ "Point" });
+
+		auto text = repo.get_text("dynamic");
+		REQUIRE(text.has_value());
+		REQUIRE(repo.set_text("dynamic", text.value() + ", other=Q")
+			.has_value());
+		CHECK(f.probes_ok(p, "Point"));
+		// a host value needs no context that carries it
+		dynamic_context<char> ctx;
+		parser<char>::parse_options po;
+		po.dynamic_ctx = &ctx;
+		po.start = f.type_name_l.n();
+		CHECK(p.parse("Point", 5, po).found);
+	}
 }
 
 TEST_SUITE("dynamic grow: add_dynamic dedupe") {
