@@ -6,6 +6,7 @@
 #include "net/line_transport.h"
 #include "parser_strings.h"
 #include "line_send_check.h"
+#include "net/line_client_test.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -19,6 +20,7 @@
 #include <utility>
 
 #ifndef _WIN32
+#include <sys/un.h>
 #include <unistd.h>
 #endif
 
@@ -313,9 +315,15 @@ TEST_SUITE("line transport: local socket") {
 	using local = ba::local::stream_protocol;
 
 	static std::string socket_path() {
-		return (std::filesystem::temp_directory_path()
-			/ ("line_transport_" + std::to_string(::getpid()) + ".sock"))
-			.string();
+		return line_client_test::socket_path("line_transport");
+	}
+
+	TEST_CASE("local_socket_path_fits: the limit of sun_path") {
+		const size_t room = sizeof(sockaddr_un{}.sun_path) - 1;
+		CHECK_FALSE(local_socket_path_fits(""));
+		CHECK(local_socket_path_fits("/tmp/x.sock"));
+		CHECK(local_socket_path_fits("/" + std::string(room - 1, 'x')));
+		CHECK_FALSE(local_socket_path_fits("/" + std::string(room, 'x')));
 	}
 
 	TEST_CASE("one line each way and a second line") {
