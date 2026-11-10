@@ -29,6 +29,7 @@ inline const std::vector<std::string>& symbol_names() {
 	"__E_ipv6address_38", "h16_colon_upto_2", "__E_ipv6address_39", "h16_colon_upto_3", "__E_ipv6address_40", "h16_colon_upto_4", "__E_ipv6address_41", "h16_colon_upto_5", "__E_ipv6address_42", "h16_colon_upto_6", 
 	"__E_h16_colon_upto_1_43", "__E_h16_colon_upto_2_44", "__E_h16_colon_upto_3_45", "__E_h16_colon_upto_4_46", "__E_h16_colon_upto_5_47", "__E_h16_colon_upto_6_48", "__E_h16_49", "__E___E_h16_49_50", "__E___E___E_h16_49_50_51", "dec_octet", 
 	"__E_range_0031_0039", "__E_range_0030_0034", "__E_range_0030_0035", "reserved", "gen_delims", "__E_range_0061_007A", "__E_range_0041_005A", "__E_range_0030_0039", "__E_range_0061_0066", "__E_range_0041_0046", 
+	"__AMB__", 
 };
 	return v;
 }
@@ -647,6 +648,14 @@ inline ::idni::grammar<char_type, terminal_type>& grammar() {
 	return v;
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_grammar()
+{
+	return std::make_shared<::idni::grammar<char_type,
+		terminal_type>>(nts(), productions(), start_symbol(),
+		char_classes(), grammar_options());
+}
+
 } // namespace iri_parser_data
 
 struct iri_parser_nonterminals {
@@ -664,6 +673,7 @@ struct iri_parser_nonterminals {
 		__E_ipv6address_38, h16_colon_upto_2, __E_ipv6address_39, h16_colon_upto_3, __E_ipv6address_40, h16_colon_upto_4, __E_ipv6address_41, h16_colon_upto_5, __E_ipv6address_42, h16_colon_upto_6, 
 		__E_h16_colon_upto_1_43, __E_h16_colon_upto_2_44, __E_h16_colon_upto_3_45, __E_h16_colon_upto_4_46, __E_h16_colon_upto_5_47, __E_h16_colon_upto_6_48, __E_h16_49, __E___E_h16_49_50, __E___E___E_h16_49_50_51, dec_octet, 
 		__E_range_0031_0039, __E_range_0030_0034, __E_range_0030_0035, reserved, gen_delims, __E_range_0061_007A, __E_range_0041_005A, __E_range_0030_0039, __E_range_0061_0066, __E_range_0041_0046, 
+		__AMB__, 
 	};
 };
 
@@ -677,15 +687,20 @@ struct iri_parser : public idni::parser<char, char32_t>, public iri_parser_nonte
 		static iri_parser inst;
 		return inst;
 	}
-	// not safe for a grammar with dynamic grow: all objects share the grammar
+	// each thread owns its grammar, because a parse writes into it
 	static iri_parser& thread_instance() {
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
-		thread_local iri_parser inst;
+		thread_local iri_parser inst(
+			iri_parser_data::make_grammar());
 		return inst;
 	}
 	iri_parser() : idni::parser<char_type, terminal_type>(
 		iri_parser_data::grammar(),
+		iri_parser_data::make_parser_options()) {}
+	explicit iri_parser(std::shared_ptr<
+		::idni::grammar<char_type, terminal_type>> g)
+		: idni::parser<char_type, terminal_type>(std::move(g),
 		iri_parser_data::make_parser_options()) {}
 	size_t id(const std::basic_string<char_type>& name) {
 		return iri_parser_data::nts().get(name);

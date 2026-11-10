@@ -32,7 +32,7 @@ inline void report_parse_error(idni::diagnostics::report& r,
 		 {label::col,  err.col}});
 }
 
-// __AMB__ is registered only when an ambiguity wrapper is actually present.
+// The grammar constructor adds __AMB__, so a result only reads its id.
 // Both result constructors are defined unconditionally. At instantiation
 // time `if constexpr` in _parse selects the one used for the active mode.
 
@@ -56,18 +56,12 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 {
 	if (!fnd && p.po.report_syntax_error)
 		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
-	if (!froot) return;
-	auto amb_name = from_str<C>(std::string("__AMB__"));
-	auto& nts = p.get_grammar().nts;
-	for (size_t i = 0; i < nts.size(); ++i)
-		if (nts.get(i) == amb_name) {
-			lit<C, T> amb(i, &nts);
-			if (tree::get(froot->get()).find_top([&](tref n) {
-				return tree::get(n).value.first == amb;
-			}) != nullptr)
-				amb_node = amb;
-			break;
-		}
+	if (!froot || !p.bintree_amb_) return;
+	const lit<C, T> amb = p.get_grammar().ambiguity_nt();
+	if (tree::get(froot->get()).find_top([&](tref n) {
+		return tree::get(n).value.first == amb;
+	}) != nullptr)
+		amb_node = amb;
 }
 
 // default-mode constructor — stores forest directly
@@ -84,7 +78,7 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 	if (!fnd && p.po.report_syntax_error)
 		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
 	if (is_ambiguous())
-		amb_node = p.get_grammar().nt(from_str<C>(std::string("__AMB__")));
+		amb_node = p.get_grammar().ambiguity_nt();
 }
 
 // Distinct parse trees under an AMB-wrapped bintree: product over a node's
@@ -918,15 +912,17 @@ std::set<size_t> parser<C, T>::result::get_nts_by_prefixes(
 	const std::set<std::basic_string<C>>& prefixes) const
 {
 	std::set<size_t> r;
-	nonterminals<C, T>& nts = p.get_grammar().nts;
-	for (size_t i = 0; i < nts.size(); ++i)
-		for (const auto& prefix : prefixes)
-			if (nts.get(i).find(prefix)
-				!= std::basic_string<C>::npos)
-			{
-				// std::cout << "found prefix " << prefix << " in " << nts.get(i) << std::endl;
-				r.insert(i);
-			}
+	const auto& g = p.get_grammar();
+	for (const nonterminals<C, T>* t : { &g.get_nts(), g.runtime_nts() })
+		if (t) for (size_t i = t->first_id();
+			i < t->first_id() + t->size(); ++i)
+			for (const auto& prefix : prefixes)
+				if (t->get(i).find(prefix)
+					!= std::basic_string<C>::npos)
+				{
+					// std::cout << "found prefix " << prefix << " in " << t->get(i) << std::endl;
+					r.insert(i);
+				}
 	return r;
 }
 

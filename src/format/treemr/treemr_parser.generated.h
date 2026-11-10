@@ -23,7 +23,7 @@ inline const std::vector<std::string>& symbol_names() {
 	"__E_alt_seq_9", "descendant_edge", "direct_edge", "__E_name_10", "__E_name_11", "__E_name_12", "char_lit", "str_lit", "char_lit_char", "unescaped_c", 
 	"escaped_c", "__E_unescaped_c_13", "__E_unescaped_c_14", "__E_escaped_c_15", "escape_char", "str_lit_char", "__E_str_lit_16", "unescaped_s", "escaped_s", "__E_unescaped_s_17", 
 	"__E_unescaped_s_18", "__E_escaped_s_19", "esc_hex", "esc_u4", "esc_U8", "__E_esc_hex_20", "__E___21", "__E____22", "comment", "__E_comment_23", 
-	"__E_comment_24", "__E_comment_25", "__N_0", "__N_1", 
+	"__E_comment_24", "__E_comment_25", "__N_0", "__N_1", "__AMB__", 
 };
 	return v;
 }
@@ -370,6 +370,14 @@ inline ::idni::grammar<char_type, terminal_type>& grammar() {
 	return v;
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_grammar()
+{
+	return std::make_shared<::idni::grammar<char_type,
+		terminal_type>>(nts(), productions(), start_symbol(),
+		char_classes(), grammar_options());
+}
+
 } // namespace treemr_parser_data
 
 struct treemr_parser_nonterminals {
@@ -381,7 +389,7 @@ struct treemr_parser_nonterminals {
 		__E_alt_seq_9, descendant_edge, direct_edge, __E_name_10, __E_name_11, __E_name_12, char_lit, str_lit, char_lit_char, unescaped_c, 
 		escaped_c, __E_unescaped_c_13, __E_unescaped_c_14, __E_escaped_c_15, escape_char, str_lit_char, __E_str_lit_16, unescaped_s, escaped_s, __E_unescaped_s_17, 
 		__E_unescaped_s_18, __E_escaped_s_19, esc_hex, esc_u4, esc_U8, __E_esc_hex_20, __E___21, __E____22, comment, __E_comment_23, 
-		__E_comment_24, __E_comment_25, __N_0, __N_1, 
+		__E_comment_24, __E_comment_25, __N_0, __N_1, __AMB__, 
 	};
 };
 
@@ -395,15 +403,20 @@ struct treemr_parser : public idni::parser<char, char32_t>, public treemr_parser
 		static treemr_parser inst;
 		return inst;
 	}
-	// not safe for a grammar with dynamic grow: all objects share the grammar
+	// each thread owns its grammar, because a parse writes into it
 	static treemr_parser& thread_instance() {
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
-		thread_local treemr_parser inst;
+		thread_local treemr_parser inst(
+			treemr_parser_data::make_grammar());
 		return inst;
 	}
 	treemr_parser() : idni::parser<char_type, terminal_type>(
 		treemr_parser_data::grammar(),
+		treemr_parser_data::make_parser_options()) {}
+	explicit treemr_parser(std::shared_ptr<
+		::idni::grammar<char_type, terminal_type>> g)
+		: idni::parser<char_type, terminal_type>(std::move(g),
 		treemr_parser_data::make_parser_options()) {}
 	size_t id(const std::basic_string<char_type>& name) {
 		return treemr_parser_data::nts().get(name);

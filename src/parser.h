@@ -16,6 +16,7 @@
 #include <numeric>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -63,6 +64,10 @@ struct nonterminals : public std::vector<std::basic_string<C>> {
 	nonterminals(const std::vector<std::basic_string<C>>& init_list);
 	/// Create a container and initialize it with the provided list.
 	nonterminals(std::initializer_list<std::basic_string<C>> init_list);
+	/// Create an empty container whose ids start at \p first_id.
+	explicit nonterminals(size_t first_id) : first_id_(first_id) {}
+	/// The id of the first name of the container.
+	size_t first_id() const { return first_id_; }
 	/// Adds new name \p s of a non-terminal into the container and returns its id
 	size_t get(const std::basic_string<C>& s);
 	/// Returns the id of a named non-terminal, or nullopt when the name is
@@ -76,6 +81,7 @@ struct nonterminals : public std::vector<std::basic_string<C>> {
 	lit<C, T> operator()(size_t n);
 private:
 	std::map<std::basic_string<C>, size_t> m;
+	size_t first_id_ = 0;
 };
 
 /// Literal containing terminal (c where if c = 0 then null) or nonterminal (n)
@@ -790,6 +796,22 @@ public:
 	 * nonterminals if it's not contained already.
 	 */
 	lit<C, T> nt(const std::basic_string<C>& s);
+	/// The literal of the ambiguity node __AMB__. The constructor adds it.
+	lit<C, T> ambiguity_nt() const;
+	/// The first id of the names that a parse adds, such as the binarize
+	/// temporaries. The ids of nts stay below it.
+	/// It depends on the width of size_t, so it fits a 32-bit wasm build too.
+	static constexpr size_t runtime_nt_base =
+		size_t{1} << (std::numeric_limits<size_t>::digits - 2);
+	/// A literal of the name s in the table of the names that a parse adds.
+	lit<C, T> runtime_nt(const std::basic_string<C>& s);
+	/// The name of the nonterminal n, from nts or from the run-time table.
+	const std::basic_string<C>& nt_name(size_t n) const;
+	/// The names that a parse added, with their ids, or null before the
+	/// first one.
+	const nonterminals<C, T>* runtime_nts() const {
+		return runtime_nts_.get();
+	}
 	const lit<C, T>& get_start() const;
 	/// Returns the nonterminal symbol table this grammar was built with.
 	const nonterminals<C, T>& get_nts() const { return nts; }
@@ -823,6 +845,18 @@ private:
 	/// Hosts the values of opt_.dynamic and retires a host value that it
 	/// does not list. The hook of the option dynamic.
 	void apply_dynamic_values();
+	/// A production of the source grammar, not a dynamic or a run-time one.
+	bool is_source(size_t p) const {
+		return p < runtime_base_ && !dynamic_.contains(p);
+	}
+	using kept_dynamic = std::vector<std::pair<lit<C, T>,
+		std::basic_string<C>>>;
+	/// Cuts G back to runtime_base_ and removes each cut id from every
+	/// index. Gives the committed dynamic values, which a setup call keeps.
+	kept_dynamic clear_runtime();
+	/// Adds the committed dynamic value of l that is not live.
+	void add_committed_dynamic(const lit<C, T>& l,
+		const std::basic_string<C>& value);
 	/// Unlinks the `A => ch` productions and drops the accept caches of
 	/// the old classes after a write of cc_fns. The hook of char-classes.
 	void drop_char_class_caches();
@@ -913,9 +947,12 @@ private:
 	std::vector<uint8_t> nt_kinds_ = {};
 	std::set<size_t> conjunctives = {};
 	std::vector<production> G;
-	/// Number of productions that come from the source grammar. Dynamic
-	/// host values and cached character productions are appended after it.
-	size_t source_productions_ = 0;
+	/// The productions below it come from the setup calls: the source and
+	/// the host dynamic values. A parse adds the productions above it.
+	size_t runtime_base_ = 0;
+	/// The names that a parse adds, apart from the shared table nts. Made
+	/// on first use, so a grammar whose parses add no name makes no table.
+	std::unique_ptr<nonterminals<C, T>> runtime_nts_;
 	/// One cached `A => ch` production per derived class and character,
 	/// shared by every guard state. Keyed by nonterminal then character.
 	std::map<size_t, std::map<T, size_t>> cc_char_prods_ = {};
@@ -1006,9 +1043,9 @@ private:
 	/// The single owner of dynamic lifecycle state, keyed by the
 	/// production's index in G.
 	std::map<size_t, dynamic_entry> dynamic_ = {};
-	/// (l, value) -> production index. Append-only and never erased, so
-	/// a production index is never reused for another value: this cannot
-	/// drift from dynamic_.
+	/// (l, value) -> production index. Only clear_runtime() erases an
+	/// entry, together with its production and its dynamic_ entry, so it
+	/// cannot drift from dynamic_.
 	std::map<lit<C, T>, std::map<std::basic_string<C>, size_t>>
 		dynamic_idx_ = {};
 	/// Production indices with dynamic_[idx].st == pending, in the order
@@ -1051,6 +1088,14 @@ private:
 		static node_ids instance;
 		return instance;
 	}
+	static std::shared_lock<std::shared_mutex> nid_read_lock() {
+		return bintree<pnode_type>::read_lock();
+	}
+	static std::unique_lock<std::shared_mutex> nid_write_lock() {
+		return bintree<pnode_type>::write_lock();
+	}
+	// swap the node map out under tree-lock so nested dtors need no re-lock.
+	static void locked_nid_release();
 public:
 	const std::uint64_t hash;
 
@@ -1061,7 +1106,11 @@ public:
 		return ptrof(*this);
 	}
 	friend std::ostream& operator<<<>(std::ostream& os, const node_type& n);
-	inline size_t _mpsize() const { return nid().size(); }
+	inline size_t _mpsize() const {
+		if (!tree_store_lock) return nid().size();
+		auto lock = nid_read_lock();
+		return nid().size();
+	}
 	std::uint64_t hashit() const {
 		std::uint64_t seed = this->first.hashit();
 		hash_combine(seed, this->second[0], this->second[1]);
@@ -1975,6 +2024,8 @@ private:
 
 	/// child scans read the item indexes instead of S
 	bool use_citem_index = false;
+	/// The last build_bintree made an __AMB__ node, so its result searches it.
+	bool bintree_amb_ = false;
 	/// True iff any production in `g` is conjunctive. The conjunction
 	/// solver is skipped when this is false.
 	bool any_conj = false;

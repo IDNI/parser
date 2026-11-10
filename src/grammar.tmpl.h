@@ -64,7 +64,8 @@ nonterminals<C, T>::nonterminals(
 template <typename C, typename T>
 size_t nonterminals<C, T>::get(const std::basic_string<C>& s) {
 	if (auto it = m.find(s); it != m.end()) return it->second;
-	return m.emplace(s, this->size()), this->push_back(s), this->size() - 1;
+	const size_t n = first_id_ + this->size();
+	return m.emplace(s, n), this->push_back(s), n;
 }
 template <typename C, typename T>
 std::optional<size_t> nonterminals<C, T>::find(
@@ -74,8 +75,8 @@ std::optional<size_t> nonterminals<C, T>::find(
 }
 template <typename C, typename T>
 const std::basic_string<C>& nonterminals<C, T>::get(size_t n) const {
-	assert(n < this->size());
-	return this->at(n);
+	assert(n >= first_id_ && n - first_id_ < this->size());
+	return this->at(n - first_id_);
 }
 template <typename C, typename T>
 lit<C, T> nonterminals<C, T>::operator()(const std::basic_string<C>& s) {
@@ -671,7 +672,11 @@ template <typename C, typename T>
 grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 	options opt)
 	: opt_(opt), nts_handle_(table_or_new(std::move(nts_))),
-	  nts(*nts_handle_), start(nts.get("start"), &nts) { }
+	  nts(*nts_handle_), start(nts.get("start"), &nts)
+{
+	// a parse only reads the table, so the ambiguity node is in it first
+	nts.get(from_cstr<C>("__AMB__"));
+}
 template <typename C, typename T>
 grammar<C, T>::grammar(nonterminals<C, T>& nts_, const prods<C, T>& ps,
 	const prods<C, T>& start, const char_class_fns<T>& cc_fns,
@@ -729,7 +734,9 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 			grdm[G.size()-1] = gid;
 		}
 	}
-	source_productions_ = G.size();
+	// a parse only reads the table, so the ambiguity node is in it first
+	nts.get(from_cstr<C>("__AMB__"));
+	runtime_base_ = G.size();
 	// A production id is 32-bit and a conjunct or literal index is 16-bit.
 	// The prods API builds sets, so reject here before the chart sees them.
 	if (diag) {
@@ -771,6 +778,7 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 					to_std_string(name) }});
 	for (const auto& [name, values] : opt_.dynamic)
 		host_dynamic_values(nt(name), values);
+	runtime_base_ = G.size();
 	find_lookaheads(diag);
 	compute_nullables();
 	// set guards to create ntsm: nt -> prod rule map
@@ -804,8 +812,8 @@ void grammar<C, T>::find_lookaheads(idni::diagnostics::report* diag) {
 			if (c.la != lookahead::none) return true;
 		return false;
 	};
-	for (size_t p = 0; p != source_productions_; ++p) {
-		if (!has_lookahead(p)) continue;
+	for (size_t p = 0; p != runtime_base_; ++p) {
+		if (!is_source(p) || !has_lookahead(p)) continue;
 		const auto& cs = G[p].second;
 		// a lookahead class is a nonterminal of this one production
 		if (!G[p].first.nt() || cs.size() != 1 || cs[0].size() != 1
@@ -814,8 +822,8 @@ void grammar<C, T>::find_lookaheads(idni::diagnostics::report* diag) {
 				{ fail(p); continue; }
 		lookahead_prods_[G[p].first.n()] = { cs[0].la, p };
 	}
-	for (size_t p = 0; p != source_productions_; ++p)
-		if (!has_lookahead(p) && G[p].first.nt()
+	for (size_t p = 0; p != runtime_base_; ++p)
+		if (is_source(p) && !has_lookahead(p) && G[p].first.nt()
 			&& lookahead_prods_.contains(G[p].first.n()))
 				fail(p);
 }
@@ -837,7 +845,8 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  first_sets_(std::move(o.first_sets_)),
 	  nt_kinds_(std::move(o.nt_kinds_)),
 	  conjunctives(std::move(o.conjunctives)), G(std::move(o.G)),
-	  source_productions_(o.source_productions_),
+	  runtime_base_(o.runtime_base_),
+	  runtime_nts_(std::move(o.runtime_nts_)),
 	  cc_char_prods_(std::move(o.cc_char_prods_)),
 	  cc_char_prod_ids_(std::move(o.cc_char_prod_ids_)),
 	  cc_ps_states_(std::move(o.cc_ps_states_)),
@@ -1029,8 +1038,8 @@ void grammar<C, T>::apply_derived_char_classes() {
 	cc_prod_exprs_.clear(), cc_inner_nts_.clear();
 	// cache the enabled source productions of every rule once
 	cc_source_prods_.clear();
-	for (size_t p = 0; p < source_productions_; ++p) {
-		if (!G[p].first.nt()) continue;
+	for (size_t p = 0; p < runtime_base_; ++p) {
+		if (!is_source(p) || !G[p].first.nt()) continue;
 		if (auto it = grdm.find(p); it != grdm.end()
 			&& !opt_.enabled_guards.count(guards[it->second]))
 				continue;
@@ -1043,8 +1052,8 @@ void grammar<C, T>::apply_derived_char_classes() {
 		return;
 	}
 	cc_walk w;
-	for (size_t p = 0; p < source_productions_; ++p)
-		if (G[p].first.nt())
+	for (size_t p = 0; p < runtime_base_; ++p)
+		if (is_source(p) && G[p].first.nt())
 			single_char_rule(G[p].first.n(), w);
 	std::set<size_t> now_derived;
 	for (const cc_rule_info<T>& e : classify_cc_walk(w)) {
@@ -1140,7 +1149,12 @@ idni::diagnostics::result<void> grammar<C, T>::add_dynamic(
 			dynamic_[it->second].st == dynamic_entry::state::committed);
 		if (!already && seen.insert(v).second) kept.push_back(v);
 	}
+	// a new setup production would sit above the run-time ones
+	const kept_dynamic committed = clear_runtime();
 	host_dynamic_values(l, values);
+	runtime_base_ = G.size();
+	for (const auto& [cl, value] : committed)
+		add_committed_dynamic(cl, value);
 	compute_nullables();
 	set_enabled_productions(opt_.enabled_guards);
 	return r;
@@ -1148,6 +1162,8 @@ idni::diagnostics::result<void> grammar<C, T>::add_dynamic(
 // The option holds every host value, so a host value it lacks retires.
 template <typename C, typename T>
 void grammar<C, T>::apply_dynamic_values() {
+	// a new setup production would sit above the run-time ones
+	const kept_dynamic committed = clear_runtime();
 	for (auto& [idx, e] : dynamic_) {
 		if (e.st != dynamic_entry::state::host) continue;
 		auto it = opt_.dynamic.find(nts.get(e.l.n()));
@@ -1157,13 +1173,16 @@ void grammar<C, T>::apply_dynamic_values() {
 	}
 	for (const auto& [name, values] : opt_.dynamic)
 		host_dynamic_values(nt(name), values);
+	runtime_base_ = G.size();
+	for (const auto& [l, value] : committed)
+		add_committed_dynamic(l, value);
 	compute_nullables();
 	set_enabled_productions(opt_.enabled_guards);
 }
 template <typename C, typename T>
 void grammar<C, T>::drop_char_class_caches() {
-	// a production after the source that is not dynamic is a class one
-	for (size_t p = source_productions_; p != G.size(); ++p)
+	// a run-time production that is not dynamic is a class one
+	for (size_t p = runtime_base_; p != G.size(); ++p)
 		if (!dynamic_.contains(p)) cc_char_prod_ids_.insert(p);
 	cc_ps_states_.clear(), cc_active_guards_.clear();
 }
@@ -1395,8 +1414,8 @@ std::vector<cc_rule_info<T>> grammar<C, T>::derive_char_classes_report() const
 {
 	cc_walk w;
 	// walk every rule that owns a source production
-	for (size_t p = 0; p < source_productions_; ++p)
-		if (G[p].first.nt())
+	for (size_t p = 0; p < runtime_base_; ++p)
+		if (is_source(p) && G[p].first.nt())
 			single_char_rule(G[p].first.n(), w);
 	return classify_cc_walk(w);
 }
@@ -1406,8 +1425,8 @@ std::vector<cc_rule_info<T>> grammar<C, T>::classify_cc_walk(
 {
 	// which source rule heads use each nonterminal
 	std::map<size_t, std::set<size_t>> used_by;
-	for (size_t p = 0; p < source_productions_; ++p) {
-		if (!G[p].first.nt()) continue;
+	for (size_t p = 0; p < runtime_base_; ++p) {
+		if (!is_source(p) || !G[p].first.nt()) continue;
 		if (auto git = grdm.find(p); git != grdm.end()
 			&& !opt_.enabled_guards.count(guards[git->second]))
 				continue;
@@ -1615,19 +1634,53 @@ void grammar<C, T>::sync_dynamic_context(const dynamic_context<C>& ctx) {
 				link(it->second);
 				continue;
 			}
-			lits<C, T> a;
-			for (const C& c : value) a.emplace_back(c);
-			G.emplace_back(l, std::vector<lits<C, T>>{ a });
-			size_t idx = G.size() - 1;
-			terminal_string<T> terminals;
-			terminals.reserve(value.size());
-			for (const C& c : value) terminals.push_back(static_cast<T>(c));
-			dynamic_[idx] = dynamic_entry{ dynamic_entry::state::committed,
-				l, value, terminals, {}, false };
-			idx_for_l[value] = idx;
-			link(idx);
+			add_committed_dynamic(l, value);
 		}
 	}
+}
+template <typename C, typename T>
+void grammar<C, T>::add_committed_dynamic(const lit<C, T>& l,
+	const std::basic_string<C>& value)
+{
+	auto& idx_for_l = dynamic_idx_[l];
+	if (idx_for_l.contains(value)) return;
+	lits<C, T> a;
+	for (const C& c : value) a.emplace_back(c);
+	G.emplace_back(l, std::vector<lits<C, T>>{ a });
+	size_t idx = G.size() - 1;
+	terminal_string<T> terminals;
+	terminals.reserve(value.size());
+	for (const C& c : value) terminals.push_back(static_cast<T>(c));
+	dynamic_[idx] = dynamic_entry{ dynamic_entry::state::committed,
+		l, value, terminals, {}, false };
+	idx_for_l[value] = idx;
+	link(idx);
+}
+template <typename C, typename T>
+typename grammar<C, T>::kept_dynamic grammar<C, T>::clear_runtime() {
+	kept_dynamic kept;
+	const size_t base = runtime_base_;
+	for (auto it = dynamic_.lower_bound(base); it != dynamic_.end();
+		it = dynamic_.erase(it))
+			if (it->second.st == dynamic_entry::state::committed)
+				kept.emplace_back(it->second.l, it->second.value);
+	auto cut = [base](const auto& e) { return e.second >= base; };
+	for (auto& [l, idx_for_l] : dynamic_idx_) std::erase_if(idx_for_l, cut);
+	std::erase_if(pending_, [base](size_t p) { return p >= base; });
+	auto cut_ids = [base](std::set<size_t>& s) {
+		s.erase(s.lower_bound(base), s.end());
+	};
+	for (auto& [l, ids] : ntsm) cut_ids(ids);
+	for (auto& ids : ntsm_by_nt) cut_ids(ids);
+	cut_ids(cc_char_prod_ids_);
+	for (auto& [n, by_ch] : cc_fns.ps) std::erase_if(by_ch, cut);
+	for (auto& [n, by_ch] : cc_char_prods_) std::erase_if(by_ch, cut);
+	for (auto& [n, states] : cc_ps_states_)
+		for (auto& [grds, by_ch] : states) std::erase_if(by_ch, cut);
+	cc_prod_exprs_.erase(cc_prod_exprs_.lower_bound(base),
+		cc_prod_exprs_.end());
+	G.erase(G.begin() + static_cast<std::ptrdiff_t>(base), G.end());
+	return kept;
 }
 template <typename C, typename T>
 void grammar<C, T>::confirm_dynamic(size_t parent, const lit<C, T>& l,
@@ -2121,6 +2174,22 @@ lit<C, T> grammar<C, T>::nt(size_t n) const { return lit<C, T>(n, &nts); }
 template <typename C, typename T>
 lit<C, T> grammar<C, T>::nt(const std::basic_string<C>& s) {
 	return nt(nts.get(s));
+}
+template <typename C, typename T>
+lit<C, T> grammar<C, T>::ambiguity_nt() const {
+	const auto n = nts.find(from_cstr<C>("__AMB__"));
+	assert(n.has_value());
+	return nt(*n);
+}
+template <typename C, typename T>
+lit<C, T> grammar<C, T>::runtime_nt(const std::basic_string<C>& s) {
+	if (!runtime_nts_) runtime_nts_ =
+		std::make_unique<nonterminals<C, T>>(runtime_nt_base);
+	return lit<C, T>(runtime_nts_->get(s), runtime_nts_.get());
+}
+template <typename C, typename T>
+const std::basic_string<C>& grammar<C, T>::nt_name(size_t n) const {
+	return n >= runtime_nt_base ? runtime_nts_->get(n) : nts.get(n);
 }
 template <typename C, typename T>
 const lit<C, T>& grammar<C, T>::get_start() const { return start; }
