@@ -968,9 +968,8 @@ TEST_SUITE("line server: local socket") {
 	using local = ba::local::stream_protocol;
 
 	static std::string socket_path(const char* tag) {
-		return (std::filesystem::temp_directory_path()
-			/ (std::string("line_server_") + tag + "_"
-				+ std::to_string(::getpid()) + ".sock")).string();
+		return line_client_test::socket_path(
+			std::string("line_server_") + tag);
 	}
 
 	TEST_CASE("raw_line_ends: the handler sees the line end") {
@@ -1242,9 +1241,8 @@ TEST_SUITE("line server: login limits") {
 #ifndef _WIN32
 	TEST_CASE("the tcp counter does not block the local socket") {
 		const std::string token = "s3cret";
-		const std::string path = (std::filesystem::temp_directory_path()
-			/ ("line_server_login_" + std::to_string(::getpid())
-				+ ".sock")).string();
+		const std::string path =
+			line_client_test::socket_path("line_server_login");
 		std::filesystem::remove(path);
 		auto o = login_options(token);
 		o.listen = { { line_transport_kind::local_socket, path, 0 },
@@ -2130,9 +2128,8 @@ TEST_SUITE("line server: loopback peer") {
 #endif
 	TEST_CASE("a local socket peer is no loopback address") {
 #ifndef _WIN32
-		const std::string path = (std::filesystem::temp_directory_path()
-			/ ("line_server_lo_" + std::to_string(::getpid()) + ".sock"))
-			.string();
+		const std::string path =
+			line_client_test::socket_path("line_server_lo");
 		line_server_options o;
 		o.listen = { { line_transport_kind::local_socket, path, 0 } };
 		o.json = true;
@@ -2328,9 +2325,8 @@ TEST_SUITE("line server: line_server_log") {
 #ifndef _WIN32
 TEST_SUITE("line server: require_same_user") {
 	TEST_CASE("require_same_user false: a peer of the same user passes") {
-		const std::string path = (std::filesystem::temp_directory_path()
-			/ ("line_server_any_user_" + std::to_string(::getpid())
-				+ ".sock")).string();
+		const std::string path =
+			line_client_test::socket_path("line_server_any_user");
 		std::filesystem::remove(path);
 		line_server_options o;
 		o.listen = { { line_transport_kind::local_socket, path, 0 } };
@@ -2545,9 +2541,8 @@ TEST_SUITE("line server: the close after a last message") {
 			upgrade_request("/ws", ""), "HTTP/1.1 503 Service Unavailable");
 	}
 	TEST_CASE("a local socket: the busy message comes with an end, not a reset") {
-		const std::string path = (std::filesystem::temp_directory_path()
-			/ ("line_server_linger_" + std::to_string(::getpid())
-				+ ".sock")).string();
+		const std::string path =
+			line_client_test::socket_path("line_server_linger");
 		std::filesystem::remove(path);
 		auto held = std::make_shared<held_loop>();
 		line_server_options o;
