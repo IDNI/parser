@@ -5,8 +5,15 @@
 #define __IDNI__PARSER__TESTS__NET__LINE_CLIENT_TEST_H__
 
 #include <chrono>
+#include <filesystem>
 #include <string>
 #include <thread>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
+#include "net/line_transport.h"
 
 // The dep script ships headers only, so Boost.System must stay header-only.
 #ifndef BOOST_ERROR_CODE_HEADER_ONLY
@@ -175,6 +182,16 @@ struct basic_client {
 using tcp_client = basic_client<ba::ip::tcp>;
 #ifndef _WIN32
 using local_client = basic_client<ba::local::stream_protocol>;
+
+// A socket path for @p name in the temp folder. A long TMPDIR leaves no
+// room in sun_path, so the path then goes to /tmp.
+inline std::string socket_path(const std::string& name) {
+	const std::string file = name + "_" + std::to_string(::getpid())
+		+ ".sock";
+	const std::string path =
+		(std::filesystem::temp_directory_path() / file).string();
+	return idni::local_socket_path_fits(path) ? path : "/tmp/" + file;
+}
 #endif
 
 } // namespace line_client_test
