@@ -18,7 +18,7 @@ inline const std::vector<std::string>& symbol_names() {
 	static const std::vector<std::string> v{
 	"", "digit", "printable", "integer", "__E_integer_0", "__E_integer_1", "quote", "esc", "escaping", "unescaped", 
 	"escaped", "strchar", "str", "__E_str_2", "nullvalue", "val", "eol", "__E_eol_3", "row", "__E_row_4", 
-	"__E_row_5", "rows", "__E_rows_6", "__E_rows_7", "start", "__N_0", 
+	"__E_row_5", "rows", "__E_rows_6", "__E_rows_7", "start", "__N_0", "__AMB__", 
 };
 	return v;
 }
@@ -171,13 +171,21 @@ inline ::idni::grammar<char_type, terminal_type>& grammar() {
 	return v;
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_grammar()
+{
+	return std::make_shared<::idni::grammar<char_type,
+		terminal_type>>(nts(), productions(), start_symbol(),
+		char_classes(), grammar_options());
+}
+
 } // namespace csv_parser_data
 
 struct csv_parser_nonterminals {
 	enum nonterminal {
 		nul, digit, printable, integer, __E_integer_0, __E_integer_1, quote, esc, escaping, unescaped, 
 		escaped, strchar, str, __E_str_2, nullvalue, val, eol, __E_eol_3, row, __E_row_4, 
-		__E_row_5, rows, __E_rows_6, __E_rows_7, start, __N_0, 
+		__E_row_5, rows, __E_rows_6, __E_rows_7, start, __N_0, __AMB__, 
 	};
 };
 
@@ -191,15 +199,20 @@ struct csv_parser : public idni::parser<char, char32_t>, public csv_parser_nonte
 		static csv_parser inst;
 		return inst;
 	}
-	// not safe for a grammar with dynamic grow: all objects share the grammar
+	// each thread owns its grammar, because a parse writes into it
 	static csv_parser& thread_instance() {
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
-		thread_local csv_parser inst;
+		thread_local csv_parser inst(
+			csv_parser_data::make_grammar());
 		return inst;
 	}
 	csv_parser() : idni::parser<char_type, terminal_type>(
 		csv_parser_data::grammar(),
+		csv_parser_data::make_parser_options()) {}
+	explicit csv_parser(std::shared_ptr<
+		::idni::grammar<char_type, terminal_type>> g)
+		: idni::parser<char_type, terminal_type>(std::move(g),
 		csv_parser_data::make_parser_options()) {}
 	size_t id(const std::basic_string<char_type>& name) {
 		return csv_parser_data::nts().get(name);
