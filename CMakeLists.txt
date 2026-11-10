@@ -66,10 +66,22 @@ else()
 	set(TAU_PARSER_INSTALL ON)
 endif()
 
-# A cached value that a rule or the default wrote is no user choice; auto_marker
-# records that value so a later compare can tell a user choice from it.
-function(tau_parser_option_user_set cache_var auto_marker result_var)
-	if(NOT DEFINED ${cache_var})
+# auto_marker keeps the cached value that a rule or the default wrote, so a
+# compare can find a user choice. user_off_marker keeps a user OFF.
+# Call it before option(cache_var).
+function(tau_parser_option_user_set cache_var auto_marker user_off_marker
+		result_var)
+	get_property(_help CACHE ${cache_var} PROPERTY HELPSTRING)
+	if(DEFINED CACHE{${user_off_marker}})
+		set(${result_var} ON PARENT_SCOPE)
+	elseif(DEFINED CACHE{${cache_var}}
+			AND NOT DEFINED CACHE{CMAKE_CACHE_MAJOR_VERSION})
+		# The cache is not saved yet, so the value comes from the command line.
+		set(${result_var} ON PARENT_SCOPE)
+	elseif(_help STREQUAL "No help, variable specified on the command line.")
+		# A -D that repeats the cached value differs only in this help text.
+		set(${result_var} ON PARENT_SCOPE)
+	elseif(NOT DEFINED ${cache_var})
 		set(${result_var} OFF PARENT_SCOPE)
 	elseif(DEFINED CACHE{${auto_marker}})
 		if("${${cache_var}}" STREQUAL "$CACHE{${auto_marker}}")
@@ -81,6 +93,22 @@ function(tau_parser_option_user_set cache_var auto_marker result_var)
 		set(${result_var} OFF PARENT_SCOPE)
 	else()
 		set(${result_var} ON PARENT_SCOPE)
+	endif()
+endfunction()
+
+# Call it after the rules that decide cache_var.
+function(tau_parser_option_record cache_var auto_marker user_off_marker
+		user_set)
+	if(user_set)
+		if($CACHE{${cache_var}})
+			unset(${user_off_marker} CACHE)
+		else()
+			set(${user_off_marker} ON CACHE INTERNAL "")
+		endif()
+		unset(${auto_marker} CACHE)
+	else()
+		unset(${user_off_marker} CACHE)
+		set(${auto_marker} "$CACHE{${cache_var}}" CACHE INTERNAL "")
 	endif()
 endfunction()
 
@@ -97,21 +125,8 @@ option(TAU_PARSER_BUILD_STATIC_LIBRARY "Build static library"               OFF)
 option(TAU_PARSER_BUILD_SHARED_LIBRARY "Build shared library"               OFF)
 option(TAU_PARSER_BUILD_EMSCRIPTEN     "Build for Emscripten"               OFF)
 option(TAU_PARSER_BUILD_TESTS          "Build library tests"                OFF)
-get_property(_TAU_EXAMPLES_HELP CACHE TAU_PARSER_BUILD_EXAMPLES PROPERTY HELPSTRING)
-if(DEFINED CACHE{_TAU_EXAMPLES_USER_OFF})
-	set(_TAU_EXAMPLES_USER_SET ON)
-elseif(DEFINED CACHE{TAU_PARSER_BUILD_EXAMPLES}
-		AND NOT DEFINED CACHE{CMAKE_CACHE_MAJOR_VERSION})
-	# The cache is not saved yet, so the value comes from the command line.
-	set(_TAU_EXAMPLES_USER_SET ON)
-elseif(_TAU_EXAMPLES_HELP STREQUAL "No help, variable specified on the command line.")
-	# A -D that repeats the cached value differs only in this help text.
-	set(_TAU_EXAMPLES_USER_SET ON)
-else()
-	tau_parser_option_user_set(TAU_PARSER_BUILD_EXAMPLES _TAU_EXAMPLES_AUTO
-		_TAU_EXAMPLES_USER_SET)
-endif()
-unset(_TAU_EXAMPLES_HELP)
+tau_parser_option_user_set(TAU_PARSER_BUILD_EXAMPLES _TAU_EXAMPLES_AUTO
+	_TAU_EXAMPLES_USER_OFF _TAU_EXAMPLES_USER_SET)
 option(TAU_PARSER_BUILD_EXAMPLES       "Build examples"                     OFF)
 option(TAU_PARSER_BUILD_BENCH          "Build the bench_enhancements benchmark" ON)
 option(TAU_PARSER_BUILD_TGF            "Build tgf tool"                     OFF)
@@ -285,17 +300,8 @@ else()
 	set(TAU_PARSER_BUILD_EXAMPLES OFF
 		CACHE BOOL "Build examples" FORCE)
 endif()
-if(_TAU_EXAMPLES_USER_SET)
-	if(TAU_PARSER_BUILD_EXAMPLES)
-		unset(_TAU_EXAMPLES_USER_OFF CACHE)
-	else()
-		set(_TAU_EXAMPLES_USER_OFF ON CACHE INTERNAL "")
-	endif()
-	unset(_TAU_EXAMPLES_AUTO CACHE)
-else()
-	unset(_TAU_EXAMPLES_USER_OFF CACHE)
-	set(_TAU_EXAMPLES_AUTO "$CACHE{TAU_PARSER_BUILD_EXAMPLES}" CACHE INTERNAL "")
-endif()
+tau_parser_option_record(TAU_PARSER_BUILD_EXAMPLES _TAU_EXAMPLES_AUTO
+	_TAU_EXAMPLES_USER_OFF "${_TAU_EXAMPLES_USER_SET}")
 unset(_TAU_EXAMPLES_USER_SET)
 # Emscripten has no sockets.
 if(TAU_PARSER_BUILD_EMSCRIPTEN)
