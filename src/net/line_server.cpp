@@ -14,6 +14,7 @@
 #include "line_server.h"
 #include "line_reader.h"
 #include "line_support.h"
+#include "line_transport.h"
 #include "utility/filesystem.h"
 
 #include <algorithm>
@@ -41,7 +42,6 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/un.h>
 #include <unistd.h>
 #endif
 
@@ -1182,8 +1182,7 @@ bool line_server::listen_local(const listen_address& a) {
 			{ { parser_strings::label::path, path } });
 		return false;
 	};
-	// The endpoint of Asio throws on a path over the limit, so check first.
-	if (path.empty() || path.size() >= sizeof(sockaddr_un{}.sun_path))
+	if (!local_socket_path_fits(path))
 		return failed(parser_strings::messages::net_path_too_long);
 	std::error_code fec;
 	const auto st = std::filesystem::symlink_status(path, fec);
@@ -1221,8 +1220,7 @@ bool line_server::listen_local(const listen_address& a) {
 			{ { parser_strings::label::path, path } });
 		return false;
 	};
-	// the system limit of a pipe name
-	if (path.empty() || path.size() > 256)
+	if (!local_socket_path_fits(path))
 		return failed(parser_strings::messages::net_path_too_long);
 	const int size = ::MultiByteToWideChar(CP_UTF8, 0, path.data(),
 		static_cast<int>(path.size()), nullptr, 0);

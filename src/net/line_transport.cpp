@@ -57,6 +57,16 @@
 
 namespace idni {
 
+bool local_socket_path_fits(std::string_view path) {
+#ifdef _WIN32
+	// the system limit of a pipe name
+	return !path.empty() && path.size() <= 256;
+#else
+	// The endpoint of Asio throws on a path over the limit.
+	return !path.empty() && path.size() < sizeof(sockaddr_un{}.sun_path);
+#endif
+}
+
 namespace {
 
 namespace ba = boost::asio;
@@ -522,10 +532,9 @@ line_result local_connect(const std::string& path, const line_limits& limits)
 			{ { parser_strings::label::value, path } });
 		return std::move(res);
 	};
-#ifdef _WIN32
-	// the system limit of a pipe name
-	if (path.size() > 256)
+	if (!local_socket_path_fits(path))
 		return failed(parser_strings::messages::net_path_too_long);
+#ifdef _WIN32
 	const int size = MultiByteToWideChar(CP_UTF8, 0, path.data(),
 		static_cast<int>(path.size()), nullptr, 0);
 	if (size == 0)
@@ -547,9 +556,6 @@ line_result local_connect(const std::string& path, const line_limits& limits)
 		return failed(parser_strings::messages::connect_server_failed);
 	}
 #else
-	// The endpoint of Asio throws on a path over the limit, so check first.
-	if (path.empty() || path.size() >= sizeof(sockaddr_un{}.sun_path))
-		return failed(parser_strings::messages::net_path_too_long);
 	auto t = std::make_unique<stream_line_transport<
 		ba::local::stream_protocol::socket>>(limits);
 	error_code ec;

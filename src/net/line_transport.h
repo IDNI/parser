@@ -98,6 +98,10 @@ private:
 	}
 };
 
+/// True when @p path is not empty and fits the address of a local socket:
+/// the sun_path of a Unix socket, or the limit of a Windows pipe name.
+bool local_socket_path_fits(std::string_view path);
+
 /// Open a connection to @p target. For tcp and websocket it tries each
 /// address of the host. A transport clears its read buffer at close.
 diagnostics::result<std::unique_ptr<line_transport>> line_connect(
