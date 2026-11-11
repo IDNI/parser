@@ -11,6 +11,7 @@
 #include "../src/tgf/tgf_connect.h"
 #include "../src/tgf/tgf_serve.h"
 #include "format/json/json.h"
+#include "net/line_test_peer.h"
 
 #include <chrono>
 #include <filesystem>
@@ -96,62 +97,46 @@ static bool open_local(repl_client_evaluator& remote, uint16_t port,
 }
 
 struct line_capture_peer {
-	ba::io_context io;
-	tcp::acceptor acceptor;
-	uint16_t port;
-	std::thread worker;
 	bool received = false;
 	std::string request;
+	// The peer comes after the fields that its thread writes, so it ends first.
+	line_test::one_peer<tcp::acceptor> peer{ tcp::endpoint(tcp::v4(), 0) };
+	uint16_t port = peer.acceptor.local_endpoint().port();
 
-	line_capture_peer()
-		: acceptor(io, tcp::endpoint(tcp::v4(), 0)),
-		  port(acceptor.local_endpoint().port()),
-		  worker([this] {
-			  tcp::socket sock(io);
-			  error_code ec;
-			  acceptor.accept(sock, ec);
-			  if (ec) return;
-			  ba::streambuf buf;
-			  auto read_line = [&sock, &buf](std::string& line) {
-				  error_code read_ec;
-				  ba::read_until(sock, buf, '\n', read_ec);
-				  if (read_ec) return false;
-				  std::istream in(&buf);
-				  return static_cast<bool>(std::getline(in, line));
-			  };
-			  auto write_line = [&sock](const std::string& line) {
-				  error_code write_ec;
-				  ba::write(sock, ba::buffer(line), write_ec);
-				  return !write_ec;
-			  };
-			  std::string first;
-			  if (!read_line(first)) return;
-			  std::ostringstream hello;
-			  format::json::write_line(jt::build_object({
-				  jt::build_pair("hello", jt::build_object({
-					  jt::build_pair("session", jt::build_string("capture")) })),
-				  jt::build_pair("state", jt::build_object({})) }), hello);
-			  if (!write_line(hello.str())) return;
-			  if (!read_line(request)) return;
-			  received = true;
-			  std::ostringstream response;
-			  format::json::write_line(jt::build_object({
-				  jt::build_pair("status", jt::build_string("error")) }),
-				  response);
-			  write_line(response.str());
-		  })
-	{
+	line_capture_peer() {
+		peer.start([this](tcp::socket& sock) {
+			ba::streambuf buf;
+			auto read_line = [&sock, &buf](std::string& line) {
+				error_code read_ec;
+				ba::read_until(sock, buf, '\n', read_ec);
+				if (read_ec) return false;
+				std::istream in(&buf);
+				return static_cast<bool>(std::getline(in, line));
+			};
+			auto write_line = [&sock](const std::string& line) {
+				error_code write_ec;
+				ba::write(sock, ba::buffer(line), write_ec);
+				return !write_ec;
+			};
+			std::string first;
+			if (!read_line(first)) return;
+			std::ostringstream hello;
+			format::json::write_line(jt::build_object({
+				jt::build_pair("hello", jt::build_object({
+					jt::build_pair("session", jt::build_string("capture")) })),
+				jt::build_pair("state", jt::build_object({})) }), hello);
+			if (!write_line(hello.str())) return;
+			if (!read_line(request)) return;
+			received = true;
+			std::ostringstream response;
+			format::json::write_line(jt::build_object({
+				jt::build_pair("status", jt::build_string("error")) }),
+				response);
+			write_line(response.str());
+		});
 	}
 
-	~line_capture_peer() {
-		error_code ec;
-		acceptor.close(ec);
-		join();
-	}
-
-	void join() {
-		if (worker.joinable()) worker.join();
-	}
+	void join() { peer.wait(); }
 };
 
 static std::string report_text(const diagnostics::report& rep) {
