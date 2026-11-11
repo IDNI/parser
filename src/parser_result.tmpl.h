@@ -846,7 +846,9 @@ std::vector<std::pair<typename parser<C, T>::pnode,
 
 template <typename C, typename T>
 size_t parser<C, T>::result::count_trees() const {
-	if (froot != 0) return count_bintree_parses(froot->get(), amb_node);
+	// the constructor sets amb_node only when the tree has an __AMB__ node
+	if (froot != 0) return amb_node.nt()
+		? count_bintree_parses(froot->get(), amb_node) : 1;
 	return f ? f->count_trees() : 0;
 }
 
