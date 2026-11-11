@@ -330,7 +330,6 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 		report.append(std::move(res.report()));
 		return jt::build_object({});
 	}
-	auto f = res.get_forest();
 	using c_t = parser_type::char_type;
 	using t_t = parser_type::terminal_type;
 	trefs v;
@@ -421,6 +420,8 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 				ss << "TML rules:\n", g), ss << "\n";
 			return true;
 		};
+		// a parse of a bintree builds its forest on demand, so only here
+		auto f = res.get_forest();
 		f->extract_graphs(f->root(), cb_next_g);
 		v.push_back(jt::build_pair(tp::tml_rules,
 			jt::build_string(ss.str())));
