@@ -313,8 +313,7 @@ TEST_CASE("the destructor allocates nothing when the temporary file is already d
 	CHECK(new_calls.load() == 0);
 }
 
-TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
-	case_line("each failed allocation of a JSON read gives out_of_memory");
+static void json_read_sweep() {
 	using format::json::tree;
 	// about four times the longest known sweep, so a loop fails with its counts
 	constexpr std::size_t bound = 24000;
@@ -362,6 +361,11 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 		REQUIRE_FALSE(success);
 		REQUIRE(oom);
 	}
+}
+
+TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
+	case_line("each failed allocation of a JSON read gives out_of_memory");
+	json_read_sweep();
 }
 
 TEST_CASE("each failed allocation of a JSON syntax error gives out_of_memory") {
@@ -418,8 +422,7 @@ TEST_CASE("a failed copy of a report gives no target key a source text") {
 	CHECK(copied);
 }
 
-TEST_CASE("each failed allocation of a JSON read still parses the next document") {
-	case_line("each failed allocation of a JSON read still parses the next document");
+static void next_document_sweep() {
 	using format::json::tree;
 	const char* doc2 = R"({"next":true})";
 	for (std::size_t nth = 1; ; ++nth) {
@@ -451,6 +454,19 @@ TEST_CASE("each failed allocation of a JSON read still parses the next document"
 		REQUIRE(second.has_value());
 		CHECK(tree::get(second.value()).to_str() == doc2);
 	}
+}
+
+TEST_CASE("each failed allocation of a JSON read still parses the next document") {
+	case_line("each failed allocation of a JSON read still parses the next document");
+	next_document_sweep();
+}
+
+// The JSON reader keeps one parser for all reads, so a later sweep sees the
+// parser state that the earlier sweeps leave.
+TEST_CASE("the JSON sweeps pass in turn on one parser") {
+	case_line("the JSON sweeps pass in turn on one parser");
+	json_read_sweep();
+	next_document_sweep();
 }
 
 }
