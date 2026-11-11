@@ -115,19 +115,64 @@ TEST_SUITE("enhancement 8: node storage stability") {
         CHECK(chtree::get('Q', { chtree::get('R'), chtree::get('S') }) == y);
     }
 
-    TEST_CASE("bucket_stats describes the open-addressing index") {
-        chtree::get('A');
-        size_t buckets = 0, entries = 0, max_chain = 0;
-        double load_factor = 0.0, mean_chain = 0.0;
-        std::array<size_t, 8> hist{};
-        bintree<char>::bucket_stats(buckets, entries, load_factor,
-            max_chain, mean_chain, &hist);
-        CHECK(entries == bintree<char>::node_count());
-        CHECK(buckets >= entries);
-        CHECK(max_chain == 1);
-        CHECK(mean_chain == 1.0);
-        CHECK(hist[0] + hist[1] == buckets);
-        CHECK(hist[1] == entries);
+    TEST_CASE("store_stats gives the counts of the index and the arena") {
+        enum class count_value : size_t {};
+        using tree = bintree<count_value>;
+        const auto empty = tree::store_stats();
+        CHECK(empty.entries == 0);
+        CHECK(empty.chunks == 0);
+        CHECK(empty.capacity == 0);
+        CHECK(empty.free == 0);
+
+        const auto first = tree::get(count_value{0}, nullptr, nullptr);
+        const auto held = tree::geth(first);
+        const auto one = tree::store_stats();
+        REQUIRE(one.chunks == 1);
+        const size_t slots = one.capacity / one.chunks;
+        REQUIRE(slots == 4096);
+        CHECK(one.entries == 1);
+        CHECK(one.free == 0);
+        REQUIRE(one.buckets > 0);
+        CHECK(one.load_factor == doctest::Approx(
+            1.0 / double(one.buckets)).epsilon(1e-6));
+        CHECK(tree::get(count_value{0}, nullptr, nullptr) == first);
+        const auto duplicate = tree::store_stats();
+        CHECK(duplicate.entries == one.entries);
+        CHECK(duplicate.free == one.free);
+        CHECK(duplicate.chunks == one.chunks);
+        CHECK(duplicate.capacity == one.capacity);
+
+        for (size_t i = 1; i <= slots; ++i) {
+            tree::get(static_cast<count_value>(i), nullptr, nullptr);
+            const auto st = tree::store_stats();
+            CAPTURE(i);
+            CHECK(st.entries == i + 1);
+            REQUIRE(st.buckets > 0);
+            CHECK(st.load_factor == doctest::Approx(
+                double(st.entries) / double(st.buckets)).epsilon(1e-6));
+            if (i + 1 >= slots - 1) {
+                CHECK(st.chunks == (i + 1 <= slots ? 1 : 2));
+                CHECK(st.capacity == st.chunks * slots);
+                CHECK(st.free == 0);
+            }
+        }
+        const auto full = tree::store_stats();
+        CHECK(full.buckets > one.buckets);
+        tree::gc();
+        const auto swept = tree::store_stats();
+        CHECK(swept.entries == 1);
+        CHECK(full.entries - swept.entries == slots);
+        CHECK(swept.free == full.free + slots);
+        CHECK(swept.chunks == full.chunks);
+        CHECK(swept.capacity == full.capacity);
+        CHECK(tree::get(held).value == count_value{0});
+
+        tree::get(static_cast<count_value>(slots + 1), nullptr, nullptr);
+        const auto reused = tree::store_stats();
+        CHECK(reused.entries == swept.entries + 1);
+        CHECK(reused.free == swept.free - 1);
+        CHECK(reused.chunks == swept.chunks);
+        CHECK(reused.capacity == swept.capacity);
     }
 }
 

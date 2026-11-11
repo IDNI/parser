@@ -479,24 +479,17 @@ template <typename T>
 size_t bintree<T>::node_count() { return M().size(); }
 
 template <typename T>
-void bintree<T>::bucket_stats(size_t& buckets, size_t& entries,
-	double& load_factor, size_t& max_chain, double& mean_chain,
-	std::array<size_t, 8>* chain_len_histogram)
-{
+typename bintree<T>::store_counts bintree<T>::store_stats() {
 	std::shared_lock lock(mutex());
-	auto& m = M();
-	buckets = m.bucket_count();
-	entries = m.size();
-	load_factor = m.load_factor();
-	// open addressing: every entry sits in its own bucket, there are no chains
-	max_chain = entries ? 1 : 0;
-	mean_chain = entries ? 1.0 : 0.0;
-	if (chain_len_histogram) {
-		// bins: 0, 1, 2, 3, 4-7, 8-15, 16-63, 64+
-		chain_len_histogram->fill(0);
-		(*chain_len_histogram)[0] = buckets > entries ? buckets - entries : 0;
-		(*chain_len_histogram)[1] = entries;
-	}
+	const auto& s = S();
+	store_counts c;
+	c.entries = s.index.size();
+	c.buckets = s.index.bucket_count();
+	c.load_factor = s.index.load_factor();
+	c.chunks = s.blocks.size();
+	c.capacity = s.blocks.size() * storage::block_nodes;
+	c.free = s.free_slots.size();
+	return c;
 }
 
 template <typename T>
