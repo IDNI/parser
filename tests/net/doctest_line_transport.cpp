@@ -7,21 +7,22 @@
 #include "parser_strings.h"
 #include "line_send_check.h"
 #include "net/line_client_test.h"
+#include "net/line_test_peer.h"
 
 #include <chrono>
-#include <condition_variable>
 #include <filesystem>
-#include <future>
 #include <memory>
-#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #ifndef _WIN32
 #include <cerrno>
+#include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -49,34 +50,7 @@ namespace beast = boost::beast;
 using ba::ip::tcp;
 using boost::system::error_code;
 
-// One accepted connection, served by @p serve on a thread of its own.
-template <typename Acceptor>
-struct one_peer {
-	ba::io_context io;
-	Acceptor acceptor;
-	std::thread thread;
-	std::promise<void> accept_done;
-
-	template <typename Endpoint>
-	explicit one_peer(const Endpoint& ep) : acceptor(io, ep) {}
-	~one_peer() { if (thread.joinable()) thread.join(); }
-
-	template <typename Serve>
-	void start(Serve serve) {
-		thread = std::thread([this, serve]() mutable {
-			error_code ec;
-			auto sock = acceptor.accept(ec);
-			accept_done.set_value();
-			if (!ec) serve(sock);
-		});
-	}
-	// The Asio accept on macOS fails for a local client that closed
-	// already, so a client that sends and closes waits for the accept.
-	bool wait_accepted() {
-		return accept_done.get_future().wait_for(std::chrono::seconds(30))
-			== std::future_status::ready;
-	}
-};
+using line_test::one_peer;
 
 using tcp_peer = one_peer<tcp::acceptor>;
 
@@ -114,6 +88,7 @@ static std::string peer_read_all(Socket& sock) {
 template <typename Peer, typename Target>
 static std::string sent_bytes(Peer& p, const Target& target, line_end end) {
 	std::string bytes;
+	line_test::wait_on_exit<Peer> waiter{ p };
 	p.start([&bytes](auto& s) { bytes = peer_read_all(s); });
 	line_limits limits;
 	limits.line_end = end;
@@ -159,10 +134,109 @@ static void peer_write(Socket& sock, std::string_view text) {
 	ba::write(sock, ba::buffer(text.data(), text.size()), ec);
 }
 
+// The one expected failure of each case is the check of the peer itself.
+TEST_SUITE("line transport: test peer time limit") {
+	using namespace std::chrono_literals;
+
+	TEST_CASE("a peer with no client ends at its limit and fails the case"
+		* doctest::expected_failures(1))
+	{
+		const auto start = std::chrono::steady_clock::now();
+		bool served = false;
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->limit = 200ms;
+		p->start([&served](tcp::socket&) { served = true; });
+		CHECK(p->wait_accepted());
+		p->wait();
+		CHECK(std::chrono::steady_clock::now() - start < 5s);
+		CHECK(p->expired);
+		CHECK_FALSE(served);
+	}
+	// The client waits in the backlog, so the accept succeeds after the limit.
+	TEST_CASE("an accept after the limit does not serve the client"
+		* doctest::expected_failures(1))
+	{
+		const auto start = std::chrono::steady_clock::now();
+		bool served = false;
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->limit = 0ms;
+		line_client_test::tcp_client client(p->acceptor.local_endpoint());
+		p->start([&served](tcp::socket& s) {
+			served = true;
+			ba::streambuf buf;
+			peer_read(s, buf);
+		});
+		CHECK(p->wait_accepted());
+		p->wait();
+		CHECK(std::chrono::steady_clock::now() - start < 5s);
+		CHECK(p->expired);
+		CHECK_FALSE(served);
+	}
+#ifndef _WIN32
+	// Only one descriptor is free at the accept, so the copy for the
+	// watchdog fails. No check runs while the descriptors are full.
+	TEST_CASE("a peer with no descriptor for its watchdog does not serve"
+		* doctest::expected_failures(1))
+	{
+		const auto start = std::chrono::steady_clock::now();
+		bool served = false;
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->limit = 2s;
+		line_client_test::tcp_client client(p->acceptor.local_endpoint());
+		rlimit old{};
+		REQUIRE(::getrlimit(RLIMIT_NOFILE, &old) == 0);
+		rlimit low = old;
+		if (low.rlim_cur > 256) low.rlim_cur = 256;
+		REQUIRE(::setrlimit(RLIMIT_NOFILE, &low) == 0);
+		std::vector<int> fillers;
+		for (int fd = ::open("/dev/null", O_RDONLY); fd >= 0;
+				fd = ::open("/dev/null", O_RDONLY))
+			fillers.push_back(fd);
+		const bool full = !fillers.empty();
+		if (full) {
+			::close(fillers.back());
+			fillers.pop_back();
+			p->start([&served](tcp::socket& s) {
+				served = true;
+				ba::streambuf buf;
+				peer_read(s, buf);
+			});
+			p->wait();
+		}
+		for (const int fd : fillers) ::close(fd);
+		::setrlimit(RLIMIT_NOFILE, &old);
+		// Without the fill both checks fail, so the case fails too.
+		CHECK(full);
+		CHECK(p->no_cut_fd);
+		CHECK(std::chrono::steady_clock::now() - start < 5s);
+		CHECK_FALSE(p->expired);
+		CHECK_FALSE(served);
+	}
+#endif
+	TEST_CASE("a peer whose client sends nothing ends at its limit and fails"
+		* doctest::expected_failures(1))
+	{
+		const auto start = std::chrono::steady_clock::now();
+		std::string got = "none";
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->limit = 200ms;
+		p->start([&got](tcp::socket& s) {
+			ba::streambuf buf;
+			got = peer_read(s, buf);
+		});
+		auto t = line_connect(tcp_target(p->acceptor.local_endpoint().port()));
+		REQUIRE(t.has_value());
+		p->wait();
+		CHECK(std::chrono::steady_clock::now() - start < 5s);
+		CHECK(p->expired);
+		CHECK(got == "<error>");
+	}
+}
+
 TEST_SUITE("line transport: secure targets") {
 	TEST_CASE("a secure WebSocket fails the TLS handshake on a plain peer") {
-		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		std::string first;
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		p->start([&first](tcp::socket& s) {
 			error_code ec;
 			ba::streambuf buf;
@@ -249,8 +323,8 @@ TEST_SUITE("line transport: tcp") {
 		CHECK(line_limits{}.line_end == line_end::lf);
 	}
 	TEST_CASE("a substring view sends only its own bytes") {
-		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		std::string got;
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		p->start([&got](tcp::socket& s) {
 			ba::streambuf buf;
 			got = peer_read(s, buf);
@@ -295,13 +369,7 @@ TEST_SUITE("line transport: tcp") {
 	}
 	TEST_CASE("a read past the timeout gives timeout") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
-		bool release = false;
-		std::mutex m;
-		std::condition_variable cv;
-		p->start([&](tcp::socket&) {
-			std::unique_lock lock(m);
-			cv.wait(lock, [&release] { return release; });
-		});
+		p->start([](tcp::socket& s) { peer_read_all(s); });
 		auto t = line_connect(tcp_target(p->acceptor.local_endpoint().port()),
 			{ .timeout_seconds = 1 });
 		REQUIRE(t.has_value());
@@ -310,11 +378,6 @@ TEST_SUITE("line transport: tcp") {
 		CHECK(t.value()->read_line(line) == read_status::timeout);
 		CHECK(std::chrono::steady_clock::now() - start
 			< std::chrono::seconds(10));
-		{
-			std::lock_guard lock(m);
-			release = true;
-		}
-		cv.notify_one();
 	}
 	TEST_CASE("no server gives an error") {
 		uint16_t port = 0;
@@ -433,24 +496,13 @@ TEST_SUITE("line transport: local socket") {
 		const std::string path = socket_path();
 		std::filesystem::remove(path);
 		{
-			bool release = false;
-			std::mutex m;
-			std::condition_variable cv;
 			one_peer<local::acceptor> p{ local::endpoint(path) };
-			p.start([&](local::socket&) {
-				std::unique_lock lock(m);
-				cv.wait(lock, [&release] { return release; });
-			});
+			p.start([](local::socket& s) { peer_read_all(s); });
 			auto t = line_connect(local_target(path),
 				{ .timeout_seconds = 1 });
 			REQUIRE(t.has_value());
 			std::string line;
 			CHECK(t.value()->read_line(line) == read_status::timeout);
-			{
-				std::lock_guard lock(m);
-				release = true;
-			}
-			cv.notify_one();
 		}
 		std::filesystem::remove(path);
 	}
@@ -731,10 +783,10 @@ TEST_SUITE("line transport: websocket") {
 		CHECK(second == "tok");
 	}
 	TEST_CASE("a substring view is one message of its own bytes") {
-		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		std::string got;
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		p->start([&got](tcp::socket& s) {
-			beast::websocket::stream<tcp::socket> ws(std::move(s));
+			beast::websocket::stream<tcp::socket&> ws(s);
 			error_code ec;
 			ws.accept(ec);
 			if (ec) return;
@@ -755,7 +807,7 @@ TEST_SUITE("line transport: websocket") {
 	TEST_CASE("a close frame gives closed") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		p->start([](tcp::socket& s) {
-			beast::websocket::stream<tcp::socket> ws(std::move(s));
+			beast::websocket::stream<tcp::socket&> ws(s);
 			error_code ec;
 			ws.accept(ec);
 			if (!ec) ws.close(beast::websocket::close_code::normal, ec);
@@ -769,15 +821,12 @@ TEST_SUITE("line transport: websocket") {
 	}
 	TEST_CASE("a read past the timeout gives timeout") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
-		bool release = false;
-		std::mutex m;
-		std::condition_variable cv;
-		p->start([&](tcp::socket& s) {
-			beast::websocket::stream<tcp::socket> ws(std::move(s));
+		p->start([](tcp::socket& s) {
+			beast::websocket::stream<tcp::socket&> ws(s);
 			error_code ec;
 			ws.accept(ec);
-			std::unique_lock lock(m);
-			cv.wait(lock, [&release] { return release; });
+			beast::flat_buffer buf;
+			while (!ec) ws.read(buf, ec);
 		});
 		auto t = line_connect({ .kind = line_transport_kind::websocket,
 			.host = "127.0.0.1", .port = p->acceptor.local_endpoint().port(),
@@ -785,16 +834,11 @@ TEST_SUITE("line transport: websocket") {
 		REQUIRE(t.has_value());
 		std::string line;
 		CHECK(t.value()->read_line(line) == read_status::timeout);
-		{
-			std::lock_guard lock(m);
-			release = true;
-		}
-		cv.notify_one();
 	}
 	TEST_CASE("a message over the limit gives too_long") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		p->start([](tcp::socket& s) {
-			beast::websocket::stream<tcp::socket> ws(std::move(s));
+			beast::websocket::stream<tcp::socket&> ws(s);
 			error_code ec;
 			ws.accept(ec);
 			if (ec) return;
