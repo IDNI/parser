@@ -57,6 +57,8 @@ struct parsed_args {
 	bool command_given = false;
 	/// The positional arguments: `-`, the files and the URLs.
 	std::vector<std::string> inputs;
+	/// The words after the first `--`, when args_config::keep_after_options.
+	std::vector<std::string> after_options;
 	/// The options argv gave, with their values, in argv order. A program
 	/// writes them again after it loads a grammar.
 	std::vector<std::pair<std::string, option_value>> values;
@@ -75,6 +77,8 @@ struct args_config {
 	/// True takes each positional argument before the command as it is,
 	/// also one that names no file and looks like no URL.
 	bool free_inputs = false;
+	/// True keeps the words after the first `--` out of the inputs.
+	bool keep_after_options = false;
 };
 
 /// One value per option. A later write replaces the value.
