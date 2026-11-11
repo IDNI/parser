@@ -1326,6 +1326,7 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 		spo.on_recognition_end = {};
 		spo.max_length = 0;
 		sp.span_root_ = true;
+		sp.span_offset_ = from;
 		MC(count(cnt.regular_span_parses);)
 		MC(const auto t0 = std::chrono::steady_clock::now();)
 		auto r = sp.parse_span(std::move(span), n.first.n(), before,
@@ -1344,13 +1345,13 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 			span_cache_.erase(cached);
 			return {};
 		}
-		cached->second = sp.span_result_;
+		cached->second = { from, sp.span_result_ };
 		// an __AMB__ node of the span tree is in this tree too
 		bintree_amb_ = bintree_amb_ || sp.bintree_amb_;
 	}
-	const trefs& trees = cached->second;
-	if (from == 0) return trees;
-	// the span parse counts from 0, so each node moves by from
+	const auto& [at, trees] = cached->second;
+	if (at == from) return trees;
+	// an equal span at another position gives the same tree, moved
 	std::unordered_map<tref, tref> moved;
 	std::vector<std::pair<tref, bool>> st;
 	trefs out;
@@ -1370,8 +1371,8 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 			trefs ch;
 			for (tref c : b.children()) ch.push_back(moved.at(c));
 			// a pnode keeps the hash of its span, so it is made anew
-			const pnode v(b.value.first, { b.value.second[0] + from,
-				b.value.second[1] + from });
+			const pnode v(b.value.first, { b.value.second[0] - at + from,
+				b.value.second[1] - at + from });
 			moved.emplace(x, tree::get(v, ch));
 		}
 		out.push_back(moved.at(root));
@@ -2774,9 +2775,17 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		without_terminals(ch);
 		return ch.size() == n ? c : tree::get(t.value, ch);
 	};
+	// A span parse stores each node at its position in the parent input,
+	// and its chart keeps the positions in the span.
+	const size_t offset = span_offset_;
+	auto node_at = [offset](const pnode& v, const trefs& ch) {
+		return offset ? tree::get(pnode(v.first, { v.second[0] + offset,
+			v.second[1] + offset }), ch) : tree::get(v, ch);
+	};
+	auto leaf_at = [&](const pnode& v) { return node_at(v, {}); };
 	// The children come trimmed from the frame loop.
 	auto make = [&](const pnode& v, const trefs& ch) -> tref {
-		if (!shape) return tree::get(v, ch);
+		if (!shape) return node_at(v, ch);
 		const bool amb = v.first.nt() && v.first.n() == amb_id;
 		trefs out;
 		out.reserve(ch.size());
@@ -2788,7 +2797,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		}
 		if (!amb && !to_inline(v) && trims_terminals(v))
 			without_terminals(out);
-		return tree::get(v, out);
+		return node_at(v, out);
 	};
 
 	std::set<pnode> visiting;
@@ -2935,7 +2944,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		// drops its children, else the trees of a parse of its span
 		if (n.first.nt() && regular_leaf(n.first.n())) {
 			if (!ebnf && childless(n)) {
-				sink_of(si).push_back(tree::get(n));
+				sink_of(si).push_back(leaf_at(n));
 				return;
 			}
 			// the children of a helper meet the trim of their tree parent
@@ -2949,14 +2958,14 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			return;
 		}
 		if (!ebnf && childless(n)) {
-			sink_of(si).push_back(tree::get(n));
+			sink_of(si).push_back(leaf_at(n));
 			return;
 		}
 		bool ad_allowed = false;
 		value_packs packs = collect_packs(n, ad_allowed, lift);
 		trefs& out = sink_of(si);
 		if (packs.empty()) {
-			if (!ebnf) out.push_back(tree::get(n));
+			if (!ebnf) out.push_back(leaf_at(n));
 			return;
 		}
 		if (packs.size() == 1)
@@ -2976,7 +2985,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		}
 	};
 	auto build = [&](const pnode& root) -> tref {
-		if (!root.first.nt()) return tree::get(root);
+		if (!root.first.nt()) return leaf_at(root);
 		open_node(root, SIZE_MAX);
 		while (!stack.empty()) {
 			size_t fi = stack.size() - 1;
@@ -2996,13 +3005,13 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 							stack[pi].node, nxt, *shaping)) continue;
 					}
 					if (!nxt.first.nt())
-						out.push_back(tree::get(nxt));
+						out.push_back(leaf_at(nxt));
 					else if (auto hit = built.find(nxt); hit != built.end())
 						out.push_back(hit->second);
 					else if (visiting.count(nxt)) {
 						f.cut = true;
 						if (!is_ebnf(nxt))
-							out.push_back(tree::get(nxt));
+							out.push_back(leaf_at(nxt));
 					} else open_node(nxt, fi);
 					continue;
 				}
