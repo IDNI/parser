@@ -1594,6 +1594,10 @@ public:
 	/// Unbind every option that bind_options() bound.
 	void unbind_options();
 
+	/// The parse options of a parse call that gives none.
+	const parse_options& default_parse_options() const {
+		return o.parse_opts;
+	}
 	// parse call
 	result parse(const C* data, size_t size);
 	result parse(const C* data, size_t size, parse_options popts);

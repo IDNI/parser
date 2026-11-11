@@ -419,26 +419,44 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 tref tgf_repl_evaluator::parse(const char* input, size_t size) {
 	if (!require_grammar()) return jt::build_object({});
 	if (!good()) return jt::build_object({});
-	auto res = p().parse(input, size);
+	auto res = p().parse(input, size, build_parse_options());
 	return parsed(res);
 }
 
 tref tgf_repl_evaluator::parse(std::istream& instream) {
 	if (!require_grammar()) return jt::build_object({});
 	if (!good()) return jt::build_object({});
-	auto res = p().parse(instream);
+	auto res = p().parse(instream, build_parse_options());
 	return parsed(res);
 }
 
 tref tgf_repl_evaluator::parse(const std::string& infile) {
 	if (!require_grammar()) return jt::build_object({});
 	if (!good()) return jt::build_object({});
-	auto res = p().parse(infile);
+	auto res = p().parse(infile, build_parse_options());
 	return parsed(res);
 }
 
-shaping_options tgf_repl_evaluator::shaping() {
+// parsed() reads the tree of the build through this same object, so a
+// build that shapes the tree gives it at once.
+const shaping_options& tgf_repl_evaluator::shaping() const {
 	return g().opt().shaping;
+}
+
+// The build shapes the tree when no output reads the raw tree. A grammar
+// that disambiguates each node makes no __AMB__ node, so the ambiguity
+// print reads the same from the shaped tree.
+tgf_repl_evaluator::parser_type::parse_options
+	tgf_repl_evaluator::build_parse_options() const
+{
+	auto po = p().default_parse_options();
+	const auto& go = g().opt();
+	if (po.build_shaping == nullptr
+		&& !idni::options().given("build-shaping")
+		&& !opt.tml_rules && !opt.tml_facts
+		&& go.auto_disambiguate && go.nodisambig_list.empty())
+		po.build_shaping = &go.shaping;
+	return po;
 }
 
 std::string tgf_repl_evaluator::production_string(size_t p) const {

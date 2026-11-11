@@ -33,6 +33,17 @@ struct tgf {
 	using messages = idni::parser_strings::messages;
 	using label    = idni::parser_strings::label;
 
+	/// @p po with the shaping of the TGF grammar in the build. The builder
+	/// reads only the shaped tree, so the build makes no second tree. The
+	/// grammar of the parser outlives the result.
+	static tgf_parser::parse_options load_parse_options(
+		tgf_parser::parse_options po = {})
+	{
+		po.build_shaping =
+			&tgf_parser::instance().get_grammar().opt().shaping;
+		return po;
+	}
+
 	/// Parse TGF from a string, creating and owning the symbol table.
 	static result from_string(const std::basic_string<C>& s,
 				  bool measure = false)
@@ -57,14 +68,11 @@ struct tgf {
 	{
 		if (!nts_) nts_ = std::make_shared<nonterminals<C, T>>();
 		auto& p = tgf_parser::instance();
-		tgf_parser::parse_options po{
+		const auto po = load_parse_options({
 			.start = tgf_parser::start,
 			.measure_scopes = measure,
 			.measure_counters = measure
-		};
-		// The builder reads only the shaped tree. The grammar of the
-		// parser outlives the result.
-		po.build_shaping = &p.get_grammar().opt().shaping;
+		});
 
 		result R;
 		{
@@ -348,8 +356,8 @@ private:
 			size_t at = 0)
 		{
 			po.start = tgf_parser::start_statement;
+			po = load_parse_options(po);
 			auto& p = tgf_parser::instance();
-			po.build_shaping = &p.get_grammar().opt().shaping;
 			auto r = p.parse(s, l, po);
 			if (!r.found) {
 				auto err = r.parse_error;
