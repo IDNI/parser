@@ -472,54 +472,6 @@
 			],
 			"additionalProperties": false
 		},
-		"histogram": {
-			"type": "object",
-			"properties": {
-				"0": {
-					"type": "integer",
-					"minimum": 0
-				},
-				"1": {
-					"type": "integer",
-					"minimum": 0
-				},
-				"2": {
-					"type": "integer",
-					"minimum": 0
-				},
-				"3": {
-					"type": "integer",
-					"minimum": 0
-				},
-				"4-7": {
-					"type": "integer",
-					"minimum": 0
-				},
-				"8-15": {
-					"type": "integer",
-					"minimum": 0
-				},
-				"16-63": {
-					"type": "integer",
-					"minimum": 0
-				},
-				"64+": {
-					"type": "integer",
-					"minimum": 0
-				}
-			},
-			"required": [
-				"0",
-				"1",
-				"2",
-				"3",
-				"4-7",
-				"8-15",
-				"16-63",
-				"64+"
-			],
-			"additionalProperties": false
-		},
 		"hash_group_sample": {
 			"type": "object",
 			"properties": {
@@ -573,23 +525,34 @@
 					"type": "integer",
 					"minimum": 0
 				},
-				"buckets": {
-					"type": "integer",
-					"minimum": 0
-				},
 				"entries": {
 					"type": "integer",
-					"minimum": 0
+					"minimum": 0,
+					"description": "The nodes in the store."
+				},
+				"buckets": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "The buckets of the index of the store."
 				},
 				"load_factor": {
-					"type": "number"
+					"type": "number",
+					"description": "The entries for each bucket of the index."
 				},
-				"max_chain": {
+				"chunks": {
 					"type": "integer",
-					"minimum": 0
+					"minimum": 0,
+					"description": "The chunks of the arena of the store. 0 before the first node."
 				},
-				"mean_chain": {
-					"type": "number"
+				"capacity": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "The entry slots in all chunks of the arena."
+				},
+				"free": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "The slots on the free list of the arena."
 				},
 				"distinct_hashes": {
 					"type": "integer",
@@ -621,9 +584,6 @@
 				"largest_group_stale_count": {
 					"type": "integer",
 					"minimum": 0
-				},
-				"chain_length_histogram": {
-					"$ref": "#/$defs/histogram"
 				},
 				"top_hash_groups": {
 					"type": "array",
@@ -657,11 +617,12 @@
 				"get_hits",
 				"get_misses",
 				"geth_calls",
-				"buckets",
 				"entries",
+				"buckets",
 				"load_factor",
-				"max_chain",
-				"mean_chain",
+				"chunks",
+				"capacity",
+				"free",
 				"distinct_hashes",
 				"largest_group_size",
 				"distinct_values",
@@ -670,7 +631,6 @@
 				"stale_hash_count",
 				"largest_group_hash",
 				"largest_group_stale_count",
-				"chain_length_histogram",
 				"top_hash_groups",
 				"largest_group_samples"
 			],
