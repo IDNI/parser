@@ -62,6 +62,9 @@ struct tgf {
 			.measure_scopes = measure,
 			.measure_counters = measure
 		};
+		// The builder reads only the shaped tree. The grammar of the
+		// parser outlives the result.
+		po.build_shaping = &p.get_grammar().opt().shaping;
 
 		result R;
 		{
@@ -346,6 +349,7 @@ private:
 		{
 			po.start = tgf_parser::start_statement;
 			auto& p = tgf_parser::instance();
+			po.build_shaping = &p.get_grammar().opt().shaping;
 			auto r = p.parse(s, l, po);
 			if (!r.found) {
 				auto err = r.parse_error;
