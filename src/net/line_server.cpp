@@ -1404,13 +1404,16 @@ void line_server::run() {
 #ifndef _WIN32
 	for (size_t i = 0; i != local_acceptors.size(); ++i) accept_local(i);
 #endif
-	error_code ec;
-	signals.add(SIGINT, ec);
-	signals.add(SIGTERM, ec);
-	if (!ec)
-		signals.async_wait([this](error_code e, int) {
-			if (!e) stop();
-		});
+	if (opt.handle_signals) {
+		// One signal that the set takes still stops the server.
+		error_code int_ec, term_ec;
+		signals.add(SIGINT, int_ec);
+		signals.add(SIGTERM, term_ec);
+		if (!int_ec || !term_ec)
+			signals.async_wait([this](error_code e, int) {
+				if (!e) stop();
+			});
+	}
 	io.run();
 	close_all();
 }
