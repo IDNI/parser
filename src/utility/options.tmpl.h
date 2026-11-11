@@ -563,7 +563,7 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 	const detail::options_catalog& cat = *cat_;
 	std::vector<std::string> args;
 	for (int i = 0; i < argc; ++i) args.emplace_back(argv[i]);
-	// the first "--" ends the options: each later word is an input as it is
+	// the first "--" ends the options: each later word is taken as it is
 	std::vector<std::string> after_options;
 	if (auto dd = std::find(args.begin() + (args.empty() ? 0 : 1),
 		args.end(), "--"); dd != args.end())
@@ -762,7 +762,8 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 		}
 		out.command = cmd;
 	}
-	out.inputs.insert(out.inputs.end(),
+	if (cfg.keep_after_options) out.after_options = std::move(after_options);
+	else out.inputs.insert(out.inputs.end(),
 		std::make_move_iterator(after_options.begin()),
 		std::make_move_iterator(after_options.end()));
 	// a field takes no value until every value of argv fits its field

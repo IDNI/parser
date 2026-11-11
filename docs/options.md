@@ -293,6 +293,7 @@ The command line has this form:
 - A list given again appends. Every other kind keeps the last value.
 - The options before the command use the surface `cfg.global_surface`. The options after the command use the surface of the command.
 - An input is `-`, a file that exists, or a URL. A URL is `<scheme>://<rest>`, or `<host>:<port>` with a numeric port.
+- The first `--` ends the options. Each later word is taken as it is, also a second `--`. These words are inputs, or `after_options` when `cfg.keep_after_options` is true.
 - With no command, the command is `cfg.default_command`, or `cfg.default_command_when_inputs` when argv names inputs.
 - An unknown option before the command goes to the default command. With no default command, it is an error.
 
@@ -313,6 +314,8 @@ struct args_config {
 	std::string default_command;
 	std::string default_command_when_inputs;
 	std::string global_surface;
+	bool free_inputs = false;
+	bool keep_after_options = false;
 };
 ```
 
@@ -322,8 +325,10 @@ The program data that `parse_args()` and `help()` need.
 - `help_header` - the first word of the help. When it is empty, the help uses `name`.
 - `description` - the line under the header of the program help.
 - `default_command` - the command when argv names no command.
-- `default_command_when_inputs` - the command when argv names inputs: files or URLs.
+- `default_command_when_inputs` - the command when argv names inputs: files or URLs. The words after the first `--` count as inputs here.
 - `global_surface` - the surface of the options given before the command.
+- `free_inputs` - true takes each positional argument before the command as it is, also one that names no file and looks like no URL.
+- `keep_after_options` - true keeps the words after the first `--` out of `inputs` and puts them into `after_options`.
 
 
 ### parsed_args
@@ -333,6 +338,7 @@ struct parsed_args {
 	std::string command;
 	bool command_given = false;
 	std::vector<std::string> inputs;
+	std::vector<std::string> after_options;
 	std::vector<std::pair<std::string, option_value>> values;
 };
 ```
@@ -341,7 +347,8 @@ What one command line gave that is no option, and the options it gave.
 
 - `command` - the command, given or default. Empty when no command applies.
 - `command_given` - true when argv named the command.
-- `inputs` - the positional arguments: `-`, the files and the URLs.
+- `inputs` - the positional arguments: `-`, the files and the URLs, and the words that `free_inputs` takes. The words after the first `--` follow, unless `keep_after_options` is true.
+- `after_options` - the words after the first `--`, when `keep_after_options` is true. Otherwise it is empty.
 - `values` - the options argv gave, with their values. There is one entry per option, at the place of its first use, with its final value. A program writes them again after it loads a grammar, so a directive of the grammar does not undo a value of the user.
 
 
