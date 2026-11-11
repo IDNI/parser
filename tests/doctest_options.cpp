@@ -1275,3 +1275,75 @@ TEST_CASE("args_config free_inputs takes a word before the command as an input")
 }
 
 } // TEST_SUITE
+
+TEST_SUITE("options after --") {
+
+TEST_CASE("without keep_after_options the words after -- are inputs") {
+	fixture f;
+	argv_of a{ "tool", "run", "-", "--", "5", "-v" };
+	auto r = f.repo.parse_args(a.argc(), a.argv(), tool_config());
+	REQUIRE(r.has_value());
+	CHECK(r.value().inputs == vector<string>{ "-", "5", "-v" });
+	CHECK(r.value().after_options.empty());
+	CHECK_FALSE(f.repo.get<bool>("verbose"));
+}
+
+TEST_CASE("keep_after_options keeps the words after -- apart") {
+	fixture f;
+	args_config cfg = tool_config();
+	cfg.keep_after_options = true;
+	argv_of a{ "tool", "run", "-", "--", "5", "-v" };
+	auto r = f.repo.parse_args(a.argc(), a.argv(), cfg);
+	REQUIRE(r.has_value());
+	CHECK(r.value().command == "run");
+	CHECK(r.value().inputs == vector<string>{ "-" });
+	CHECK(r.value().after_options == vector<string>{ "5", "-v" });
+	CHECK_FALSE(f.repo.get<bool>("verbose"));
+}
+
+TEST_CASE("keep_after_options with no word after --") {
+	fixture f;
+	args_config cfg = tool_config();
+	cfg.keep_after_options = true;
+	argv_of a{ "tool", "run", "-", "--" };
+	auto r = f.repo.parse_args(a.argc(), a.argv(), cfg);
+	REQUIRE(r.has_value());
+	CHECK(r.value().inputs == vector<string>{ "-" });
+	CHECK(r.value().after_options.empty());
+}
+
+TEST_CASE("keep_after_options takes a second -- as a word") {
+	fixture f;
+	args_config cfg = tool_config();
+	cfg.keep_after_options = true;
+	argv_of a{ "tool", "run", "--", "a", "--", "b" };
+	auto r = f.repo.parse_args(a.argc(), a.argv(), cfg);
+	REQUIRE(r.has_value());
+	CHECK(r.value().inputs.empty());
+	CHECK(r.value().after_options == vector<string>{ "a", "--", "b" });
+}
+
+TEST_CASE("the words after -- choose the default command with inputs") {
+	for (bool keep : { false, true }) {
+		CAPTURE(keep);
+		fixture f;
+		args_config cfg = tool_config();
+		cfg.default_command = "run";
+		cfg.default_command_when_inputs = "show";
+		cfg.keep_after_options = keep;
+		argv_of a{ "tool", "--", "x" };
+		auto r = f.repo.parse_args(a.argc(), a.argv(), cfg);
+		REQUIRE(r.has_value());
+		CHECK(r.value().command == "show");
+		CHECK_FALSE(r.value().command_given);
+		if (keep) {
+			CHECK(r.value().inputs.empty());
+			CHECK(r.value().after_options == vector<string>{ "x" });
+		} else {
+			CHECK(r.value().inputs == vector<string>{ "x" });
+			CHECK(r.value().after_options.empty());
+		}
+	}
+}
+
+} // TEST_SUITE
