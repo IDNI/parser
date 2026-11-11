@@ -431,7 +431,8 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  empty_memo_pos_(other.empty_memo_pos_),
 	  cycle_(std::move(other.cycle_)),
 	  fromS(std::move(other.fromS)), need_fromS(other.need_fromS),
-	  cache(std::move(other.cache)), cache_nt(std::move(other.cache_nt)),
+	  cache(std::move(other.cache)), open_nt_(std::move(other.open_nt_)),
+	  open_nts_(std::move(other.open_nts_)),
 	  waiting_(std::move(other.waiting_)),
 	  live_count(std::move(other.live_count)),
 	  live_items(std::move(other.live_items)),
@@ -540,7 +541,7 @@ void parser<C, T>::reset_indexes() {
 		c = empty;
 	};
 	reset(groups_), reset(done_nts_), reset(possible_conj_),
-		reset(parked_next_), reset(fromS), reset(cache_nt),
+		reset(parked_next_), reset(fromS),
 		reset(waiting_), reset(live_count), reset(live_items),
 		reset(gcready), reset(sorted_citem), reset(rsorted_citem),
 		reset(complete_memo), reset(dyn_child_span), reset(S);
@@ -549,7 +550,8 @@ void parser<C, T>::reset_indexes() {
 		packed_ = empty;
 	}
 	snapshot_.clear(), revisit_.clear(), possible_nt_.clear(),
-		cache.clear(), dead_rules.clear(), bin_tnt.clear();
+		cache.clear(), open_nt_.clear(), open_nts_.clear(),
+		dead_rules.clear(), bin_tnt.clear();
 	// the kept LR(0) automata hold dense tables too
 	lr0_.reset(), detail::drop_container(lr0_automata_);
 }
@@ -624,8 +626,11 @@ void parser<C, T>::gc_free_dead_rules() {
 		if (live_count.contains({ nt, from }) || from >= cache.size())
 			continue;
 		MC(count(cnt.gc_dead_rules);)
-		for (const wait_entry& e : cache[from]) {
-			if (e.nt != nt) continue;
+		const auto& v = cache[from];
+		const auto [lo, hi] = waiters_of(v, nt);
+		for (size_t k = lo; k != hi; ++k) {
+			const wait_entry& e = v[k];
+			if (dead(e)) continue;
 			MC(count(cnt.gc_dead_waiters);)
 			gcready.insert(e.it);
 			gc_uncount(e.it);
@@ -711,17 +716,58 @@ template <typename C, typename T>
 void parser<C, T>::cache_insert(size_t nt, size_t pos, const item& i) {
 	if (!waiting_.insert(i).second) return;
 	if (cache.size() <= pos) cache.resize(pos + 1);
+	DBG(assert(pos == pos_);)
 	auto& v = cache[pos];
-	cache_nt[{ pos, nt }].push_back(static_cast<uint32_t>(v.size()));
 	v.push_back(wait_entry{ static_cast<uint32_t>(nt), i });
+	if (open_nt_.size() <= nt) open_nt_.resize(nt + 1);
+	auto& w = open_nt_[nt];
+	if (w.empty()) open_nts_.push_back(static_cast<uint32_t>(nt));
+	w.push_back(static_cast<uint32_t>(v.size() - 1));
 }
 // Erasing tombstones the entry: moving it would break complete_memo.
 template <typename C, typename T>
 void parser<C, T>::cache_erase(size_t nt, size_t pos, const item& i) {
+	DBG(assert(pos != pos_ || open_nts_.empty());)
 	if (pos >= cache.size()) return;
 	waiting_.erase(i);
-	for (wait_entry& e : cache[pos])
-		if (e.nt == nt && e.it == i) { e.nt = dead_wait; return; }
+	auto& v = cache[pos];
+	const auto [lo, hi] = waiters_of(v, nt);
+	for (size_t k = lo; k != hi; ++k)
+		if (v[k].it == i) { v[k].it.dot = dead_wait; return; }
+}
+// The copy keeps the order of the waiters of one nonterminal, so complete()
+// visits them in the same order. A failed reserve throws, and no sort or fit
+// hides a failed allocation.
+template <typename C, typename T>
+void parser<C, T>::close_waiters(size_t n) {
+	if (open_nts_.empty() || n >= cache.size()) {
+		clear_open_waiters();
+		return;
+	}
+	std::sort(open_nts_.begin(), open_nts_.end());
+	auto& v = cache[n];
+	std::vector<wait_entry> sorted;
+	sorted.reserve(v.size());
+	for (uint32_t nt : open_nts_)
+		for (uint32_t k : open_nt_[nt]) sorted.push_back(v[k]);
+	v.swap(sorted);
+	clear_open_waiters();
+}
+template <typename C, typename T>
+void parser<C, T>::clear_open_waiters() {
+	for (uint32_t nt : open_nts_) open_nt_[nt].clear();
+	open_nts_.clear();
+}
+template <typename C, typename T>
+std::pair<size_t, size_t> parser<C, T>::waiters_of(
+	const std::vector<wait_entry>& v, size_t nt)
+{
+	const auto lo = std::partition_point(v.begin(), v.end(),
+		[nt](const wait_entry& e) { return e.nt < nt; });
+	const auto hi = std::partition_point(lo, v.end(),
+		[nt](const wait_entry& e) { return e.nt == nt; });
+	return { static_cast<size_t>(lo - v.begin()),
+		static_cast<size_t>(hi - v.begin()) };
 }
 
 template <typename C, typename T>
@@ -862,7 +908,7 @@ void parser<C, T>::possible_sets(size_t from) {
 	possible_sets(from, [this, from](auto&& visit) {
 		if (from < cache.size())
 			for (const wait_entry& e : cache[from])
-				if (e.nt != dead_wait) visit(e.it, e.nt);
+				if (!dead(e)) visit(e.it, e.nt);
 	});
 }
 // Every span inside [from, pos_] is decided, so only an item that waits at
@@ -1027,16 +1073,24 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 	//const container_t& cont = S[i.from];
 	auto smbl = get_nt(i);
 	if (any_conj && smbl.nt()) done_nts_.insert({ smbl.n(), i.from });
-	auto bucket = cache_nt.find({ i.from, smbl.n() });
-	if (bucket == cache_nt.end()) return;
+	if (i.from >= cache.size()) return;
 	const std::vector<wait_entry>& vec = cache[i.from];
-	const std::vector<uint32_t>& waiters = bucket->second;
+	const std::vector<uint32_t>* open = nullptr;
+	size_t lo = 0, hi = 0;
+	if (i.from == pos_) {
+		if (smbl.n() >= open_nt_.size()) return;
+		open = &open_nt_[smbl.n()];
+		hi = open->size();
+	} else {
+		const auto range = waiters_of(vec, smbl.n());
+		lo = range.first, hi = range.second;
+	}
+	if (lo == hi) return;
 	// per-item memoization: only iterate wait entries new since last call
-	const size_t cur_size = waiters.size();
 	size_t& last_idx = complete_memo[i];
-	if (last_idx >= cur_size) return;
-	const size_t start_idx = last_idx;
-	last_idx = cur_size;
+	if (last_idx >= hi) return;
+	const size_t start_idx = std::max(last_idx, lo);
+	last_idx = hi;
 	// i's own head (smbl) is what just completed. Whether a given
 	// predictor gets i's span depends on that predictor's own head:
 	// only the pair's registered parent does, so the pair lookup below
@@ -1050,9 +1104,9 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 		&& i.prod == regular_scan_[smbl.n()].prod
 		&& o.dynamic_grow_nts.empty() && !o.binarize;
 	bool waited = false, advanced = false;
-	for (size_t k = start_idx; k < cur_size; k++) {
-		const wait_entry& we = vec[waiters[k]];
-		if (we.nt == dead_wait) continue;
+	for (size_t k = start_idx; k < hi; k++) {
+		const wait_entry& we = vec[open ? (*open)[k] : k];
+		if (dead(we)) continue;
 		const auto* it = &we.it;
 		if (n_literals(*it) <= it->dot) continue;
 		DBGP(print(std::cout << " ?  checking \t\t\t\t", *it) << "\n";)
@@ -1796,11 +1850,12 @@ parser<C, T>::result parser<C, T>::_parse() {
 	S.clear(), packed_.clear(), snapshot_.clear(), fromS.clear(),
 		bin_tnt.clear(), live_count.clear(), live_items.clear(),
 		dead_rules.clear(),
-		cache.clear(), cache_nt.clear(), waiting_.clear(),
+		cache.clear(), waiting_.clear(),
 		gcready.clear(), sorted_citem.clear(),
 		rsorted_citem.clear(), complete_memo.clear(),
 		dyn_child_span.clear(), groups_.clear(), done_nts_.clear(),
 		parked_next_.clear(), empty_memo_.clear();
+	clear_open_waiters();
 	empty_memo_pos_ = SIZE_MAX;
 	dyn_child_ids.clear();
 	// a variant or a grown rule changes the productions between parses
@@ -1926,6 +1981,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 			if (cycle_.hit) break;
 			// complete() is never again called on an item of set n
 			if (!complete_memo.empty()) complete_memo.clear();
+			close_waiters(n);
 			MC(maks(cnt.s_max_per_pos, S[n].size());)
 
 		if (po.measure_each_pos && new_pos) {
@@ -2203,7 +2259,8 @@ template <typename C, typename T>
 void parser<C, T>::release_recognition() {
 	auto drop = [](auto& c) { detail::drop_container(c); };
 	drop(snapshot_), drop(revisit_), drop(fromS),
-	drop(cache), drop(cache_nt), drop(waiting_), drop(live_count),
+	drop(cache), drop(open_nt_), drop(open_nts_), drop(waiting_),
+	drop(live_count),
 	drop(live_items), drop(dead_rules),
 	drop(gcready), drop(complete_memo), drop(dyn_child_span), drop(groups_),
 	drop(done_nts_), drop(possible_nt_), drop(possible_list_),
