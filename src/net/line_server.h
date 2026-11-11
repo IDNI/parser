@@ -212,6 +212,10 @@ struct line_server_options {
 	/// The wait after a failed accept, so a lack of file descriptors does
 	/// not keep the loop busy.
 	size_t accept_retry_ms = 100;
+	/// SIGINT and SIGTERM stop the server, and after the run they have
+	/// the default action. A program with own handlers sets it to false.
+	/// SIGPIPE is ignored during each run, then gets its old handler.
+	bool handle_signals = true;
 	std::string busy_message = "the server takes no more sessions";
 	/// A websocket upgrade over max_pending gets the HTTP answer 503. With
 	/// close_silent an upgrade at max_sessions or at the websocket value

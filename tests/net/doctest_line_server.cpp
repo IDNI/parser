@@ -668,6 +668,58 @@ static std::string read_to_close(tcp_client& c) {
 	return c.in_buf;
 }
 
+static std::atomic<int> program_sigterms{ 0 };
+static void count_sigterm(int) { ++program_sigterms; }
+
+// Sets the counting SIGTERM handler, and puts the old handler back.
+struct sigterm_guard {
+	using handler_t = void (*)(int);
+	handler_t old;
+	sigterm_guard() : old(std::signal(SIGTERM, count_sigterm)) {
+		program_sigterms = 0;
+	}
+	~sigterm_guard() { std::signal(SIGTERM, old); }
+};
+
+// A reply to the open line shows that the io loop runs, so run() has
+// already set up its signals.
+static void check_echo(uint16_t port) {
+	tcp_client c(loopback(port));
+	c.send("{\"cmd\":\"open\"}");
+	CHECK(has(c.read_line(), "\"status\":\"ok\""));
+}
+
+TEST_SUITE("line server: signals") {
+	TEST_CASE("handle_signals false: SIGTERM reaches the program, the server runs") {
+		sigterm_guard g;
+		auto o = tcp_options();
+		o.handle_signals = false;
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		check_echo(port);
+		std::raise(SIGTERM);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		CHECK(program_sigterms.load() == 1);
+		CHECK_FALSE(s.done.load());
+		check_echo(port);
+		s.stop();
+	}
+	TEST_CASE("the default: SIGTERM stops the server") {
+		sigterm_guard g;
+		server_thread s(tcp_options());
+		check_echo(s.tcp_port());
+		std::raise(SIGTERM);
+		const auto deadline = std::chrono::steady_clock::now()
+			+ std::chrono::seconds(10);
+		while (!s.done && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		CHECK(s.done.load());
+		s.stop();
+		REQUIRE(s.value.has_value());
+		CHECK(*s.value == 0);
+	}
+}
+
 TEST_SUITE("line server: websocket") {
 	TEST_CASE("an echo session: the listening line, the open answer and two lines") {
 		server_thread s(ws_options());
