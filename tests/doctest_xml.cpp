@@ -6,12 +6,14 @@
 #include "format/xml/xml.h"
 #include "format/xml/xml_options.h"
 #include "parser_strings.h"
+#include "utility/measure.h"
 #include "utility/options.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -1481,6 +1483,61 @@ TEST_SUITE("xml reader: slice 3") {
 		auto r = parsed(deep_document(10000, true), { .base_iri = "http://e/" });
 		REQUIRE_FALSE(r.has_value());
 		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+	}
+
+	// The read options carry no measure options of the parser, so the case
+	// runs the steps of tree::get() itself and times each one.
+	TEST_CASE("measure: xml_read_file of TAU_XML_MEASURE_FILE"
+			* doctest::skip()) {
+		const char* path = std::getenv("TAU_XML_MEASURE_FILE");
+		if (path == nullptr) return;
+		std::ifstream f(path, std::ios::binary);
+		REQUIRE(f.good());
+		std::stringstream ss;
+		ss << f.rdbuf();
+		const std::string text = ss.str();
+		const read_options opts = merge_xml_read_options({});
+		namespace xd = idni::format::xml::detail;
+		xd::source_map source;
+		std::string normalized;
+		if (text.find('\r') != std::string::npos) {
+			normalized = xd::normalize_line_ends(text, source);
+			source.text = normalized;
+		} else source.text = text;
+		auto& p = xml_parser::instance();
+		auto po = xd::read_parse_options(p, opts);
+		po.measure_scopes = po.measure_counters = true;
+		measures::timer parse_t(true), shape_t(true), from_t(true),
+			read_t(true);
+		parse_t.start();
+		auto r = p.parse(source.text.data(), source.text.size(), po);
+		const double parse_ms = parse_t.stop();
+		REQUIRE(r.found);
+		std::ostringstream rep;
+		r.report().print(rep);
+		shape_t.start();
+		const auto shaped = r.get_shaped_tree2();
+		const double shape_ms = shape_t.stop();
+		from_t.start();
+		auto x = tree::from_parse(parse_tree::get(shaped), source, opts);
+		const double from_ms = from_t.stop();
+		REQUIRE(x.has_value());
+		size_t nodes = 0;
+		std::vector<tref> todo{ x.value() };
+		while (!todo.empty()) {
+			const tref n = todo.back();
+			todo.pop_back();
+			++nodes;
+			for (tref c : tree::get(n).children()) todo.push_back(c);
+		}
+		read_t.start();
+		auto whole = read(text);
+		const double read_ms = read_t.stop();
+		REQUIRE(whole.has_value());
+		std::cout << "bytes: " << text.size() << "\nparse ms: " << parse_ms
+			<< "\nget_shaped_tree2 ms: " << shape_ms
+			<< "\nfrom_parse ms: " << from_ms << "\nnodes: " << nodes
+			<< "\nread ms: " << read_ms << "\nparse report:\n" << rep.str();
 	}
 }
 
