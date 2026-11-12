@@ -8,7 +8,8 @@ if(EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 	set(N "doctest_line_transport_wasm")
 	add_executable(${N} "${N}.cpp"
-		"${PROJECT_SOURCE_DIR}/src/net/line_transport_browser.cpp")
+		"${PROJECT_SOURCE_DIR}/src/net/line_transport_browser.cpp"
+		"${PROJECT_SOURCE_DIR}/src/net/line_client.cpp")
 	tauparser_emcc_setup(${N})
 	target_compile_options(${N} PRIVATE
 		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)

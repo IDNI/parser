@@ -4,6 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "net/line_transport.h"
+#include "net/line_client.h"
 #include "parser_strings.h"
 #include "line_send_check.h"
 #include "utility/term_colors.h"
@@ -549,6 +550,20 @@ TEST_SUITE("browser transport: controlled WebSocket") {
 		read_failed(*t, read_status::closed);
 		CHECK(test_clean());
 		test_late();
+		CHECK(test_clean());
+	}
+}
+
+TEST_SUITE("browser transport: line client") {
+	TEST_CASE("an answer that is no JSON gives an error and no hello") {
+		reset(5);
+		connect_options opt;
+		opt.target = websocket_target();
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().has_error());
+		CHECK_FALSE(hello);
 		CHECK(test_clean());
 	}
 }
