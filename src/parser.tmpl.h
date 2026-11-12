@@ -489,6 +489,7 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	r.merge(repo.bind("lr0-states", f.lr0_states, sync));
 	r.merge(repo.bind("lr0-check", f.lr0_check, sync));
 	r.merge(repo.bind("recognize-only", f.recognize_only, sync));
+	r.merge(repo.bind("stop-at-dead", f.stop_at_dead, sync));
 	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
 		o.parse_opts.build_shaping = build_grammar_shaping
 			? &g.opt().shaping : nullptr;
@@ -1349,6 +1350,7 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 		if (S.size() <= n + k) S.resize(n + k + 1);
 		// Each future end keeps the rule alive until its completion set closes.
 		if (S[n + k].insert(j).second) gc_count(j);
+		chart_reach_ = std::max(chart_reach_, n + k);
 		if (need_fromS) fromS[n].insert(n + k);
 	}
 	if (po.enable_gc && ends.empty()) dead_rules.push_back({ nt, n });
@@ -1550,6 +1552,7 @@ void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
 	if (!parked && S[j.set].find(j) == S[j.set].end()) {
 		S[j.set].insert(j);
 		gc_count(j);
+		chart_reach_ = std::max(chart_reach_, size_t{ j.set });
 	}
 	gc_uncount(i);
 	if (need_fromS) {
@@ -1596,6 +1599,7 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 		"] \t", k) << "\n";)
 	ensure_chart_rows(k.set + 1);
 	S[k.set].insert(k);
+	chart_reach_ = std::max(chart_reach_, size_t{ k.set });
 	if (need_fromS) {
 		MC(count(cnt.fromS_writes);)
 		fromS[k.from].insert(k.set);
@@ -1819,8 +1823,6 @@ parser<C, T>::result parser<C, T>::_parse() {
 			measures::current_rss_kb());
 		report_.kb(label::peak_rss_after,
 			measures::peak_rss_kb());
-		report_.count(label::input_length, in_->tpos());
-		report_.count(label::position_count, in_->tpos());
 	};
 #endif
 
@@ -1839,8 +1841,25 @@ parser<C, T>::result parser<C, T>::_parse() {
 	std::vector<T> replay_chars;
 	const bool cache_replay = po.first_sets && in_->isstream()
 		&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty());
+	// A negated start conjunct holds when its item is missing, so such a
+	// start accepts an input that no item reaches.
+	const bool stop_dead = po.stop_at_dead && !g.start_has_negation_only(
+		po.start != SIZE_MAX ? g.nt(po.start) : g.start_literal());
+	bool dead_stop = false;
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+	// The read position is known after the replay. A stopped parse of an
+	// input with no decoder knows its length with no read.
+	auto count_positions = [&]() {
+		if (!po.measure_counters) return;
+		const size_t known = dead_stop && !in_->has_decoder()
+			? in_->fixed_length() : 0;
+		report_.count(label::input_length, known ? known : in_->tpos());
+		report_.count(label::position_count, in_->tpos());
+	};
+#endif
 	auto run_earley = [&]() {
 	size_t n = 0, replay_pos = 0;
+	chart_reach_ = 0;
 	// fromS is only read by GC drain, so GC off skips every write.
 	need_fromS = po.enable_gc;
 	// The error report and binarization read the incomplete items. A failed
@@ -1892,13 +1911,15 @@ parser<C, T>::result parser<C, T>::_parse() {
 	do {
 		if ((new_pos = (cn != in_->pos()))) cn = in_->pos();
 		n = error_replay ? replay_pos : in_->tpos();
-		ch = error_replay ? (n < in_->tpos()
-			? (cache_replay ? static_cast<T>(replay_chars[n]) : in_->tat(n))
-			: T{}) : in_->tcur();
-		bool at_end = error_replay ? n == in_->tpos() : in_->teof();
+		// a replay past the read position reads the input as a first run
+		const bool read_pos = !error_replay || n == in_->tpos();
+		bool at_end = read_pos && in_->teof();
+		ch = !error_replay ? in_->tcur() : at_end ? T{}
+			: read_pos ? in_->tcur()
+			: cache_replay ? static_cast<T>(replay_chars[n]) : in_->tat(n);
 		// a span parse sees the terminal after its span
 		if (at_end && in_->after) at_end = false, ch = *in_->after;
-		if (cache_replay && !error_replay && !at_end)
+		if (cache_replay && !at_end && replay_chars.size() == n)
 			replay_chars.push_back(ch);
 		if (n > max_item_pos) { too_long = true; break; }
 		ensure_chart_rows(n + 1);
@@ -1931,7 +1952,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 			for (const item& x : t) {
 				if (any_conj && completed(x) && g.conjunctive(x.prod)
 					&& divert(x)) continue;
-				if (S[x.set].insert(x).second) gc_count(x);
+				if (S[x.set].insert(x).second) gc_count(x),
+					chart_reach_ = std::max(chart_reach_,
+						size_t{ x.set });
 				if (need_fromS) {
 					MC(count(cnt.fromS_writes);)
 					fromS[x.from].insert(x.set);
@@ -2002,6 +2025,14 @@ parser<C, T>::result parser<C, T>::_parse() {
 					build_forest(*f, curroot);
 				}
 		}
+		// no later step adds an item, so the parse fails and the rest of
+		// the input changes nothing
+		if (stop_dead && chart_reach_ <= n && parked_next_.empty()
+			&& ((error_replay && n < in_->tpos()) || !in_->teof()))
+		{
+			dead_stop = true;
+			break;
+		}
 		// a parse that cannot go on keeps its chart for the error report
 		if (po.enable_gc && S.size() > n + 1 && !S[n + 1].empty()) {
 			// a completed item completes its waiters only at its own
@@ -2050,7 +2081,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 		if (pack_chart_) pack_set(n);
 		//DBGP(print_S(std::cout << "\n") << "\n";)
 
-	} while (error_replay ? replay_pos++ < in_->tpos() : in_->tnext());
+	} while (error_replay ? replay_pos++ < in_->tpos()
+		|| (in_->tnext() && (replay_pos = in_->tpos(), true))
+		: in_->tnext());
 	};
 
 	// An accept of the recognizer gives the result and the tree. A reject
@@ -2070,8 +2103,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 		start_lit = po.start != SIZE_MAX ? g.nt(po.start)
 			: g.start_literal();
 		// the replay reads the input up to the end that the item engine
-		// reaches
-		if (!*lr0_found) while (in_->tnext()) {}
+		// reaches, and a replay that stops reads the input itself
+		if (!*lr0_found && !stop_dead) while (in_->tnext()) {}
 		MC(if (po.measure_counters) flush_parsing_counters();)
 	} else {
 		auto _ = report_.open_if(po.measure_scopes, label::parsing);
@@ -2087,6 +2120,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 		MC(if (po.measure_counters) flush_parsing_counters();)
 	}
 
+	// these two returns run no replay
+	MC(if (too_long || cycle_.hit) count_positions();)
 	if (too_long) {
 		result r = item_limit_result();
 		po = o.parse_opts;
@@ -2123,13 +2158,25 @@ parser<C, T>::result parser<C, T>::_parse() {
 
 	if (debug) debug = false;
 
-	bool fnd = lr0_skip ? *lr0_found : found(po.start);
+	// a start item that completes at the stop position does not span
+	// the input
+	bool fnd = lr0_skip ? *lr0_found : !dead_stop && found(po.start);
 	if (lr0_found && !lr0_only && *lr0_found != fnd)
 		report_.error(idni::diagnostics::code::internal_error,
 			messages::lr0_accept_differs,
 			{{ label::expected, std::string(fnd ? "accept" : "reject") },
 			 { label::actual, std::string(*lr0_found ? "accept"
 				: "reject") }});
+	// The error text reads the terminals after the error as a full run has
+	// them: the end of the input and a UTF-8 character of up to 4 bytes.
+	constexpr size_t error_read_ahead = 4;
+	auto get_stopped_error = [&] {
+		if (dead_stop) {
+			for (size_t k = 0; k != error_read_ahead && in_->tnext(); ++k) {}
+			ensure_chart_rows(in_->tpos() + 1);
+		}
+		return get_error();
+	};
 	error err;
 	if (!fnd && !po.recognize_only) {
 		if ((po.first_sets || !regular_scan_.empty())
@@ -2143,10 +2190,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 				= po.measure_each_pos = false;
 			error_replay = true;
 			run_earley();
-			err = get_error();
+			err = get_stopped_error();
 			po = saved;
-		} else err = get_error();
+		} else err = get_stopped_error();
 	}
+	MC(count_positions();)
 	// progress past a child is strong evidence, not proof the parent
 	// completes, so a confirmed grow only survives a successful parse;
 	// this runs regardless of dynamic_grow_nts, so a hook added outside

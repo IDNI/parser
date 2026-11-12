@@ -1774,6 +1774,21 @@ const std::set<size_t>& grammar<C, T>::prod_ids_of_literal(const lit<C, T>& l)
 	return ntsm.at(l);
 }
 template <typename C, typename T>
+bool grammar<C, T>::start_has_negation_only(const lit<C, T>& start) const {
+	if (!start.nt()) return false;
+	if (negation_only_changes_ != changes_)
+		negation_only_.clear(), negation_only_changes_ = changes_;
+	auto [it, fresh] = negation_only_.try_emplace(start.n(), false);
+	if (!fresh) return it->second;
+	for (size_t p : prod_ids_of_literal(start)) {
+		const auto& cs = G[p].second;
+		if (!cs.empty() && std::all_of(cs.begin(), cs.end(),
+			[](const lits<C, T>& c) { return c.neg; }))
+			return it->second = true;
+	}
+	return false;
+}
+template <typename C, typename T>
 const lit<C, T>& grammar<C, T>::start_literal() const { return start; }
 template <typename C, typename T>
 bool grammar<C, T>::is_cc_fn(const size_t& p) const {
