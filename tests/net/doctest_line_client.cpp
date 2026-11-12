@@ -4,12 +4,12 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "net/line_client.h"
+#include "net/line_test_peer.h"
 
 #include <chrono>
 #include <memory>
 #include <sstream>
 #include <string>
-#include <thread>
 
 #ifndef BOOST_ERROR_CODE_HEADER_ONLY
 #define BOOST_ERROR_CODE_HEADER_ONLY
@@ -29,23 +29,8 @@ using boost::system::error_code;
 
 namespace {
 
-// One accepted tcp connection, served by @p serve on a thread of its own.
-struct tcp_peer {
-	ba::io_context io;
-	tcp::acceptor acceptor{ io,
-		tcp::endpoint(ba::ip::make_address("127.0.0.1"), 0) };
-	std::thread thread;
-
-	~tcp_peer() { if (thread.joinable()) thread.join(); }
-
-	template <typename Serve>
-	void start(Serve serve) {
-		thread = std::thread([this, serve]() mutable {
-			error_code ec;
-			auto sock = acceptor.accept(ec);
-			if (!ec) serve(sock);
-		});
-	}
+struct tcp_peer : line_test::one_peer<tcp::acceptor> {
+	tcp_peer() : one_peer(tcp::endpoint(ba::ip::make_address("127.0.0.1"), 0)) {}
 	uint16_t port() const { return acceptor.local_endpoint().port(); }
 };
 
@@ -96,7 +81,7 @@ TEST_SUITE("line client: open") {
 		REQUIRE(hello);
 		CHECK(json::tree::get(hello).to_str() == "{\"hello\":true}");
 		r.value()->close();
-		p.thread.join();
+		p.wait();
 		CHECK(got == "{\"cmd\":\"new\",\"session\":\"abc\"}");
 	}
 	TEST_CASE("a server that closes without an answer gives the lost connection") {
