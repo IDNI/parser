@@ -42,6 +42,9 @@ struct option_spec {
 	bool from_env = true;
 	/// The text as given: no quotes and no trim.
 	bool raw = false;
+	/// The environment variable that load_env() reads in place of the
+	/// prefix and the name. An empty name keeps the prefix form.
+	std::string env_name = {};
 	bool operator==(const option_spec&) const = default;
 };
 

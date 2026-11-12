@@ -137,7 +137,8 @@ inline bool same_spec_without_surfaces(const option_spec& a,
 {
 	return a.name == b.name && a.owner == b.owner
 		&& a.fallback == b.fallback && a.help == b.help
-		&& a.from_env == b.from_env && a.raw == b.raw;
+		&& a.from_env == b.from_env && a.raw == b.raw
+		&& a.env_name == b.env_name;
 }
 
 // A raw text keeps its bytes: no quotes, no escapes, no trim.
@@ -528,7 +529,8 @@ inline diagnostics::result<void> options_repository::load_env(
 	for (std::size_t i = 0; i < cat_->specs.size(); ++i) {
 		const option_spec& o = cat_->specs[i];
 		if (!o.from_env) continue;
-		const std::string var = detail::option_env_name(prefix, o.name);
+		const std::string var = o.env_name.empty()
+			? detail::option_env_name(prefix, o.name) : o.env_name;
 		auto text = r.merge_take(env_value(var));
 		if (!text || !*text) continue;
 		auto v = detail::parse_value(o, **text);
