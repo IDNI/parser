@@ -30,6 +30,10 @@ inline const option_set& parser_option_set() {
 			"with lr0-states, also run the item engine and compare" },
 		{ "recognize-only", "parse", false,
 			"give only whether the input parses, with no tree and no error" },
+		{ "stop-at-dead", "parse", parse_defaults().stop_at_dead,
+			"stop a failed parse at the first position where no item is "
+			"alive, so a stream keeps the rest of its input. For a stream "
+			"or a decoded input, input length then gives the read position" },
 		{ "build-shaping", "parse", false,
 			"apply the trim of the grammar shaping during the tree build" },
 		{ "gc", "parse", bool(DEFAULT_ENABLE_GC),
