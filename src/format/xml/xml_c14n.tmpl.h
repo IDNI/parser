@@ -51,27 +51,27 @@ inline bool inclusive_default(const c14n_options& o) {
 }
 
 inline void escape_text(std::string& out, std::string_view s) {
-	for (unsigned char c : s) {
+	for (char c : s) {
 		switch (c) {
 		case '&': out += "&amp;"; break;
 		case '<': out += "&lt;"; break;
 		case '>': out += "&gt;"; break;
 		case '\r': out += "&#xD;"; break;
-		default: out += static_cast<char>(c);
+		default: out += c;
 		}
 	}
 }
 
 inline void escape_attr(std::string& out, std::string_view s) {
-	for (unsigned char c : s) {
+	for (char c : s) {
 		switch (c) {
-		case 0x09: out += "&#x9;"; break;
-		case 0x0a: out += "&#xA;"; break;
-		case 0x0d: out += "&#xD;"; break;
+		case '\t': out += "&#x9;"; break;
+		case '\n': out += "&#xA;"; break;
+		case '\r': out += "&#xD;"; break;
 		case '&': out += "&amp;"; break;
 		case '<': out += "&lt;"; break;
 		case '"': out += "&quot;"; break;
-		default: out += static_cast<char>(c);
+		default: out += c;
 		}
 	}
 }
