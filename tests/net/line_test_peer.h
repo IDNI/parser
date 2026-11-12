@@ -4,8 +4,10 @@
 #ifndef __IDNI__PARSER__TESTS__NET__LINE_TEST_PEER_H__
 #define __IDNI__PARSER__TESTS__NET__LINE_TEST_PEER_H__
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -164,6 +166,26 @@ struct wait_on_exit {
 	Peer& peer;
 	~wait_on_exit() { peer.wait(); }
 };
+
+// Calls poke until @p t sets done, then joins @p t. A thread that misses
+// the limit uses the locals of the test, so no join and no detach is safe:
+// the test reports the miss and ends the process.
+template <typename Poke>
+void join_within(std::thread& t, const std::atomic<bool>& done, Poke poke,
+	std::chrono::milliseconds limit = std::chrono::seconds(30))
+{
+	if (!t.joinable()) return;
+	const auto deadline = std::chrono::steady_clock::now() + limit;
+	while (!done) {
+		if (std::chrono::steady_clock::now() >= deadline) {
+			FAIL_CHECK("a test thread did not end in its time limit");
+			std::abort();
+		}
+		poke();
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	t.join();
+}
 
 } // namespace line_test
 

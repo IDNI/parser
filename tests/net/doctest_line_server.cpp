@@ -8,6 +8,7 @@
 #include "net/line_server_asio.h"
 #include "net/line_transport.h"
 #include "net/line_client_test.h"
+#include "net/line_test_peer.h"
 #include "parser_strings.h"
 
 #include <algorithm>
@@ -176,14 +177,7 @@ struct server_thread {
 	}
 
 	// A stop before the run starts would be lost, so it repeats.
-	void stop() {
-		if (!thread.joinable()) return;
-		while (!done) {
-			line_server_stop();
-			std::this_thread::sleep_for(std::chrono::milliseconds(10));
-		}
-		thread.join();
-	}
+	void stop() { line_test::join_within(thread, done, line_server_stop); }
 };
 
 static line_server_options tcp_options() {

@@ -7,6 +7,7 @@
 #include "net/line_transport.h"
 #include "net/line_client_test.h"
 #include "line_tls_peer.h"
+#include "net/line_test_peer.h"
 #include "saved_env.h"
 #include "parser_strings.h"
 
@@ -204,15 +205,8 @@ struct tls_server {
 			done = true;
 		});
 	}
-	~tls_server() {
-		if (!thread.joinable()) return;
-		// a stop before the run starts is lost, so it repeats
-		while (!done) {
-			line_server_stop();
-			std::this_thread::sleep_for(std::chrono::milliseconds(10));
-		}
-		thread.join();
-	}
+	// A stop before the run starts is lost, so it repeats.
+	~tls_server() { line_test::join_within(thread, done, line_server_stop); }
 	std::string text() {
 		std::lock_guard lock(m);
 		return out;
@@ -505,34 +499,30 @@ TEST_SUITE("line transport: tls") {
 	}
 
 	TEST_CASE("a secure tcp client ends each line with CRLF when set") {
-		ba::io_context io;
 		ba::ssl::context ctx(ba::ssl::context::tls_server);
 		ctx.use_certificate_chain_file(fixture("server.pem").string());
 		ctx.use_private_key_file(fixture("server-key.pem").string(),
 			ba::ssl::context::pem);
-		tcp::acceptor acceptor(io, loopback(0));
 		std::string bytes;
-		std::thread peer([&] {
+		line_test::one_peer<tcp::acceptor> peer(loopback(0));
+		peer.start([&](tcp::socket& sock) {
 			error_code ec;
-			tcp::socket sock = acceptor.accept(ec);
-			if (ec) return;
-			beast::ssl_stream<tcp::socket> s(std::move(sock), ctx);
+			ba::ssl::stream<tcp::socket&> s(sock, ctx);
 			s.handshake(ba::ssl::stream_base::server, ec);
 			if (ec) return;
 			ba::read(s, ba::dynamic_buffer(bytes), ec);
 		});
 		auto limits = trusted_limits();
 		limits.line_end = line_end::crlf;
-		auto result = line_connect(secure_tcp(acceptor.local_endpoint().port()),
-			limits);
-		// a failed connect still lets the peer thread end before the join
+		auto result = line_connect(
+			secure_tcp(peer.acceptor.local_endpoint().port()), limits);
 		CHECK(result.has_value());
 		if (result.has_value()) {
 			CHECK(result.value()->send_line("hello").has_value());
 			CHECK(result.value()->send_line("tok").has_value());
 			result.value()->close();
 		}
-		peer.join();
+		peer.wait();
 		CHECK(bytes == "hello\r\ntok\r\n");
 	}
 }
