@@ -65,6 +65,7 @@ struct option_spec {
 	std::vector<option_surface> surfaces = {};
 	bool from_env = true;
 	bool raw = false;
+	std::string env_name = {};
 };
 ```
 
@@ -77,6 +78,7 @@ One option. The fields are:
 - `surfaces` - where the option shows on the command line. An option with no surface is not on the command line.
 - `from_env` - `load_env()` reads the option only when this is true.
 - `raw` - a text option keeps the text as given: no quotes and no trim.
+- `env_name` - the environment variable of the option. `load_env()` reads this name in place of the prefix and the name. An empty name keeps the prefix form.
 
 
 ## option_surface
@@ -270,6 +272,7 @@ The declared option `name`, or null when no option has the name. The spec stays 
 Writes each option from its environment variable. The variable is the prefix as given plus the name in upper case, with `-` as `_`. A caller passes a prefix such as `TGF_`, so the option `max-line` reads `TGF_MAX_LINE`.
 
 - An option with `from_env` false is not read.
+- An option with an `env_name` reads only that variable. The prefix does not apply to it.
 - An option with no variable keeps its value.
 - A bad value is an error. The error names the variable first, then the detail. The other variables are still read.
 

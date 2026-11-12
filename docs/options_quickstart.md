@@ -109,6 +109,13 @@ if (env.has_error()) return env.report().print(std::cerr), 1;
 
 An option declared with `from_env` false is not read. A bad value is an error that names the variable.
 
+An option can name its own variable. Then `load_env()` reads only that name, and the prefix does not apply:
+
+```cpp
+{ .name = "helper-bin", .owner = "run", .fallback = std::string(),
+	.help = "the helper binary", .env_name = "SHARED_HELPER_BIN" }
+```
+
 
 ## 6. Parse the command line and print the help
 

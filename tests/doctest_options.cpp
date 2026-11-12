@@ -922,6 +922,82 @@ TEST_CASE("load_env reports a bad quoted string with its detail") {
 	CHECK(f.repo.get<string>("name") == "x");
 }
 
+// "bin" reads OWNTEST_BIN, "off" reads no variable, "plain" the prefix form.
+option_set env_name_set() {
+	return option_set{ .options = {
+		{ .name = "bin", .owner = "run", .fallback = string("b"),
+			.help = "the binary", .env_name = "OWNTEST_BIN" },
+		{ .name = "off", .owner = "run", .fallback = string("o"),
+			.help = "no variable", .from_env = false,
+			.env_name = "OWNTEST_OFF" },
+		{ "plain", "run", string("p"), "a plain option" },
+	} };
+}
+
+TEST_CASE("load_env reads the own variable name of an option") {
+	options_repository repo;
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	test_setenv("OWNTEST_BIN", "own");
+	test_setenv("OPTTEST_BIN", "prefixed");
+	test_setenv("OPTTEST_PLAIN", "plain value");
+	auto r = repo.load_env("OPTTEST_");
+	test_unsetenv("OWNTEST_BIN");
+	test_unsetenv("OPTTEST_BIN");
+	test_unsetenv("OPTTEST_PLAIN");
+	REQUIRE(r.has_value());
+	CHECK(repo.get<string>("bin") == "own");
+	CHECK(repo.given("bin"));
+	CHECK(repo.get<string>("plain") == "plain value");
+}
+
+TEST_CASE("load_env ignores the prefix name of an option with an own name") {
+	options_repository repo;
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	test_setenv("OPTTEST_BIN", "prefixed");
+	auto r = repo.load_env("OPTTEST_");
+	test_unsetenv("OPTTEST_BIN");
+	REQUIRE(r.has_value());
+	CHECK(repo.get<string>("bin") == "b");
+	CHECK_FALSE(repo.given("bin"));
+}
+
+TEST_CASE("load_env reads no own variable when from_env is false") {
+	options_repository repo;
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	test_setenv("OWNTEST_OFF", "given");
+	test_setenv("OPTTEST_OFF", "given");
+	auto r = repo.load_env("OPTTEST_");
+	test_unsetenv("OWNTEST_OFF");
+	test_unsetenv("OPTTEST_OFF");
+	REQUIRE(r.has_value());
+	CHECK(repo.get<string>("off") == "o");
+}
+
+TEST_CASE("load_env names the own variable in an error") {
+	options_repository repo;
+	REQUIRE(repo.declare(option_set{ .options = {
+		{ .name = "count", .owner = "run", .fallback = size_t{ 1 },
+			.help = "how many", .env_name = "OWNTEST_COUNT" },
+	} }).has_value());
+	test_setenv("OWNTEST_COUNT", "x");
+	auto r = repo.load_env("OPTTEST_");
+	test_unsetenv("OWNTEST_COUNT");
+	CHECK(r.has_error());
+	const auto lines = message_lines(r.report());
+	REQUIRE(lines.size() == 2);
+	CHECK(contains(lines[0], "name=OWNTEST_COUNT"));
+}
+
+TEST_CASE("declare refuses the same option with another own variable") {
+	options_repository repo;
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	auto other = repo.declare(option_set{ .options = {
+		{ .name = "bin", .owner = "run", .fallback = string("b"),
+			.help = "the binary", .env_name = "OTHER_BIN" } } });
+	CHECK(other.has_error());
+}
+
 } // TEST_SUITE
 
 TEST_SUITE("options command line") {
