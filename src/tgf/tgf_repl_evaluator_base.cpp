@@ -211,6 +211,31 @@ static void render_data_ambiguous_node(std::ostream& os, tref node) {
 #	pragma warning(push)
 #	pragma warning(disable : 4459)
 #endif
+// The line of render_data_tree for a node with a range, so a parser tree
+// prints as its AST JSON tree does.
+static void tree_line(std::ostream& os, const term::colors& TC, size_t l,
+	const std::string& label, std::optional<long long> id,
+	long long begin, long long end)
+{
+	for (size_t i = 0; i != l; ++i) os << "\t";
+	if (id) os << TC_NT << label << TC.CLEAR() << TC_NT_ID << "(" << *id
+		<< ")" << TC.CLEAR();
+	else os << TC_T << label << TC.CLEAR();
+	os << TC_RANGE << "[" << begin << ", " << end << "]" << TC.CLEAR()
+		<< "\n";
+}
+
+void tgf_repl_evaluator_base::render_tree_line(std::ostream& os,
+	const term::colors& TC, size_t l, const std::string& label,
+	std::optional<long long> id, long long begin, long long end)
+{
+	tree_line(os, TC, l, label, id, begin, end);
+}
+
+std::string tgf_repl_evaluator_base::terminal_label(const std::string& text) {
+	return quoted_terminal(text);
+}
+
 // An AST JSON tree in the shape of the text tree printer, @p l tabs deep
 // at its root.
 static void render_data_tree(std::ostream& os, tref root, size_t l,
@@ -454,6 +479,7 @@ void tgf_repl_evaluator_base::render_text(const cmd_result& r,
 	const size_t nt = command_of(r.cmd);
 	if (nt == rp::parse_cmd || nt == rp::parse_file_cmd) {
 		render_data_parse(r, os, TC);
+		render_parse_tree(os);
 		return;
 	}
 	if (nt == rp::grammar_cmd) { render_data_grammar(r, os); return; }

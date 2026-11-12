@@ -326,6 +326,7 @@ void tgf_repl_evaluator::reset_parse_options() {
 }
 
 tref tgf_repl_evaluator::parsed(parser_type::result& res) {
+	text_tree_.reset();
 	if (!res.good() || !res.found) {
 		report.append(std::move(res.report()));
 		return jt::build_object({});
@@ -432,11 +433,47 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 		v.push_back(jt::build_pair(tp::tml_facts,
 			jt::build_string(ss.str())));
 	}
-	if (opt.print_graphs) v.push_back(jt::build_pair(tp::tree,
-		format::ast_json::node_to_tree<tree>(
-			res.get_shaped_tree2(shaping()))));
+	if (opt.print_graphs) {
+		const tref t = res.get_shaped_tree2(shaping());
+		if (tree_as_text_) text_tree_ = tree::geth(t);
+		else v.push_back(jt::build_pair(tp::tree,
+			format::ast_json::node_to_tree<tree>(t)));
+	}
 	report.append(std::move(res.report()));
 	return jt::build_object(v);
+}
+
+// The order and the lines of render_data_tree on the AST JSON tree of
+// node_to_tree, which skips a null child.
+void tgf_repl_evaluator::render_parse_tree(std::ostream& os) const {
+	// a handle of a null tree is not empty
+	if (!text_tree_ || text_tree_->get() == nullptr) {
+		text_tree_.reset();
+		return;
+	}
+	os << "parsed graph:\n";
+	std::vector<std::pair<tref, size_t>> todo{ { text_tree_->get(), 1 } };
+	while (!todo.empty()) {
+		const auto [n, l] = todo.back();
+		todo.pop_back();
+		const auto& t = tree::get(n);
+		const auto& lit = t.value.first;
+		const auto& [from, to] = t.value.second;
+		const auto b = static_cast<long long>(from);
+		const auto e = static_cast<long long>(to);
+		if (lit.nt()) render_tree_line(os, TC, l, lit.to_std_string(),
+			static_cast<long long>(lit.n()), b, e);
+		else render_tree_line(os, TC, l,
+			terminal_label(to_std_string(lit.t())), std::nullopt, b, e);
+		if (!lit.nt()) continue;
+		const size_t first = todo.size();
+		for (tref c : t.children())
+			if (!tree::get(c).value.first.is_null())
+				todo.emplace_back(c, l + 1);
+		std::reverse(todo.begin() + static_cast<std::ptrdiff_t>(first),
+			todo.end());
+	}
+	text_tree_.reset();
 }
 
 tref tgf_repl_evaluator::parse(const char* input, size_t size) {
@@ -1097,7 +1134,9 @@ void tgf_repl_evaluator::on_parsed(tgf_repl_parser::result& res) {
 }
 
 cmd_result tgf_repl_evaluator::run_statement(const trv& s) {
+	print_tree_as_text(true);
 	cmd_result r = run(s);
+	print_tree_as_text(false);
 	render_text(r, cout);
 	return r;
 }
@@ -1719,9 +1758,11 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 		parse_result.cmd = tgf_repl_evaluator_base::name_of(
 			tgf_repl_parser::parse_cmd);
 		tref data = nullptr;
+		re.print_tree_as_text(!json);
 		if (infile == "-") data = re.parse(cin);
 		else if (infile.size()) data = re.parse(infile);
 		else data = re.parse(inexp.c_str(), inexp.size());
+		re.print_tree_as_text(false);
 		parse_result.data = jt::geth(data);
 		if (json) {
 			if (opts.get<bool>("grammar")) {

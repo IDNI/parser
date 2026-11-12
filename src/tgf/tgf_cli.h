@@ -137,6 +137,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 
 	/// Data of parse: the parts of @p r that the print options select.
 	tref parsed(parser_type::result& r);
+	/// With @p on, a parse keeps its tree for render_text() and not as
+	/// the JSON member "tree" of its data.
+	void print_tree_as_text(bool on) { tree_as_text_ = on; }
 	tref parse(const char* input, size_t size);
 	tref parse(std::istream& instream);
 	tref parse(const std::string& infile);
@@ -247,6 +250,14 @@ private:
 	cmd_result run_statement(const trv& s) override;
 	void on_parsed(tgf_repl_parser::result& r) override;
 	void end_answer() override;
+	void render_parse_tree(std::ostream& os) const override;
+
+	/// A text print reads the parser tree, so the parse builds no JSON
+	/// tree of its whole tree.
+	bool tree_as_text_ = false;
+	/// The shaped tree of the last parse with tree_as_text_, until its
+	/// print.
+	mutable htref text_tree_;
 };
 
 /// Specialized parser entry point (compiled-in grammar; no load/reload)

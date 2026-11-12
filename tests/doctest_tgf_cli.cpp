@@ -1455,4 +1455,77 @@ TEST_SUITE("tgf cli: a quoted REPL input keeps its #") {
 	}
 }
 
+TEST_SUITE("tgf cli: the text print of a parse tree") {
+
+	using json_store = bintree<format::json::node>;
+	const char* const items = "start => item+.\nitem => 'a' | 'b' | 'c'.\n";
+
+	// The text of a parse of @p input, and in @p json_nodes the JSON nodes
+	// that the parse and its print add to the store.
+	static string printed(bool as_text, const string& input,
+		size_t& json_nodes)
+	{
+		options_repository mine;
+		options_scope scope(mine);
+		json_store::gc_pause pause;
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(opt);
+		REQUIRE(re.load_source("memory", items));
+		re.print_tree_as_text(as_text);
+		const size_t before = json_store::store_stats().entries;
+		cmd_result r;
+		r.cmd = tgf_repl_evaluator::name_of(tgf_repl_parser::parse_cmd);
+		r.data = format::json::tree::geth(
+			re.parse(input.c_str(), input.size()));
+		std::ostringstream os;
+		re.render_text(r, os);
+		json_nodes = json_store::store_stats().entries - before;
+		return os.str();
+	}
+
+	// The text print runs first. A text print that builds the JSON tree
+	// adds all its nodes, and the JSON print then finds them.
+	TEST_CASE("a text print builds no JSON tree of the parse tree") {
+		const string input = "abcacbbacabcbcaacbabcabbca";
+		size_t text_nodes = 0, json_nodes = 0;
+		const string text = printed(true, input, text_nodes);
+		const string json = printed(false, input, json_nodes);
+		CHECK(text.find("parsed graph:\n\tstart(") != string::npos);
+		CHECK(text == json);
+		CAPTURE(text_nodes);
+		CAPTURE(json_nodes);
+		CHECK(text_nodes < json_nodes);
+	}
+
+	// eval() prints through run_statement, and run() keeps the JSON tree
+	// in its data. eval() runs first, as in the case above.
+	TEST_CASE("a REPL parse prints with no JSON tree of the parse tree") {
+		const string input = "cbacbbcabacabcacbbaccab";
+		options_repository mine;
+		options_scope scope(mine);
+		json_store::gc_pause pause;
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(opt);
+		REQUIRE(re.load_source("memory", items));
+		std::ostringstream out;
+		std::streambuf* old = cout.rdbuf(out.rdbuf());
+		size_t before = json_store::store_stats().entries;
+		re.eval("parse " + input);
+		const size_t text_nodes = json_store::store_stats().entries - before;
+		cout.rdbuf(old);
+		before = json_store::store_stats().entries;
+		eval_result er = re.run("parse " + input);
+		const size_t json_nodes = json_store::store_stats().entries - before;
+		REQUIRE(er.results.size() == 1);
+		CHECK(out.str().find("parsed graph:\n\tstart(") != string::npos);
+		CHECK(format::json::tree::get(er.results[0].data->get())
+			.find("tree") != nullptr);
+		CAPTURE(text_nodes);
+		CAPTURE(json_nodes);
+		CHECK(text_nodes < json_nodes);
+	}
+}
+
 #endif // TAU_TEST_HAS_TGF_CLI && PROJECT_SOURCE_DIR
