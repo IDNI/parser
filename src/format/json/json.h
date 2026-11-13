@@ -268,9 +268,10 @@ struct tree : public lcrs_tree<node> {
 	// from parser
 
 	/// The JSON tree of a shaped parse tree whose root is a start node, a
-	/// value node or the node of one JSON value, such as a str.
+	/// value node or the node of one JSON value, such as a str. With @p in, the
+	/// text of each value, also of a str node with no children, comes from it.
 	static diagnostics::result<tref> get(const parse_tree& t,
-		const read_options& o = {});
+		const read_options& o = {}, const json_parser::result* in = nullptr);
 	/// A wire_line parse of only whitespace gives nullptr and no error.
 	static diagnostics::result<tref> get(json_parser::result& r,
 		const read_options& o = {});
@@ -401,6 +402,9 @@ grammar<char, char32_t>& nonfinite_grammar();
 /// The parser of nonfinite_grammar(), or the report of a failed switch to
 /// the variant nonfinite.
 diagnostics::result<parser<char, char32_t>*> nonfinite_parser();
+/// The parse options of the reader from the start symbol @p start. The
+/// build makes one node for each str.
+parser<char, char32_t>::parse_options read_parse_options(size_t start);
 
 } // namespace detail
 
