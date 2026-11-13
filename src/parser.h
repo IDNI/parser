@@ -545,6 +545,9 @@ struct regular_info {
 	std::set<size_t> reachable = {};
 	/// The expression of each regular nonterminal
 	std::map<size_t, regular::expr> exprs = {};
+	/// The prefixes of each regular nonterminal where the item engine keeps
+	/// an item of it, for each rule that the expression alone does not give
+	std::map<size_t, regular::expr> live = {};
 	/// The reason of each reachable nonterminal that is not regular
 	std::map<size_t, std::string> reasons = {};
 	/// Each regular nonterminal that a nonterminal that is not regular
@@ -976,11 +979,18 @@ private:
 		bool operator==(const first_set&) const = default;
 	};
 	static size_t first_char_index(T ch);
-	first_set first_set_of(const lit<C, T>& l) const;
-	first_set first_set_of(const lits<C, T>& seq) const;
-	first_set production_first_set(size_t p) const;
-	std::vector<bool> initialize_first_sets();
-	void compute_first_sets();
+	/// The conjuncts that a first character must suit: each positive one,
+	/// as a complete match needs, or any one, as a live item needs.
+	enum class first_join : uint8_t { all, any };
+	using first_set_table = std::vector<first_set>;
+	first_set first_set_of(const lit<C, T>& l,
+		const first_set_table& sets) const;
+	first_set first_set_of(const lits<C, T>& seq,
+		const first_set_table& sets) const;
+	first_set production_first_set(size_t p, first_join join,
+		const first_set_table& sets) const;
+	std::vector<bool> initialize_first_sets(first_set_table& sets) const;
+	first_set_table make_first_sets(first_join join) const;
 	void compute_nt_kinds();
 	/**
 	 * Relinks every nonterminal dynamic_idx_ or ctx has an opinion about
@@ -1036,7 +1046,7 @@ private:
 	/// The dependencies do not change with the input position.
 	std::vector<size_t> lookaround_components_ = {};
 	std::vector<std::vector<size_t>> lookaround_component_members_ = {};
-	std::vector<first_set> first_sets_ = {};
+	first_set_table first_sets_ = {};
 	/// The kinds of cc_fns by nonterminal id, so a prediction reads no
 	/// map. Empty while cc_fns can differ from it.
 	std::vector<uint8_t> nt_kinds_ = {};
@@ -2257,6 +2267,30 @@ private:
 	/// The largest chart row that got an item in this run. A regular scan
 	/// fills a far row, so the next row alone does not show a live chart.
 	size_t chart_reach_ = 0;
+	/// The start of each recent DFA scan and the last position where the
+	/// item engine has a live item inside it, merged when they overlap.
+	std::vector<std::pair<size_t, size_t>> scan_spans_;
+	void note_scan_span(size_t from, size_t steps, bool ended);
+	/// The first set of the error window: a failed parse replays the sets
+	/// before it as the first run did, and the window with the full chart.
+	size_t error_window_ = 0;
+	size_t error_window_of(size_t reach) const;
+	/// The replay reached the window, and no scan before it read into it.
+	bool window_entered_ = false, window_missed_ = false;
+	/// The first sets that join any conjunct, for the grammar changes
+	/// live_first_changes_. Each parser has its own table, so a parse only
+	/// reads the table of a shared grammar.
+	typename grammar<C, T>::first_set_table live_first_sets_ = {};
+	size_t live_first_changes_ = SIZE_MAX;
+	/// The run reads live_first_sets_ in place of the sets of the grammar.
+	bool use_live_first_ = false;
+	const typename grammar<C, T>::first_set_table& first_sets() const {
+		return use_live_first_ ? live_first_sets_ : g.first_sets_;
+	}
+	/// The last set with an item of the recognizer with LR(0) states.
+	size_t lr0_reach_ = 0;
+	/// The replay counts its items in the window when the parse measures.
+	bool count_replay_ = false;
 	/// the current position
 	size_t pos_ = 0;
 	/// the character at the current position, and whether the input ends
@@ -2463,6 +2497,11 @@ private:
 	lit<C, T> get_lit(const item& i) const;
 	lit<C, T> get_nt(const item& i) const;
 	std::basic_string<C> get_fresh_tnt();
+	/// The waiter that back_track() takes: the smallest origin, then the
+	/// order of item.
+	static bool origin_first(const item& a, const item& b) {
+		return a.from != b.from ? a.from < b.from : a < b;
+	}
 	std::vector<item> back_track(const item& obj);
 	void gc_count(const item& i);
 	void gc_uncount(const item& i);
@@ -2551,6 +2590,9 @@ private:
 	/// production of each scanned regular nonterminal, or a null DFA.
 	struct regular_scan_entry {
 		regular::dfa<T>* d = nullptr;
+		// The DFA of regular_info::live, the prefixes where the item engine
+		// keeps an item. The span comes from it. Null when it is d.
+		regular::dfa<T>* live = nullptr;
 		size_t prod = 0;
 		bool earley = false;
 		// the longest end only: 0 when not asked, 1 yes, 2 no
@@ -2577,11 +2619,12 @@ private:
 	/// Drops the shorter ends of a scan that the grammar proves.
 	template <typename Ends>
 	void keep_longest_end(size_t nt, regular_scan_entry& r, Ends& ends);
-	/// Gives the ends of the scan of r from n and the count of its steps.
-	/// The item engine and the LR(0) recognizer read one input the same way.
+	/// Gives the ends of the scan of r from n and the count of its steps, the
+	/// same for both engines. span and ended give the steps of the inner items
+	/// of the exact item engine, and ended tells that the scan reads the end.
 	template <typename Ends>
 	size_t regular_ends(const regular_scan_entry& r, size_t n, Ends& ends,
-		bool& universal);
+		bool& universal, size_t& span, bool& ended);
 	/// Scans a predicted regular nonterminal, false when it has no scan.
 	bool regular_predict(const item& i, container_t& t);
 	bool regular_leaf(size_t nt) const {
@@ -2659,8 +2702,9 @@ private:
 		const item& i) const;
 	/// returns number of literals for a given item
 	size_t n_literals(const item& i) const;
-	std::pair<item, bool> get_conj(size_t set, size_t prod, size_t con)
-									const;
+	/// The item of the conjunct con of prod from the origin from in a set.
+	std::pair<item, bool> get_conj(size_t set, size_t prod, size_t con,
+		size_t from) const;
 	void pre_process(const item& i);
 	// Init/build forest:
 	//   bintree path:  build_bintree returns a tref
