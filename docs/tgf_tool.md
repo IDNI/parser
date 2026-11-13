@@ -554,6 +554,7 @@ A list option can be additionally updated by `add` and `del` commands.
   gc                        enable garbage collection                                                     flag
   gc-lag                    garbage collection lag                                                        number
   max-length                maximum input length (0 = unlimited)                                          number
+  recognize-only            give only whether the input parses, with no tree and no error                 flag
   measure                   measure parse time and counters, turns every measure flag on                  flag
   measure-each-pos          measure parse time at each position                                           flag
   measure-forest            measure forest building time                                                  flag
