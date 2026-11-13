@@ -560,6 +560,9 @@ struct regular_info {
 	/// shares with them
 	std::map<size_t, std::pair<regular::char_set, regular::char_set>>
 		undecided = {};
+	/// By nonterminal id: true for a regular rule that a DFA can match.
+	/// grammar::regular_dfa_rules() fills it on first use.
+	std::optional<std::vector<bool>> dfa_rules = {};
 	bool is_regular(size_t n) const { return exprs.contains(n); }
 };
 
@@ -828,6 +831,10 @@ public:
 	/// The regular test from the start @p from of a parse, which can reach
 	/// other rules than the start of the grammar.
 	regular_info<T>& regular(const lit<C, T>& from) const;
+	/// The regular rules from the start @p from that a DFA can match, by
+	/// nonterminal id. A rule that uses a complement, also in a group or in
+	/// a complement, stays with Earley.
+	const std::vector<bool>& regular_dfa_rules(const lit<C, T>& from) const;
 	/// True when a scan of the regular nonterminal nt can give its longest
 	/// end only. The first call for a rule may walk its DFA.
 	bool regular_longest(size_t nt) const;
@@ -1702,6 +1709,10 @@ public:
 		/// Record a syntax error into the diagnostics report. A caller that
 		/// reports the error itself, with its own positions, sets false.
 		bool report_syntax_error = true;
+		/// Give only found: build no tree and no forest, and look for no
+		/// error. The result has no tree, no error and no syntax error in
+		/// its report.
+		bool recognize_only = false;
 		/// Runtime tree path selection: build forest eagerly (forest_path) or
 		/// build binary tree directly (bintree_path, the default).
 		parse_tree_path tree_path = parse_tree_path::bintree_path;
@@ -2054,6 +2065,29 @@ public:
 	result parse(int filedescriptor);
 	result parse(int filedescriptor, parse_options popts);
 #endif
+	/// Where regular_match() stops.
+	enum class regular_stop {
+		/// a match up to the end of the input only
+		whole_input,
+		/// the shortest match
+		first_end,
+	};
+	/// The result of regular_match().
+	struct regular_match_result {
+		/// False when the rule has no DFA match: the caller parses.
+		bool scanned = false;
+		/// The terminal position where the match ends, none for no match.
+		std::optional<size_t> end = {};
+	};
+	/// Walks the DFA of @p nt on @p in from @p start, with no parse. @p from is
+	/// as in grammar::regular(). No DFA match with regular-scan off, a grown
+	/// grammar, a class, regular-except, no regular form, or a used complement.
+	regular_match_result regular_match(input& in, size_t nt, size_t start,
+		regular_stop stop, const lit<C, T>& from);
+	/// True when the whole input parses from popts.start, with no tree and no
+	/// error. A regular start rule runs its DFA. Each other start runs a parse
+	/// with recognize_only.
+	bool matches(const C* data, size_t size, parse_options popts);
 	grammar<C, T>& get_grammar() { return g; }
 	const grammar<C, T>& get_grammar() const { return g; }
 	/// True when the last parse gave the nonterminal @p nt a DFA scan.

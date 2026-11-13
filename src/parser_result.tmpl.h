@@ -54,7 +54,7 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 		diag_report(std::move(p.report_)),
 		p(p), in_(std::move(in_)), froot(tree::geth(f))
 {
-	if (!fnd && p.po.report_syntax_error)
+	if (!fnd && p.po.report_syntax_error && !p.po.recognize_only)
 		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
 	if (!froot) return;
 	if (const shaping_options* s = p.po.build_shaping;
@@ -78,7 +78,7 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 		diag_report(std::move(p.report_)),
 		p(p), in_(std::move(in_)), f(std::move(f))
 {
-	if (!fnd && p.po.report_syntax_error)
+	if (!fnd && p.po.report_syntax_error && !p.po.recognize_only)
 		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
 	if (is_ambiguous())
 		amb_node = p.get_grammar().ambiguity_nt();

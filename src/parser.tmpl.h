@@ -487,6 +487,7 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	r.merge(repo.bind("regular-longest-end", f.regular_longest_end, sync));
 	r.merge(repo.bind("lr0-states", f.lr0_states, sync));
 	r.merge(repo.bind("lr0-check", f.lr0_check, sync));
+	r.merge(repo.bind("recognize-only", f.recognize_only, sync));
 	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
 		o.parse_opts.build_shaping = build_grammar_shaping
 			? &g.opt().shaping : nullptr;
@@ -1224,33 +1225,7 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 		|| !o.dynamic_grow_nts.empty()
 		|| po.tree_path != parse_tree_path::bintree_path) return;
 	auto& ri = g.regular(start_lit);
-	// Earley and the DFA give a rule with complements only other spans, so
-	// a rule that uses one, also in a group or a complement, stays with Earley.
-	std::vector<bool> fixed(g.nts.size());
-	for (const auto& [nt, e] : ri.exprs) fixed[nt] = true;
-	auto fixed_lit = [&](const lit<C, T>& l) {
-		return !l.nt() || g.nt_kinds(l.n())
-			|| (l.n() < fixed.size() && fixed[l.n()]);
-	};
-	auto fixed_rule = [&](size_t nt) {
-		for (size_t p : g.prod_ids_of_literal(g.nt(nt))) {
-			bool positive = false;
-			for (size_t c = 0; c != g.n_conjs(p); ++c) {
-				const auto& conj = g[p][c];
-				positive = positive || !conj.neg;
-				for (const auto& l : conj) if (!fixed_lit(l)) return false;
-			}
-			if (!positive) return false;
-		}
-		return true;
-	};
-	// a repetition helper uses itself, so the flags shrink to a fixpoint
-	for (bool changed = true; changed; ) {
-		changed = false;
-		for (const auto& [nt, e] : ri.exprs)
-			if (fixed[nt] && !fixed_rule(nt))
-				fixed[nt] = false, changed = true;
-	}
+	const std::vector<bool>& fixed = g.regular_dfa_rules(start_lit);
 	for (const auto& [nt, e] : ri.exprs) {
 		// the parser scans a class itself
 		if ((start_lit.nt() && nt == start_lit.n()) || g.nt_kinds(nt)
@@ -1601,6 +1576,54 @@ parser<C, T>::result parser<C, T>::parse(const C* data, size_t size) {
 	in_ = std::make_unique<input>(data, size,
 		po.max_length, o.codec.decode, po.eof);
 	return _parse();
+}
+template <typename C, typename T>
+typename parser<C, T>::regular_match_result parser<C, T>::regular_match(
+	input& in, size_t nt, size_t start, regular_stop stop,
+	const lit<C, T>& from)
+{
+	regular_match_result m;
+	// the same rules as regular_scan_init, but a start rule can match too
+	if (!g.opt().regular_scan || !o.dynamic_grow_nts.empty()
+		|| g.nt_kinds(nt) || g.opt().regular_except.contains(nt))
+		return m;
+	auto& ri = g.regular(from);
+	const auto it = ri.exprs.find(nt);
+	if (it == ri.exprs.end()) return m;
+	const std::vector<bool>& fixed = g.regular_dfa_rules(from);
+	if (nt >= fixed.size() || !fixed[nt]) return m;
+	m.scanned = true;
+	const std::optional<T> prev = start
+		? std::optional<T>(in.tat(start - 1)) : in.before;
+	auto next = [&](size_t k) -> std::optional<T> {
+		if (!in.tavail(start + k)) return std::nullopt;
+		return in.tat(start + k);
+	};
+	ri.store.automaton(it->second).ends_from(prev, next, [&](size_t k) {
+		if (stop == regular_stop::first_end) {
+			m.end = start + k;
+			return false;
+		}
+		if (!in.tavail(start + k)) m.end = start + k;
+		return true;
+	});
+	return m;
+}
+template <typename C, typename T>
+bool parser<C, T>::matches(const C* data, size_t size, parse_options popts) {
+	const lit<C, T> start = popts.start != SIZE_MAX ? g.nt(popts.start)
+		: g.start_literal();
+	// the parse gives these errors, so it decides them
+	if (popts.regular_scan && start.nt() && !g.negation_cycles().has_error()) {
+		input in(data, size, popts.max_length, o.codec.decode, popts.eof);
+		if (in.known_length() < static_cast<size_t>(UINT32_MAX)) {
+			const regular_match_result m = regular_match(in, start.n(), 0,
+				regular_stop::whole_input, start);
+			if (m.scanned) return m.end.has_value();
+		}
+	}
+	popts.recognize_only = true;
+	return parse(data, size, popts).found;
 }
 template <typename C, typename T>
 parser<C, T>::result parser<C, T>::parse(std::basic_istream<C>& is,
@@ -2051,18 +2074,22 @@ parser<C, T>::result parser<C, T>::_parse() {
 			 { label::actual, std::string(*lr0_found ? "accept"
 				: "reject") }});
 	error err;
-	if (!fnd && (po.first_sets || !regular_scan_.empty())
-		&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty())) {
-		// First sets and a failed DFA scan can hide a longer partial prefix.
-		const auto saved = po;
-		po.regular_scan = false;
-		po.first_sets = po.measure_counters = po.measure_scopes
-			= po.measure_each_pos = false;
-		error_replay = true;
-		run_earley();
-		err = get_error();
-		po = saved;
-	} else if (!fnd) err = get_error();
+	if (!fnd && !po.recognize_only) {
+		if ((po.first_sets || !regular_scan_.empty())
+			&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty()))
+		{
+			// First sets and a failed DFA scan can hide a longer
+			// partial prefix.
+			const auto saved = po;
+			po.regular_scan = false;
+			po.first_sets = po.measure_counters = po.measure_scopes
+				= po.measure_each_pos = false;
+			error_replay = true;
+			run_earley();
+			err = get_error();
+			po = saved;
+		} else err = get_error();
+	}
 	// progress past a child is strong evidence, not proof the parent
 	// completes, so a confirmed grow only survives a successful parse;
 	// this runs regardless of dynamic_grow_nts, so a hook added outside
@@ -2076,7 +2103,24 @@ parser<C, T>::result parser<C, T>::_parse() {
 	release_recognition();
 
 	tref fr = 0;
-	if (po.tree_path == parse_tree_path::bintree_path) {
+	if (po.recognize_only) {
+		// A span parse of the build fails only when the DFA and the item
+		// engine of a regular rule disagree, so a debug build checks it.
+		DBG(if (fnd && po.tree_path == parse_tree_path::bintree_path) {
+			const auto saved = po;
+			po.recognize_only = po.debug = po.measure
+				= po.measure_each_pos = po.measure_forest
+				= po.measure_preprocess = po.measure_scopes
+				= po.measure_counters = false;
+			build_bintree(start_lit, po);
+			MC(bintree_hits_before = tree::get_hits();
+				bintree_misses_before = tree::get_misses();
+				bintree_geth_before = tree::geth_calls();)
+			po = saved;
+			assert(!span_failed_);
+		})
+		f.reset();
+	} else if (po.tree_path == parse_tree_path::bintree_path) {
 		// bintree is always built post-parse; incr_gen_forest is ignored.
 		fr = build_bintree(start_lit, po);
 		if (span_failed_) fr = nullptr, fnd = false, err = {};

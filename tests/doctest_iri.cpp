@@ -25,12 +25,27 @@ using namespace idni;
 
 namespace {
 
-// True when the whole of @p in parses from @p start.
-bool parses(const std::string& in, size_t start = SIZE_MAX) {
+// True when the whole of @p in parses from @p start, with a tree.
+bool parse_found(const std::string& in, size_t start) {
 	auto& p = iri_parser::instance();
 	iri_parser::parse_options po;
 	po.start = start;
-	return p.parse(in.data(), in.size(), po).found;
+	auto r = p.parse(in.data(), in.size(), po);
+	return r.found && r.get_tree2() != nullptr;
+}
+
+// The checks with no tree give the answer of the full parse.
+void check_same_as_parse(const std::string& in) {
+	CAPTURE(in);
+	CHECK(format::iri::is_iri(in) == parse_found(in, iri_parser::iri));
+	CHECK(format::iri::is_iri_reference(in)
+		== parse_found(in, iri_parser::iri_reference));
+}
+
+// True when the whole of @p in parses from @p start.
+bool parses(const std::string& in, size_t start = SIZE_MAX) {
+	check_same_as_parse(in);
+	return parse_found(in, start);
 }
 
 // The printed shaped tree of @p in, which must parse.
@@ -504,6 +519,7 @@ namespace {
 
 using format::iri::bidi_ok;
 using format::iri::is_iri;
+using format::iri::is_iri_reference;
 using format::iri::is_uri;
 
 // @p s with each upper case letter as a Hebrew letter, as RFC 3987
@@ -537,6 +553,7 @@ TEST_SUITE("iri: is_iri and is_uri") {
 			CAPTURE(in);
 			CHECK(is_iri(in));
 			CHECK(is_uri(in));
+			check_same_as_parse(in);
 		}
 	}
 
@@ -555,6 +572,8 @@ TEST_SUITE("iri: is_iri and is_uri") {
 			CHECK_FALSE(is_uri(iri));
 			CHECK(is_iri(uri));
 			CHECK(is_uri(uri));
+			check_same_as_parse(iri);
+			check_same_as_parse(uri);
 		}
 		CHECK(is_uri("http://xn--rsum-bpad.example.org"));
 	}
@@ -565,6 +584,7 @@ TEST_SUITE("iri: is_iri and is_uri") {
 		{
 			CAPTURE(in);
 			CHECK(is_iri(in));
+			check_same_as_parse(in);
 		}
 	}
 
@@ -573,6 +593,7 @@ TEST_SUITE("iri: is_iri and is_uri") {
 			CAPTURE(in);
 			CHECK_FALSE(is_iri(in));
 			CHECK_FALSE(is_uri(in));
+			check_same_as_parse(in);
 		}
 	}
 
@@ -589,6 +610,34 @@ TEST_SUITE("iri: is_iri and is_uri") {
 			CHECK_FALSE(is_iri(in));
 			CHECK_FALSE(is_uri(in));
 			CHECK_FALSE(bidi_ok(in).has_value());
+			check_same_as_parse(in);
+		}
+	}
+
+	TEST_CASE("the checks with no tree give the answer of the parse") {
+		const std::string long_iri = "https://user:pw@www.example.org:8080"
+			"/a/very/long/path?query=value&third=%20encoded%20#fragment";
+		for (const std::string& in : { std::string("http://example.org/a"),
+			long_iri, std::string("a/b?c#d"), std::string("//h"),
+			std::string("http://[2001:db8::7]/c=GB?objectClass?one") })
+		{
+			CAPTURE(in);
+			CHECK(is_iri_reference(in));
+			check_same_as_parse(in);
+		}
+		// a space, a bad IPv6 address, a bad port, a cut UTF-8 character
+		// and an invalid UTF-8 byte
+		for (const std::string& in : { std::string("http://example.org/a b"),
+			std::string("http://[2001:db8:::7]/"), std::string("http://a:b/"),
+			std::string("http://example.org/\xC3"),
+			std::string("http://example.org/\xE2\x82"),
+			std::string("http://example.org/\xFE"),
+			std::string("http://ex\x80mple.org/") })
+		{
+			CAPTURE(in);
+			CHECK_FALSE(is_iri(in));
+			CHECK_FALSE(is_iri_reference(in));
+			check_same_as_parse(in);
 		}
 	}
 
@@ -600,6 +649,7 @@ TEST_SUITE("iri: is_iri and is_uri") {
 			CAPTURE(static_cast<unsigned>(cp));
 			CHECK_FALSE(is_iri("x:/" + utf8(cp)));
 			CHECK_FALSE(is_iri("http://h/a" + utf8(cp) + "b?q#f"));
+			CHECK_FALSE(is_iri_reference("a" + utf8(cp) + "b?q#f"));
 		}
 		const std::string rlo = "x:/" + utf8(0x202E);
 		auto r = bidi_ok(rlo);

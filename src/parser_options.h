@@ -28,6 +28,8 @@ inline const option_set& parser_option_set() {
 			"recognize with LR(0) states and build the tree from them" },
 		{ "lr0-check", "parse", false,
 			"with lr0-states, also run the item engine and compare" },
+		{ "recognize-only", "parse", false,
+			"give only whether the input parses, with no tree and no error" },
 		{ "build-shaping", "parse", false,
 			"apply the trim of the grammar shaping during the tree build" },
 		{ "gc", "parse", bool(DEFAULT_ENABLE_GC),
