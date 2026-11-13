@@ -496,11 +496,13 @@ struct lr0_recognizer {
 		if (r.earley) return nullptr;
 		if (auto it = ends_here.find(x); it != ends_here.end())
 			return &it->second;
-		bool universal = false;
+		bool universal = false, ended = false;
+		size_t span = 0;
 		std::vector<uint32_t> ends;
-		p.regular_ends(r, n, ends, universal);
+		p.regular_ends(r, n, ends, universal, span, ended);
 		// as in regular_predict: Earley takes every continuation
 		if (universal) { r.earley = true; return nullptr; }
+		p.note_scan_span(n, span, ended);
 		p.keep_longest_end(x, r, ends);
 		for (const uint32_t k : ends)
 			// an end alone reaches no set, so reach stays
@@ -940,9 +942,11 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 	// a variant or a grown rule changes the productions between parses
 	predictions_by_first.clear(), rest_fits_.clear();
 	cycle_ = {};
+	scan_spans_.clear();
 	auto lr = std::make_unique<lr0_recognizer<C, T>>(*this, start_lit.n());
 	MC(const size_t kept_states = lr->a.size();)
 	const std::optional<bool> r = lr->run();
+	lr0_reach_ = lr->reach;
 	const bool tree = r && *r && !po.lr0_check;
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 	if (!tree) cnt = saved;

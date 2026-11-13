@@ -161,6 +161,7 @@ set(DOCTESTS
 	tiebreak
 	text_position
 	first_sets
+	error_replay
 	chart
 	bintree_build
 	parser
@@ -299,6 +300,7 @@ foreach(X IN LISTS DOCTESTS)
 			OR N STREQUAL "doctest_char_classes"
 			OR N STREQUAL "doctest_parser"
 			OR N STREQUAL "doctest_first_sets"
+			OR N STREQUAL "doctest_error_replay"
 			OR N STREQUAL "doctest_json_tree"
 			OR N STREQUAL "doctest_tgf_cli"
 			OR N STREQUAL "doctest_xml"
@@ -331,7 +333,8 @@ foreach(X IN LISTS DOCTESTS)
 			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
 			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
 	endif()
-	if(${N} STREQUAL "doctest_first_sets" AND NOT EMSCRIPTEN
+	if((${N} STREQUAL "doctest_first_sets"
+			OR ${N} STREQUAL "doctest_error_replay") AND NOT EMSCRIPTEN
 			AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
 		target_sources(${N} PRIVATE
 			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"

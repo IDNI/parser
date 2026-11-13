@@ -1,0 +1,445 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "quiet_doctest.h"
+#include "parser.h"
+#include "format/tgf.test/tgf_test.h"
+
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <sstream>
+
+using namespace idni;
+
+namespace {
+
+using cparser = idni::parser<char, char32_t>;
+using error_t = cparser::error;
+
+// The whole error report: each verbosity level and the position fields.
+std::string error_text(const cparser::result& r) {
+	if (r.found) return "found";
+	const auto& e = r.parse_error;
+	std::ostringstream ss;
+	ss << e.loc << ' ' << e.line << ' ' << e.col << ' ' << e.end << ' '
+		<< e.invalid_input << ' ' << e.input_pos;
+	for (auto lv : { error_t::INFO_BASIC, error_t::INFO_DETAILED,
+		error_t::INFO_ROOT_CAUSE })
+		ss << "\n---\n" << e.to_str(lv);
+	return ss.str();
+}
+
+grammar<char, char32_t> from_text(nonterminals<char, char32_t>& nts,
+	const std::string& src)
+{
+	auto gr = tgf<char, char32_t>::from_string(nts, src);
+	REQUIRE(gr.has_value());
+	return std::move(gr).value();
+}
+
+// A span parse of the start rule, as span_trees() runs it.
+cparser::result span_parse(cparser& p, nonterminals<char, char32_t>& nts,
+	const std::string& span, std::optional<char32_t> after,
+	cparser::parse_options po)
+{
+	return p.parse_span(std::vector<char32_t>(span.begin(), span.end()),
+		*nts.find("start"), {}, after, po);
+}
+
+cparser::parse_options exact_options(cparser::parse_options po) {
+	po.first_sets = po.regular_scan = po.lr0_states = false;
+	return po;
+}
+
+// The regular scan reads t0 and n0 as tokens, and p nests, so the ends of n0
+// reach the sets of p early.
+const std::string early_ends_grammar = "t0 => ('b')+ | [\"yxc\"].\n"
+	"n0 => (t0)+ 'b' | 'c' t0.\np => 'b' p 'c' | n0 | p n0.\nstart => (p)+.\n";
+// q nests too, so its completion in the window reads the waiters of a set
+// before the window.
+const std::string early_ends_nested_grammar = "t0 => ('b')+ | [\"yxc\"].\n"
+	"n0 => (t0)+ 'b' | 'c' t0.\nq => 'd' q 'e' | 'f'.\n"
+	"p => 'b' p 'c' | n0 | p q.\nstart => (p)+.\n";
+
+// A stream with no seek position keeps the terminals of the replay itself.
+struct unseekable_buffer : std::stringbuf {
+	using std::stringbuf::stringbuf;
+	pos_type seekoff(off_type, std::ios_base::seekdir,
+		std::ios_base::openmode) override { return pos_type(-1); }
+	pos_type seekpos(pos_type, std::ios_base::openmode) override {
+		return pos_type(-1);
+	}
+};
+
+struct tally {
+	size_t failed = 0;
+};
+
+// The text with no first sets and no regular scan comes from a parse with no
+// replay, so the text of each other parse must equal it.
+void check_text(cparser& p, const std::string& in, cparser::parse_options base,
+	tally& t)
+{
+	auto exact = base;
+	exact.first_sets = exact.regular_scan = exact.lr0_states = false;
+	const std::string want = error_text(p.parse(in.data(), in.size(), exact));
+	if (want == "found") return;
+	++t.failed;
+	INFO(in);
+	for (bool lr0 : { true, false }) for (bool stop : { true, false }) {
+		auto po = base;
+		po.lr0_states = lr0, po.stop_at_dead = stop;
+		INFO(lr0);
+		INFO(stop);
+		CHECK(error_text(p.parse(in.data(), in.size(), po)) == want);
+	}
+	for (bool lr0 : { true, false }) {
+		unseekable_buffer buffer(in);
+		std::istream is(&buffer);
+		auto po = base;
+		po.lr0_states = lr0;
+		INFO(lr0);
+		CHECK_MESSAGE(error_text(p.parse(is, po)) == want, "stream");
+	}
+}
+
+// Cuts of an input: each prefix of a short input, some prefixes of a long
+// one, and the input with a byte 0x01 in it.
+std::vector<std::string> cuts(const std::string& in, size_t count) {
+	std::vector<std::string> out;
+	const size_t step = in.size() <= count ? 1 : in.size() / count;
+	for (size_t k = 0; k < in.size(); k += step) {
+		out.push_back(in.substr(0, k));
+		out.push_back(in.substr(0, k) + '\x01' + in.substr(k));
+	}
+	out.push_back(in + '\x01');
+	return out;
+}
+
+// The test runner parses each row through this parser, so each row and its
+// cuts get the check.
+struct error_text_parser : cparser {
+	using base_t = cparser;
+	using base_t::parse;
+	tally t;
+	size_t cut_count;
+	error_text_parser(grammar<char, char32_t>& g, size_t n)
+		: base_t(g, default_parser_options<char, char32_t>()), cut_count(n) {}
+	result parse(const char* data, size_t size, parse_options opts) {
+		const std::string in(data, size);
+		for (const auto& c : cuts(in, cut_count)) check_text(*this, c, opts, t);
+		return base_t::parse(data, size, opts);
+	}
+};
+
+} // namespace
+
+#ifdef PROJECT_SOURCE_DIR
+namespace {
+
+grammar<char, char32_t> load(nonterminals<char, char32_t>& nts,
+	const std::string& file, const std::string& variant = "")
+{
+	auto loaded = tgf<char, char32_t>::from_file(nts,
+		std::string(PROJECT_SOURCE_DIR) + "/" + file);
+	REQUIRE(loaded.has_value());
+	auto g = std::move(loaded).value();
+	if (!variant.empty()) REQUIRE_FALSE(g.set_variant(variant).has_error());
+	return g;
+}
+
+std::string read_file(const std::string& file) {
+	std::ifstream f(std::string(PROJECT_SOURCE_DIR) + "/" + file,
+		std::ios::binary);
+	REQUIRE(f.good());
+	return { std::istreambuf_iterator<char>(f), {} };
+}
+
+} // namespace
+
+TEST_CASE("a failed parse of a test row gives the text of the exact parse") {
+	struct suite {
+		std::string grammar, tests, variant;
+	};
+	const std::vector<suite> suites = {
+		{ "src/format/tgf.test/tgf.test.tgf", "tests/tgf.test.tgf.test", "" },
+		{ "src/format/treemr/treemr.tgf", "src/format/treemr/treemr.tgf.test", "" },
+		{ "tests/fixtures/ambig_bc.tgf", "tests/ambig_bc.tgf.test", "" },
+		{ "tests/fixtures/conj.tgf", "tests/conj.tgf.test", "" },
+		{ "tests/fixtures/range.tgf", "tests/range.tgf.test", "" },
+		{ "tests/fixtures/lookahead.tgf", "tests/lookahead.tgf.test", "" },
+		{ "src/format/csv/csv.tgf", "tests/format/csv/csv.tgf.test", "" },
+		{ "src/format/csv/csv.tgf", "tests/format/csv/csv-tab.tgf.test", "tab" },
+		{ "src/format/json/json.tgf", "tests/format/json/json.tgf.test", "" },
+		{ "src/format/json/json.tgf", "tests/format/json/json-nonfinite.tgf.test", "nonfinite" }
+	};
+	size_t failed = 0;
+	for (const auto& s : suites) {
+		INFO(s.tests);
+		nonterminals<char, char32_t> nts;
+		auto g = load(nts, s.grammar, s.variant);
+		error_text_parser p(g, 12);
+		std::vector<tgf_test<char, char32_t>::case_result> cases;
+		tgf_test<char, char32_t>::run_from_file(p,
+			std::string(PROJECT_SOURCE_DIR) + "/" + s.tests, &cases);
+		CHECK(p.t.failed > 0);
+		failed += p.t.failed;
+	}
+	std::cout << "failed rows and cuts: " << failed << '\n';
+}
+
+TEST_CASE("a failed parse of a cut document gives the text of the exact parse") {
+	struct doc {
+		std::string grammar, input;
+		size_t cuts;
+	};
+	const std::vector<doc> docs = {
+		{ "src/format/tgf/tgf.tgf", "tests/fixtures/tau.tgf", 10 },
+		{ "src/format/json/json.tgf", "src/format/tgf_api.json/tgf_api.schema.json", 6 },
+		{ "src/format/xml/xml.tgf", "tests/data/xml/rdf_mini.xml", 40 }
+	};
+	for (const auto& d : docs) {
+		INFO(d.input);
+		nonterminals<char, char32_t> nts;
+		auto g = load(nts, d.grammar);
+		cparser p(g, default_parser_options<char, char32_t>());
+		tally t;
+		for (const auto& c : cuts(read_file(d.input), d.cuts))
+			check_text(p, c, {}, t);
+		CHECK(t.failed > 0);
+	}
+}
+
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+namespace {
+
+size_t counter(const cparser::result& r, const std::string& key) {
+	std::ostringstream os;
+	r.report().print(os, term::colors(false));
+	const std::string text = os.str();
+	const size_t at = text.find(key + ":");
+	if (at == std::string::npos) return 0;
+	std::istringstream in(text.substr(at + key.size() + 1));
+	size_t n = 0;
+	in >> n;
+	return n;
+}
+
+} // namespace
+
+TEST_CASE("the replay of an error at the end reads the full chart only near it") {
+	nonterminals<char, char32_t> nts;
+	auto g = load(nts, "src/format/json/json.tgf");
+	cparser p(g, default_parser_options<char, char32_t>());
+	const std::string in = read_file(
+		"src/format/tgf_api.json/tgf_api.schema.json") + '\x01';
+	for (bool lr0 : { false, true }) {
+		INFO(lr0);
+		auto r = p.parse(in.data(), in.size(),
+			{ .measure_counters = true, .lr0_states = lr0 });
+		REQUIRE_FALSE(r.found);
+		CHECK(r.parse_error.loc == in.size() - 1);
+		const size_t replay = counter(r, "error replay items");
+		CHECK(replay > 0);
+		CHECK(replay * 100 < in.size());
+		if (!lr0) {
+			const size_t first = counter(r, "complete calls")
+				+ counter(r, "predict calls") + counter(r, "scan calls");
+			CHECK(replay * 100 < first);
+		}
+	}
+}
+
+// The end flag of a scan decides if its span covers the window, so a flag
+// that differs in one engine gives that engine another window.
+TEST_CASE("the recognizer and the item engine note a scan with one end flag") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "x => 'a'+.\nstart => x 'c' 'd' 'e'.\n");
+	cparser p(g, default_parser_options<char, char32_t>());
+	std::vector<size_t> replay;
+	for (bool lr0 : { true, false }) {
+		INFO(lr0);
+		auto r = span_parse(p, nts, "aaacdq", 'z',
+			{ .measure_counters = true, .lr0_states = lr0 });
+		REQUIRE_FALSE(r.found);
+		replay.push_back(counter(r, "error replay items"));
+	}
+	CHECK(replay[0] > 0);
+	CHECK(replay[0] == replay[1]);
+}
+
+// The window starts with the last token, so the replay of a long span reads
+// the full chart only near the error. The brackets keep the list from being
+// one regular token.
+TEST_CASE("a span parse on the recognizer path replays only the token at the error") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "x => 'a'+ ['b' 'b' 'b'].\nv => x | '[' l ']'.\n"
+		"l => l ',' v | v.\nstart => v.\n");
+	cparser p(g, default_parser_options<char, char32_t>());
+	std::string span = "[";
+	for (size_t k = 0; k != 1000; ++k) span += "a,";
+	span += "aaaabbz";
+	const std::string want = error_text(
+		span_parse(p, nts, span, 'c', exact_options({})));
+	for (bool lr0 : { true, false }) {
+		INFO(lr0);
+		auto r = span_parse(p, nts, span, 'c',
+			{ .measure_counters = true, .lr0_states = lr0 });
+		CHECK(error_text(r) == want);
+		const size_t replay = counter(r, "error replay items");
+		CHECK(replay > 0);
+		CHECK(replay * 20 < span.size());
+	}
+}
+#endif
+#endif
+
+// The regular scan adds the ends of a token to a later set early, so the sets
+// of the fast replay hold their waiters in another order than the exact parse.
+TEST_CASE("a set with early token ends gives the text of the exact parse") {
+	const std::vector<std::pair<std::string, std::string>> cases = {
+		{ early_ends_grammar, "bbbcyxcq" },
+		{ early_ends_nested_grammar, "bbbbdddfeeez" },
+		{ early_ends_nested_grammar, "bbbdddfeeez" },
+		{ early_ends_nested_grammar, "bbbbbdddddfeeeeez" }
+	};
+	for (const auto& [src, in] : cases) {
+		INFO(src);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, src);
+		cparser p(g, default_parser_options<char, char32_t>());
+		tally t;
+		check_text(p, in, {}, t);
+		CHECK(t.failed == 1);
+	}
+}
+
+// q is one scanned token, and its DFA dies when one conjunct dies. The exact
+// parse keeps the items of each conjunct alive, also after a shorter end of
+// the rule before q.
+TEST_CASE("a scanned conjunction gives the text of the exact parse") {
+	const std::vector<std::pair<std::string, std::vector<std::string>>>
+		cases = {
+		{ "t0 => ('b')+ | [\"yxc\"].\nn0 => (t0)+ 'b' | 'c' t0.\n"
+			"q => n0 'z' & t0 n0 'z'.\np => 'b' p 'c' | n0 | p q.\n"
+			"start => (p)+.\n", { "bbbcyxcq", "bbcbbq" } },
+		{ "t0 => 'a'..'c' ('a'..'c')* \"aay\" | ('a'..'c')+ (\"cca\")+.\n"
+			"t1 => 'c' | 'c' 'a'.\nt2 => ['c'] ['x'] 'y' | 'a'..'c' ('a')+.\n"
+			"n0 => t1 t2.\nn1 => t1 t2 | t1 | (t0)+ t2.\n"
+			"p => 'x' p 'c' | n0 | p n0 | p q.\nq => t1 n0 n0 & t0.\n"
+			"start => (p)+.\n",
+			{ "caxyxcabaaccaaaqaacaaacacacaaaacaycxxxcacxyccycacaaaaaacay"
+				"ccaaaaacaxyccacaaaaaccaaaacacxycccxy" } }
+	};
+	for (const auto& [src, inputs] : cases) {
+		INFO(src);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, src);
+		cparser p(g, default_parser_options<char, char32_t>());
+		for (const auto& in : inputs) {
+			tally t;
+			check_text(p, in, {}, t);
+			CHECK(t.failed == 1);
+		}
+	}
+}
+
+// x has no base case, so its language is empty, but the item engine still
+// advances its items.
+TEST_CASE("a cycle with no base case gives the text of the exact parse") {
+	const std::string q_rules = "q => 'c' 'd' x | 'y' 'y'.\n"
+		"start => (p)+.\n";
+	const std::vector<std::pair<std::string, std::string>> cases = {
+		{ "x => 'a' x.\n" + q_rules + "p => 'b' p 'c' | p q 'z' "
+			"| 'c' 'd' 'a' 'a' 'a' 'g' | 'c'.\n", "ccdaaaaq" },
+		{ "x => 'a' w.\nw => 'b' x.\n" + q_rules + "p => 'b' p 'c' "
+			"| p q 'z' | 'c' 'd' 'a' 'b' 'a' 'b' 'g' | 'c'.\n", "ccdabq" }
+	};
+	for (const auto& [src, in] : cases) {
+		INFO(src);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, src);
+		cparser p(g, default_parser_options<char, char32_t>());
+		tally t;
+		check_text(p, in, {}, t);
+		CHECK(t.failed == 1);
+	}
+}
+
+// The store folds each of these conjunctions to the empty language, but the
+// item engine keeps the items of each conjunct.
+TEST_CASE("a conjunction that the store folds gives the text of the exact parse") {
+	const std::string p_rules = "p => 'b' p 'c' | p q 'z' "
+		"| 'c' 'd' 'e' 'f' 'g' | 'c'.\nstart => (p)+.\n";
+	const std::vector<std::pair<std::string, std::string>> cases = {
+		{ "q => 'a' & 'b' & 'c' 'd' 'e' 'f' 'h'.\n" + p_rules, "ccdefq" },
+		{ "q => 'c' 'd' 'e' 'f' 'h' & ~('c' 'd' 'e' 'f' 'h').\n" + p_rules,
+			"cccdefhq" },
+		{ "q => 'a' & 'b' & 'c' 'd' 'e' 'f' 'h'.\nq => 'y' 'y'.\n" + p_rules,
+			"ccdefq" }
+	};
+	for (const auto& [src, in] : cases) {
+		INFO(src);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, src);
+		cparser p(g, default_parser_options<char, char32_t>());
+		tally t;
+		check_text(p, in, {}, t);
+		CHECK(t.failed == 1);
+	}
+}
+
+TEST_CASE("a failed span parse gives the text of the exact parse") {
+	struct span_grammar {
+		std::string src;
+		std::vector<std::string> spans;
+	};
+	std::string long_span = "[";
+	for (size_t k = 0; k != 200; ++k) long_span += "a,";
+	long_span += "aaaabbz";
+	const std::vector<span_grammar> grammars = {
+		{ "x => 'a'+.\nstart => x 'c' 'd' 'e'.\n",
+			{ "aaacdq", "aaacdeq", "aaacd" } },
+		{ "x => 'a'+ ['b' 'b' 'b'].\nv => x | '[' l ']'.\n"
+			"l => l ',' v | v.\nstart => v.\n",
+			{ long_span, "[a,aaaabbz", "[a,[aab,a]", "[[a,a],aab" } },
+		{ "w => 'a'+ !>'b'.\nstart => w 'c' w | w.\n",
+			{ "aacaa", "aaca", "aac" } },
+		{ early_ends_grammar, { "bbbcyxcq" } },
+		{ early_ends_nested_grammar, { "bbbbdddfeeez" } }
+	};
+	const std::vector<std::optional<char32_t>> afters = {
+		std::nullopt, U'b', U'c', U'z' };
+	size_t failed = 0;
+	for (const auto& sg : grammars) {
+		INFO(sg.src);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, sg.src);
+		cparser p(g, default_parser_options<char, char32_t>());
+		for (const auto& span : sg.spans)
+		for (const auto& cut : cuts(span, 12))
+		for (const auto& after : afters) {
+			const int after_code = after ? int(*after) : -1;
+			INFO(cut);
+			INFO(after_code);
+			const auto want = span_parse(p, nts, cut, after,
+				exact_options({}));
+			if (want.found) continue;
+			++failed;
+			for (bool lr0 : { true, false })
+			for (bool stop : { true, false }) {
+				INFO(lr0);
+				INFO(stop);
+				cparser::parse_options po;
+				po.lr0_states = lr0, po.stop_at_dead = stop;
+				const auto r = span_parse(p, nts, cut, after, po);
+				REQUIRE_FALSE(r.found);
+				CHECK(error_text(r) == error_text(want));
+			}
+		}
+	}
+	CHECK(failed > 0);
+	std::cout << "failed span parses: " << failed << '\n';
+}
