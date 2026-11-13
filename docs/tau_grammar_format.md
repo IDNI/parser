@@ -72,7 +72,8 @@ a_or_b    => 'a'/i | 'b'/i.
 `"select"/i` matches `select`, `SELECT`, `Select` and `sElEcT`. `'a'/i` matches `a` and `A`.
 Only the ASCII letters `A` to `Z` and `a` to `z` change. Each other character matches only itself, also a non-ASCII letter: `"é"/i` does not match `É`.
 A range takes no suffix: `'a'..'z'/i` is an error.
-`'a'/i` matches one character, so it can be the argument of a lookahead: `x => 'x' !>'a'/i.`. `"select"/i` matches more than one character, so it cannot.
+`'a'/i` matches one character. So it can be the argument of a lookahead or a lookbehind: `x => 'x' !>'a'/i.`.
+`"select"/i` matches more than one character. So it can be the argument of a lookahead only: `x => 'x' !>"select"/i.`.
 A literal with `/i` and no ASCII letter, for example `'_'/i` or `"12"/i`, is a plain literal. The printers show it with no suffix.
 The loader makes a rule only for a literal with at least one ASCII letter: `__E_icase_a` for `'a'/i`, and `__E_icase_0073_0065_006C_0065_0063_0074` for `"select"/i`, with the code point of each character in its lower case.
 Shaping inlines these rules, so the parse tree shows only the terminals. The grammar printers show the source form, for example `"select"/i`.
@@ -138,7 +139,7 @@ A negation must not depend on itself over one span of the input, as in `a => d &
 
 ### lookahead and lookbehind
 
-A lookahead or a lookbehind checks one character next to the current position. It matches no character.
+A lookahead checks the text after the current position. A lookbehind checks one character before the current position. Both match no character.
 
 | Form | Matches when |
 |---|---|
@@ -149,7 +150,7 @@ A lookahead or a lookbehind checks one character next to the current position. I
 
 At the end of the input, `!>X` matches and `>X` does not match. At the start of the input, `<!X` matches and `<X` does not match.
 
-`X` must match exactly one character. It can be a terminal character, a range, a character class, a rule that matches one character, or a group of these:
+The argument `X` of a lookbehind must match exactly one character. It can be a terminal character, a range, a character class, a rule that matches one character, or a group of these:
 ```
 type_kw    => "const" !>word_char.
 word_char  => alnum | '_'.
@@ -157,7 +158,40 @@ num_end    => digit+ !>(alpha | '_' | '.').
 after_word => ident <word_char '('.
 hex_end    => xdigit+ !>'g'..'z'.
 ```
-A string of more than one character, `null`, `eof`, a nullable rule, a `@dynamic` rule, or a rule that can match more than one character is an error at grammar load.
+The argument of a lookahead can be one of these forms, or a regular rule that can match more than one character.
+A string of more than one character is such a rule.
+
+#### a lookahead with a regular rule
+
+`>R` matches when a prefix of the text after the current position matches the rule `R`.
+`!>R` matches when no prefix of that text matches `R`. It also matches at the end of the input.
+In SPARQL, `<?a&&?b>` is one IRI. So the operator `<` must not match where an IRI starts:
+```
+rel_lt   => '<' !>iri_rest.
+iriref   => '<' iri_rest.
+iri_rest => iri_char* '>'.
+```
+With this guard, `?x<?a&&?b>?y` is a syntax error. `?x<?y` and `?x < ?a && ?b > ?y` parse.
+
+The parser checks `R` with the DFA of its regular expression, also when the option `regular-scan` is off.
+The parser runs the DFA at each position where an item reaches the guard.
+The DFA stops at the first match of `R`, or at the first character that no match of `R` can hold.
+The parser keeps the result of each rule and position.
+A rule that can match a long span, for example `any* '>'`, can read to the end of the input at each position. Give such a rule a character that ends it.
+A grammar with no lookahead of this kind keeps its speed.
+
+A rule that holds a lookahead of this kind is not regular. So the DFA scan does not read that rule.
+
+These arguments are not valid:
+- `null`, `eof`, a nullable rule, a `@dynamic` rule, or a lookahead,
+- a rule of a lookahead that is not regular, for example a rule with a self-embedding,
+- a rule of a lookbehind that can match more than one character, or a string of more than one character,
+- a rule of a lookahead that uses a rule with negations only.
+
+The guards decide the productions of a rule, so the check uses the enabled productions.
+The grammar load checks the guards of the file, also after `@enable` and `@variant`. A load with an argument that is not valid gives an error.
+A later change of the guards, for example with `productions_enable()`, can make an argument not valid.
+Then a parse that reaches this lookahead fails. Its report has an internal error that names the lookahead and the reason.
 
 A word boundary between two parts needs no space when one side of the boundary is not a word character:
 ```

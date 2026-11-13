@@ -794,8 +794,11 @@ public:
 	bool is_eof_fn(const size_t& p) const;
 	/// Returns true if the nonterminal n is a lookahead class.
 	bool is_lookahead_fn(size_t n) const;
-	/// Bits of nt_kinds: a lookahead and the eof class are also classes.
-	enum nt_kind : uint8_t { cc_kind = 1, lookahead_kind = 2, eof_kind = 4 };
+	/// Bits of nt_kinds: a lookahead and the eof class are also classes. A long
+	/// lookahead also has lookahead_kind: the DFA walks its regular argument.
+	/// A rejected lookahead has an argument the enabled productions disallow.
+	enum nt_kind : uint8_t { cc_kind = 1, lookahead_kind = 2, eof_kind = 4,
+		long_lookahead_kind = 8, rejected_lookahead_kind = 16 };
 	/// The nt_kind bits of the nonterminal n.
 	uint8_t nt_kinds(size_t n) const;
 	/// True when the lookahead class n holds between prev and ch. At the
@@ -846,6 +849,9 @@ public:
 	/// An error for each nonterminal of the option regular that is not
 	/// regular, with the reason.
 	[[nodiscard]] idni::diagnostics::result<void> check_regular() const;
+	/// An error for each lookahead whose argument the enabled productions
+	/// reject, if no earlier check reported it.
+	[[nodiscard]] idni::diagnostics::result<void> check_lookaheads();
 	/// The production `nt => 0` that stands for a DFA match of the regular
 	/// nonterminal nt. No prediction finds it.
 	size_t regular_leaf_production(size_t nt);
@@ -1070,9 +1076,17 @@ private:
 	/// Lookahead classes whose argument is not one character, with the
 	/// reason. Such a class matches no character.
 	std::map<size_t, std::string> lookahead_rejects_ = {};
+	/// Lookahead classes by head whose argument is a regular rule of more
+	/// than one character, with the nonterminal of that rule.
+	std::map<size_t, size_t> long_lookaheads_ = {};
+	/// The lookahead classes that check_lookaheads() reported.
+	std::set<size_t> reported_lookahead_rejects_ = {};
 	/// Writes the lookahead classes into cc_fns, with the predicate of
 	/// each argument for the current guard state.
 	void apply_lookaheads();
+	/// Moves each long lookahead whose argument has no DFA match into
+	/// lookahead_rejects_, with the reason.
+	void check_long_lookaheads();
 	/// The argument of the lookaround class n in TGF: a name, a
 	/// terminal, or the choice of a group.
 	std::string lookaround_argument(size_t n) const;
@@ -2528,6 +2542,18 @@ private:
 	lit<C, T> regular_start_ = {};
 	/// The (nonterminal, position) pairs that the scan ran for.
 	ankerl::unordered_dense::set<std::uint64_t> regular_done_ = {};
+	/// The DFA walk of regular_match(), with no check of the scan options.
+	/// A long lookahead needs its walk also when the scan is off.
+	regular_match_result regular_walk(input& in, size_t nt, size_t start,
+		regular_stop stop, const lit<C, T>& from) const;
+	/// The verdict of each long lookahead of this parse, keyed by
+	/// nonterminal and position.
+	mutable ankerl::unordered_dense::map<std::uint64_t, bool> long_looks_ = {};
+	/// True when the long lookahead nt holds at pos. A rejected lookahead
+	/// or a walk with no DFA match sets look_failed_.
+	bool long_look_holds(size_t nt, size_t pos) const;
+	/// A lookahead of this parse had no valid check, so the parse fails.
+	mutable bool look_failed_ = false;
 	void regular_scan_init(const lit<C, T>& start_lit);
 	/// Drops the shorter ends of a scan that the grammar proves.
 	template <typename Ends>

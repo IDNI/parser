@@ -810,8 +810,7 @@ bool parser<C, T>::empty_here(const lit<C, T>& l,
 	const std::map<size_t, bool>* lookaround_work) const
 {
 	if (l.nt() && g.is_lookahead_fn(l.n()))
-		return g.lookahead_holds(l.n(), pos_ch_, pos_at_end_, pos_prev_,
-			in_->at_start(pos_));
+		return look_holds(l.n(), pos_, pos_ch_, pos_at_end_);
 	if (g.nullable(l)) return true;
 	if (!l.nt() || !g.lookaround_nullable(l.n())) return false;
 	if (lookaround_work) {
@@ -1186,8 +1185,39 @@ template <typename C, typename T>
 bool parser<C, T>::look_holds(size_t nt, size_t pos, T ch, bool at_end)
 	const
 {
+	if (g.nt_kinds(nt) & (g.long_lookahead_kind | g.rejected_lookahead_kind))
+		return long_look_holds(nt, pos);
 	const T prev = pos == pos_ ? pos_prev_ : in_->prev(pos);
 	return g.lookahead_holds(nt, ch, at_end, prev, in_->at_start(pos));
+}
+template <typename C, typename T>
+bool parser<C, T>::long_look_holds(size_t nt, size_t pos) const {
+	namespace ps = idni::parser_strings;
+	auto fail = [this](std::string_view message, const std::string& name) {
+		if (!look_failed_) report_.error(
+			idni::diagnostics::code::internal_error, message,
+			{{ ps::label::name, name }});
+		look_failed_ = true;
+		return false;
+	};
+	// a guard change after the load can reject the argument
+	if (auto it = g.lookahead_rejects_.find(nt);
+		it != g.lookahead_rejects_.end())
+			return fail(ps::messages::lookahead_rejected,
+				g.lookaround_form(nt) + ": " + it->second);
+	const std::uint64_t key = std::uint64_t(nt) << 32 | pos;
+	if (auto it = long_looks_.find(key); it != long_looks_.end())
+		return it->second;
+	const size_t r = g.long_lookaheads_.at(nt);
+	const regular_match_result m = regular_walk(*in_, r, pos,
+		regular_stop::first_end, g.nt(r));
+	// the load accepts only an argument with a DFA match
+	if (!m.scanned) return fail(ps::messages::long_lookahead_no_dfa,
+		to_std_string(g.nts.get(r)));
+	const bool ahead = g.cc_fns.lookaheads.at(nt) == lookahead::ahead;
+	const bool holds = m.end.has_value() == ahead;
+	long_looks_.emplace(key, holds);
+	return holds;
 }
 template <typename C, typename T>
 bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
@@ -1273,7 +1303,7 @@ const std::vector<typename parser<C, T>::predict_entry>&
 }
 template <typename C, typename T>
 void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
-	regular_scan_.clear(), regular_done_.clear();
+	regular_scan_.clear(), regular_done_.clear(), long_looks_.clear();
 	// A span is a part of a parse from the start of the parent, so its
 	// rules and their longest-end proofs come from that start.
 	if (!span_root_) regular_start_ = start_lit;
@@ -1660,11 +1690,18 @@ typename parser<C, T>::regular_match_result parser<C, T>::regular_match(
 	input& in, size_t nt, size_t start, regular_stop stop,
 	const lit<C, T>& from)
 {
-	regular_match_result m;
 	// the same rules as regular_scan_init, but a start rule can match too
 	if (!g.opt().regular_scan || !o.dynamic_grow_nts.empty()
 		|| g.nt_kinds(nt) || g.opt().regular_except.contains(nt))
-		return m;
+		return {};
+	return regular_walk(in, nt, start, stop, from);
+}
+template <typename C, typename T>
+typename parser<C, T>::regular_match_result parser<C, T>::regular_walk(
+	input& in, size_t nt, size_t start, regular_stop stop,
+	const lit<C, T>& from) const
+{
+	regular_match_result m;
 	auto& ri = g.regular(from);
 	const auto it = ri.exprs.find(nt);
 	if (it == ri.exprs.end()) return m;
@@ -1794,6 +1831,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// An exception can leave a dense index without buckets, so the next
 	// parse replaces the indexes first.
 	if (indexes_corrupt_) reset_indexes(), indexes_corrupt_ = false;
+	look_failed_ = false;
 	struct unwind_mark {
 		parser& p;
 		const int pending = std::uncaught_exceptions();
@@ -2180,6 +2218,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// a start item that completes at the stop position does not span
 	// the input
 	bool fnd = lr0_skip ? *lr0_found : !dead_stop && found(po.start);
+	// the chart holds a guess for each lookahead with no valid check
+	if (look_failed_) fnd = false, lr0_found.reset();
 	if (lr0_found && !lr0_only && *lr0_found != fnd)
 		report_.error(idni::diagnostics::code::internal_error,
 			messages::lr0_accept_differs,
@@ -2197,7 +2237,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		return get_error();
 	};
 	error err;
-	if (!fnd && !po.recognize_only) {
+	if (!fnd && !po.recognize_only && !look_failed_) {
 		if ((po.first_sets || !regular_scan_.empty())
 			&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty()))
 		{
@@ -2252,6 +2292,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		if (!o.incr_gen_forest) init_forest(*f, start_lit, po);
 		else f->root(pnode(start_lit, { 0, in_->tpos() }));
 	}
+	if (look_failed_) fr = nullptr, f.reset();
 	// Read after build_bintree/init_forest, where tree::get() interning
 	// actually happens; deltas cover only this parse. bintree_nodes stays
 	// process-wide, the tree counters count for each thread.
