@@ -102,6 +102,9 @@ diagnostics::result<void> format::iri::bidi_ok(std::string_view text);
   `http://résumé.example.org` is no URI, and `http://r%C3%A9sum%C3%A9.example.org` is a URI.
 - `bidi_ok` checks the bidi rules of RFC 3987 section 4.2.
 
+`is_iri` and `is_iri_reference` build no parse tree. The rules `iri` and `iri_reference` are regular, so each check
+runs only the DFA of its rule with `parser::matches`.
+
 ### The bidi rules
 
 RFC 3987 gives the bidi rules as SHOULD rules. Thus `is_iri` accepts an IRI that breaks them.

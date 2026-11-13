@@ -665,7 +665,11 @@ std::size_t dfa<C>::ends_from(std::optional<C> prev, N&& next, F&& on_end,
 		const size_t i = static_cast<size_t>(s);
 		std::uint8_t a = acc_[i * (n + 1) + c];
 		if (a > 1) a = accepts(s, c);
-		if (a) on_end(k);
+		if (a) {
+			if constexpr (std::is_same_v<std::invoke_result_t<F&, size_t>,
+				bool>) { if (!on_end(k)) return k; }
+			else on_end(k);
+		}
 		if (!ch) return k;
 		const state_id t = next_[i * n + c];
 		s = t < 0 ? step(s, c) : t;

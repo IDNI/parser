@@ -1068,3 +1068,138 @@ TEST_SUITE("regular scan: the start of the parse") {
 		same_scan(src, { "ab;", "abc de;", "a b c;", "abca" });
 	}
 }
+
+TEST_SUITE("regular scan: the DFA match") {
+
+	using P = parser<char>;
+
+	static grammar<char> grammar_of(nonterminals<char>& nts,
+		const string& src)
+	{
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		return grammar<char>(std::move(gr).value());
+	}
+
+	static optional<size_t> match_end(P& p, const string& in,
+		const string& rule, size_t start, P::regular_stop stop)
+	{
+		P::input text(in.data(), in.size());
+		const lit<char> r = p.get_grammar().nt(rule);
+		const auto m = p.regular_match(text, r.n(), start, stop, r);
+		REQUIRE(m.scanned);
+		return m.end;
+	}
+
+	TEST_CASE("the stop rule gives the first end or the end of the input") {
+		nonterminals<char> nts;
+		auto g = grammar_of(nts, "@use char class alpha.\n"
+			"start => id ';'.\n"
+			"id => alpha+.\n"
+			"kw => \"if\" | \"ifx\".\n");
+		P p(g);
+		using S = P::regular_stop;
+		CHECK(match_end(p, "abc", "id", 0, S::first_end) == 1);
+		CHECK(match_end(p, "abc", "id", 0, S::whole_input) == 3);
+		CHECK(match_end(p, "ab1", "id", 0, S::first_end) == 1);
+		CHECK_FALSE(match_end(p, "ab1", "id", 0, S::whole_input));
+		CHECK(match_end(p, "1ab", "id", 1, S::first_end) == 2);
+		CHECK(match_end(p, "1ab", "id", 1, S::whole_input) == 3);
+		CHECK_FALSE(match_end(p, "1ab", "id", 0, S::first_end));
+		CHECK(match_end(p, "ifx", "kw", 0, S::first_end) == 2);
+		CHECK(match_end(p, "ifx", "kw", 0, S::whole_input) == 3);
+		CHECK_FALSE(match_end(p, "if;", "kw", 0, S::whole_input));
+		CHECK_FALSE(match_end(p, "", "id", 0, S::first_end));
+	}
+
+	// matches() gives the answer of the full parse, with the DFA when the
+	// start rule has a DFA match and with the parse else.
+	static void same_answer(const string& src, const vector<string>& inputs,
+		bool scanned)
+	{
+		nonterminals<char> nts;
+		auto g = grammar_of(nts, src);
+		P p(g);
+		const lit<char> s = g.start_literal();
+		for (const auto& in : inputs) {
+			CAPTURE(in);
+			P::input text(in.data(), in.size());
+			CHECK(p.regular_match(text, s.n(), 0,
+				P::regular_stop::whole_input, s).scanned == scanned);
+			const bool full = p.parse(in.data(), in.size()).found;
+			CHECK(p.matches(in.data(), in.size(), {}) == full);
+			P::parse_options no_scan;
+			no_scan.regular_scan = false;
+			CHECK(p.matches(in.data(), in.size(), no_scan) == full);
+		}
+	}
+
+	TEST_CASE("a regular start rule runs its DFA") {
+		same_answer("@use char class alpha.\n"
+			"start => id (' ' id)* ';'.\n"
+			"id => alpha+.\n",
+			{ "ab;", "a b;", "ab", "a  b;", ";", "", "ab; " }, true);
+	}
+
+	TEST_CASE("a start rule that is not regular takes the parse") {
+		same_answer("start => '(' start ')' | 'x'.\n",
+			{ "x", "(x)", "((x))", "(x", "x)", "", "()" }, false);
+	}
+
+	TEST_CASE("a start rule with a complement takes the parse") {
+		same_answer("start => 'a' nb.\n"
+			"nb => ~'b'.\n",
+			{ "ac", "ab", "a", "acc", "" }, false);
+	}
+
+	TEST_CASE("a parse with recognize-only builds no tree and no error") {
+		for (const string& src : { string("@use char class alpha.\n"
+				"start => id (' ' id)* ';'.\n"
+				"id => alpha+.\n"),
+			string("start => '(' start ')' | 'x'.\n") })
+		{
+			nonterminals<char> nts;
+			auto g = grammar_of(nts, src);
+			P p(g);
+			for (const string in : { "ab;", "a b;", "a  b", "x", "((x))",
+				"(x" })
+			for (const auto path : { parse_tree_path::bintree_path,
+				parse_tree_path::forest_path })
+			{
+				CAPTURE(src);
+				CAPTURE(in);
+				P::parse_options full_po;
+				full_po.tree_path = path;
+				auto full = p.parse(in.data(), in.size(), full_po);
+				const bool found = full.found;
+				CHECK(found != full.report().has_error());
+				P::parse_options po = full_po;
+				po.recognize_only = true;
+				const size_t nodes = P::tree::node_count();
+				auto r = p.parse(in.data(), in.size(), po);
+				CHECK(r.found == found);
+				CHECK(r.get_tree2() == nullptr);
+				CHECK(P::tree::node_count() == nodes);
+				CHECK_FALSE(r.report().has_error());
+			}
+		}
+	}
+
+	TEST_CASE("the option recognize-only sets the parse option") {
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		auto g = grammar_of(nts, "start => '(' start ')' | 'x'.\n");
+		REQUIRE(g.bind_options().has_value());
+		P p(g);
+		REQUIRE(p.bind_options().has_value());
+		REQUIRE(repo.set("recognize-only", option_value(true)).has_value());
+		auto r = p.parse("(x)", 3);
+		CHECK(r.found);
+		CHECK(r.get_tree2() == nullptr);
+		REQUIRE(repo.set("recognize-only", option_value(false)).has_value());
+		auto t = p.parse("(x)", 3);
+		CHECK(t.found);
+		CHECK(t.get_tree2() != nullptr);
+	}
+}

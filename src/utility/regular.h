@@ -201,9 +201,9 @@ public:
 	/// the end of the longest match of in from start
 	std::optional<std::size_t> longest(std::basic_string_view<C> in,
 		std::size_t start);
-	/// Calls on_end(k) for each match of the first k characters that
-	/// next(k) gives, nullopt at the end of the input. Gives the steps.
-	/// With universal set, stop at a state that accepts every continuation.
+	/// Calls on_end(k) for each match of the first k characters of next(k),
+	/// nullopt at the input end, and gives the steps. With universal, stop at a
+	/// state that accepts each continuation. A false of a bool on_end stops.
 	template <typename N, typename F>
 	std::size_t ends_from(std::optional<C> prev, N&& next, F&& on_end,
 		bool* universal = nullptr);
