@@ -1274,18 +1274,24 @@ const std::vector<typename parser<C, T>::predict_entry>&
 template <typename C, typename T>
 void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 	regular_scan_.clear(), regular_done_.clear();
-	regular_start_ = start_lit;
+	// A span is a part of a parse from the start of the parent, so its
+	// rules and their longest-end proofs come from that start.
+	if (!span_root_) regular_start_ = start_lit;
 	// a grown rule changes the language, and the forest has no leaf rule
 	if (!g.opt().regular_scan || !po.regular_scan
 		|| !o.dynamic_grow_nts.empty()
 		|| po.tree_path != parse_tree_path::bintree_path) return;
-	auto& ri = g.regular(start_lit);
-	const std::vector<bool>& fixed = g.regular_dfa_rules(start_lit);
-	for (const auto& [nt, e] : ri.exprs) {
+	// A span parse scans only a rule that its build makes one leaf, so the
+	// item engine still gives each other node of the span tree.
+	const shaping_options* leaf = po.build_shaping;
+	if (span_root_ && (!leaf || !g.opt().auto_disambiguate)) return;
+	auto& ri = g.regular(regular_start_);
+	const std::vector<bool>& fixed = g.regular_dfa_rules(regular_start_);
+	auto scan = [&](size_t nt, auto e) {
 		// the parser scans a class itself
 		if ((start_lit.nt() && nt == start_lit.n()) || g.nt_kinds(nt)
-			|| g.opt().regular_except.contains(nt)) continue;
-		if (e == ri.store.all() || !fixed[nt]) continue;
+			|| g.opt().regular_except.contains(nt)) return;
+		if (e == ri.store.all() || !fixed[nt]) return;
 		auto& d = ri.store.automaton(e);
 		if (regular_scan_.size() <= nt) regular_scan_.resize(nt + 1);
 		const std::uint8_t longest = !po.regular_longest_end ? 2
@@ -1293,7 +1299,16 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 		regular_scan_[nt] = { &d, g.regular_leaf_production(nt), false,
 			longest };
 		MC(if (longest == 1) count(cnt.regular_longest_rules);)
+	};
+	if (!span_root_) {
+		for (const auto& [nt, e] : ri.exprs) scan(nt, e);
+		return;
 	}
+	for (size_t nt : leaf->to_trim_children)
+		if (const auto it = ri.exprs.find(nt); it != ri.exprs.end()
+			&& !g.opt().nodisambig_list.contains(nt)
+			&& !is_ebnf_helper(pnode(g.nt(nt), { 0, 0 })))
+				scan(nt, it->second);
 }
 
 template <typename C, typename T>
@@ -1325,9 +1340,12 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	MC(count(cnt.regular_scan_runs);)
 	const std::optional<T> prev = n ? std::optional<T>(in_->tat(n - 1))
 		: in_->before;
+	// a span parse sees the terminal after its span, and uses no end past it
+	std::optional<size_t> last;
 	auto next = [&](size_t k) -> std::optional<T> {
-		if (!in_->tavail(n + k)) return std::nullopt;
-		return in_->tat(n + k);
+		if (in_->tavail(n + k)) return in_->tat(n + k);
+		if (!last) last = k;
+		return k == *last ? in_->after : std::nullopt;
 	};
 	bool universal = false;
 	std::vector<size_t> ends;
@@ -1337,6 +1355,7 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	(void) steps;
 	// Earley handles every continuation without a scan of the whole suffix.
 	if (universal) { r.earley = true; return false; }
+	if (last) std::erase_if(ends, [&](size_t k) { return k > *last; });
 	cache_insert(nt, n, i);
 	keep_longest_end(nt, r, ends);
 	for (size_t k : ends) {
@@ -1373,7 +1392,6 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 		if (!span_parser_) span_parser_ = std::make_unique<parser>(g, o);
 		parser& sp = *span_parser_;
 		parse_options spo = po;
-		spo.regular_scan = false;
 		// the item engine gives the tree of a span
 		spo.lr0_states = false;
 		spo.measure = spo.measure_each_pos = spo.measure_forest
@@ -1382,6 +1400,7 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 		spo.on_recognition_end = {};
 		spo.max_length = 0;
 		sp.span_root_ = true;
+		sp.regular_start_ = regular_start_;
 		sp.span_offset_ = from;
 		MC(count(cnt.regular_span_parses);)
 		MC(const auto t0 = std::chrono::steady_clock::now();)

@@ -989,6 +989,22 @@ TEST_SUITE("regular scan: the span parse") {
 		CHECK(root.value.second[1] == 2);
 	}
 
+	TEST_CASE("a nested scan of a span parse reads the terminal after it") {
+		// x ends at the end of the span of s, so its lookahead reads the 'b'
+		// after that span
+		const vector<string> grammars{
+			"@trim children x.\nstart => s 'b'.\ns => 'q' x.\n"
+				"x => 'a'+ >'b'.\n",
+			"@trim children x.\nstart => s 'b'.\ns => 'q' x | 'q' y.\n"
+				"x => 'a'+ !>'b'.\ny => 'a'+.\n" };
+		const vector<string> inputs{ "qaab", "qab", "qaaab", "qa", "qaa" };
+		for (const auto& src : grammars) {
+			tally t;
+			compare<char>(src, inputs, t, true);
+			check(t);
+		}
+	}
+
 	TEST_CASE("equal spans at two positions and a span at position 0") {
 		// start is not regular, so each x is a span parse
 		const string src = "start => x | start ' ' x | '(' start ')'.\n"
