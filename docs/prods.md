@@ -127,7 +127,9 @@ prods nl('\n');
 
 ### prods<C, T> ahead(const prods<C, T>& x), not_ahead(const prods<C, T>& x), behind(const prods<C, T>& x), not_behind(const prods<C, T>& x);
 
-These functions make the single literal of `x` a lookahead or a lookbehind. They are the forms `>X`, `!>X`, `<X` and `<!X` of TGF. The literal must match exactly one character, and the result must be the one conjunct of its own production.
+These functions make the single literal of `x` a lookahead or a lookbehind. They are the forms `>X`, `!>X`, `<X` and `<!X` of TGF. The result must be the one conjunct of its own production.
+The literal of `behind()` and `not_behind()` must match exactly one character.
+The literal of `ahead()` and `not_ahead()` can also be a regular rule of more than one character. This rule must not be nullable. The parser checks the rule with its DFA at each position where an item reaches the lookahead. The part "lookahead and lookbehind" of [Tau Grammar Format](tau_grammar_format.md) gives the cost of this check.
 
 ```
 nonterminals<char> nts;

@@ -29,6 +29,10 @@ struct grammar_inspector {
 	/// The repository the options are bound to, null when unbound.
 	const options_repository* options_repo() const
 		{ return g.options_repo_; }
+	/// Gives the long lookahead @p n the argument @p r with no load check.
+	/// A test uses it to reach a walk with no DFA match.
+	static void set_long_lookahead_argument(grammar<C, T>& g, size_t n,
+		size_t r) { g.long_lookaheads_[n] = r; }
 };
 
 } // namespace idni

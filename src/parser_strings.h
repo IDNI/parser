@@ -281,7 +281,13 @@ struct messages {
 	static constexpr sv lookahead_shape =
 		"A lookahead must be the one conjunct of its own production";
 	static constexpr sv lookahead_argument =
-		"A lookahead argument must match exactly one character";
+		"A lookahead argument must match one character or be a regular "
+		"rule that is not nullable, and a lookbehind argument must match "
+		"one character";
+	static constexpr sv long_lookahead_no_dfa =
+		"The argument of a long lookahead has no DFA match";
+	static constexpr sv lookahead_rejected =
+		"The enabled productions reject the argument of a lookahead";
 	static constexpr sv not_regular =
 		"A nonterminal of @regular is not regular";
 	static constexpr sv regular_span_failed =

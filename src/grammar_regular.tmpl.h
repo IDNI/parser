@@ -252,6 +252,11 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 								fail(h, "a lookaround over more than "
 									"one character in " + name(h)
 									+ ": " + it->second);
+							// the store has one-character lookarounds only
+							else if (long_lookaheads_.contains(n))
+								fail(h, "a lookahead over a regular rule "
+									"of more than one character in "
+									+ name(h));
 							continue;
 						}
 						if (cs.contains(n)) refs.push_back(i);
@@ -440,6 +445,8 @@ void grammar<C, T>::compute_longest(regular_info<T>& ri, L& look_set,
 	};
 	auto look = [&](size_t n) {
 		const auto& [k, lp] = lookahead_prods_.at(n);
+		// the next character alone does not decide a long lookahead
+		if (long_lookaheads_.contains(n)) return std::pair{ k, every };
 		const lit<C, T>& a = G[lp].second[0][0];
 		const char_set* s = a.nt() ? exact(a.n()) : nullptr;
 		if (!s) return look_set(n);

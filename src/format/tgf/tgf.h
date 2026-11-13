@@ -405,6 +405,8 @@ private:
 				keep(gr.bind_options());
 				gr.unbind_options();
 			}
+			// @enable and @variant rebuild the grammar after its load
+			keep(gr.check_lookaheads());
 			keep(gr.check_regular());
 			return gr;
 		}
