@@ -644,6 +644,9 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 		put(i, std::move(*v));
 		return true;
 	};
+	// The unknown option of status 3 without its value, so an error does
+	// not show the value, which can be a password.
+	std::string unknown;
 	// 0: done, 1: error, 2: a command, 3: an unknown option before the
 	// command, which the default command can still take.
 	auto process = [&](std::size_t& arg, bool has_cmd,
@@ -686,11 +689,11 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 			for (std::size_t k = 0; k != opt.size(); ++k) {
 				cur = find_short(surface, opt[k]);
 				if (!cur) {
+					unknown = "-" + std::string(1, opt[k]);
 					if (!has_cmd) return 3;
 					fail_with_help(
 						ps::messages::option_not_found,
-						{ { ps::label::name, "-"
-							+ std::string(1, opt[k]) } });
+						{ { ps::label::name, unknown } });
 					return 1;
 				}
 				if (is_flag(*cur)) put(*cur, true);
@@ -705,6 +708,7 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 		} else {
 			cur = find_long(surface, opt);
 			if (!cur) {
+				unknown = "--" + opt;
 				if (!has_cmd) return 3;
 				fail_with_help(ps::messages::option_not_found,
 					{ { ps::label::name, opt } });
@@ -754,7 +758,7 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 		|| (has_inputs() && cfg.default_command_when_inputs.empty())))
 	{
 		fail_with_help(ps::messages::option_not_found,
-			{ { ps::label::name, args[arg] } });
+			{ { ps::label::name, unknown } });
 		return r;
 	}
 	out.command_given = status == 2;
