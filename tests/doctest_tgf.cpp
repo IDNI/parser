@@ -1572,10 +1572,19 @@ TEST_SUITE("tgf: case-insensitive literals") {
 		expect_tgf_rejects(g, "xA");
 	}
 
-	TEST_CASE("a string literal with /i is no lookahead argument") {
+	TEST_CASE("a string literal with /i is a lookahead argument") {
+		const char* g = "@use char class any.\n"
+			"start => 'x' !>\"select\"/i any*.";
+		expect_tgf_parses(g, "x");
+		expect_tgf_parses(g, "xselec");
+		expect_tgf_rejects(g, "xselect");
+		expect_tgf_rejects(g, "xSeLeCt!");
+	}
+
+	TEST_CASE("a string literal with /i is no lookbehind argument") {
 		nonterminals<char> nts;
 		auto gr = tgf<char>::from_string(nts,
-			string("start => 'x' !>\"select\"/i.\n"));
+			string("start => <\"select\"/i 'x'.\n"));
 		CHECK(!gr.has_value());
 		ostringstream printed;
 		gr.report().print(printed);
