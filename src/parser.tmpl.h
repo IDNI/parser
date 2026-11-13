@@ -675,12 +675,18 @@ size_t parser<C, T>::n_literals(const item& i) const {
 }
 template <typename C, typename T>
 std::pair<typename parser<C, T>::item, bool> parser<C, T>::get_conj(size_t set,
-	size_t prod, size_t con) const
+	size_t prod, size_t con, size_t from) const
 {
-	auto& cont = S[set];
-	for (auto it = cont.begin(); it != cont.end(); ++it)
-		if (it->prod == prod && it->con == con)
-			return { *it, true };
+	// A completed item decides, then the order of item, so the order of
+	// the set decides nothing.
+	const item* best = nullptr;
+	for (const item& x : S[set]) {
+		if (x.prod != prod || x.con != con || x.from != from) continue;
+		if (!best || (completed(x) && !completed(*best))
+			|| (completed(x) == completed(*best) && x < *best))
+			best = &x;
+	}
+	if (best) return { *best, true };
 	return { item(0, 0, 0, 0, 0), false };
 }
 template <typename C, typename T>
@@ -1262,8 +1268,9 @@ bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
 		}
 		if (kind & g.cc_kind)
 			return !at_end && !g.char_class_check(l, ch);
-		if (l.n() >= g.first_sets_.size()) return true;
-		const auto& s = g.first_sets_[l.n()];
+		const auto& sets = first_sets();
+		if (l.n() >= sets.size()) return true;
+		const auto& s = sets[l.n()];
 		const size_t k = g.first_char_index(ch);
 		if (s.unknown || (!at_end && (k == SIZE_MAX || s.chars[k])))
 			return true;
@@ -1285,8 +1292,9 @@ typename parser<C, T>::first_fit parser<C, T>::first_fit_of(size_t p,
 		if (kind & g.eof_kind) return first_fit::no;
 		if (kind & g.cc_kind) return g.char_class_check(l, ch)
 			? first_fit::no : first_fit::yes;
-		if (l.n() >= g.first_sets_.size()) return first_fit::yes;
-		const auto& s = g.first_sets_[l.n()];
+		const auto& sets = first_sets();
+		if (l.n() >= sets.size()) return first_fit::yes;
+		const auto& s = sets[l.n()];
 		const size_t k = g.first_char_index(ch);
 		if (s.unknown || k == SIZE_MAX || s.chars[k]) return first_fit::yes;
 		if (!s.can_be_empty) return first_fit::no;
@@ -1338,8 +1346,10 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 		if (regular_scan_.size() <= nt) regular_scan_.resize(nt + 1);
 		const std::uint8_t longest = !po.regular_longest_end ? 2
 			: ri.longest.contains(nt) ? 1 : ri.undecided.contains(nt) ? 0 : 2;
-		regular_scan_[nt] = { &d, g.regular_leaf_production(nt), false,
-			longest };
+		const auto l = ri.live.find(nt);
+		regular_scan_[nt] = { &d, l == ri.live.end() || l->second == e
+				? nullptr : &ri.store.automaton(l->second),
+			g.regular_leaf_production(nt), false, longest };
 		MC(if (longest == 1) count(cnt.regular_longest_rules);)
 	};
 	if (!span_root_) {
@@ -1362,29 +1372,78 @@ void parser<C, T>::keep_longest_end(size_t nt, regular_scan_entry& r,
 		r.longest = g.regular_longest(regular_start_, nt) ? 1 : 2;
 		MC(if (r.longest == 1) count(cnt.regular_longest_rules);)
 	}
+	// After a shorter end, a conjunct of the next rule keeps its items alive
+	// alone, so the window replay of a conjunction grammar keeps each end.
+	if (error_window_ && any_conj) return;
 	if (r.longest == 1 && ends.size() > 1) {
 		MC(count(cnt.regular_longest_dropped, ends.size() - 1);)
 		ends.erase(ends.begin(), ends.end() - 1);
 	}
 }
+// The scans of a run start in the order of the positions, so the spans stay
+// sorted. A span that ends 3 sets before a scan start never holds the window.
+template <typename C, typename T>
+void parser<C, T>::note_scan_span(size_t from, size_t steps, bool ended) {
+	// The terminal that stops a scan stops the items inside it too, unless
+	// the input ends first.
+	const size_t read = ended ? steps + 1 : steps;
+	if (read < 3) return;
+	const size_t to = from + read - 2;
+	if (error_window_ && from < error_window_ && to >= error_window_)
+		window_missed_ = true;
+	if (!scan_spans_.empty() && from <= scan_spans_.back().second) {
+		auto& last = scan_spans_.back();
+		last.second = std::max(last.second, to);
+		return;
+	}
+	size_t old = 0;
+	while (old != scan_spans_.size() && scan_spans_[old].second + 2 < from)
+		++old;
+	scan_spans_.erase(scan_spans_.begin(),
+		scan_spans_.begin() + static_cast<std::ptrdiff_t>(old));
+	scan_spans_.push_back({ from, to });
+}
+// The error report reads the last set with an item and the set before it.
+// The item engine has items inside a scanned span, so a window in a span
+// starts with the span.
+template <typename C, typename T>
+size_t parser<C, T>::error_window_of(size_t reach) const {
+	size_t w = reach > 2 ? reach - 2 : 0;
+	for (auto it = scan_spans_.rbegin(); it != scan_spans_.rend(); ++it)
+		if (it->first < w && w <= it->second) w = it->first;
+	return w;
+}
 template <typename C, typename T>
 template <typename Ends>
 size_t parser<C, T>::regular_ends(const regular_scan_entry& r, size_t n,
-	Ends& ends, bool& universal)
+	Ends& ends, bool& universal, size_t& span, bool& ended)
 {
 	const std::optional<T> prev = n ? std::optional<T>(in_->tat(n - 1))
 		: in_->before;
 	// a span parse sees the terminal after its span, and uses no end past it
-	std::optional<size_t> last;
-	auto next = [&](size_t k) -> std::optional<T> {
-		if (in_->tavail(n + k)) return in_->tat(n + k);
-		if (!last) last = k;
-		return k == *last ? in_->after : std::nullopt;
+	auto reader = [this, n](std::optional<size_t>& last, bool& end) {
+		end = false;
+		return [this, n, &last, &end](size_t k) -> std::optional<T> {
+			if (in_->tavail(n + k)) return in_->tat(n + k);
+			if (!last) last = k;
+			if (k == *last && in_->after) return in_->after;
+			return end = true, std::nullopt;
+		};
 	};
-	const size_t steps = r.d->ends_from(prev, next, [&](size_t k) {
-		ends.push_back(static_cast<typename Ends::value_type>(k)); },
+	std::optional<size_t> last;
+	const size_t steps = r.d->ends_from(prev, reader(last, ended),
+		[&](size_t k) {
+			ends.push_back(static_cast<typename Ends::value_type>(k)); },
 		&universal);
 	if (last) std::erase_if(ends, [&](size_t k) { return k > *last; });
+	span = steps;
+	if (!r.live || universal) return steps;
+	std::optional<size_t> live_last;
+	bool open = false;
+	span = r.live->ends_from(prev, reader(live_last, ended),
+		[](size_t) {}, &open);
+	// a conjunct that reads each continuation holds each later set
+	if (open) span = SIZE_MAX / 4, ended = false;
 	return steps;
 }
 template <typename C, typename T>
@@ -1400,13 +1459,14 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 		return true;
 	}
 	MC(count(cnt.regular_scan_runs);)
-	bool universal = false;
+	bool universal = false, ended = false;
+	size_t span = 0;
 	std::vector<size_t> ends;
-	const size_t steps = regular_ends(r, n, ends, universal);
+	[[maybe_unused]] const size_t steps = regular_ends(r, n, ends, universal, span, ended);
 	MC(count(cnt.regular_scan_steps, steps);)
-	(void) steps;
 	// Earley handles every continuation without a scan of the whole suffix.
 	if (universal) { r.earley = true; return false; }
+	note_scan_span(n, span, ended);
 	cache_insert(nt, n, i);
 	keep_longest_end(nt, r, ends);
 	for (size_t k : ends) {
@@ -1962,7 +2022,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		gcready.clear(), sorted_citem.clear(),
 		rsorted_citem.clear(), complete_memo.clear(),
 		dyn_child_span.clear(), groups_.clear(), done_nts_.clear(),
-		parked_next_.clear(), empty_memo_.clear();
+		parked_next_.clear(), empty_memo_.clear(), scan_spans_.clear();
 	clear_open_waiters();
 	empty_memo_pos_ = SIZE_MAX;
 	dyn_child_ids.clear();
@@ -2000,6 +2060,12 @@ parser<C, T>::result parser<C, T>::_parse() {
 	do {
 		if ((new_pos = (cn != in_->pos()))) cn = in_->pos();
 		n = error_replay_ ? replay_pos : in_->tpos();
+		// The error report reads the full chart of the window.
+		if (error_replay_ && error_window_ && n == error_window_) {
+			window_entered_ = true;
+			po.first_sets = po.regular_scan = false;
+			regular_scan_.clear(), pack_chart_ = false;
+		}
 		// a replay past the read position reads the input as a first run
 		const bool read_pos = !error_replay_ || n == in_->tpos();
 		bool at_end = read_pos && in_->teof();
@@ -2073,6 +2139,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 					revisit_.push_back(k);
 			}
 			done = cur.size();
+			MC(if (count_replay_ && error_replay_ && !po.first_sets
+				&& regular_scan_.empty())
+				cnt.error_replay_items += snapshot_.size();)
 			//DBGP(print(std::cout << "\nto process:\n", snapshot_);)
 			for (const item& x : snapshot_) {
 				DBGP(print(std::cout << "----------------------"
@@ -2188,6 +2257,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 	} while (error_replay_ ? replay_pos++ < in_->tpos()
 		|| (in_->tnext() && (replay_pos = in_->tpos(), true))
 		: in_->tnext());
+	// a replay can stop before the read position, and the error report
+	// reads each row up to it
+	ensure_chart_rows(in_->tpos() + 1);
 	};
 
 	// An accept of the recognizer gives the result and the tree. A reject
@@ -2195,7 +2267,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	std::optional<bool> lr0_found;
 	lr0_.reset();
 	// a failed allocation of an earlier replay leaves the flag set
-	error_replay_ = false;
+	error_replay_ = use_live_first_ = false;
 	if (lr0_applies()) {
 		auto _ = report_.open_if(po.measure_scopes, label::lr0_recognizer);
 		lr0_found = lr0_recognize();
@@ -2291,16 +2363,42 @@ parser<C, T>::result parser<C, T>::_parse() {
 			&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty()))
 		{
 			// First sets and a failed DFA scan can hide a longer
-			// partial prefix.
+			// partial prefix. The sets before the window give no item
+			// of the report, so the replay builds them in the fast mode.
 			const auto saved = po;
-			po.regular_scan = false;
-			po.first_sets = po.measure_counters = po.measure_scopes
+			po.measure_counters = po.measure_scopes
 				= po.measure_each_pos = false;
+			MC(count_replay_ = saved.measure_counters;)
 			error_replay_ = true;
-			run_earley();
+			error_window_ = po.enable_gc ? 0 : error_window_of(
+				lr0_skip ? lr0_reach_ : chart_reach_);
+			window_entered_ = window_missed_ = false;
+			// A conjunct that cannot complete its rule still has live
+			// items, and the window and the lines read them.
+			if (error_window_ && any_conj && po.first_sets) {
+				if (live_first_changes_ != g.changes())
+					live_first_sets_ = g.make_first_sets(
+						grammar<C, T>::first_join::any),
+					live_first_changes_ = g.changes();
+				use_live_first_ = true;
+			}
+			if (error_window_) run_earley();
+			use_live_first_ = false;
+			// The recognizer can reach further than the item engine, so a
+			// window can hold no item.
+			const bool no_item = std::none_of(S.rbegin(), S.rend(),
+				[](const auto& row) { return row.size() != 0; });
+			if (!window_entered_ || window_missed_ || no_item) {
+				error_window_ = 0;
+				po.regular_scan = po.first_sets = false;
+				run_earley();
+			}
 			err = get_stopped_error();
-			error_replay_ = false;
+			error_window_ = 0;
+			error_replay_ = count_replay_ = false;
 			po = saved;
+			MC(if (po.measure_counters) report_.count(
+				label::error_replay_items, cnt.error_replay_items);)
 		} else err = get_stopped_error();
 	}
 	MC(count_positions();)
@@ -2648,16 +2746,24 @@ std::vector<typename parser<C, T>::item> parser<C, T>::back_track(
 	while (true) {
 	//cerr<< S[cur.from].size() << " " << "(" << cur.from << " " << cur.set <<") ";
 	//cerr<< get_nt(cur)<< " "<< g[cur.prod][cur.con] << endl
-		auto pit = std::find_if(S[cur.from].begin(), S[cur.from].end(),
-			[&](const item& a)
-		{
+		const lit<C, T> head = get_nt(cur);
+		auto waits = [&](const item& a) {
 			return !completed(a) && exists.find(a) == exists.end()
-				&& get_lit(a) == get_nt(cur)
-				&& cur.from == a.set;
-		});
-		if (pit != S[cur.from].end()) cur = *pit, exists.insert(cur);
-		else break;
-		ret.push_back(*pit);
+				&& get_lit(a) == head && cur.from == a.set;
+		};
+		// A packed set keeps its waiters only in the waiter index. The
+		// smallest origin decides, so no mode reads the order of a set.
+		if (cur.from >= cache.size() || !head.nt()) break;
+		const auto& v = cache[cur.from];
+		const auto [lo, hi] = waiters_of(v, head.n());
+		const item* next = nullptr;
+		for (size_t k = lo; k != hi; ++k)
+			if (!dead(v[k]) && waits(v[k].it)
+				&& (!next || origin_first(v[k].it, *next)))
+				next = &v[k].it;
+		if (!next) break;
+		cur = *next, exists.insert(cur);
+		ret.push_back(cur);
 	}
 	return ret;
 }
@@ -2775,6 +2881,8 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 				break;
 			}
 		}
+		// the item of each line of err.expv
+		std::vector<item> keys;
 		// smallest length item that may be used as delimiter
 		for (const item& t : S[i]) {
 			//DBG(print(std::cout << "t0 = ", t) << "\n";)
@@ -2784,7 +2892,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 			item x(t);
 			if (g.conjunctive(t.prod)) {
 				for (size_t c = 0; c != g.n_conjs(t.prod); ++c){
-					auto[cit,ok] = get_conj(t.set,t.prod,c);
+					auto[cit,ok] = get_conj(t.set,t.prod,c,t.from);
 					//DBGP(std::cout << "c: " << c << " ok: " << ok;)
 					//DBGP(if (ok) print(std::cout<< " cit: ", cit);)
 					//DBGP(std::cout << std::endl;)
@@ -2794,6 +2902,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 						//DBG(print(std::cout << "x = ", x) << "\n";)
 						err.expv.emplace_back(
 							item2_ept(x));
+						keys.push_back(x);
 						auto bv = back_track(t);
 						for (const item& b : bv)
 							err.expv.back()
@@ -2812,11 +2921,24 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 					}
 				//DBG(std::cout << "err2 " << std::endl;)
 				err.expv.emplace_back(item2_ept(x));
+				keys.push_back(x);
 				auto bv = back_track(x);
 				for (const item& b : bv) err.expv.back()
 						.bktrk.emplace_back(item2_ept(b));
 			}
 		}
+		// The order of item gives the order of the lines, so no mode
+		// reads the order of the set. A stable sort can hide a failed
+		// allocation, and equal items give equal lines.
+		std::vector<size_t> order(keys.size());
+		for (size_t k = 0; k != order.size(); ++k) order[k] = k;
+		std::sort(order.begin(), order.end(), [&keys](size_t a, size_t b) {
+			return keys[a] < keys[b] || (!(keys[b] < keys[a]) && a < b);
+		});
+		std::vector<typename error::exp_prod_t> sorted;
+		sorted.reserve(order.size());
+		for (size_t k : order) sorted.push_back(std::move(err.expv[k]));
+		err.expv.swap(sorted);
 		if (!unexp_neg)
 			err.unexp = lits<C, T>{ { in.tat(i) } },
 				err.loc = i;

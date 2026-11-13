@@ -58,7 +58,7 @@ There are three `info_lvl`'s of details you can obtain:
 		INFO_ROOT_CAUSE
 	};
 ```
-Default is `INFO_ROOT_CAUSE`.
+Default is `INFO_DETAILED`.
 
 
 ## example
@@ -68,23 +68,26 @@ See [basic arithmetic calculator](../examples/basic_arithmetic/main.cpp) example
 With `INFO_DETAILED` we get the following error for entering `"1-"` as an input
 
 ```
-Syntax Error: Unexpected end of file at 1:3 (3): 1-
+Syntax Error: Unexpected end of file at 1:3 (3): 1-\xff
 ...expecting space due to (ws => • space ws [2,2])
-...expecting '(' due to (factor => • '(' ws expr1 ws ')' [2,2])
+...expecting '(' due to (expr => • '(' ws expr ws ')' [2,2])
+...expecting '+' due to (pos => • '+' ws expr [2,2])
+...expecting '-' due to (neg => • '-' ws expr [2,2])
 ...expecting digit due to (integer => • digit integer1 [2,2])
-...expecting '-' due to (neg => • '-' ws factor [2,2])
-...expecting '+' due to (pos => • '+' ws factor [2,2])
 ```
 
 For input `"5@2"` we get
 ```
 Syntax Error: Unexpected '@' at 1:2 (2): 5@
-...expecting '+' due to (add => expr1 ws • '+' ws expr2 [0,1])
-...expecting '-' due to (sub => expr1 ws • '-' ws expr2 [0,1])
-...expecting '*' due to (mul => expr2 ws • '*' ws factor [0,1])
 ...expecting space due to (ws => • space ws [1,1])
-...expecting '-' due to (div => expr2 ws • '-' ws factor [0,1])
+...expecting '*' due to (mul => expr ws • '*' ws expr [0,1])
+...expecting '/' due to (div => expr ws • '/' ws expr [0,1])
+...expecting '+' due to (add => expr ws • '+' ws expr [0,1])
+...expecting '-' due to (sub => expr ws • '-' ws expr [0,1])
 ...expecting digit due to (integer1 => • digit integer1 [1,1])
 ```
+
+The lines come in the order of their items: the position, the production and
+the origin. So each parse mode gives the same text.
 
 `INFO_BASIC` level prints just the first line (without lines containing what was expected)
