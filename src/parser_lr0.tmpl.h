@@ -910,11 +910,15 @@ lr0_automaton<C, T>& parser<C, T>::lr0_automaton_of(size_t start) {
 	}
 	return *k.a;
 }
-// The build of a binarized tree reads the incomplete items.
+// The build of a binarized tree reads the incomplete items. A start with only
+// negated conjuncts accepts when its item is missing, and the recognizer
+// accepts only on a completed start.
 template <typename C, typename T>
 bool parser<C, T>::lr0_applies() const {
 	return po.lr0_states && po.tree_path == parse_tree_path::bintree_path
-		&& o.dynamic_grow_nts.empty() && !in_->isstream() && !o.binarize;
+		&& o.dynamic_grow_nts.empty() && !in_->isstream() && !o.binarize
+		&& !g.start_has_negation_only(po.start != SIZE_MAX
+			? g.nt(po.start) : g.start_literal());
 }
 template <typename C, typename T>
 std::optional<bool> parser<C, T>::lr0_recognize() {
