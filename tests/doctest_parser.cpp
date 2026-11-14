@@ -2319,6 +2319,57 @@ TEST_SUITE("bintree inline of a deep tree") {
 		CHECK(made_1000 > 0);
 		CHECK(made_2000 <= made_1000 * 5 / 2);
 	}
+
+	TEST_CASE("the build with build shaping inlines a tree 100000 levels deep") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(nested_inline_tgf));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const string input = nested_input(100000);
+		plain_parser p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), {
+			.tree_path = parse_tree_path::bintree_path,
+			.enable_gc = false, .build_shaping = &g.opt().shaping });
+		REQUIRE(r.found);
+		tref t = r.get_bintree();
+		REQUIRE(t != nullptr);
+		REQUIRE(tree::get(t).value.first == nts("start"));
+		string kept;
+		for (tref c : tree::get(t).children()) {
+			REQUIRE(tree::get(c).is_t());
+			kept += tree::get(c).value.first.t();
+		}
+		CHECK(kept == input);
+	}
+
+	TEST_CASE("the build with build shaping makes a linear count of nodes") {
+		// other characters than the cases above, so the store holds none
+		// of the shaped trees of this case before its count
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@inline m.\nstart => m.\nm => '[' m ']' | 'y'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		plain_parser p(g, make_parser_options());
+		auto made = [&p, &g](size_t depth) {
+			string input(depth, '[');
+			input += 'y';
+			input += string(depth, ']');
+			const size_t before = tree::node_count();
+			auto r = p.parse(input.c_str(), input.size(), {
+				.tree_path = parse_tree_path::bintree_path,
+				.enable_gc = false,
+				.build_shaping = &g.opt().shaping });
+			REQUIRE(r.found);
+			REQUIRE(r.get_bintree() != nullptr);
+			return tree::node_count() - before;
+		};
+		const size_t made_1000 = made(1000);
+		const size_t made_2000 = made(2000);
+		// the root keeps 2001 terminals
+		CHECK(made_1000 > 2001);
+		CHECK(made_2000 <= made_1000 * 5 / 2);
+	}
 }
 
 TEST_SUITE("bintree tree path inline of a deep tree") {
