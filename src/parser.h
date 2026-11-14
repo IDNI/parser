@@ -707,8 +707,7 @@ public:
 	bool nullable(lit<C, T> l) const;
 	/// The negation cycles of the enabled productions. A parse fails
 	/// while a cycle on the empty string is an error here. A cycle over
-	/// a longer span is a warning. An enabled production with negations
-	/// only below the start is an error here too.
+	/// a longer span is a warning.
 	const idni::diagnostics::report& negation_cycles() const;
 	/// Names of @p ids, where generated helper names (`__`) show only
 	/// when no user-facing names are present.
@@ -787,6 +786,14 @@ public:
 	/// True when a production of @p start has only negated conjuncts. Such
 	/// a start accepts an input that no item of the chart reaches.
 	bool start_has_negation_only(const lit<C, T>& start) const;
+	/// The heads of the enabled productions with negations only that a
+	/// parse from @p start reaches. Only @p start itself is valid, and only
+	/// when no reached production uses it, because its span is the input.
+	const std::set<size_t>& negation_only_errors(const lit<C, T>& start)
+		const;
+	/// The error for negation_only_errors(), empty when it has no head.
+	const idni::diagnostics::report& negation_only_report(
+		const lit<C, T>& start) const;
 	/// Returns the starting nonterminal literal.
 	const lit<C, T>& start_literal() const;
 	/// Returns true if the production rule with index p is a character class function.
@@ -960,10 +967,6 @@ private:
 	/// string, and a warning for each cycle of the enabled productions
 	/// through a negated conjunct whose steps can stay on one span.
 	void check_negation_cycles();
-	/// Keeps an error for each enabled production with negations only
-	/// that is not a production of the start. Such a production has no
-	/// span to check.
-	void check_negation_only();
 	/// Collects the nonterminals of the enabled productions that match
 	/// the empty span only where a lookaround holds.
 	void compute_lookaround_nullables();
@@ -1164,16 +1167,24 @@ private:
 	/// ((size_t)-1, (size_t)-1) outside a firing.
 	std::pair<size_t, size_t> active_grow_ =
 		{ static_cast<size_t>(-1), static_cast<size_t>(-1) };
-	/// The errors and the warnings of check_negation_cycles() and of
-	/// check_negation_only().
+	/// The errors and the warnings that check_negation_cycles() keeps.
 	idni::diagnostics::report cycle_report_ = {};
 	/// The results of regular() by the start nonterminal, SIZE_MAX for a
 	/// start that is not a nonterminal. A node of the map does not move.
 	mutable std::map<size_t, regular_info<T>> regular_ = {};
-	/// The results of start_has_negation_only() for the count changes_
-	/// in negation_only_changes_.
+	/// The results of start_has_negation_only() and of
+	/// negation_only_errors() for the count changes_ in
+	/// negation_only_changes_, by the start.
 	mutable std::map<size_t, bool> negation_only_ = {};
+	struct negation_only_check {
+		std::set<size_t> heads;
+		idni::diagnostics::report rep;
+	};
+	mutable std::map<size_t, negation_only_check> negation_only_checks_ = {};
 	mutable size_t negation_only_changes_ = SIZE_MAX;
+	void sync_negation_only() const;
+	const negation_only_check& negation_only_of(const lit<C, T>& start)
+		const;
 	void compute_regular(regular_info<T>& ri, const lit<C, T>& from) const;
 	/// Proves the regular nonterminals whose scan can give the longest end
 	/// only, with the lookaround sets and the class sets of compute_regular.

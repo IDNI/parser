@@ -1729,7 +1729,9 @@ bool parser<C, T>::matches(const C* data, size_t size, parse_options popts) {
 	const lit<C, T> start = popts.start != SIZE_MAX ? g.nt(popts.start)
 		: g.start_literal();
 	// the parse gives these errors, so it decides them
-	if (popts.regular_scan && start.nt() && !g.negation_cycles().has_error()) {
+	if (popts.regular_scan && start.nt() && !g.negation_cycles().has_error()
+		&& !g.negation_only_report(start).has_error())
+	{
 		input in(data, size, popts.max_length, o.codec.decode, popts.eof);
 		if (in.known_length() < static_cast<size_t>(UINT32_MAX)) {
 			const regular_match_result m = regular_match(in, start.n(), 0,
@@ -1824,6 +1826,15 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// position, so the grammar gives none
 	if (g.negation_cycles().has_error()) {
 		report_.append(g.negation_cycles());
+		result r = failed_result();
+		po = o.parse_opts;
+		return r;
+	}
+	// a production with negations only and no span to check has no answer
+	if (const auto& neg = g.negation_only_report(po.start != SIZE_MAX
+		? g.nt(po.start) : g.start_literal()); neg.has_error())
+	{
+		report_.append(neg);
 		result r = failed_result();
 		po = o.parse_opts;
 		return r;
