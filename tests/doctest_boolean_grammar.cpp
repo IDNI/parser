@@ -10,6 +10,8 @@
 #include "testing.h"
 #include "recoders.h"
 
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <sstream>
 
@@ -206,10 +208,11 @@ TEST_SUITE("boolean grammar: a production with negations only") {
 		ps(x, ~(a + b));
 		ps(y, ~a & ~b);
 		grammar<char> g(nts, ps, start, {}, make_grammar_options());
-		CHECK(g.negation_cycles().has_error());
-		CHECK(has_message(g.negation_cycles(),
+		const auto& rep = g.negation_only_report(g.start_literal());
+		CHECK(rep.has_error());
+		CHECK(has_message(rep,
 			parser_strings::messages::negation_only_below_start));
-		CHECK(has_message(g.negation_cycles(), "(name=x, y)"));
+		CHECK(has_message(rep, "(name=x, y)"));
 		parser<char> p(g, make_parser_options());
 		for (bool lr0 : { true, false })
 		for (const string in : { "ab", "xyz", "", "cc", "ca" }) {
@@ -247,6 +250,195 @@ TEST_SUITE("boolean grammar: a production with negations only") {
 			CHECK(p.parse(s, po).found == ok);
 			po.stop_at_dead = false;
 			CHECK(p.parse(in.data(), in.size(), po).found == ok);
+		}
+	}
+
+	// Each parse from @p start, with both engines and as a span.
+	static void check_verdicts(grammar<char>& g, size_t start,
+		const vector<pair<string, bool>>& rows)
+	{
+		parser<char> p(g, make_parser_options());
+		for (bool lr0 : { true, false })
+		for (const auto& [in, ok] : rows) {
+			CAPTURE(lr0);
+			CAPTURE(in);
+			parser<char>::parse_options po;
+			po.lr0_states = lr0;
+			po.start = start;
+			auto r = p.parse(in.data(), in.size(), po);
+			CHECK(r.found == ok);
+			CHECK_FALSE(has_message(r.report(),
+				parser_strings::messages::negation_only_below_start));
+			auto s = p.parse_span(vector<char>(in.begin(), in.end()), start,
+				nullopt, nullopt, po);
+			CHECK(s.found == ok);
+		}
+	}
+	static void check_refused(grammar<char>& g, size_t start,
+		const vector<string>& inputs)
+	{
+		parser<char> p(g, make_parser_options());
+		for (bool lr0 : { true, false })
+		for (const string& in : inputs) {
+			CAPTURE(lr0);
+			CAPTURE(in);
+			parser<char>::parse_options po;
+			po.lr0_states = lr0;
+			po.start = start;
+			auto r = p.parse(in.data(), in.size(), po);
+			CHECK_FALSE(r.found);
+			CHECK(has_message(r.report(),
+				parser_strings::messages::negation_only_below_start));
+			auto s = p.parse_span(vector<char>(in.begin(), in.end()), start,
+				nullopt, nullopt, po);
+			CHECK_FALSE(s.found);
+			CHECK(has_message(s.report(),
+				parser_strings::messages::negation_only_below_start));
+		}
+	}
+
+	TEST_CASE("a parse start that uses the grammar start with negations only "
+		"fails with the error")
+	{
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start")), y(nts("y"));
+		prods<char> a('a'), b('b'), q('q');
+		ps(start, ~(a + b));
+		ps(y, q + start);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		CHECK(g.negation_only_errors(g.start_literal()).empty());
+		check_verdicts(g, g.start_literal().n(),
+			{ { "xyz", true }, { "ab", false }, { "", true } });
+		const lit<char> yl = y.to_lit();
+		CHECK(has_message(g.negation_only_report(yl), "(name=start)"));
+		check_refused(g, yl.n(), { "qab", "qxyz", "q" });
+	}
+
+	TEST_CASE("a start that a production uses with negations only fails with "
+		"the error")
+	{
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start"));
+		prods<char> a('a'), b('b'), x('x'), y('y'), l('('), r(')');
+		ps(start, ~(a + b) & ~(l + a + b + r) & ~(l + x + y + r)
+			| (l + start + r));
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		CHECK(g.negation_only_errors(g.start_literal()).contains(
+			g.start_literal().n()));
+		check_refused(g, g.start_literal().n(),
+			{ "(xy)", "((xy))", "ab", "xy", "" });
+	}
+
+	TEST_CASE("a parse start with negations only below another grammar "
+		"start is valid")
+	{
+		nonterminals<char> nts;
+		prods<char> ps, s(nts("s")), y(nts("y"));
+		prods<char> a('a'), b('b'), c('c');
+		ps(s, a | (c + y));
+		ps(y, ~(a + b));
+		grammar<char> g(nts, ps, s, {}, make_grammar_options());
+		check_refused(g, g.start_literal().n(), { "cab", "cxyz", "a" });
+		check_verdicts(g, y.to_lit().n(), { { "xyz", true },
+			{ "ab", false }, { "", true }, { "abc", true } });
+	}
+
+	TEST_CASE("a guard change gives the error and takes it back") {
+		const string rules = "start => ~\"ab\" & ~\"(ab)\" & ~\"(xy)\".\n"
+			"start[g] => '(' start ')'.\n";
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, rules);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const lit<char> s = g.start_literal();
+		parser<char> p(g, make_parser_options());
+		auto refused = [&](bool error) {
+			CHECK(g.negation_only_report(s).has_error() == error);
+			for (bool lr0 : { true, false }) {
+				CAPTURE(lr0);
+				parser<char>::parse_options po;
+				po.lr0_states = lr0;
+				auto r = p.parse("(xy)", 4, po);
+				CHECK_FALSE(r.found);
+				CHECK(has_message(r.report(), parser_strings::messages
+					::negation_only_below_start) == error);
+			}
+		};
+		refused(false);
+		g.productions_enable("g");
+		refused(true);
+		g.productions_disable("g");
+		refused(false);
+		g.set_enabled_productions({ "g" });
+		refused(true);
+		g.set_enabled_productions({});
+		refused(false);
+		nonterminals<char> on_nts;
+		auto on = tgf<char>::from_string(on_nts, "@enable g.\n" + rules);
+		CHECK_FALSE(on.has_value());
+		CHECK(on.report().error_attr(parser_strings::label::line) == 2);
+		CHECK(on.report().error_attr(parser_strings::label::col) == 10);
+	}
+
+	TEST_CASE("the stream and the file entry points give the error") {
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start")), y(nts("y"));
+		prods<char> a('a'), b('b'), q('q');
+		ps(start, ~(a + b));
+		ps(y, q + start);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const auto path = filesystem::temp_directory_path()
+			/ "tau_parser_negation_only_entry.txt";
+		for (const string in : { "qab", "qxyz" }) {
+			{
+				ofstream f(path, ios::binary | ios::trunc);
+				f << in;
+			}
+			for (bool lr0 : { true, false }) {
+				CAPTURE(in);
+				CAPTURE(lr0);
+				parser<char>::parse_options po;
+				po.lr0_states = lr0;
+				po.start = y.to_lit().n();
+				istringstream s(in);
+				auto rs = p.parse(s, po);
+				CHECK_FALSE(rs.found);
+				CHECK(has_message(rs.report(), parser_strings::messages
+					::negation_only_below_start));
+				auto rf = p.parse(path.string(), po);
+				CHECK_FALSE(rf.found);
+				CHECK(has_message(rf.report(), parser_strings::messages
+					::negation_only_below_start));
+			}
+		}
+		filesystem::remove(path);
+	}
+
+	TEST_CASE("matches() gives no match for such a grammar") {
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start")), y(nts("y"));
+		prods<char> a('a'), b('b'), q('q');
+		ps(start, ~(a + b));
+		ps(y, q + start);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		for (bool scan : { true, false })
+		for (bool lr0 : { true, false }) {
+			CAPTURE(scan);
+			CAPTURE(lr0);
+			parser<char>::parse_options po;
+			po.regular_scan = scan;
+			po.lr0_states = lr0;
+			po.start = y.to_lit().n();
+			CHECK_FALSE(p.matches("qxyz", 4, po));
+			CHECK_FALSE(p.matches("qab", 3, po));
+			CHECK_FALSE(p.matches("q", 1, po));
+			// the grammar start keeps the verdict of the parse
+			po.start = g.start_literal().n();
+			CHECK(p.matches("xyz", 3, po));
+			CHECK(p.matches("", 0, po));
+			CHECK_FALSE(p.matches("ab", 2, po));
 		}
 	}
 }
