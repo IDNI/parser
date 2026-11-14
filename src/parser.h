@@ -707,7 +707,8 @@ public:
 	bool nullable(lit<C, T> l) const;
 	/// The negation cycles of the enabled productions. A parse fails
 	/// while a cycle on the empty string is an error here. A cycle over
-	/// a longer span is a warning.
+	/// a longer span is a warning. An enabled production with negations
+	/// only below the start is an error here too.
 	const idni::diagnostics::report& negation_cycles() const;
 	/// Names of @p ids, where generated helper names (`__`) show only
 	/// when no user-facing names are present.
@@ -959,6 +960,10 @@ private:
 	/// string, and a warning for each cycle of the enabled productions
 	/// through a negated conjunct whose steps can stay on one span.
 	void check_negation_cycles();
+	/// Keeps an error for each enabled production with negations only
+	/// that is not a production of the start. Such a production has no
+	/// span to check.
+	void check_negation_only();
 	/// Collects the nonterminals of the enabled productions that match
 	/// the empty span only where a lookaround holds.
 	void compute_lookaround_nullables();
@@ -1159,7 +1164,8 @@ private:
 	/// ((size_t)-1, (size_t)-1) outside a firing.
 	std::pair<size_t, size_t> active_grow_ =
 		{ static_cast<size_t>(-1), static_cast<size_t>(-1) };
-	/// The errors and the warnings that check_negation_cycles() keeps.
+	/// The errors and the warnings of check_negation_cycles() and of
+	/// check_negation_only().
 	idni::diagnostics::report cycle_report_ = {};
 	/// The results of regular() by the start nonterminal, SIZE_MAX for a
 	/// start that is not a nonterminal. A node of the map does not move.

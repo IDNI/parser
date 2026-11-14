@@ -1051,6 +1051,7 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	// a guard change can open or close a cycle, and each grammar change
 	// ends here
 	check_negation_cycles();
+	check_negation_only();
 	regular_.clear();
 	check_long_lookaheads();
 }
@@ -2259,6 +2260,24 @@ void grammar<C, T>::check_negation_cycles() {
 			{{ idni::parser_strings::label::name,
 				nonterminal_name_list(members[c]) }});
 	}
+}
+template <typename C, typename T>
+void grammar<C, T>::check_negation_only() {
+	std::set<size_t> heads;
+	for (const auto& [head, ps] : ntsm) {
+		if (!head.nt() || (start.nt() && head.n() == start.n())) continue;
+		for (size_t p : ps) {
+			const auto& cs = G[p].second;
+			if (!cs.empty() && std::all_of(cs.begin(), cs.end(),
+				[](const lits<C, T>& c) { return c.neg; }))
+				heads.insert(head.n());
+		}
+	}
+	if (!heads.empty())
+		cycle_report_.error(idni::diagnostics::code::invalid_argument,
+			idni::parser_strings::messages::negation_only_below_start,
+			{{ idni::parser_strings::label::name,
+				nonterminal_name_list(heads) }});
 }
 template <typename C, typename T>
 lit<C, T> grammar<C, T>::nt(size_t n) const { return lit<C, T>(n, &nts); }
