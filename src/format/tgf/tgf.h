@@ -410,15 +410,21 @@ private:
 			// @enable and @variant rebuild the grammar after its load
 			keep(gr.check_lookaheads());
 			keep(gr.check_regular());
-			check_negation_only(own_.get<std::string>("start"));
+			check_negation_only(gr);
 			return gr;
 		}
 		/// A start with negations only accepts each input that no negation
-		/// matches. Below the start, such a production has no span to check.
-		void check_negation_only(const std::string& start) {
+		/// matches. Below the start, also as a use of the start in a body,
+		/// such a production has no span to check.
+		void check_negation_only(const grammar<C, T>& gr) {
 			if (!diag) return;
+			const lit_t start = gr.start_literal();
+			const std::string name_of_start = start.to_std_string();
+			const bool start_valid = !start.nt()
+				|| !gr.negation_only_errors(start).contains(start.n());
 			for (const auto& [name, line, col] : negation_only_places_)
-				if (name == start) diag->warning(messages::negation_only, {
+				if (name == name_of_start && start_valid)
+					diag->warning(messages::negation_only, {
 					{ label::name, name },
 					{ label::line, line }, { label::col, col } });
 				else diag->error(code::invalid_argument,

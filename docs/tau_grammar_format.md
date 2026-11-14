@@ -135,7 +135,9 @@ A negation is a conjunct of a production. A negation inside a sequence, as in `a
 
 The positive conjunct of a production gives the span that its negations check. A production with negations only, as in `a => ~b & ~c.`, has no such span. The grammar load gives an error for it.
 
-A production of the start rule is the one exception, because its span is the whole input. A start production with negations only, as in `start => ~b & ~c.`, accepts each input that neither `b` nor `c` matches. The grammar load gives a warning for it.
+A production of the start rule of a parse is the one exception, because its span is the whole input. A start production with negations only, as in `start => ~b & ~c.`, accepts each input that neither `b` nor `c` matches. The grammar load gives a warning for it.
+
+The exception holds only when no production uses the start rule, because a use gives the start a span that is shorter than the input. So `start => ~b | '(' start ')'.` is an error. A parse with another start rule, for example with the option `--start`, applies the same rule to its own start. A production with negations only that this start reaches is an error of the parse.
 
 A negation must not depend on itself over one span of the input, as in `a => d & ~b. b => d & ~a.`. If an input reaches such a cycle, the parse fails. Its error names the span and the nonterminals of the cycle.
 

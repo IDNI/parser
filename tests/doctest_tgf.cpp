@@ -1785,7 +1785,9 @@ TEST_SUITE("tgf: the place of a negation") {
 			{ "start => 'a' (~'b').\n", 1, 15 },
 			{ "start => x.\nx => ~\"ab\".\n", 2, 6 },
 			{ "start => (~\"ab\") 'z'.\n", 1, 11 },
-			{ "@start s.\ns => 'a'.\nstart => ~'b'.\n", 3, 10 } };
+			{ "@start s.\ns => 'a'.\nstart => ~'b'.\n", 3, 10 },
+			{ "start => ~\"ab\" & ~\"(ab)\" & ~\"(xy)\" | '(' start ')'.\n",
+				1, 10 } };
 		for (const auto& [src, line, col] : cases) {
 			for (bool presplit : { false, true }) {
 				CAPTURE(src);
