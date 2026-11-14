@@ -187,6 +187,71 @@ TEST_SUITE("boolean grammar: basic negation") {
 }
 
 // ---------------------------------------------------------------------------
+// TEST SUITE: a production with negations only
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("boolean grammar: a production with negations only") {
+
+	static bool has_message(const diagnostics::report& r, string_view m) {
+		ostringstream os;
+		os << r;
+		return os.str().find(m) != string::npos;
+	}
+
+	TEST_CASE("below the start it is a grammar error and each parse fails") {
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start")), x(nts("x")), y(nts("y"));
+		prods<char> a('a'), b('b'), c('c');
+		ps(start, x | (c + y));
+		ps(x, ~(a + b));
+		ps(y, ~a & ~b);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		CHECK(g.negation_cycles().has_error());
+		CHECK(has_message(g.negation_cycles(),
+			parser_strings::messages::negation_only_below_start));
+		CHECK(has_message(g.negation_cycles(), "(name=x, y)"));
+		parser<char> p(g, make_parser_options());
+		for (bool lr0 : { true, false })
+		for (const string in : { "ab", "xyz", "", "cc", "ca" }) {
+			CAPTURE(lr0);
+			CAPTURE(in);
+			parser<char>::parse_options po;
+			po.lr0_states = lr0;
+			auto r = p.parse(in.data(), in.size(), po);
+			CHECK_FALSE(r.found);
+			CHECK(r.has_error());
+			CHECK(has_message(r.report(),
+				parser_strings::messages::negation_only_below_start));
+		}
+	}
+
+	TEST_CASE("a start production with negations only is valid") {
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start"));
+		prods<char> a('a'), b('b'), c('c'), d('d');
+		ps(start, ~(a + b) & ~(c + d));
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		CHECK_FALSE(g.negation_cycles().has_error());
+		parser<char> p(g, make_parser_options());
+		for (bool lr0 : { true, false })
+		for (const auto& [in, ok] : vector<pair<string, bool>>{
+			{ "xy", true }, { "ab", false }, { "cd", false },
+			{ "abc", true }, { "", true } })
+		{
+			CAPTURE(lr0);
+			CAPTURE(in);
+			parser<char>::parse_options po;
+			po.lr0_states = lr0;
+			CHECK(p.parse(in.data(), in.size(), po).found == ok);
+			istringstream s(in);
+			CHECK(p.parse(s, po).found == ok);
+			po.stop_at_dead = false;
+			CHECK(p.parse(in.data(), in.size(), po).found == ok);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
 // TEST SUITE: negation with nonterminals
 // ---------------------------------------------------------------------------
 

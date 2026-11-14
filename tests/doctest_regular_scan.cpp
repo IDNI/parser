@@ -1162,11 +1162,9 @@ TEST_SUITE("regular scan: the DFA match") {
 
 	// matches() gives the answer of the full parse, with the DFA when the
 	// start rule has a DFA match and with the parse else.
-	static void same_answer(const string& src, const vector<string>& inputs,
+	static void same_answer(grammar<char>& g, const vector<string>& inputs,
 		bool scanned)
 	{
-		nonterminals<char> nts;
-		auto g = grammar_of(nts, src);
 		P p(g);
 		const lit<char> s = g.start_literal();
 		for (const auto& in : inputs) {
@@ -1180,6 +1178,13 @@ TEST_SUITE("regular scan: the DFA match") {
 			no_scan.regular_scan = false;
 			CHECK(p.matches(in.data(), in.size(), no_scan) == full);
 		}
+	}
+	static void same_answer(const string& src, const vector<string>& inputs,
+		bool scanned)
+	{
+		nonterminals<char> nts;
+		auto g = grammar_of(nts, src);
+		same_answer(g, inputs, scanned);
 	}
 
 	TEST_CASE("a regular start rule runs its DFA") {
@@ -1197,6 +1202,18 @@ TEST_SUITE("regular scan: the DFA match") {
 	TEST_CASE("a start rule with a complement takes the parse") {
 		same_answer("start => ~\"ab\" & ~'b'.\n",
 			{ "ac", "ab", "a", "b", "acc", "" }, false);
+		// a grammar of C++ code has no load check, so the guard of the
+		// DFA rules keeps such a start with the parse
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start")), a('a'), b('b');
+		ps(start, ~(a + b) & ~b);
+		grammar<char> g(nts, ps, start, {});
+		REQUIRE_FALSE(g.negation_cycles().has_error());
+		same_answer(g, { "ac", "ab", "a", "b", "acc", "" }, false);
+		P p(g);
+		CHECK(p.parse("ac", 2).found);
+		CHECK_FALSE(p.parse("ab", 2).found);
+		CHECK_FALSE(p.parse("b", 1).found);
 	}
 
 	TEST_CASE("a parse with recognize-only builds no tree and no error") {
