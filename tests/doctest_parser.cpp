@@ -2485,6 +2485,61 @@ TEST_SUITE("forest graph of a deep tree") {
 		REQUIRE(tree::get(n).children_size() == 1);
 		CHECK(tree::get(n).first_tree().value.first.t() == 'x');
 	}
+
+	static const char* nested_tgf = "start => n.\nn => '(' n ')' | 'x'.\n";
+
+	static string nested_input(size_t depth) {
+		string input(depth, '(');
+		input += 'x';
+		input += string(depth, ')');
+		return input;
+	}
+
+	TEST_CASE("extract_graphs gives the graph of a forest 100000 levels deep") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(nested_tgf));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const string input = nested_input(100000);
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(r.found);
+		auto f = r.get_forest();
+		REQUIRE(f);
+		size_t graphs = 0, size = 0;
+		f->extract_graphs(f->root(), [&](auto& fg) {
+			++graphs, size = fg.size();
+			return true;
+		});
+		CHECK(graphs == 1);
+		CHECK(size == f->g.size());
+	}
+
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+	TEST_CASE("extract_graphs does work in proportion to the forest") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(nested_tgf));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g, make_parser_options());
+		auto steps = [&p](size_t depth) {
+			const string input = nested_input(depth);
+			auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+				parse_tree_path::forest_path, .enable_gc = false });
+			REQUIRE(r.found);
+			auto f = r.get_forest();
+			REQUIRE(f);
+			f->extract_graphs(f->root(), [](auto&) { return false; });
+			return f->last_extract_steps;
+		};
+		const size_t steps_1000 = steps(1000);
+		const size_t steps_2000 = steps(2000);
+		// each of the 1000 nodes n counts at least one time
+		CHECK(steps_1000 >= 1000);
+		CHECK(steps_2000 <= steps_1000 * 5 / 2);
+	}
+#endif
 }
 
 TEST_SUITE("forest traversal of a deep tree") {
