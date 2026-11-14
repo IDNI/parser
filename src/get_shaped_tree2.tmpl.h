@@ -50,24 +50,56 @@ tref parser<C, T>::result::inline_bintree_nodes(tref ref,
 	if (!ref) return nullptr;
 	const lit<C, T> amb = amb_node;
 	inline_table<C, T> to_inline(opts);
-	auto inliner = [&to_inline, &amb](tref n) {
-		const auto& t = tree::get(n);
-		// AMB protects children
-		if (t.value.first.nt() && t.value.first == amb) return n;
-		trefs ch;
-		bool changed = false;
-		for (tref c : t.children()) {
-			const auto& ct = tree::get(c);
-			if (to_inline(ct.value)) {
-				for (auto cc : ct.children()) ch.push_back(cc);
-				changed = true;
-			} else ch.push_back(c);
-		}
-		if (!changed) return n;
-		auto nn = tree::get(t.value, ch);
-		return nn;
+	auto is_amb = [&amb](const pnode& v) {
+		return v.first.nt() && v.first == amb;
 	};
-	return post_order<pnode>(ref).apply_unique(inliner);
+	// A node builds its children list through all its inlined descendants
+	// at once. A node for an inlined child would copy the lifted sibling
+	// chain again on each level, so nested inlined nodes cost d^2 nodes.
+	struct frame { tref n; size_t todo; size_t out; };
+	struct item { tref n; bool lift; };
+	typename bintree<pnode>::gc_pause pause_gc;
+	subtree_unordered_map<pnode, tref> done;
+	std::vector<frame> frames;
+	std::vector<item> todo;
+	trefs out;
+	auto push_children = [&todo](tref n, bool lift) {
+		const size_t at = todo.size();
+		for (tref c : tree::get(n).children()) todo.push_back({ c, lift });
+		std::reverse(todo.data() + at, todo.data() + todo.size());
+	};
+	auto open = [&](tref n) {
+		frames.push_back({ n, todo.size(), out.size() });
+		// AMB protects children
+		push_children(n, !is_amb(tree::get(n).value));
+	};
+	open(ref);
+	while (!frames.empty()) {
+		if (todo.size() > frames.back().todo) {
+			const item it = todo.back();
+			todo.pop_back();
+			const auto& ct = tree::get(it.n);
+			if (it.lift && to_inline(ct.value))
+				push_children(it.n, !is_amb(ct.value));
+			else if (auto d = done.find(it.n); d != done.end())
+				out.push_back(d->second);
+			else open(it.n);
+			continue;
+		}
+		const frame f = frames.back();
+		frames.pop_back();
+		auto ch = tree::get(f.n).children();
+		const tref res = std::equal(out.data() + f.out,
+				out.data() + out.size(), ch.begin(), ch.end())
+			? f.n
+			: tree::get(tree::get(f.n).value, out.data() + f.out,
+				out.size() - f.out);
+		if (!res) return nullptr;
+		out.resize(f.out);
+		done.emplace(f.n, res);
+		out.push_back(res);
+	}
+	return tree::base_t::get(out.front(), tree::get(ref).right_sibling());
 }
 template <typename C, typename T>
 tref parser<C, T>::result::inline_bintree_nodes(tref ref) const {
