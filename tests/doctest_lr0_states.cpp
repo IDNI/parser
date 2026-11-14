@@ -33,12 +33,14 @@ namespace {
 namespace lr0_alloc {
 
 std::atomic<std::size_t> new_calls = 0;
+std::atomic<std::size_t> new_bytes = 0;
 std::atomic<bool> count_new = false;
 std::atomic<std::size_t> fail_at = 0;
 
 struct allocation_scope {
 	explicit allocation_scope(std::size_t nth) {
 		new_calls = 0;
+		new_bytes = 0;
 		fail_at = nth;
 		count_new = true;
 	}
@@ -50,6 +52,7 @@ struct allocation_scope {
 
 void* allocate(std::size_t n) noexcept {
 	if (count_new && ++new_calls == fail_at) return nullptr;
+	if (count_new) new_bytes += n;
 	return std::malloc(n ? n : 1);
 }
 
@@ -892,6 +895,39 @@ TEST_SUITE("lr0 states: the grammar test files") {
 		INFO("allocations: short span " << short_span << ", long span "
 			<< long_span);
 		CHECK(long_span < short_span + 1000);
+	}
+
+	// The build parses the span of a scanned string again for its children.
+	TEST_CASE("the span parse of a long scanned string keeps no chart row "
+		"for each of its positions")
+	{
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, read_file("src/format/json/json.tgf"));
+		parser<char> p(g);
+		shaping_options s;
+		s.to_trim_children.insert(g.nt("str").n());
+		const parser<char>::parse_options po{ .build_shaping = &s,
+			.lr0_states = true };
+		auto bytes = [&](size_t len) {
+			const string in = "\"" + string(len, 'a') + "\"";
+			auto measured = po;
+			measured.measure_counters = true;
+			auto r = p.parse(in.data(), in.size(), measured);
+			REQUIRE(r.found);
+			REQUIRE(counter(r.report(), "regular span parses") > 0);
+			const string tree = text(r.get_bintree());
+			auto off = po;
+			off.lr0_states = false;
+			auto e = p.parse(in.data(), in.size(), off);
+			REQUIRE(e.found);
+			CHECK(text(e.get_bintree()) == tree);
+			lr0_alloc::allocation_scope count(0);
+			REQUIRE(p.parse(in.data(), in.size(), po).found);
+			return lr0_alloc::new_bytes.load();
+		};
+		const size_t short_span = bytes(1000);
+		const size_t long_span = bytes(100000);
+		CHECK(long_span < short_span + 99000 * 200);
 	}
 
 	TEST_CASE("the grammar of tgf parses its own grammar files") {
