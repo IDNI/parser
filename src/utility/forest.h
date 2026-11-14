@@ -290,6 +290,10 @@ public:
 	size_t last_replace_nodes = 0;
 	size_t last_replacing_nodes = 0;
 	size_t last_total_replacements = 0;
+	/// The work of the last extract_graphs() call: each node that its walk
+	/// takes, and each entry of a state copy for an ambiguous node. Set
+	/// only in a measure-counters build.
+	mutable size_t last_extract_steps = 0;
 	/// Replaces node 'torep' in one pass with the given nodes
 	/// 'replacement' everywhere in the forest and returns true
 	/// if changed. Does not care if its recursive or cyclic, its
