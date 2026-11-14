@@ -780,6 +780,9 @@ public:
 	bool has_pending_dynamic() const { return !pending_.empty(); }
 	/// Returns indexes of all production rules for a nonterminal l.
 	const std::set<size_t>& prod_ids_of_literal(const lit<C, T>& l) const;
+	/// True when a production of @p start has only negated conjuncts. Such
+	/// a start accepts an input that no item of the chart reaches.
+	bool start_has_negation_only(const lit<C, T>& start) const;
 	/// Returns the starting nonterminal literal.
 	const lit<C, T>& start_literal() const;
 	/// Returns true if the production rule with index p is a character class function.
