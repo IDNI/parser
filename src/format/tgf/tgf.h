@@ -267,6 +267,8 @@ private:
 		size_t line_base_ = 0, col_base_ = 0;
 		// the char-classes entries of the ranges, which g() adds at once
 		std::vector<std::string> range_entries_;
+		struct negation_only_place { std::string name; size_t line, col; };
+		std::vector<negation_only_place> negation_only_places_{};
 		grammar_builder(nonterminals<C, T>& nts_)
 			: nts(nts_),
 			  nts_handle(std::shared_ptr<nonterminals<C, T>>(
@@ -408,7 +410,21 @@ private:
 			// @enable and @variant rebuild the grammar after its load
 			keep(gr.check_lookaheads());
 			keep(gr.check_regular());
+			check_negation_only(own_.get<std::string>("start"));
 			return gr;
+		}
+		/// A start with negations only accepts each input that no negation
+		/// matches. Below the start, such a production has no span to check.
+		void check_negation_only(const std::string& start) {
+			if (!diag) return;
+			for (const auto& [name, line, col] : negation_only_places_)
+				if (name == start) diag->warning(messages::negation_only, {
+					{ label::name, name },
+					{ label::line, line }, { label::col, col } });
+				else diag->error(code::invalid_argument,
+					messages::negation_only_below_start, {
+					{ label::name, name },
+					{ label::line, line }, { label::col, col } });
 		}
 		/// Merge @p r into diag. True when it has no error.
 		bool keep(idni::diagnostics::result<void> r) {
@@ -1401,12 +1417,12 @@ private:
 				negations_only = negations_only && lone_negation(c);
 				r = r & concatenation(sym, c);
 			}
-			// the positive conjunct gives the span the negations check
-			if (negations_only && diag) {
+			// the positive conjunct gives the span the negations check, and
+			// the start is known only at the end of the load
+			if (negations_only) {
 				auto [line, col] = position(t);
-				diag->warning(messages::negation_only, {
-					{ label::name, sym.to_lit().to_std_string() },
-					{ label::line, line }, { label::col, col } });
+				negation_only_places_.push_back({
+					sym.to_lit().to_std_string(), line, col });
 			}
 			return r;
 		}

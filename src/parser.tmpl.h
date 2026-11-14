@@ -2445,6 +2445,11 @@ bool parser<C, T>::found(size_t start) {
 	for (size_t n : g.prod_ids_of_literal(start != SIZE_MAX ? g.nt(start)
 							: g.start_literal()))
 	{
+		// divert() keeps a matched negated conjunct out of the chart, so
+		// only the group shows that it failed the whole input
+		if (g.conjunctive(n) && pos_ == tp)
+			if (auto it = groups_.find({ n, 0 }); it != groups_.end()
+				&& it->second.value == conj_value::no) continue;
 		f = true;
 		item probe(in_->tpos(), n, 0, 0, 0);
 		for (size_t c = 0; c != g.n_conjs(n); ++c) {
