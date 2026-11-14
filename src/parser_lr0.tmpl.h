@@ -350,8 +350,10 @@ struct lr0_recognizer {
 	arena<entry, true> waiting;
 	arena<item, true> waiting_items;
 	arena<item> done;
-	// the sets of the positions from n on
-	std::deque<open_set> open;
+	// the sets of the positions from n on that an entry or an item reaches,
+	// so a long scanned span keeps a set only at its ends
+	std::map<size_t, open_set> open;
+	open_set* here = nullptr;
 	ankerl::unordered_dense::map<std::uint64_t, targets> memo;
 	std::vector<entry> memo_entries;
 	std::vector<item> memo_items;
@@ -379,10 +381,10 @@ struct lr0_recognizer {
 		a(p.lr0_automaton_of(start_nt)), start_nt(start_nt) {}
 
 	open_set& open_at(size_t at) {
-		while (open.size() <= at - n) open.emplace_back();
-		return open[at - n];
+		if (at == n && here) return *here;
+		return open.try_emplace(at).first->second;
 	}
-	open_set& cur() { return open.front(); }
+	open_set& cur() { return *here; }
 	std::span<const entry> entries_at(size_t at) {
 		return at == n ? std::span<const entry>(cur().entries)
 			: waiting.at(at);
@@ -741,8 +743,13 @@ struct lr0_recognizer {
 			ch = in.tcur(), at_end = last = in.teof();
 			// a span parse sees the terminal after its span
 			if (at_end && in.after) at_end = false, ch = *in.after;
-			open_at(n);
 			claims.resize(n + 1);
+			if (n && (open.empty() || open.begin()->first != n)) {
+				close_empty();
+				if (last || reach == n || !in.tnext()) break;
+				continue;
+			}
+			here = &open_at(n);
 			p.pos_prev_ = n && n == p.pos_ + 1 ? p.pos_ch_ : in.prev(n);
 			p.pos_ = n, p.pos_ch_ = ch, p.pos_at_end_ = at_end;
 			p.groups_.clear(), p.done_nts_.clear();
@@ -804,7 +811,14 @@ struct lr0_recognizer {
 		o.done.erase(std::unique(o.done.begin(), o.done.end()),
 			o.done.end());
 		done.close(o.done);
-		open.pop_front();
+		open.erase(open.begin()), here = nullptr;
+		collect();
+		peak_bytes = std::max(peak_bytes, closed_bytes());
+	}
+	// close_set of a position that no entry and no item reaches
+	void close_empty() {
+		waiting.close({}), waiting_items.close({}), done.close({});
+		dying.push_back(n);
 		collect();
 		peak_bytes = std::max(peak_bytes, closed_bytes());
 	}
@@ -887,7 +901,7 @@ struct lr0_recognizer {
 	}
 	size_t chart_bytes() const {
 		size_t b = closed_bytes();
-		for (const auto& o : open)
+		for (const auto& [at, o] : open)
 			b += o.entries.capacity() * sizeof(entry)
 				+ (o.items.capacity() + o.done.capacity()) * sizeof(item);
 		return b;

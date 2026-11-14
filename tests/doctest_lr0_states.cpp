@@ -868,6 +868,32 @@ TEST_SUITE("lr0 states: the grammar test files") {
 		check(t);
 	}
 
+	TEST_CASE("a long scanned span keeps no set for each of its positions") {
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, read_file("src/format/json/json.tgf"));
+		parser<char> p(g);
+		const parser<char>::parse_options po{ .recognize_only = true,
+			.lr0_states = true };
+		auto measured = po;
+		measured.measure_counters = true;
+		auto allocations = [&](size_t len) {
+			const string in = "\"" + string(len, 'a') + "\"";
+			{
+				auto r = p.parse(in.data(), in.size(), measured);
+				REQUIRE(r.found);
+				REQUIRE(counter(r.report(), "lr0 runs") == 1);
+			}
+			lr0_alloc::allocation_scope count(0);
+			REQUIRE(p.parse(in.data(), in.size(), po).found);
+			return lr0_alloc::new_calls.load();
+		};
+		const size_t short_span = allocations(1000);
+		const size_t long_span = allocations(100000);
+		INFO("allocations: short span " << short_span << ", long span "
+			<< long_span);
+		CHECK(long_span < short_span + 1000);
+	}
+
 	TEST_CASE("the grammar of tgf parses its own grammar files") {
 		tally t;
 		compare(read_file("src/format/tgf/tgf.tgf"), {
