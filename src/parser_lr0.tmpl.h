@@ -496,16 +496,9 @@ struct lr0_recognizer {
 		if (r.earley) return nullptr;
 		if (auto it = ends_here.find(x); it != ends_here.end())
 			return &it->second;
-		const std::optional<T> prev = n ? std::optional<T>(p.in_->tat(n - 1))
-			: p.in_->before;
-		auto next = [&](size_t k) -> std::optional<T> {
-			if (!p.in_->tavail(n + k)) return std::nullopt;
-			return p.in_->tat(n + k);
-		};
 		bool universal = false;
 		std::vector<uint32_t> ends;
-		r.d->ends_from(prev, next, [&](size_t k) {
-			ends.push_back(static_cast<uint32_t>(k)); }, &universal);
+		p.regular_ends(r, n, ends, universal);
 		// as in regular_predict: Earley takes every continuation
 		if (universal) { r.earley = true; return nullptr; }
 		p.keep_longest_end(x, r, ends);

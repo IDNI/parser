@@ -2575,6 +2575,11 @@ private:
 	/// Drops the shorter ends of a scan that the grammar proves.
 	template <typename Ends>
 	void keep_longest_end(size_t nt, regular_scan_entry& r, Ends& ends);
+	/// Gives the ends of the scan of r from n and the count of its steps.
+	/// The item engine and the LR(0) recognizer read one input the same way.
+	template <typename Ends>
+	size_t regular_ends(const regular_scan_entry& r, size_t n, Ends& ends,
+		bool& universal);
 	/// Scans a predicted regular nonterminal, false when it has no scan.
 	bool regular_predict(const item& i, container_t& t);
 	bool regular_leaf(size_t nt) const {
