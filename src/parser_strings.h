@@ -296,8 +296,11 @@ struct messages {
 		"A negation must be a conjunct of a production, as in "
 		"`a => b & ~c.`";
 	static constexpr sv negation_only =
-		"A production with negations only matches almost no span, "
-		"so give it a positive conjunct, as in `a => b & ~c.`";
+		"A start production with negations only accepts each input "
+		"that no negation matches";
+	static constexpr sv negation_only_below_start =
+		"A production with negations only has no span to check, so give "
+		"it a positive conjunct, as in `a => b & ~c.`";
 	static constexpr sv lookahead_negated =
 		"A negation of a lookahead is not allowed";
 	static constexpr sv lookahead_no_effect =

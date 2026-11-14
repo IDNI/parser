@@ -1776,11 +1776,43 @@ TEST_SUITE("tgf: the place of a negation") {
 		}
 	}
 
-	TEST_CASE("a production with negations only warns with its place") {
+	TEST_CASE("a production with negations only below the start is a load "
+		"error with its place")
+	{
 		const std::vector<placed> cases{
 			{ "start => 'a' w.\nw => ~'b' & ~'c'.\n", 2, 6 },
 			{ "start => 'a' w.\nw => 'b' | ~'c'.\n", 2, 12 },
-			{ "start => 'a' (~'b').\n", 1, 15 } };
+			{ "start => 'a' (~'b').\n", 1, 15 },
+			{ "start => x.\nx => ~\"ab\".\n", 2, 6 },
+			{ "start => (~\"ab\") 'z'.\n", 1, 11 },
+			{ "@start s.\ns => 'a'.\nstart => ~'b'.\n", 3, 10 } };
+		for (const auto& [src, line, col] : cases) {
+			for (bool presplit : { false, true }) {
+				CAPTURE(src);
+				CAPTURE(presplit);
+				nonterminals<char> nts;
+				auto gr = presplit
+					? tgf<char>::from_string_presplit(nts, src)
+					: tgf<char>::from_string(nts, src);
+				CHECK_FALSE(gr.has_value());
+				const auto& r = gr.report();
+				CHECK(r.error_attr(parser_strings::label::line)
+					== line);
+				CHECK(r.error_attr(parser_strings::label::col)
+					== col);
+				ostringstream printed;
+				r.print(printed);
+				CHECK(printed.str().find(parser_strings::messages
+					::negation_only_below_start) != string::npos);
+			}
+		}
+	}
+
+	TEST_CASE("a start production with negations only warns with its place") {
+		const std::vector<placed> cases{
+			{ "start => ~\"ab\".\n", 1, 10 },
+			{ "start => 'q' | ~'b' & ~'c'.\n", 1, 16 },
+			{ "@start x.\nstart => 'a'.\nx => ~'b'.\n", 3, 6 } };
 		for (const auto& [src, line, col] : cases) {
 			CAPTURE(src);
 			nonterminals<char> nts;
