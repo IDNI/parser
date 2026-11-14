@@ -349,10 +349,11 @@ TEST_SUITE("regular scan: the cases") {
 
 	TEST_CASE("a nonterminal that accepts every continuation") {
 		tally t, ts;
-		const string g = "@trim children w, x.\n"
+		const string g = "@use char class any.\n"
+			"@trim children w, x.\n"
 			"start => x ' ' w | x.\n"
 			"x => 'a'+.\n"
-			"w => ~'b'.\n";
+			"w => any* & ~'b'.\n";
 		compare<char>(g, words("ab ", 4), t);
 		compare<char>(g, words("ab ", 4), ts, true);
 		check(t);
@@ -361,10 +362,11 @@ TEST_SUITE("regular scan: the cases") {
 
 	TEST_CASE("unbounded complements keep the Earley span context") {
 		tally t, ts;
-		const string g = "start => x '|' w.\n"
+		const string g = "@use char class any.\n"
+			"start => x '|' w.\n"
 			"x => 'a'+.\n"
 			"w => 'a' | 'b' nc.\n"
-			"nc => ~'c'.\n";
+			"nc => any* & ~'c'.\n";
 		auto inputs = words("abc|", 4);
 		inputs.push_back("a|bxx");
 		inputs.push_back("a|bc");
@@ -459,13 +461,16 @@ static bool scans_w(const string& src) {
 
 TEST_SUITE("regular scan: the complement guard") {
 
-	static void guard_case(const string& w, bool scanned) {
-		const string g = "@use char class alpha.\n"
+	static string guard_grammar(const string& w) {
+		return "@use char class alpha.\n"
 			"@regular except kw.\n"
 			"start => w ';' | ';'.\n"
 			"w => " + w + ".\n"
-			"kw => \"if\" | \"do\".\n"
-			"nb => ~'b'.\n";
+			"kw => \"if\" | \"do\".\n";
+	}
+
+	static void guard_case(const string& w, bool scanned) {
+		const string g = guard_grammar(w);
 		CAPTURE(w);
 		CHECK(scans_w(g) == scanned);
 		tally t, ts;
@@ -475,25 +480,8 @@ TEST_SUITE("regular scan: the complement guard") {
 		check(ts, false);
 	}
 
-	TEST_CASE("a complement alone goes to Earley") {
-		guard_case("~'b'", false);
-	}
-
 	TEST_CASE("a complement with a positive operand uses its DFA") {
 		guard_case("alpha+ & ~kw", true);
-	}
-
-	TEST_CASE("two complements without a positive operand go to Earley") {
-		guard_case("~kw & ~'a'", false);
-	}
-
-	TEST_CASE("a complement inside a sequence goes to Earley") {
-		guard_case("'a' nb", false);
-		guard_case("(alpha+ & ~kw) nb", false);
-	}
-
-	TEST_CASE("a complement under a star goes to Earley") {
-		guard_case("(~'b')+", false);
 	}
 
 	TEST_CASE("a conjunction under a star uses its DFA") {
@@ -504,16 +492,20 @@ TEST_SUITE("regular scan: the complement guard") {
 		guard_case("(alpha+ & ~kw) & ~\"ab\"", true);
 	}
 
-	TEST_CASE("a group of complements inside a conjunction goes to Earley") {
-		guard_case("alpha+ & (~kw & ~\"ab\")", false);
-	}
-
-	TEST_CASE("a nested conjunction of complements goes to Earley") {
-		guard_case("(~kw & ~\"ab\") & ~'i'", false);
-	}
-
-	TEST_CASE("a complement of a complement in a sequence goes to Earley") {
-		guard_case("alpha+ & ~('a' nb)", false);
+	TEST_CASE("a rule or a group of complements only does not load") {
+		for (const string w : { "~'b'", "~kw & ~'a'", "'a' (~'b')",
+			"(~'b')+", "alpha+ & (~kw & ~\"ab\")",
+			"(~kw & ~\"ab\") & ~'i'", "alpha+ & ~('a' (~'b'))" })
+		{
+			CAPTURE(w);
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, guard_grammar(w));
+			CHECK_FALSE(gr.has_value());
+			ostringstream printed;
+			gr.report().print(printed);
+			CHECK(printed.str().find(parser_strings::messages
+				::negation_only_below_start) != string::npos);
+		}
 	}
 }
 
@@ -1203,9 +1195,8 @@ TEST_SUITE("regular scan: the DFA match") {
 	}
 
 	TEST_CASE("a start rule with a complement takes the parse") {
-		same_answer("start => 'a' nb.\n"
-			"nb => ~'b'.\n",
-			{ "ac", "ab", "a", "acc", "" }, false);
+		same_answer("start => ~\"ab\" & ~'b'.\n",
+			{ "ac", "ab", "a", "b", "acc", "" }, false);
 	}
 
 	TEST_CASE("a parse with recognize-only builds no tree and no error") {
