@@ -1245,6 +1245,50 @@ TEST_SUITE("regular scan: the direct build of a span") {
 		CHECK(t.fallbacks > 0);
 	}
 
+	// a direct build keeps no visiting set, so a cycle takes the item engine
+	TEST_CASE("a span with a unit cycle takes the item engine") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => y | 'a'.\ny => x | 'b'.\n";
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, { "a", "b", "a b", "(b)" }, t,
+				shaping);
+			check(t);
+			CHECK(t.found == 4);
+			CHECK(t.direct == 0);
+			CHECK(t.fallbacks > 0);
+		}
+	}
+
+	TEST_CASE("a span with a null cycle takes the item engine") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => x z | 'a'.\nz => null | 'q'.\n";
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, { "a", "aq", "aqq", "a aq" }, t,
+				shaping);
+			check(t);
+			CHECK(t.found == 4);
+			CHECK(t.direct == 0);
+			CHECK(t.fallbacks > 0);
+		}
+	}
+
+	TEST_CASE("an @ambiguous rule below a class keeps its __AMB__ node") {
+		const string src = "@ambiguous i.\n"
+			"start => '(' start ')' | w.\n"
+			"w => c 'z'.\nc => i | 'x'.\ni => 'a' | j.\nj => 'a'.\n";
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, { "az", "(az)" }, t, shaping);
+			check(t);
+			CHECK(t.found == 2);
+			CHECK(t.amb > 0);
+			CHECK(t.direct == 0);
+			CHECK(t.fallbacks > 0);
+		}
+	}
+
 	TEST_CASE("a span root of @ambiguous keeps its __AMB__ node") {
 		const string src = "@ambiguous x.\n"
 			"start => x | start ' ' x | '(' start ')'.\n"
