@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__NET__LINE_SUPPORT_H__
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -50,6 +51,12 @@ diagnostics::result<fs::file_ostream> open_session(const std::string& dir,
 /// source takes os_random_bytes.
 diagnostics::result<std::string> new_session_id(
 	const random_source& source = {});
+
+#ifndef _WIN32
+/// The user id of the peer process of the Unix domain socket @p fd. None
+/// when the system gives no peer user.
+std::optional<uint64_t> peer_user(int fd);
+#endif
 
 #ifdef _WIN32
 /// The security descriptor "D:(A;;GA;;;<user SID>)": full access for the
