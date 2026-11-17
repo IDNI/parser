@@ -1315,6 +1315,12 @@ bool line_server::listen_local(const listen_address& a) {
 	};
 	if (!local_socket_path_fits(path))
 		return failed(parser_strings::messages::net_path_too_long);
+	if (!is_local_pipe_name(path)) {
+		report.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::net_pipe_name_form,
+			{ { parser_strings::label::path, path } });
+		return false;
+	}
 	const int size = ::MultiByteToWideChar(CP_UTF8, 0, path.data(),
 		static_cast<int>(path.size()), nullptr, 0);
 	if (size == 0) return failed(parser_strings::messages::net_bind_failed);

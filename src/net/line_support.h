@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "utility/diagnostics.h"
 #include "utility/filesystem.h"
@@ -59,6 +60,14 @@ std::optional<uint64_t> peer_user(int fd);
 #endif
 
 #ifdef _WIN32
+/// The TOKEN_USER of the token of @p process, a HANDLE with at least
+/// PROCESS_QUERY_LIMITED_INFORMATION access. Empty when a read fails.
+std::vector<unsigned char> process_token_user(void* process);
+
+/// The PSID in a TOKEN_USER of process_token_user, null when @p user is
+/// empty. The SID lives as long as @p user.
+void* token_user_sid(const std::vector<unsigned char>& user) noexcept;
+
 /// The security descriptor "D:(A;;GA;;;<user SID>)": full access for the
 /// user of the process and no access for anyone else.
 struct user_only_security {
