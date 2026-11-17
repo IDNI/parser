@@ -6,9 +6,12 @@
 
 #include <cstdint>
 #include <cassert>
+#include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "../../utility/bidi_class.h"
@@ -106,6 +109,64 @@ diagnostics::result<base_components> parse_base(std::string_view base);
 /// does. Only @p reference is parsed.
 diagnostics::result<resolution> resolve(const base_components& base,
 	std::string_view reference);
+
+/// The bound of the resolve cache of a base_chain: the count of entries and
+/// the length of a reference that the cache keeps.
+struct base_chain_cache_bound {
+	std::size_t entries = 4096;
+	std::size_t reference_length = 256;
+};
+
+/// The base IRI of a reader, as a chain of bases by RFC 3986 section 5.2.
+/// The resolve cache is on by default and resolve() writes it, so use one
+/// thread per object. The thread rule of is_iri also applies.
+class base_chain {
+public:
+	using cache_bound = base_chain_cache_bound;
+
+	base_chain() = default;
+	// A copy starts with an empty cache, so a scope that copies the chain of
+	// its parent and calls set() copies no entries.
+	base_chain(const base_chain& other);
+	base_chain& operator=(const base_chain& other);
+	base_chain(base_chain&&) = default;
+	base_chain& operator=(base_chain&&) = default;
+
+	/// With no base, @p iri must be an IRI with a scheme. With a base, @p iri
+	/// resolves against the current base, and the result is the new base.
+	diagnostics::result<void> set(std::string_view iri);
+	/// With no base, it gives @p ref when @p ref is an IRI reference. With a
+	/// base, it gives @p ref resolved against the base.
+	diagnostics::result<std::string> resolve(std::string_view ref) const;
+	/// The text of the current base, empty with no base.
+	const std::string& text() const;
+	bool empty() const;
+
+	void enable_cache(cache_bound bound = {});
+	void disable_cache();
+	bool cache_enabled() const;
+	std::size_t cache_size() const;
+
+private:
+	struct text_hash {
+		using is_transparent = void;
+		std::size_t operator()(std::string_view s) const {
+			return std::hash<std::string_view>{}(s);
+		}
+	};
+	using cache_map = std::unordered_map<std::string, std::string,
+		text_hash, std::equal_to<>>;
+
+	diagnostics::result<std::string> resolve_uncached(
+		std::string_view ref) const;
+
+	std::string text_;
+	std::optional<base_components> components_;
+	// On by default: a read of RDF/XML repeats its references. The const
+	// resolve() writes the cache, so use one thread per object.
+	std::optional<cache_bound> bound_ = cache_bound{};
+	mutable cache_map cache_;
+};
 
 namespace detail {
 
@@ -629,6 +690,93 @@ inline diagnostics::result<std::string> resolve(std::string_view base,
 	}
 	return std::move(r).with_value(std::move(x.value().text));
 }
+
+inline diagnostics::result<void> base_chain::set(std::string_view iri) {
+	diagnostics::result<void> r;
+	std::optional<base_components> parsed;
+	if (!components_) {
+		auto c = parse_base(iri);
+		if (!c.has_value()) {
+			r.append(std::move(c).report());
+			return r;
+		}
+		parsed = std::move(c).value();
+	}
+	// RFC 3986 section 5.2.2 removes the dot segments of an absolute
+	// reference too, so a first base resolves against itself.
+	auto x = ::idni::format::iri::resolve(
+		parsed ? *parsed : *components_, iri);
+	if (!x.has_value()) {
+		r.append(std::move(x).report());
+		return r;
+	}
+	components_ = std::move(x.value().components);
+	text_ = std::move(x.value().text);
+	cache_.clear();
+	return std::move(r).with_value();
+}
+
+inline diagnostics::result<std::string> base_chain::resolve(
+	std::string_view ref) const
+{
+	if (!bound_) return resolve_uncached(ref);
+	if (auto it = cache_.find(ref); it != cache_.end())
+		return diagnostics::result<std::string>(it->second);
+	auto x = resolve_uncached(ref);
+	if (x.has_value() && cache_.size() < bound_->entries
+			&& ref.size() <= bound_->reference_length)
+		cache_.emplace(std::string(ref), x.value());
+	return x;
+}
+
+inline diagnostics::result<std::string> base_chain::resolve_uncached(
+	std::string_view ref) const
+{
+	using label = parser_strings::label;
+	diagnostics::result<std::string> r;
+	if (components_) {
+		auto x = ::idni::format::iri::resolve(*components_, ref);
+		if (!x.has_value()) {
+			r.append(std::move(x).report());
+			return r;
+		}
+		return std::move(r).with_value(std::move(x.value().text));
+	}
+	if (!is_iri_reference(ref))
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::not_iri, { { label::value, ref } });
+	return std::move(r).with_value(std::string(ref));
+}
+
+inline const std::string& base_chain::text() const { return text_; }
+
+inline bool base_chain::empty() const { return !components_; }
+
+inline base_chain::base_chain(const base_chain& other)
+	: text_(other.text_), components_(other.components_),
+	  bound_(other.bound_) {}
+
+inline base_chain& base_chain::operator=(const base_chain& other) {
+	text_ = other.text_;
+	components_ = other.components_;
+	bound_ = other.bound_;
+	cache_.clear();
+	return *this;
+}
+
+inline void base_chain::enable_cache(cache_bound bound) {
+	bound_ = bound;
+	cache_.clear();
+}
+
+inline void base_chain::disable_cache() {
+	bound_.reset();
+	cache_ = {};
+}
+
+inline bool base_chain::cache_enabled() const { return bound_.has_value(); }
+
+inline std::size_t base_chain::cache_size() const { return cache_.size(); }
 
 } // namespace idni::format::iri
 

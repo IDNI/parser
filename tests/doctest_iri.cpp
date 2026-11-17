@@ -1198,6 +1198,244 @@ TEST_SUITE("iri: parse_base and resolve on components") {
 
 namespace {
 
+using format::iri::base_chain;
+
+// Each base_chain case runs with the cache off and on, to show equal results.
+base_chain new_chain(bool cached) {
+	base_chain c;
+	if (!cached) c.disable_cache();
+	return c;
+}
+
+// The reference, its result of resolve(base, ref) on text, and the result of
+// the chain, twice, so a cached chain answers once from the cache.
+void check_chain_resolves(const base_chain& c, const std::string& base,
+	const char* ref)
+{
+	CAPTURE(ref);
+	const auto want = format::iri::resolve(base, ref);
+	REQUIRE(want.has_value());
+	for (int i = 0; i < 2; ++i) {
+		auto r = c.resolve(ref);
+		REQUIRE(r.has_value());
+		CHECK(r.value() == want.value());
+	}
+}
+
+void check_not_iri(const diagnostics::result<std::string>& r,
+	const std::string& value)
+{
+	REQUIRE_FALSE(r.has_value());
+	CHECK(r.report().first_error_code() == diagnostics::code::invalid_argument);
+	CHECK(r.report().first_error_message() == format::iri::detail::not_iri);
+	CHECK(printed(r.report()).find(value) != std::string::npos);
+}
+
+} // namespace
+
+TEST_SUITE("iri: base_chain") {
+	TEST_CASE("a chain of an absolute base and two relative bases") {
+		for (bool cached : { false, true }) {
+			CAPTURE(cached);
+			auto c = new_chain(cached);
+			CHECK(c.empty());
+			CHECK(c.text().empty());
+			REQUIRE(c.set("http://e/x/y?q#f").has_value());
+			CHECK_FALSE(c.empty());
+			CHECK(c.text() == "http://e/x/y?q#f");
+			CHECK(c.resolve("z").value() == "http://e/x/z");
+			REQUIRE(c.set("a/b/").has_value());
+			CHECK(c.text() == "http://e/x/a/b/");
+			CHECK(c.resolve("z").value() == "http://e/x/a/b/z");
+			REQUIRE(c.set("../c?r").has_value());
+			CHECK(c.text() == "http://e/x/a/c?r");
+			CHECK(c.resolve("z").value() == "http://e/x/a/z");
+			CHECK(c.resolve("").value() == "http://e/x/a/c?r");
+			CHECK(c.resolve("#s").value() == "http://e/x/a/c?r#s");
+		}
+	}
+
+	TEST_CASE("the examples of RFC 3986 section 5.4.1 and 5.4.2") {
+		const std::string base = "http://a/b/c/d;p?q";
+		for (bool cached : { false, true }) {
+			CAPTURE(cached);
+			auto c = new_chain(cached);
+			REQUIRE(c.set(base).has_value());
+			for (const char* ref : { "g:h", "g", "./g", "g/", "/g", "//g",
+					"?y", "g?y", "#s", "g#s", "g?y#s", ";x", "g;x",
+					"g;x?y#s", "", ".", "./", "..", "../", "../g", "../..",
+					"../../", "../../g" })
+				check_chain_resolves(c, base, ref);
+			for (const char* ref : { "../../../g", "../../../../g", "/./g",
+					"/../g", "g.", ".g", "g..", "..g", "./../g", "./g/.",
+					"g/./h", "g/../h", "g;x=1/./y", "g;x=1/../y", "g?y/./x",
+					"g?y/../x", "g#s/./x", "g#s/../x", "http:g" })
+				check_chain_resolves(c, base, ref);
+		}
+	}
+
+	TEST_CASE("the first base loses its dot segments as a later base does") {
+		for (bool cached : { false, true }) {
+			CAPTURE(cached);
+			auto first = new_chain(cached);
+			REQUIRE(first.set("http://a/b/../c").has_value());
+			CHECK(first.text() == "http://a/c");
+			CHECK(first.resolve("").value() == "http://a/c");
+			CHECK(first.resolve("?y").value() == "http://a/c?y");
+			auto second = new_chain(cached);
+			REQUIRE(second.set("http://x/y").has_value());
+			REQUIRE(second.set("http://a/b/../c").has_value());
+			CHECK(second.text() == first.text());
+			CHECK(second.resolve("").value() == "http://a/c");
+		}
+	}
+
+	TEST_CASE("a relative first base fails and the chain stays empty") {
+		for (bool cached : { false, true }) {
+			CAPTURE(cached);
+			auto c = new_chain(cached);
+			for (const char* rel : { "//h/p", "/p", "p", "" }) {
+				CAPTURE(rel);
+				auto r = c.set(rel);
+				REQUIRE_FALSE(r.has_value());
+				CHECK(r.report().first_error_code()
+					== diagnostics::code::invalid_argument);
+				CHECK(r.report().first_error_message()
+					== format::iri::detail::not_iri);
+				CHECK(c.empty());
+				CHECK(c.text().empty());
+			}
+		}
+	}
+
+	TEST_CASE("a reference with no base") {
+		for (bool cached : { false, true }) {
+			CAPTURE(cached);
+			auto c = new_chain(cached);
+			for (const char* ref : { "http://a/b", "g", "../g", "#s", "" }) {
+				CAPTURE(ref);
+				for (int i = 0; i < 2; ++i) {
+					auto r = c.resolve(ref);
+					REQUIRE(r.has_value());
+					CHECK(r.value() == ref);
+				}
+			}
+		}
+	}
+
+	TEST_CASE("a bad reference with a base and with no base") {
+		const std::string bad = "\x01";
+		for (bool cached : { false, true }) {
+			CAPTURE(cached);
+			auto c = new_chain(cached);
+			for (int i = 0; i < 2; ++i) check_not_iri(c.resolve(bad), bad);
+			for (int i = 0; i < 2; ++i) check_not_iri(c.resolve("%zz"), "%zz");
+			REQUIRE(c.set("http://a/b").has_value());
+			for (int i = 0; i < 2; ++i) check_not_iri(c.resolve(bad), bad);
+			for (int i = 0; i < 2; ++i) check_not_iri(c.resolve("%zz"), "%zz");
+			CHECK(c.cache_size() == 0);
+		}
+	}
+
+	TEST_CASE("a bad second base keeps the first base") {
+		for (bool cached : { false, true }) {
+			CAPTURE(cached);
+			auto c = new_chain(cached);
+			REQUIRE(c.set("http://a/b/c").has_value());
+			CHECK(c.resolve("g").value() == "http://a/b/g");
+			auto r = c.set("%zz");
+			REQUIRE_FALSE(r.has_value());
+			CHECK(r.report().first_error_message()
+				== format::iri::detail::not_iri);
+			CHECK(printed(r.report()).find("%zz") != std::string::npos);
+			CHECK(c.text() == "http://a/b/c");
+			CHECK(c.resolve("g").value() == "http://a/b/g");
+		}
+	}
+
+	TEST_CASE("the cache is on by default and a set starts a new cache") {
+		base_chain c;
+		CHECK(c.cache_enabled());
+		REQUIRE(c.set("http://a/b/c").has_value());
+		CHECK(c.resolve("g").value() == "http://a/b/g");
+		CHECK(c.resolve("g").value() == "http://a/b/g");
+		CHECK(c.cache_size() == 1);
+		c.disable_cache();
+		CHECK_FALSE(c.cache_enabled());
+		CHECK(c.resolve("g").value() == "http://a/b/g");
+		CHECK(c.cache_size() == 0);
+		c.enable_cache();
+		CHECK(c.cache_enabled());
+		CHECK(c.cache_size() == 0);
+		CHECK(c.resolve("g").value() == "http://a/b/g");
+		CHECK(c.cache_size() == 1);
+		REQUIRE(c.set("d/").has_value());
+		CHECK(c.cache_size() == 0);
+		CHECK(c.resolve("g").value() == "http://a/b/d/g");
+		CHECK(c.cache_size() == 1);
+		REQUIRE_FALSE(c.set("%zz").has_value());
+		CHECK(c.cache_size() == 1);
+		c.disable_cache();
+		CHECK_FALSE(c.cache_enabled());
+		CHECK(c.cache_size() == 0);
+		CHECK(c.resolve("g").value() == "http://a/b/d/g");
+	}
+
+	TEST_CASE("a copy keeps the base and the bound, but no cache entry") {
+		base_chain c;
+		c.enable_cache({ .entries = 2, .reference_length = 8 });
+		REQUIRE(c.set("http://a/b/c").has_value());
+		CHECK(c.resolve("g").value() == "http://a/b/g");
+		REQUIRE(c.cache_size() == 1);
+		base_chain copy(c);
+		CHECK(copy.text() == c.text());
+		CHECK(copy.cache_enabled());
+		CHECK(copy.cache_size() == 0);
+		CHECK(copy.resolve("g").value() == "http://a/b/g");
+		CHECK(copy.cache_size() == 1);
+		base_chain assigned;
+		assigned = c;
+		CHECK(assigned.text() == c.text());
+		CHECK(assigned.cache_size() == 0);
+		CHECK(c.cache_size() == 1);
+		base_chain moved(std::move(c));
+		CHECK(moved.text() == "http://a/b/c");
+		CHECK(moved.cache_size() == 1);
+	}
+
+	TEST_CASE("the bound of the count of entries") {
+		base_chain c;
+		c.enable_cache({ .entries = 2, .reference_length = 256 });
+		REQUIRE(c.set("http://a/b/c").has_value());
+		for (const char* ref : { "g1", "g2", "g3", "g4" }) {
+			CAPTURE(ref);
+			CHECK(c.resolve(ref).value()
+				== std::string("http://a/b/") + ref);
+		}
+		CHECK(c.cache_size() == 2);
+		for (const char* ref : { "g1", "g2", "g3", "g4" }) {
+			CAPTURE(ref);
+			CHECK(c.resolve(ref).value()
+				== std::string("http://a/b/") + ref);
+		}
+		CHECK(c.cache_size() == 2);
+	}
+
+	TEST_CASE("the bound of the length of a reference") {
+		base_chain c;
+		c.enable_cache({ .entries = 16, .reference_length = 3 });
+		REQUIRE(c.set("http://a/b/c").has_value());
+		CHECK(c.resolve("abcd").value() == "http://a/b/abcd");
+		CHECK(c.cache_size() == 0);
+		CHECK(c.resolve("abc").value() == "http://a/b/abc");
+		CHECK(c.cache_size() == 1);
+		CHECK(c.resolve("abcd").value() == "http://a/b/abcd");
+		CHECK(c.cache_size() == 1);
+	}
+}
+
+namespace {
+
 std::string optional_part(const std::optional<std::string_view>& v) {
 	return v ? "[" + std::string(*v) + "]" : "-";
 }
