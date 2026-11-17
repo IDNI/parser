@@ -145,20 +145,29 @@ std::optional<uint64_t> peer_user(int fd) {
 #endif
 
 #ifdef _WIN32
-user_only_security::user_only_security() {
+std::vector<unsigned char> process_token_user(void* process) {
 	HANDLE token = nullptr;
-	if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
-		return;
+	if (!::OpenProcessToken(process, TOKEN_QUERY, &token)) return {};
 	DWORD len = 0;
 	::GetTokenInformation(token, TokenUser, nullptr, 0, &len);
 	std::vector<unsigned char> buf(len);
-	bool ok = len != 0 && ::GetTokenInformation(token, TokenUser,
+	const bool ok = len != 0 && ::GetTokenInformation(token, TokenUser,
 		buf.data(), len, &len);
 	::CloseHandle(token);
-	if (!ok) return;
+	if (!ok) return {};
+	return buf;
+}
+
+void* token_user_sid(const std::vector<unsigned char>& user) noexcept {
+	if (user.size() < sizeof(TOKEN_USER)) return nullptr;
+	return reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid;
+}
+
+user_only_security::user_only_security() {
+	const auto user = process_token_user(::GetCurrentProcess());
+	if (user.empty()) return;
 	LPWSTR sid = nullptr;
-	if (!::ConvertSidToStringSidW(
-			reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid, &sid))
+	if (!::ConvertSidToStringSidW(token_user_sid(user), &sid))
 		return;
 	std::wstring sddl = L"D:(A;;GA;;;" + std::wstring(sid) + L")";
 	::LocalFree(sid);
