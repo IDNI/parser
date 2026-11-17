@@ -744,9 +744,6 @@ public:
 	std::vector<size_t> enabled_source_prods(size_t nt) const;
 	/// True when nt is scanned through the derived class recipe.
 	bool uses_derived_recipe(size_t nt) const;
-	/// True when ch is rejected by a negated conjunct of a derived class
-	/// or inner rule. Used for the parse error hint.
-	bool cc_rejects_by_negation(size_t nt, T ch) const;
 	/**
 	 * Adds one pending alternative to a `@dynamic` nonterminal l, skipping
 	 * the full rebuild add_dynamic does (same trade as

@@ -1571,28 +1571,6 @@ bool grammar<C, T>::cc_lit_accepts(const lit<C, T>& l, T ch) const {
 	return false;
 }
 template <typename C, typename T>
-bool grammar<C, T>::cc_rejects_by_negation(size_t nt, T ch) const {
-	if (!opt_.derive_char_classes) return false;
-	if (!cc_fns.is_derived(nt) && !cc_inner_nts_.count(nt)) return false;
-	for (size_t p : enabled_source_prods(nt)) {
-		bool pos_ok = true, neg_accepts = false, pos_inner_neg = false;
-		for (const lits<C, T>& cj : G[p].second) {
-			if (cj.size() != 1) { pos_ok = false; break; }
-			const lit<C, T>& l = cj[0];
-			if (cj.neg) {
-				if (cc_lit_accepts(l, ch)) neg_accepts = true;
-			} else if (cc_lit_accepts(l, ch)) {
-				continue;
-			} else if (l.nt() && cc_inner_nts_.count(l.n())
-				&& cc_rejects_by_negation(l.n(), ch)) {
-					pos_inner_neg = true;
-			} else pos_ok = false;
-		}
-		if (pos_ok && (neg_accepts || pos_inner_neg)) return true;
-	}
-	return false;
-}
-template <typename C, typename T>
 std::optional<size_t> grammar<C, T>::add_dynamic_production_from(
 	const lit<C, T>& l, const std::basic_string<C>& value)
 {
