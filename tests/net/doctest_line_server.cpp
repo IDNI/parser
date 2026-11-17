@@ -1122,6 +1122,25 @@ TEST_SUITE("line server: named pipe") {
 		CHECK(answer_with(target, line_end::lf) == "got:hi\\n");
 	}
 
+	TEST_CASE("a listen path that is no pipe name names the form") {
+		const std::string path = "C:\\temp\\line_server_" + std::to_string(
+			::GetCurrentProcessId());
+		line_server_options o;
+		o.listen = { { line_transport_kind::local_socket, path, 0 } };
+		o.make_handler = [](const line_session&) {
+			return std::unique_ptr<session_handler>{};
+		};
+		std::ostringstream sink;
+		auto old = std::cout.rdbuf(sink.rdbuf());
+		auto r = line_server_run(o);
+		std::cout.rdbuf(old);
+		REQUIRE_FALSE(r.has_value());
+		std::ostringstream os;
+		r.report().print(os, term::colors(false));
+		CHECK(has(os.str(), parser_strings::messages::net_pipe_name_form));
+		CHECK(has(os.str(), path));
+	}
+
 	TEST_CASE("an echo session, then a second client on the same pipe") {
 		const std::string name = pipe_name("echo");
 		line_server_options o;

@@ -49,6 +49,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <sddl.h>
+#include <vector>
 #else
 #include <charconv>
 #include <sys/un.h>
@@ -68,6 +70,26 @@ bool local_socket_path_fits(std::string_view path) {
 	// The endpoint of Asio throws on a path over the limit.
 	return !path.empty() && path.size() < sizeof(sockaddr_un{}.sun_path);
 #endif
+}
+
+bool is_local_pipe_name(std::string_view path) {
+	constexpr std::string_view prefix = "\\\\.\\pipe\\";
+	if (path.size() <= prefix.size()) return false;
+	for (size_t i = 0; i != prefix.size(); ++i) {
+		char c = path[i];
+		if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+		if (c != prefix[i]) return false;
+	}
+	// Windows normalizes a \\.\ path and drops the trailing dots of a name,
+	// so only a plain name stays the same pipe.
+	const std::string_view name = path.substr(prefix.size());
+	if (name.back() == '.') return false;
+	for (const char c : name)
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+				|| (c >= '0' && c <= '9') || c == '.' || c == '_'
+				|| c == '-'))
+			return false;
+	return true;
 }
 
 namespace {
@@ -543,6 +565,37 @@ std::optional<uint64_t> expected_server_user(std::string_view text) {
 }
 #endif
 
+#ifdef _WIN32
+struct handle_closer {
+	void operator()(HANDLE h) const noexcept { ::CloseHandle(h); }
+};
+using unique_handle = std::unique_ptr<void, handle_closer>;
+
+struct local_freer {
+	void operator()(void* p) const noexcept { ::LocalFree(p); }
+};
+using local_sid = std::unique_ptr<void, local_freer>;
+
+// The SID text of @p sid for an error report, empty when it does not convert.
+std::string sid_text(PSID sid) {
+	LPSTR text = nullptr;
+	if (!::ConvertSidToStringSidA(sid, &text)) return {};
+	std::string out(text);
+	::LocalFree(text);
+	return out;
+}
+
+// The TOKEN_USER of the process that serves @p pipe, empty when a read fails.
+std::vector<unsigned char> pipe_server_user(HANDLE pipe) {
+	ULONG pid = 0;
+	if (!::GetNamedPipeServerProcessId(pipe, &pid)) return {};
+	const unique_handle process(::OpenProcess(
+		PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+	if (!process) return {};
+	return process_token_user(process.get());
+}
+#endif
+
 line_result local_connect(const connect_target& target,
 	const line_limits& limits)
 {
@@ -556,6 +609,35 @@ line_result local_connect(const connect_target& target,
 	if (!local_socket_path_fits(path))
 		return failed(parser_strings::messages::net_path_too_long);
 #ifdef _WIN32
+	if (!is_local_pipe_name(path)) {
+		res.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::net_pipe_name_form,
+			{ { parser_strings::label::value, path } });
+		return res;
+	}
+	std::vector<unsigned char> own;
+	local_sid named;
+	PSID expected = nullptr;
+	if (target.server_user.empty()) {
+		own = process_token_user(::GetCurrentProcess());
+		expected = token_user_sid(own);
+		if (!expected)
+			return failed(parser_strings::messages::net_own_user_unknown);
+	} else {
+		const std::string& text = target.server_user;
+		const std::wstring wide(text.begin(), text.end());
+		PSID sid = nullptr;
+		// c_str() stops at a NUL, so a text with one is no SID text.
+		if (text.find('\0') != std::string::npos
+				|| !::ConvertStringSidToSidW(wide.c_str(), &sid)) {
+			res.error(diagnostics::code::invalid_argument,
+				parser_strings::messages::net_bad_server_user,
+				{ { parser_strings::label::value, text } });
+			return res;
+		}
+		named.reset(sid);
+		expected = sid;
+	}
 	const int size = MultiByteToWideChar(CP_UTF8, 0, path.data(),
 		static_cast<int>(path.size()), nullptr, 0);
 	if (size == 0)
@@ -563,19 +645,34 @@ line_result local_connect(const connect_target& target,
 	std::wstring name(static_cast<size_t>(size), L'\0');
 	MultiByteToWideChar(CP_UTF8, 0, path.data(),
 		static_cast<int>(path.size()), name.data(), size);
-	// Asio waits on a pipe handle only when it is opened overlapped.
-	HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
-		nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-	if (h == INVALID_HANDLE_VALUE)
+	// Asio waits on a pipe handle only when it is opened overlapped. The
+	// identification level keeps the server from acting as the client user.
+	const HANDLE opened = CreateFileW(name.c_str(),
+		GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+		FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT
+			| SECURITY_IDENTIFICATION, nullptr);
+	if (opened == INVALID_HANDLE_VALUE)
 		return failed(parser_strings::messages::connect_server_failed);
+	unique_handle h(opened);
+	// A request can carry a secret, so a server of another user gets none.
+	const auto user = pipe_server_user(h.get());
+	PSID actual = token_user_sid(user);
+	if (!actual)
+		return failed(parser_strings::messages::net_server_user_unknown);
+	if (!::EqualSid(actual, expected)) {
+		res.error(diagnostics::code::io_error,
+			parser_strings::messages::net_server_user_refused,
+			{ { parser_strings::label::path, path },
+				{ parser_strings::label::expected, sid_text(expected) },
+				{ parser_strings::label::actual, sid_text(actual) } });
+		return res;
+	}
 	auto t = std::make_unique<stream_line_transport<
 		ba::windows::stream_handle>>(limits);
 	error_code ec;
-	t->sock.assign(h, ec);
-	if (ec) {
-		CloseHandle(h);
-		return failed(parser_strings::messages::connect_server_failed);
-	}
+	t->sock.assign(h.get(), ec);
+	if (ec) return failed(parser_strings::messages::connect_server_failed);
+	h.release();
 #else
 	const auto expected = expected_server_user(target.server_user);
 	if (!expected) {
