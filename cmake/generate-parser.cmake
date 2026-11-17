@@ -15,7 +15,26 @@ cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 # on the tgf target, so linking its output back into tgf's own build is a
 # cycle -- the tool cannot generate the parser it needs in order to exist.
 # Those parsers' generated files stay committed in the source tree instead.
+
+# generate_parser(<grammar.tgf> [UTF8] [TGF_ARGS <arg>...])
+# UTF8 passes --utf8 to `tgf gen`, so the parser reads UTF-8 code points.
+# Example: generate_parser(turtle.tgf UTF8 TGF_ARGS --namespace rdf)
+
+# TGF_ARGS go to `tgf gen` as they are. Do not give --name, --output or
+# --output-dir, because the target expects the default file names.
 function(generate_parser tgf_filename)
+	cmake_parse_arguments(PARSE_ARGV 1 _gp "UTF8" "" "TGF_ARGS")
+	if(_gp_UNPARSED_ARGUMENTS)
+		message(FATAL_ERROR
+			"generate_parser(${tgf_filename}): unknown argument "
+			"'${_gp_UNPARSED_ARGUMENTS}'")
+	endif()
+	set(_gen_args "")
+	if(_gp_UTF8)
+		list(APPEND _gen_args --utf8)
+	endif()
+	list(APPEND _gen_args ${_gp_TGF_ARGS})
+
 	if(CMAKE_CROSSCOMPILING AND NOT TAU_TGF_EXECUTABLE)
 		message(FATAL_ERROR
 			"generate_parser(${tgf_filename}): set TAU_TGF_EXECUTABLE to a "
@@ -65,7 +84,7 @@ function(generate_parser tgf_filename)
 		OUTPUT "${_header}" "${_source}"
 		COMMAND ${CMAKE_COMMAND} -E make_directory "${_out_dir}"
 		COMMAND ${_tgf_cmd} "${_tgf_base}" gen
-			--header-only false --output-dir "${_out_dir}"
+			--header-only false --output-dir "${_out_dir}" ${_gen_args}
 		DEPENDS ${_tgf_depends} "${_tgf_abs}"
 		WORKING_DIRECTORY "${_tgf_dir}"
 		COMMENT "Generating parser from ${_stem}.tgf"
