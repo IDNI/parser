@@ -807,8 +807,9 @@ TEST_SUITE("boolean grammar: nonzero digit") {
 		ps(nzdigit, digit & ~zero);
 		grammar<char> g(nts, ps, start, cc, make_grammar_options());
 		expect_rejects(g, "01");
+		// start => '0' reads the 0, so the 1 is what fails
 		expect_parse_error(g, "01",
-			"Unexpected '0' at 1:1 (1)");
+			"Unexpected '1' at 1:2 (2)");
 	}
 }
 
