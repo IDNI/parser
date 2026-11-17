@@ -2801,38 +2801,79 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 			return !g.conjunctive(t.prod) && completed(t)
 				&& get_nt(t).to_std_string().rfind("__N_", 0) == 0;
 		};
-		// The start of the last token: the latest start of an item
-		// that is not a negation.
-		size_t last_from = 0;
-		for (const item& t : S[i])
-			if (!is_neg(t) && t.from != t.set && t.from > last_from)
-				last_from = t.from;
-		// decide the negation report before the main pass, so it
-		// does not depend on this set's insertion order. A negation
-		// that starts before the last token spans words the parse
-		// read another way (`a-b-c d` as `(a-b)-c d`, against an
-		// exclusion like `bf & ~bf_sub`), so it is not what failed.
-		for (const item& t : S[i])
-			if (is_neg(t) && t.from >= last_from) {
-				err.unexp = {};
-				for (size_t k = t.from; k < t.set; ++k)
-					err.unexp.emplace_back(in.tat(k));
-				err.loc = t.from, unexp_neg = true;
+		// the rules that a rule reaches, the rule too
+		auto reach = [this](size_t h, std::set<size_t>& seen) {
+			std::vector<size_t> todo;
+			if (seen.insert(h).second) todo.push_back(h);
+			while (!todo.empty()) {
+				const size_t n = todo.back();
+				todo.pop_back();
+				for (size_t p : g.prod_ids_of_literal(g.nt(n)))
+					for (const lits<C, T>& cj : g[p])
+						for (const lit<C, T>& l : cj)
+							if (l.nt() && seen.insert(l.n()).second)
+								todo.push_back(l.n());
 			}
-		// The negation of a derived class runs inside the class, so the
-		// chart has no __N_* item for it. Look at the class waiters of
-		// the previous position instead.
-		if (!unexp_neg && i > 0) {
-			T prev = in.tat(i - 1);
-			for (const item& t : S[i - 1]) {
-				if (completed(t) || !get_lit(t).nt()) continue;
-				size_t n = get_lit(t).n();
-				if (!g.cc_fns.is_derived(n)) continue;
-				if (!g.cc_rejects_by_negation(n, prev)) continue;
-				err.unexp = lits<C, T>{ { prev } };
-				err.loc = i - 1, unexp_neg = true;
-				break;
+		};
+		// A positive conjunct of p from f that waits at i and did not end
+		// at i needs more text, so the negation did not stop the parse.
+		auto in_progress = [&](size_t p, size_t f) {
+			for (size_t c = 0; c != g.n_conjs(p); ++c) {
+				const lits<C, T>& cj = g[p][c];
+				if (cj.neg) continue;
+				std::set<size_t> rules;
+				for (const lit<C, T>& l : cj) if (l.nt()) reach(l.n(), rules);
+				// a conjunct of one rule ends in the chart, a longer one
+				// in its group only
+				const bool one = cj.size() == 1 && cj[0].nt();
+				bool waits = false, ended = false;
+				for (const item& x : S[i]) {
+					if (completed(x)) {
+						ended = ended || (one && x.from == f
+							&& get_nt(x).n() == cj[0].n());
+						continue;
+					}
+					if (x.from == x.set || x.from < f) continue;
+					waits = waits || (x.prod == p && x.con == c
+						&& x.from == f) || rules.contains(get_nt(x).n());
+				}
+				if (waits && !ended) return true;
 			}
+			return false;
+		};
+		// The other items of S[i] then belong to the rejected rule. An item
+		// over f, or of another rule, read the text another way (as `a-b-c d`
+		// against `bf & ~bf_sub`), so the rejection did not fail.
+		auto read_elsewhere = [&](size_t f, const std::set<size_t>& own) {
+			for (const item& x : S[i])
+				if (!is_neg(x) && x.from != x.set && (x.from < f
+					|| !own.contains(get_nt(x).n())))
+					return true;
+			return false;
+		};
+		// The earliest start decides, so no mode reads the order of the set.
+		const item* neg = nullptr;
+		for (const item& t : S[i]) {
+			if (!is_neg(t)) continue;
+			if (neg && (neg->from < t.from
+				|| (neg->from == t.from && *neg < t))) continue;
+			const size_t n = get_nt(t).n();
+			std::set<size_t> own;
+			bool open = false;
+			reach(n, own);
+			for (size_t p = 0; p < g.size(); ++p)
+				for (const lits<C, T>& cj : g[p])
+					if (cj.neg && cj.size() == 1 && cj[0].nt()
+						&& cj[0].n() == n)
+						reach(g(p).n(), own),
+						open = open || in_progress(p, t.from);
+			if (!open && !read_elsewhere(t.from, own)) neg = &t;
+		}
+		if (neg) {
+			err.unexp = {};
+			for (size_t k = neg->from; k < neg->set; ++k)
+				err.unexp.emplace_back(in.tat(k));
+			err.loc = neg->from, unexp_neg = true;
 		}
 		// the item of each line of err.expv
 		std::vector<item> keys;
