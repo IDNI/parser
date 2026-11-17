@@ -20,6 +20,7 @@
 #include "utility/diagnostics.h"
 #include "utility/term_colors.h"
 #include "utility/text_position.h"
+#include "utility/utf8_offsets.h"
 
 namespace idni {
 
@@ -194,9 +195,10 @@ private:
 	// at each line end and merged, in the order of the source.
 	std::vector<highlight_token> collect(const std::string& src);
 
-	// The byte offset of each terminal of src, and the size of src at
-	// the end. Empty for char terminals, which are the bytes.
-	static std::vector<size_t> terminal_offsets(const std::string& src);
+	// A tree position counts terminals, a token counts bytes. Char
+	// terminals have no offsets, because they are the bytes.
+	static size_t byte_of(const std::optional<utf8_offsets>& offsets,
+		const std::string& src, size_t tpos);
 
 	// Count UTF-16 code units in the byte range src[a, b).
 	static uint32_t utf16_units(const std::string& src,
@@ -209,7 +211,7 @@ private:
 
 	// Walk the shaped parse tree and extract runs, honoring overrides.
 	void extract_runs(tref root, const std::string& src,
-		const std::vector<size_t>& offsets, std::vector<run>& out,
+		const std::optional<utf8_offsets>& offsets, std::vector<run>& out,
 		const std::unordered_map<tref, uint32_t>& overrides) const;
 
 	// Character-class-based tokenization for an unparsed suffix.

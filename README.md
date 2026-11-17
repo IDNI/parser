@@ -225,5 +225,6 @@ There are several areas covered by functions provided by this library
 - [predefined character class functions](docs/charclasses.md) - cctype-like predefined character class functions
 - [recoders](docs/recoders.md) - decoder and encoder for UTF-8 in `char` <-> Unicode in `char32_t`
 - [UTF-8](docs/utf8.md) - UTF-8 and Unicode support
+- [`utf8_offsets`](docs/utf8_offsets.md) - the byte offset of each code point position of a UTF-8 text
 - [decimal](docs/decimal.md) - read decimal integer text with the limits of the caller
 - [devhelpers](docs/devhelpers.md) - helper forest transformations to various formats (TML facts, TML rules, DOT) useful when developing a parser

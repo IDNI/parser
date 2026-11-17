@@ -151,6 +151,7 @@ set(DOCTESTS
 	tree_rewriter
 	enhancements
 	utf8
+	utf8_offsets
 	unicode_properties
 	unicode_normalization
 	highlight
