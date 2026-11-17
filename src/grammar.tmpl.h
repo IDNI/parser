@@ -531,34 +531,67 @@ char_class_fns<T> predefined_char_classes(
 	char_class_fns<T> r;
 	if constexpr (!std::is_same_v<T, char> && !std::is_same_v<T, char32_t>)
 		return r;
-	std::map<std::string, char_class_fn<T>> predef{
-		{ "eof",       charclasses::iseof<T>    },
-		{ "any",       charclasses::isany<T>    },
-		{ "ascii",     charclasses::isascii<T>  },
-		{ "alnum",     charclasses::isalnum<T>  },
-		{ "alpha",     charclasses::isalpha<T>  },
-		{ "blank",     charclasses::isblank<T>  },
-		{ "cntrl",     charclasses::iscntrl<T>  },
-		{ "digit",     charclasses::isdigit<T>  },
-		{ "graph",     charclasses::isgraph<T>  },
-		{ "lower",     charclasses::islower<T>  },
-		{ "printable", charclasses::isprint<T>  },
-		{ "punct",     charclasses::ispunct<T>  },
-		{ "space",     charclasses::isspace<T>  },
-		{ "upper",     charclasses::isupper<T>  },
-		{ "xdigit",    charclasses::isxdigit<T> },
-		{ "unicode_alnum",     charclasses::unicode::isalnum<T> },
-		{ "unicode_alpha",     charclasses::unicode::isalpha<T> },
-		{ "unicode_blank",     charclasses::unicode::isblank<T> },
-		{ "unicode_cntrl",     charclasses::unicode::iscntrl<T> },
-		{ "unicode_digit",     charclasses::unicode::isdigit<T> },
-		{ "unicode_graph",     charclasses::unicode::isgraph<T> },
-		{ "unicode_lower",     charclasses::unicode::islower<T> },
-		{ "unicode_printable", charclasses::unicode::isprint<T> },
-		{ "unicode_punct",     charclasses::unicode::ispunct<T> },
-		{ "unicode_space",     charclasses::unicode::isspace<T> },
-		{ "unicode_upper",     charclasses::unicode::isupper<T> },
-		{ "unicode_xdigit",    charclasses::unicode::isxdigit<T> }
+	namespace cl = charclasses;
+	namespace uc = charclasses::unicode;
+	using form = cl::range_form;
+	struct predef_class {
+		char_class_fn<T> fn;
+		cl::code_ranges (*ranges)(char32_t);
+	};
+	std::map<std::string, predef_class> predef{
+		{ "eof",       { cl::iseof<T>, nullptr } },
+		{ "any",       { cl::isany<T>,
+			cl::class_ranges_of<T, cl::isany<T>, form::any> } },
+		{ "ascii",     { cl::isascii<T>,
+			cl::class_ranges_of<T, cl::isascii<T>, form::ascii> } },
+		{ "alnum",     { cl::isalnum<T>,
+			cl::class_ranges_of<T, cl::isalnum<T>, form::ascii_table> } },
+		{ "alpha",     { cl::isalpha<T>,
+			cl::class_ranges_of<T, cl::isalpha<T>, form::ascii_table> } },
+		{ "blank",     { cl::isblank<T>,
+			cl::class_ranges_of<T, cl::isblank<T>, form::ascii_table> } },
+		{ "cntrl",     { cl::iscntrl<T>,
+			cl::class_ranges_of<T, cl::iscntrl<T>, form::ascii_table> } },
+		{ "digit",     { cl::isdigit<T>,
+			cl::class_ranges_of<T, cl::isdigit<T>, form::ascii_table> } },
+		{ "graph",     { cl::isgraph<T>,
+			cl::class_ranges_of<T, cl::isgraph<T>, form::ascii_table> } },
+		{ "lower",     { cl::islower<T>,
+			cl::class_ranges_of<T, cl::islower<T>, form::ascii_table> } },
+		{ "printable", { cl::isprint<T>,
+			cl::class_ranges_of<T, cl::isprint<T>, form::ascii_table> } },
+		{ "punct",     { cl::ispunct<T>,
+			cl::class_ranges_of<T, cl::ispunct<T>, form::ascii_table> } },
+		{ "space",     { cl::isspace<T>,
+			cl::class_ranges_of<T, cl::isspace<T>, form::ascii_table> } },
+		{ "upper",     { cl::isupper<T>,
+			cl::class_ranges_of<T, cl::isupper<T>, form::ascii_table> } },
+		{ "xdigit",    { cl::isxdigit<T>,
+			cl::class_ranges_of<T, cl::isxdigit<T>, form::ascii_table> } },
+		{ "unicode_alnum",     { uc::isalnum<T>,
+			cl::class_ranges_of<T, uc::isalnum<T>, form::unicode_table> } },
+		{ "unicode_alpha",     { uc::isalpha<T>,
+			cl::class_ranges_of<T, uc::isalpha<T>, form::unicode_table> } },
+		{ "unicode_blank",     { uc::isblank<T>,
+			cl::class_ranges_of<T, uc::isblank<T>, form::unicode_table> } },
+		{ "unicode_cntrl",     { uc::iscntrl<T>,
+			cl::class_ranges_of<T, uc::iscntrl<T>, form::unicode_table> } },
+		{ "unicode_digit",     { uc::isdigit<T>,
+			cl::class_ranges_of<T, uc::isdigit<T>, form::unicode_table> } },
+		{ "unicode_graph",     { uc::isgraph<T>,
+			cl::class_ranges_of<T, uc::isgraph<T>, form::unicode_table> } },
+		{ "unicode_lower",     { uc::islower<T>,
+			cl::class_ranges_of<T, uc::islower<T>, form::unicode_table> } },
+		{ "unicode_printable", { uc::isprint<T>,
+			cl::class_ranges_of<T, uc::isprint<T>, form::unicode_table> } },
+		{ "unicode_punct",     { uc::ispunct<T>,
+			cl::class_ranges_of<T, uc::ispunct<T>, form::unicode_table> } },
+		{ "unicode_space",     { uc::isspace<T>,
+			cl::class_ranges_of<T, uc::isspace<T>, form::unicode_table> } },
+		{ "unicode_upper",     { uc::isupper<T>,
+			cl::class_ranges_of<T, uc::isupper<T>, form::unicode_table> } },
+		{ "unicode_xdigit",    { uc::isxdigit<T>,
+			cl::class_ranges_of<T, uc::isxdigit<T>, form::unicode_table> } }
 	};
 	r(nts.get(std::basic_string<C>{}), [](T) { return false; });
 	auto new_name = [&renames](const std::string& cc) {
@@ -597,7 +630,8 @@ char_class_fns<T> predefined_char_classes(
 			continue;
 		}
 		auto nt = nts.get(from_str<C>(name));
-		r(nt, it->second);
+		r(nt, it->second.fn);
+		if (it->second.ranges) r.range_forms[nt] = it->second.ranges;
 		if (name != cc) r.renamed[nt] = cc;
 		if (cc == "eof") r.eof_fn = nt;
 	}
@@ -880,6 +914,7 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  cc_ps_states_(std::move(o.cc_ps_states_)),
 	  cc_active_guards_(std::move(o.cc_active_guards_)),
 	  cc_prod_exprs_(std::move(o.cc_prod_exprs_)),
+	  class_exprs_(std::move(o.class_exprs_)),
 	  cc_inner_nts_(std::move(o.cc_inner_nts_)),
 	  cc_excluded_nts_(std::move(o.cc_excluded_nts_)),
 	  cc_source_prods_(std::move(o.cc_source_prods_)),
@@ -891,7 +926,7 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  dynamic_idx_(std::move(o.dynamic_idx_)),
 	  pending_(std::move(o.pending_)), active_grow_(o.active_grow_),
 	  cycle_report_(std::move(o.cycle_report_)),
-	  regular_(std::move(o.regular_))
+	  regular_(std::move(o.regular_)), class_tests_(o.class_tests_)
 {
 	if (!repo) return;
 	auto r = bind_to(*repo);
@@ -1103,6 +1138,7 @@ void grammar<C, T>::apply_derived_char_classes() {
 				continue;
 		cc_source_prods_[G[p].first.n()].push_back(p);
 	}
+	class_exprs_.clear();
 	apply_lookaheads();
 	if (!opt_.derive_char_classes) {
 		for (size_t nt : cc_fns.derived) cc_fns.fns.erase(nt);
@@ -1131,6 +1167,7 @@ void grammar<C, T>::apply_derived_char_classes() {
 		if (cc_fns.is_fn(e.nt) && !cc_fns.is_derived(e.nt)) continue;
 		now_derived.insert(e.nt);
 		cc_fns.fns[e.nt] = e.fn;
+		class_exprs_[e.nt] = w.expr.at(e.nt);
 		cc_active_guards_[e.nt] = e.guards;
 		cc_fns.ps[e.nt] = cc_ps_states_[e.nt][e.guards];
 	}
@@ -1179,6 +1216,8 @@ void grammar<C, T>::apply_lookaheads() {
 			e->ch = a.t();
 		}
 		if (reason) lookahead_rejects_[n] = reason;
+		// an empty any_of matches no character, as the predicate below
+		class_exprs_[n] = e ? *e : cc_expr<T>{};
 		if (e) cc_fns.fns[n] = [x = std::move(*e)](T c) { return x(c); };
 		else cc_fns.fns[n] = [](T) { return false; };
 	}
@@ -1405,6 +1444,7 @@ std::optional<cc_expr<T>> grammar<C, T>::single_char_rule(size_t nt,
 		cc_expr<T> e;
 		e.k = cc_expr<T>::kind::fn;
 		e.fn = cc_fns.fns.at(nt);
+		e.nt = nt;
 		return e;
 	}
 	w.mark[nt] = cc_mark::open;
