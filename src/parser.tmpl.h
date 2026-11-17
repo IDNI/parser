@@ -1573,6 +1573,7 @@ bool parser<C, T>::span_direct_ok(size_t root) {
 		|| direct_nodisambig_ != go.nodisambig_list)
 	{
 		direct_ok_.clear(), direct_rules_.clear(), direct_list_.clear();
+		direct_sources_.clear();
 		direct_changes_ = g.changes(), direct_start_ = regular_start_;
 		direct_longest_ = po.regular_longest_end;
 		direct_nodisambig_ = go.nodisambig_list;
@@ -1617,6 +1618,85 @@ bool parser<C, T>::span_direct_ok(size_t root) {
 				if (l.nt() && met.insert(l.n()).second)
 					todo.push_back(l.n());
 		}
+	}
+	// a class node takes its children from the source productions of the
+	// class, so a listed rule below a class needs the item engine too
+	std::set<size_t> classes;
+	if (ok) {
+		std::vector<size_t> below;
+		for (size_t nt : met)
+			if (g.uses_derived_recipe(nt))
+				classes.insert(nt), below.push_back(nt);
+		while (ok && !below.empty()) {
+			const size_t x = below.back();
+			below.pop_back();
+			for (size_t p : g.enabled_source_prods(x))
+				for (const lits<C, T>& cj : g[p])
+					for (const lit<C, T>& l : cj) {
+						if (!l.nt()) continue;
+						if (go.nodisambig_list.contains(l.n())) ok = false;
+						else if (g.uses_derived_recipe(l.n())
+							&& classes.insert(l.n()).second)
+								below.push_back(l.n());
+					}
+		}
+	}
+	// a unit or null cycle needs the visiting set of the item engine path
+	if (ok) {
+		auto empty = [&](const lit<C, T>& l) {
+			return (l.nt() && (g.nt_kinds(l.n()) & g.lookahead_kind))
+				|| g.nullable(l);
+		};
+		std::map<size_t, std::vector<size_t>> next;
+		for (size_t nt : met) {
+			if (g.nt_kinds(nt)) continue;
+			for (size_t p : g.prod_ids_of_literal(g.nt(nt))) {
+				const lits<C, T>& c = g[p][0];
+				for (size_t i = 0; i != c.size(); ++i) {
+					if (!c[i].nt() || (g.nt_kinds(c[i].n())
+						& g.lookahead_kind)) continue;
+					bool rest = true;
+					for (size_t j = 0; j != c.size() && rest; ++j)
+						rest = j == i || empty(c[j]);
+					if (rest) next[nt].push_back(c[i].n());
+				}
+			}
+		}
+		// the node of one character of a class has the first positive
+		// literal of a source production as its child, over the same span
+		for (size_t x : classes)
+			for (size_t p : g.enabled_source_prods(x))
+				for (const lits<C, T>& cj : g[p]) {
+					if (cj.neg) continue;
+					if (!cj.empty() && cj[0].nt())
+						next[x].push_back(cj[0].n());
+					break;
+				}
+		std::set<size_t> nodes(met);
+		nodes.insert(classes.begin(), classes.end());
+		// 0 not seen, 1 on the walk, 2 done
+		std::map<size_t, std::uint8_t> seen;
+		for (size_t s : nodes) {
+			if (!ok || seen[s]) continue;
+			std::vector<std::pair<size_t, size_t>> walk{ { s, 0 } };
+			seen[s] = 1;
+			while (ok && !walk.empty()) {
+				const size_t x = walk.back().first;
+				const std::vector<size_t>& ys = next[x];
+				if (walk.back().second == ys.size()) {
+					seen[x] = 2;
+					walk.pop_back();
+					continue;
+				}
+				const size_t y = ys[walk.back().second++];
+				if (seen[y] == 1) ok = false;
+				else if (!seen[y]) seen[y] = 1, walk.push_back({ y, 0 });
+			}
+		}
+	}
+	if (ok) for (size_t nt : classes) {
+		if (direct_sources_.size() <= nt) direct_sources_.resize(nt + 1);
+		direct_sources_[nt] = g.enabled_source_prods(nt);
 	}
 	// an item of one end at each start makes the walk of a list unique
 	auto one_end = [&](const lit<C, T>& l) {
@@ -1680,7 +1760,7 @@ parser<C, T>::result parser<C, T>::parse_span_tree(std::vector<T> span,
 	direct_ = true, direct_failed_ = false, direct_steps_ = 0;
 	direct_budget_ = direct_steps_per_char * (span.size() + 1)
 		+ direct_steps_min;
-	direct_walks_.clear();
+	direct_walks_.clear(), direct_pool_.clear();
 	const tref fr = build_bintree(start_lit, po);
 	direct_ = false;
 	if (direct_failed_ || span_failed_ || look_failed_ || !fr)
@@ -1771,7 +1851,6 @@ bool parser<C, T>::direct_split(const lits<C, T>& c, size_t a, size_t b,
 		}
 		const size_t e = ends[top.first + top.next++];
 		if (st.size() == k) {
-			pack.clear();
 			size_t from = a;
 			for (size_t i = 0; i != k; ++i) {
 				const size_t to = ends[st[i].first + st[i].next - 1];
@@ -1790,15 +1869,20 @@ bool parser<C, T>::direct_split(const lits<C, T>& c, size_t a, size_t b,
 }
 
 template <typename C, typename T>
-void parser<C, T>::direct_packs(const pnode& n, value_packs& packs) {
+void parser<C, T>::direct_packs(const pnode& n, std::vector<pnode>& out) {
 	if (direct_failed_) return;
 	const size_t nt = n.first.n(), a = n.second[0], b = n.second[1];
 	const std::uint8_t kind = g.nt_kinds(nt);
 	// a lookahead matches with zero width and has no children
 	if (kind & g.lookahead_kind) return;
+	if (b == a + 1 && g.uses_derived_recipe(nt)) {
+		direct_pool_insert pool{ out };
+		derived_class_packs(nt, a, true, pool);
+		return;
+	}
 	if (kind & g.cc_kind) {
 		if (b == a + 1)
-			packs.insert({ pnode(lit<C, T>{ in_->tat(a) }, { a, b }) });
+			out.push_back(pnode(lit<C, T>{ in_->tat(a) }, { a, b }));
 		else direct_failed_ = true;
 		return;
 	}
@@ -1837,17 +1921,19 @@ void parser<C, T>::direct_packs(const pnode& n, value_packs& packs) {
 		const size_t p = base && rec ? std::min(d.base, d.rec)
 			: base ? d.base : d.rec;
 		if (p == d.base)
-			packs.insert({ pnode(g[p][0][0],
-				{ a, d.null_base ? a : ends[1] }) });
-		else packs.insert({ pnode(g[p][0][0], { a, ends[i - 1] }),
-			pnode(g[p][0][1], { ends[i - 1], b }) });
+			out.push_back(pnode(g[p][0][0],
+				{ a, d.null_base ? a : ends[1] }));
+		else {
+			out.push_back(pnode(g[p][0][0], { a, ends[i - 1] }));
+			out.push_back(pnode(g[p][0][1], { ends[i - 1], b }));
+		}
 		return;
 	}
-	std::vector<pnode> pack;
-	for (size_t p : g.prod_ids_of_literal(n.first))
-		if (direct_split(g[p][0], a, b, pack) || direct_failed_) break;
-	if (pack.empty()) direct_failed_ = true;
-	else packs.insert(std::move(pack));
+	for (size_t p : g.prod_ids_of_literal(n.first)) {
+		if (direct_split(g[p][0], a, b, out)) return;
+		if (direct_failed_) break;
+	}
+	direct_failed_ = true;
 }
 
 template <typename C, typename T>
@@ -3455,10 +3541,6 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			derived_class_packs(nt, from, ad_allowed, packs);
 			return packs;
 		}
-		if (direct_) {
-			direct_packs(node, packs);
-			return packs;
-		}
 		if (!lr0_ && set >= S.size()) return packs;
 		auto matches = [&](const item& cur) {
 			return cur.from == from && completed(cur)
@@ -3554,6 +3636,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		// each lifted helper of this node: its place in children, and
 		// the children of each of its packs
 		std::vector<std::pair<size_t, std::vector<trefs>>> lifts{};
+		// a direct build: the one pack in direct_pool_
+		size_t pool_first = 0, pool_size = 0;
 	};
 	std::vector<frame> stack;
 	trefs result;
@@ -3582,12 +3666,12 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t sink = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
 		const bool inl = !amb_node && inlines(n, from, flatten);
-		visiting.insert(n);
+		if (!direct_) visiting.insert(n);
 		if (amb_node) ++shared;
 		stack.push_back(frame{ n, sink,
 			flatten || inl ? to_of(sink) : stack.size(), flatten, inl,
 			amb_node, false, false, std::move(packs), 0, 0,
-			{}, {}, {}, {} });
+			{}, {}, {}, {}, 0, 0 });
 	};
 	// The frame of the node that takes the children of frame fi in the
 	// tree. A helper's children belong to the node of its sink.
@@ -3627,6 +3711,20 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			sink_of(to).push_back(leaf_at(n));
 			return;
 		}
+		// each node of a direct build has one pack, so no set holds it
+		if (direct_) {
+			const size_t first = direct_pool_.size();
+			direct_packs(n, direct_pool_);
+			if (direct_failed_) direct_pool_drop(first);
+			if (direct_pool_.size() == first) {
+				if (!ebnf) sink_of(to).push_back(leaf_at(n));
+				return;
+			}
+			push_frame(n, from, ebnf, false, {});
+			stack.back().pool_first = first;
+			stack.back().pool_size = direct_pool_.size() - first;
+			return;
+		}
 		bool ad_allowed = false;
 		value_packs packs = collect_packs(n, ad_allowed, lift);
 		trefs& out = sink_of(to);
@@ -3656,10 +3754,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		while (!stack.empty()) {
 			size_t fi = stack.size() - 1;
 			frame& f = stack[fi];
-			if (f.pi < f.packs.size()) {
-				const std::vector<pnode>& pack = f.packs[f.pi];
-				if (f.ei < pack.size()) {
-					pnode nxt = pack[f.ei++];
+			if (f.pi < (direct_ ? size_t{1} : f.packs.size())) {
+				if (f.ei < (direct_ ? f.pool_size : f.packs[f.pi].size())) {
+					pnode nxt = direct_ ? direct_pool_[f.pool_first + f.ei++]
+						: f.packs[f.pi][f.ei++];
 					trefs& out = sink_of(f.to);
 					// a lifted helper gives its sink the alternatives, so
 					// it stays, and the stop set drops its children
@@ -3672,6 +3770,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 					}
 					if (!nxt.first.nt())
 						out.push_back(leaf_at(nxt));
+					else if (direct_) open_node(nxt, fi);
 					else if (auto hit = built.find(nxt); hit != built.end())
 						out.push_back(hit->second);
 					else if (visiting.count(nxt)) {
@@ -3736,7 +3835,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				built.emplace(f.node, r);
 			if (f.cut && fi > 0) stack[fi - 1].cut = true;
 			if (f.amb && --shared == 0) built.clear();
-			visiting.erase(f.node);
+			if (direct_) direct_pool_drop(f.pool_first);
+			else visiting.erase(f.node);
 			stack.pop_back();
 		}
 		if (span_root_) span_result_ = result;
@@ -3927,7 +4027,12 @@ void parser<C, T>::derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
 	Packs& packs) const
 {
 	T ch = in_->tat(pos);
-	for (size_t p : g.enabled_source_prods(nt)) {
+	// a direct build keeps the productions, so a character makes no vector
+	std::vector<size_t> own;
+	const bool kept = direct_ && nt < direct_sources_.size()
+		&& !direct_sources_[nt].empty();
+	if (!kept) own = g.enabled_source_prods(nt);
+	for (size_t p : kept ? direct_sources_[nt] : own) {
 		if (!g.rule_prod_accepts(p, ch)) continue;
 		// the first positive conjunct gives the children, the others
 		// are checks

@@ -2720,12 +2720,16 @@ private:
 	std::vector<direct_choice> direct_choices_ = {};
 	std::vector<size_t> direct_ends_ = {}, direct_scan_ = {},
 		direct_items_ = {};
+	/// By class: its enabled source productions, kept for a direct build.
+	/// Empty when not kept.
+	std::vector<std::vector<size_t>> direct_sources_ = {};
 	/// Appends the ends of the child l from s that fit in [s, b]. The last
 	/// child of a split ends at b only.
 	void direct_child_ends(const lit<C, T>& l, size_t s, size_t b,
 		bool last, std::vector<size_t>& ends);
-	/// The split of the conjunct c over [a, b] with the lowest child ends,
-	/// as pick_best_pack takes it. Two splits with equal ends are one pack.
+	/// Appends to pack the split of the conjunct c over [a, b] with the
+	/// lowest child ends, as pick_best_pack takes it. Two splits with
+	/// equal ends are one pack.
 	bool direct_split(const lits<C, T>& c, size_t a, size_t b,
 		std::vector<pnode>& pack);
 	/// The first-set check of first_can_match for a character that is not
@@ -2793,9 +2797,25 @@ private:
 	template <typename Packs>
 	void derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
 		Packs& packs) const;
-	/// The pack of the node n in a direct build, from the DFA of the rules
-	/// in place of the chart. No pack sets direct_failed_.
-	void direct_packs(const pnode& n, value_packs& packs);
+	/// Appends the one pack of the node n in a direct build to out, from
+	/// the DFA of the rules in place of the chart. No pack sets
+	/// direct_failed_.
+	void direct_packs(const pnode& n, std::vector<pnode>& out);
+	/// The packs of a frame of a direct build, one after the other. A
+	/// frame takes its pack at its push and drops it at its pop.
+	std::vector<pnode> direct_pool_ = {};
+	/// Takes the one pack of derived_class_packs into direct_pool_.
+	struct direct_pool_insert {
+		std::vector<pnode>& pool;
+		void insert(std::initializer_list<pnode> pack) {
+			for (const pnode& v : pack) pool.push_back(v);
+		}
+	};
+	/// Drops the packs of direct_pool_ from first on. A pnode has no
+	/// assignment, so resize and erase do not apply.
+	void direct_pool_drop(size_t first) {
+		while (direct_pool_.size() > first) direct_pool_.pop_back();
+	}
 	/// True for the node of an EBNF helper, which has no node of its own.
 	bool is_ebnf_helper(const pnode& n) const;
 #ifdef DEBUG
