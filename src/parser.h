@@ -1815,6 +1815,13 @@ public:
 		/// A test mode of lr0_states: the item engine also runs and gives
 		/// the result, and a different accept is an error.
 		bool lr0_check = false;
+		/// Build the tree of a scanned span from the rules, with the DFA
+		/// of each rule, when each node of the span gets one pack. Else
+		/// the item engine parses the span.
+		bool regular_span_direct = true;
+		/// A test mode of regular_span_direct: the item engine also parses
+		/// each span of a direct build, and another tree is an error.
+		bool regular_span_direct_check = false;
 		/// Stop a failed parse at the first position where no item is
 		/// alive. The error stays the same. A stream keeps the rest of
 		/// its input unread.
@@ -2668,6 +2675,59 @@ private:
 	/// The trees of the span of the scanned node n, from a parse with n
 	/// as the start. A helper gives the children of its node.
 	trefs span_trees(const pnode& n);
+	/// How the last call of parse_span_tree made its tree.
+	enum class span_build : std::uint8_t { parsed, direct, fallback };
+	span_build span_build_ = span_build::parsed;
+	/// parse_span with the direct build of the tree when the rules of the
+	/// start allow it.
+	result parse_span_tree(std::vector<T> span, size_t start,
+		std::optional<T> before, std::optional<T> after,
+		parse_options popts);
+	/// True when the direct build can give each node below the span root
+	/// the pack that the item engine gives. The verdict of each root holds
+	/// for one grammar state and one start of the regular test.
+	bool span_direct_ok(size_t root);
+	/// The DFA and the longest-end state of each rule below a direct root.
+	std::vector<regular_scan_entry> direct_rules_ = {};
+	/// A left-recursive EBNF helper `x => x y` with the base `null` or
+	/// `y`. A walk from a start gives the ends of its items at once.
+	struct direct_list {
+		bool on = false;
+		bool null_base = false;
+		size_t base = 0, rec = 0;
+	};
+	std::vector<direct_list> direct_list_ = {};
+	/// By root nonterminal: 0 not decided, 1 direct, 2 item engine.
+	std::vector<std::uint8_t> direct_ok_ = {};
+	size_t direct_changes_ = SIZE_MAX;
+	lit<C, T> direct_start_ = {};
+	bool direct_longest_ = true;
+	std::set<size_t> direct_nodisambig_ = {};
+	/// The build of a span takes the packs from direct_packs.
+	bool direct_ = false;
+	bool direct_failed_ = false;
+	/// The steps of a direct build and their limit, so a search that
+	/// tries many ends goes back to the item engine.
+	size_t direct_steps_ = 0, direct_budget_ = 0;
+	static constexpr size_t direct_steps_per_char = 64;
+	static constexpr size_t direct_steps_min = 4096;
+	/// The ends of the items of each list helper walk, by the helper and
+	/// its start.
+	ankerl::unordered_dense::map<std::uint64_t, std::vector<size_t>>
+		direct_walks_ = {};
+	/// The buffers of direct_split and direct_child_ends.
+	struct direct_choice { size_t first, count, next; };
+	std::vector<direct_choice> direct_choices_ = {};
+	std::vector<size_t> direct_ends_ = {}, direct_scan_ = {},
+		direct_items_ = {};
+	/// Appends the ends of the child l from s that fit in [s, b]. The last
+	/// child of a split ends at b only.
+	void direct_child_ends(const lit<C, T>& l, size_t s, size_t b,
+		bool last, std::vector<size_t>& ends);
+	/// The split of the conjunct c over [a, b] with the lowest child ends,
+	/// as pick_best_pack takes it. Two splits with equal ends are one pack.
+	bool direct_split(const lits<C, T>& c, size_t a, size_t b,
+		std::vector<pnode>& pack);
 	/// The first-set check of first_can_match for a character that is not
 	/// the end of the input, without the position.
 	enum class first_fit : uint8_t { no, yes, at_position };
@@ -2733,6 +2793,9 @@ private:
 	template <typename Packs>
 	void derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
 		Packs& packs) const;
+	/// The pack of the node n in a direct build, from the DFA of the rules
+	/// in place of the chart. No pack sets direct_failed_.
+	void direct_packs(const pnode& n, value_packs& packs);
 	/// True for the node of an EBNF helper, which has no node of its own.
 	bool is_ebnf_helper(const pnode& n) const;
 #ifdef DEBUG
