@@ -50,9 +50,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <charconv>
 #include <sys/un.h>
+#include <unistd.h>
 #endif
 
+#include "line_support.h"
 #include "parser_strings.h"
 
 namespace idni {
@@ -524,8 +527,26 @@ bool tcp_open(ba::io_context& io, tcp::socket& sock,
 	return true;
 }
 
-line_result local_connect(const std::string& path, const line_limits& limits)
+#ifndef _WIN32
+// The user id of connect_target::server_user, the user of this process when
+// the text is empty. None when the text is no decimal user id.
+std::optional<uint64_t> expected_server_user(std::string_view text) {
+	if (text.empty()) return static_cast<uint64_t>(::geteuid());
+	uint64_t uid = 0;
+	const auto [end, ec] = std::from_chars(text.data(),
+		text.data() + text.size(), uid);
+	// The top value of uid_t means "no user", so it is no expected user.
+	if (ec != std::errc{} || end != text.data() + text.size()
+			|| uid > std::numeric_limits<uid_t>::max() - 1)
+		return std::nullopt;
+	return uid;
+}
+#endif
+
+line_result local_connect(const connect_target& target,
+	const line_limits& limits)
 {
+	const std::string& path = target.path;
 	line_result res;
 	auto failed = [&res, &path](std::string_view msg) {
 		res.error(diagnostics::code::io_error, msg,
@@ -556,11 +577,31 @@ line_result local_connect(const std::string& path, const line_limits& limits)
 		return failed(parser_strings::messages::connect_server_failed);
 	}
 #else
+	const auto expected = expected_server_user(target.server_user);
+	if (!expected) {
+		res.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::net_bad_server_user,
+			{ { parser_strings::label::value, target.server_user } });
+		return res;
+	}
 	auto t = std::make_unique<stream_line_transport<
 		ba::local::stream_protocol::socket>>(limits);
 	error_code ec;
 	t->sock.connect(ba::local::stream_protocol::endpoint(path), ec);
 	if (ec) return failed(parser_strings::messages::connect_server_failed);
+	// A request can carry a secret, so a server of another user gets none.
+	const auto user = peer_user(t->sock.native_handle());
+	if (!user || *user != *expected) {
+		t->sock.close(ec);
+		if (!user)
+			return failed(parser_strings::messages::net_server_user_unknown);
+		res.error(diagnostics::code::io_error,
+			parser_strings::messages::net_server_user_refused,
+			{ { parser_strings::label::path, path },
+				{ parser_strings::label::expected, *expected },
+				{ parser_strings::label::actual, *user } });
+		return res;
+	}
 #endif
 	return res.with_value(std::move(t));
 }
@@ -578,7 +619,7 @@ diagnostics::result<std::unique_ptr<line_transport>> line_connect(
 	}
 	switch (target.kind) {
 	case line_transport_kind::local_socket:
-		return local_connect(target.path, limits);
+		return local_connect(target, limits);
 	case line_transport_kind::tcp: {
 		line_result res;
 		if (target.secure) {

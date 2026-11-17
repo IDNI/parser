@@ -22,6 +22,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <sddl.h>
+#else
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
 #endif
 
 #include "utility/filesystem.h"
@@ -118,6 +122,27 @@ diagnostics::result<std::string> new_session_id(const random_source& source)
 	res.emplace(std::move(out));
 	return res;
 }
+
+#ifndef _WIN32
+std::optional<uint64_t> peer_user(int fd) {
+#if defined(__linux__)
+	ucred cred{};
+	socklen_t len = sizeof cred;
+	// (uid_t)-1 is the uid of a socket with no peer credentials.
+	if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0
+			|| cred.uid == static_cast<uid_t>(-1))
+		return std::nullopt;
+	return static_cast<uint64_t>(cred.uid);
+#else
+	uid_t uid = 0;
+	gid_t gid = 0;
+	if (::getpeereid(fd, &uid, &gid) != 0
+			|| uid == static_cast<uid_t>(-1))
+		return std::nullopt;
+	return static_cast<uint64_t>(uid);
+#endif
+}
+#endif
 
 #ifdef _WIN32
 user_only_security::user_only_security() {
