@@ -1874,6 +1874,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// A chart position and span field is 32-bit, so a longer input cannot
 	// be represented and is stopped before the first item is built.
 	const size_t max_item_pos = static_cast<size_t>(UINT32_MAX) - 1;
+	// the grammar keeps its class sets, so a parse counts only new tests
+	MC(const size_t kept_class_tests = g.class_tests_;)
 	auto failed_result = [&](error err = {}) -> result {
 		if (po.tree_path == parse_tree_path::bintree_path)
 			return result(*this, std::move(in_), tref(0), false, err);
@@ -1955,6 +1957,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	auto flush_parsing_counters = [&]() {
 		for (const auto& r : regular_scan_)
 			if (r.d) count(cnt.regular_scan_states, r.d->states());
+		count(cnt.regular_class_tests, g.class_tests_ - kept_class_tests);
 		flush_counters(report_, cnt);
 		report_.kb(label::rss_after,
 			measures::current_rss_kb());
