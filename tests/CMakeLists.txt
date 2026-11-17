@@ -1090,6 +1090,8 @@ add_test(NAME emsdk_node_command
 		"${CMAKE_CURRENT_BINARY_DIR}"
 		"${_emscripten_dir}")
 
+include(ctest-test-defaults)
+
 # An installed SDK builds a consumer of its net declarations, natively without
 # net and on wasm with the browser transport. Both are cmake scripts on the
 # host, so the wasm one registers in the wasm build too.
@@ -1222,6 +1224,10 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			${_tau_test_tgf_arg}
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/header-only-include-self-check.cmake")
+	tau_set_subproject_tests(tau_deps_parser_sdk_unicode16 tau_deps_host_tgf
+		tau_deps_doctest_consumer sdk_consumer_no_net
+		sdk_generate_parser_consumer header_only_include_consumer
+		version_license_stale)
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 	add_test(NAME sdk_consumer_wasm_net
@@ -1238,6 +1244,7 @@ if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 	set_tests_properties(sdk_consumer_wasm_net PROPERTIES
 		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped")
+	tau_set_subproject_tests(sdk_consumer_wasm_net)
 endif()
 
 # dep_ensure shell bridge: hermetic, fake producer, build-local scratch prefix.
