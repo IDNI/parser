@@ -37,6 +37,8 @@ using id_t = idni::int_t;
 	X(regular_span_parses,        "regular span parses") \
 	X(regular_span_failures,      "regular span parse failures") \
 	X(regular_span_us,            "regular span parse microseconds") \
+	X(regular_span_direct,        "regular span direct builds") \
+	X(regular_span_direct_fallbacks, "regular span direct fallbacks") \
 	X(dynamic_grow_calls,         "dynamic grow calls") \
 	X(s_max_per_pos,              "s max per pos") \
 	X(t_size_peak,                "t size peak") \
@@ -294,6 +296,8 @@ struct messages {
 		"A nonterminal of @regular is not regular";
 	static constexpr sv regular_span_failed =
 		"The scanned span does not parse with its original rule";
+	static constexpr sv regular_span_direct_differs =
+		"The direct build of a scanned span gives another tree than its parse";
 	static constexpr sv negation_in_sequence =
 		"A negation must be a conjunct of a production, as in "
 		"`a => b & ~c.`";

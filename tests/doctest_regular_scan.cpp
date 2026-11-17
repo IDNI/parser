@@ -12,7 +12,9 @@
 #include "grammar_inspector.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <regex>
@@ -1035,6 +1037,333 @@ TEST_SUITE("regular scan: the span parse") {
 		sort(starts.begin(), starts.end());
 		CHECK(starts == vector<size_t>{ 0, 3, 6, 9 });
 	}
+}
+
+namespace {
+
+struct direct_tally {
+	size_t inputs = 0, found = 0, bad = 0, direct = 0, fallbacks = 0,
+		amb = 0;
+	string first;
+};
+
+// Parses each input with the direct build of the spans off, on, and on with
+// the check, and compares the raw and the shaped trees.
+template<typename Tt = char>
+void direct_compare(const string& src, const vector<string>& inputs,
+	direct_tally& t, bool build_shaping = false,
+	bool auto_disambiguate = true, const string& variant = "")
+{
+	options_repository repo;
+	options_scope scope(repo);
+	nonterminals<char, Tt> nts;
+	auto gr = tgf<char, Tt>::from_string(nts, src);
+	ostringstream rep;
+	gr.report().print(rep);
+	INFO(rep.str());
+	REQUIRE(gr.has_value());
+	grammar<char, Tt> g(std::move(gr).value());
+	if (!variant.empty()) REQUIRE_FALSE(g.set_variant(variant).has_error());
+	REQUIRE(g.bind_options().has_value());
+	typename parser<char, Tt>::options popt{};
+	if constexpr (std::is_same_v<Tt, char32_t>)
+		popt = default_parser_options<char, char32_t>();
+	parser<char, Tt> p(g, popt);
+	REQUIRE(p.bind_options().has_value());
+	REQUIRE(repo.set("build-shaping", option_value(build_shaping))
+		.has_value());
+	REQUIRE(repo.set("auto-disambiguate", option_value(auto_disambiguate))
+		.has_value());
+	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
+	struct run { bool found = false, error = false; string raw, shaped; };
+	auto parse = [&](const string& in, bool direct, bool check,
+		size_t* builds, size_t* fallbacks)
+	{
+		REQUIRE(repo.set("regular-span-direct", option_value(direct))
+			.has_value());
+		REQUIRE(repo.set("regular-span-direct-check", option_value(check))
+			.has_value());
+		// a tref of one parse is not valid after the next parse
+		auto r = p.parse(in.data(), in.size());
+		run out{ r.found, internal_error(r.report()),
+			tree_text<Tt>(r.found ? r.get_bintree() : nullptr),
+			tree_text<Tt>(r.found ? r.get_shaped_bintree() : nullptr) };
+		if (builds) *builds += counter(r.report(),
+			"regular span direct builds");
+		if (fallbacks) *fallbacks += counter(r.report(),
+			"regular span direct fallbacks");
+		return out;
+	};
+	for (const auto& in : inputs) {
+		++t.inputs;
+		const run off = parse(in, false, false, nullptr, nullptr);
+		const run on = parse(in, true, false, &t.direct, &t.fallbacks);
+		const run checked = parse(in, true, true, nullptr, nullptr);
+		t.found += off.found;
+		t.amb += on.raw.find("__AMB__") != string::npos;
+		if ((off.found != on.found || off.raw != on.raw
+			|| off.shaped != on.shaped || on.error || checked.error
+			|| checked.found != on.found || checked.raw != on.raw)
+			&& !t.bad++)
+		{
+			ostringstream detail;
+			detail << '"' << in.substr(0, 200) << "\" in "
+				<< src.substr(0, 80) << "\noff found " << off.found
+				<< ", on found " << on.found << ", checked found "
+				<< checked.found << ", on error " << on.error
+				<< ", checked error " << checked.error
+				<< "\noff tree:\n" << off.raw.substr(0, 4000)
+				<< "\non tree:\n" << on.raw.substr(0, 4000);
+			t.first = detail.str();
+		}
+	}
+	REQUIRE(repo.set("regular-span-direct", option_value(true)).has_value());
+	REQUIRE(repo.set("regular-span-direct-check", option_value(false))
+		.has_value());
+	p.unbind_options();
+	g.unbind_options();
+}
+
+void check(const direct_tally& t) {
+	ostringstream os;
+	os << "inputs " << t.inputs << ", parsed " << t.found
+		<< ", direct builds " << t.direct << ", fallbacks " << t.fallbacks
+		<< ", first difference " << t.first;
+	MESSAGE(os.str());
+	CHECK(t.bad == 0);
+}
+
+#ifdef PROJECT_SOURCE_DIR
+const string xml_inputs[] = {
+	"<?xml version=\"1.0\"?>\n<!DOCTYPE rdf:RDF [\n"
+	"    <!ENTITY owl \"http://www.w3.org/2002/07/owl#\" >\n]>\n"
+	"<rdf:RDF xmlns=\"https://example.org/a#\" xml:base='https://example.org'>\n"
+	"    <!-- a comment - with a dash -->\n"
+	"    <owl:Class rdf:about=\"#American\">\n"
+	"        <rdfs:label xml:lang=\"pt\">Americana &amp; &#65; &#x42;</rdfs:label>\n"
+	"        <empty a='single' b=\"double\" />\n"
+	"        <![CDATA[ a ] b ]] c ]]]>\n"
+	"        <?target some data?>\n"
+	"    </owl:Class >\n"
+	"    <owl:Class rdf:about=\"#American\"/>\n"
+	"</rdf:RDF>\n",
+	"<a/>",
+	"<a></a>",
+	"<a>text</a>",
+	"<a b='1' c=\"2\">x<b/>y<!---->z<!-- - -->w</a>",
+	"<a><![CDATA[]]><![CDATA[]]]]></a>",
+	"<a>&lt;&#10;&#xAB;</a>",
+	"<a><?pi?><?pi data ? x?></a>",
+	"<a><b>1</b><b>1</b><b>2</b></a>",
+	"<a>no end",
+	"<a b=\"x\"",
+	"<a><!-- -- --></a>",
+};
+#endif // PROJECT_SOURCE_DIR
+
+} // namespace
+
+TEST_SUITE("regular scan: the direct build of a span") {
+
+	TEST_CASE("a direct build gives the tree of the parse of the span") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => w ('-' w)?.\n"
+			"w => 'a'+ !>'b' | 'b'.\n";
+		const vector<string> inputs{ "aa aa aa aa", "aa-a aa-a aa-a aa",
+			"(aa aa aa)", "b aa aa b", "aa", "a-b b a-b b", "ab" };
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, inputs, t, shaping);
+			check(t);
+			CHECK(t.direct > 0);
+			CHECK(t.fallbacks == 0);
+		}
+	}
+
+	TEST_CASE("the lowest production that parses the span gives the tree") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => a | b.\na => 'q'+.\nb => 'q'+.\n";
+		direct_tally t;
+		direct_compare<char>(src, { "qq", "q qqq", "(q)" }, t);
+		check(t);
+		CHECK(t.direct > 0);
+	}
+
+	TEST_CASE("the split with the shortest first child gives the tree") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => b c.\nb => 'x'*.\nc => 'x'*.\n";
+		direct_tally t;
+		direct_compare<char>(src, { "xx", "x xxx", "(xxx)" }, t);
+		check(t);
+		CHECK(t.direct > 0);
+		CHECK(t.amb == 0);
+	}
+
+	TEST_CASE("a null production before another one") {
+		const string src = "start => '(' x ')' | start ' ' start.\n"
+			"x => o.\no => null | d.\nd => 'a'+.\n";
+		direct_tally t;
+		direct_compare<char>(src, { "()", "(aa)", "() (a)" }, t);
+		check(t);
+		CHECK(t.direct > 0);
+	}
+
+	TEST_CASE("a lookahead in the span and at its end") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => '<' body '-' '-' '>'.\n"
+			"body => ch*.\n"
+			"ch => 'a' | '-' !>'-' | '-' '-' !>'>'.\n";
+		direct_tally t;
+		direct_compare<char>(src,
+			{ "<a-a-->", "<---a-->", "<-->", "<a--a-->", "<a---->" }, t);
+		check(t);
+		CHECK(t.direct > 0);
+	}
+
+	TEST_CASE("a list of many items keeps a linear count of steps") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => item+.\nitem => 'a' 'b'* | 'c'.\n";
+		string in;
+		for (size_t i = 0; i != 2000; ++i) in += i % 3 ? "ab" : "c";
+		direct_tally t;
+		direct_compare<char>(src, { in, "(" + in + ")" }, t);
+		check(t);
+		// a search of quadratic steps passes the step limit and falls back
+		CHECK(t.direct == 2);
+		CHECK(t.fallbacks == 0);
+	}
+
+	TEST_CASE("an ambiguous span keeps its __AMB__ node from the item engine") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => b c.\nb => 'x'*.\nc => 'x'*.\n";
+		direct_tally t;
+		direct_compare<char>(src, { "xx", "x xxx", "(xxx)" }, t, false,
+			false);
+		check(t);
+		CHECK(t.amb > 0);
+		CHECK(t.direct == 0);
+		CHECK(t.fallbacks > 0);
+	}
+
+	TEST_CASE("a span root of @ambiguous keeps its __AMB__ node") {
+		const string src = "@ambiguous x.\n"
+			"start => x | start ' ' x | '(' start ')'.\n"
+			"x => b c.\nb => 'x'*.\nc => 'x'*.\n";
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, { "xx", "x xxx", "(xxx)" }, t,
+				shaping);
+			check(t);
+			CHECK(t.amb > 0);
+			CHECK(t.direct == 0);
+			CHECK(t.fallbacks > 0);
+		}
+	}
+
+#ifdef PROJECT_SOURCE_DIR
+	TEST_CASE("the grammar test files give the same trees") {
+		const pair<string, string> files[] = {
+			{ "tests/fixtures/conj.tgf", "tests/conj.tgf.test" },
+			{ "tests/fixtures/ambig_bc.tgf", "tests/ambig_bc.tgf.test" },
+			{ "src/format/tgf.test/tgf.test.tgf",
+				"tests/tgf.test.tgf.test" },
+			{ "src/format/treemr/treemr.tgf",
+				"src/format/treemr/treemr.tgf.test" },
+			{ "src/format/json/json.tgf",
+				"tests/format/json/json.tgf.test" },
+			{ "src/format/csv/csv.tgf", "tests/format/csv/csv.tgf.test" },
+		};
+		direct_tally t;
+		for (const auto& [grammar_file, test_file] : files) {
+			const auto inputs = test_inputs(test_file);
+			CAPTURE(test_file);
+			CHECK(!inputs.empty());
+			for (bool shaping : { false, true })
+				direct_compare<char>(read_file(grammar_file), inputs, t,
+					shaping);
+		}
+		const auto nonfinite = test_inputs(
+			"tests/format/json/json-nonfinite.tgf.test");
+		CHECK(!nonfinite.empty());
+		for (bool shaping : { false, true })
+			direct_compare<char>(read_file("src/format/json/json.tgf"),
+				nonfinite, t, shaping, true, "nonfinite");
+		const auto looks = test_inputs("tests/lookahead.tgf.test");
+		const auto ranges = test_inputs("tests/range.tgf.test");
+		for (bool shaping : { false, true }) {
+			direct_compare<char32_t>(read_file("tests/fixtures/lookahead.tgf"),
+				looks, t, shaping);
+			direct_compare<char32_t>(read_file("tests/fixtures/range.tgf"),
+				ranges, t, shaping);
+		}
+		check(t);
+		CHECK(t.direct > 0);
+	}
+
+	TEST_CASE("the XML grammar gives the same trees") {
+		const string src = read_file("src/format/xml/xml.tgf");
+		vector<string> inputs(begin(xml_inputs), end(xml_inputs));
+		// a large file of a host, when the measure names one
+		if (const char* path = std::getenv("TAU_XML_MEASURE_FILE")) {
+			ifstream f(path);
+			stringstream ss;
+			ss << f.rdbuf();
+			inputs.push_back(ss.str());
+		}
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char32_t>(src, inputs, t, shaping);
+			check(t);
+			CHECK(t.direct > 0);
+			// pi_target is a conjunction with a complement of a rule
+			CHECK(t.fallbacks > 0);
+		}
+	}
+
+	TEST_CASE("an OWL grammar of a host gives the same trees") {
+		// a grammar and an input of a host, when the measure names them
+		const char* grammar_path = std::getenv("TAU_OWL_MEASURE_GRAMMAR");
+		const char* input_path = std::getenv("TAU_OWL_MEASURE_FILE");
+		if (grammar_path == nullptr || input_path == nullptr) return;
+		auto read = [](const char* path) {
+			ifstream f(path, std::ios::binary);
+			REQUIRE(f.good());
+			stringstream ss;
+			ss << f.rdbuf();
+			return ss.str();
+		};
+		const string src = read(grammar_path);
+		const vector<string> inputs{ read(input_path) };
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char32_t>(src, inputs, t, shaping);
+			check(t);
+			CHECK(t.found == 1);
+			CHECK(t.direct > 0);
+		}
+	}
+
+	TEST_CASE("the XML read builds its spans directly") {
+		nonterminals<char, char32_t> nts;
+		auto gr = tgf<char, char32_t>::from_string(nts,
+			read_file("src/format/xml/xml.tgf"));
+		REQUIRE(gr.has_value());
+		grammar<char, char32_t> g(std::move(gr).value());
+		parser<char, char32_t> p(g, default_parser_options<char, char32_t>());
+		parser<char, char32_t>::parse_options po{};
+		po.measure_counters = true;
+		po.build_shaping = &g.opt().shaping;
+		const string in = xml_inputs[4];
+		auto r = p.parse(in.data(), in.size(), po);
+		REQUIRE(r.found);
+		const size_t parses = counter(r.report(), "regular span parses"),
+			direct = counter(r.report(), "regular span direct builds");
+		CHECK(parses > 0);
+		CHECK(direct > 0);
+		CHECK(direct + counter(r.report(), "regular span direct fallbacks")
+			== parses);
+	}
+#endif // PROJECT_SOURCE_DIR
 }
 
 // The scan of one parse from the start `from`: its counters and its tree.
