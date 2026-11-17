@@ -63,8 +63,8 @@ struct connect_target {
 	/// A plain connection cannot meet this requirement.
 	bool secure = false;
 	/// local_socket: the user that the server process must run as. Empty is
-	/// the user of this process. On Unix the text is a decimal user id.
-	/// No value of this field turns the check off.
+	/// the user of this process. The text is a decimal user id on Unix and
+	/// a SID text on Windows. No value of this field turns the check off.
 	std::string server_user{};
 };
 
