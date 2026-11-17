@@ -488,6 +488,9 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	r.merge(repo.bind("regular-longest-end", f.regular_longest_end, sync));
 	r.merge(repo.bind("lr0-states", f.lr0_states, sync));
 	r.merge(repo.bind("lr0-check", f.lr0_check, sync));
+	r.merge(repo.bind("regular-span-direct", f.regular_span_direct, sync));
+	r.merge(repo.bind("regular-span-direct-check",
+		f.regular_span_direct_check, sync));
 	r.merge(repo.bind("recognize-only", f.recognize_only, sync));
 	r.merge(repo.bind("stop-at-dead", f.stop_at_dead, sync));
 	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
@@ -1503,8 +1506,12 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 		sp.span_offset_ = from;
 		MC(count(cnt.regular_span_parses);)
 		MC(const auto t0 = std::chrono::steady_clock::now();)
-		auto r = sp.parse_span(std::move(span), n.first.n(), before,
+		auto r = sp.parse_span_tree(std::move(span), n.first.n(), before,
 			after, spo);
+		MC(if (sp.span_build_ != span_build::parsed)
+			count(sp.span_build_ == span_build::direct
+				? cnt.regular_span_direct
+				: cnt.regular_span_direct_fallbacks);)
 		MC(count(cnt.regular_span_us, static_cast<size_t>(
 			std::chrono::duration_cast<std::chrono::microseconds>(
 				std::chrono::steady_clock::now() - t0).count()));)
@@ -1552,6 +1559,295 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 		out.push_back(moved.at(root));
 	}
 	return out;
+}
+
+template <typename C, typename T>
+bool parser<C, T>::span_direct_ok(size_t root) {
+	const auto& go = g.opt();
+	// an undisambiguated node and a grown rule need the chart
+	if (!po.regular_span_direct || o.binarize || !go.auto_disambiguate
+		|| !o.dynamic_grow_nts.empty() || po.dynamic_ctx
+		|| po.tree_path != parse_tree_path::bintree_path) return false;
+	if (direct_changes_ != g.changes() || !(direct_start_ == regular_start_)
+		|| direct_longest_ != po.regular_longest_end
+		|| direct_nodisambig_ != go.nodisambig_list)
+	{
+		direct_ok_.clear(), direct_rules_.clear(), direct_list_.clear();
+		direct_changes_ = g.changes(), direct_start_ = regular_start_;
+		direct_longest_ = po.regular_longest_end;
+		direct_nodisambig_ = go.nodisambig_list;
+	}
+	if (root < direct_ok_.size() && direct_ok_[root])
+		return direct_ok_[root] == 1;
+	auto& ri = g.regular(regular_start_);
+	const std::vector<bool>& fixed = g.regular_dfa_rules(regular_start_);
+	std::vector<size_t> todo{ root };
+	std::set<size_t> met{ root };
+	bool ok = true;
+	while (ok && !todo.empty()) {
+		const size_t nt = todo.back();
+		todo.pop_back();
+		const std::uint8_t kind = g.nt_kinds(nt);
+		if (kind & g.lookahead_kind) {
+			ok = !(kind & (g.long_lookahead_kind
+				| g.rejected_lookahead_kind));
+			continue;
+		}
+		ok = !go.nodisambig_list.contains(nt) && !(kind & g.eof_kind);
+		// a class matches one character and has no rule below it
+		if (!ok || (kind & g.cc_kind)) continue;
+		// each other child takes its ends from the DFA of its rule
+		const auto it = ri.exprs.find(nt);
+		ok = kind == 0 && it != ri.exprs.end()
+			&& it->second != ri.store.all() && nt < fixed.size()
+			&& fixed[nt];
+		if (!ok) break;
+		if (direct_rules_.size() <= nt) direct_rules_.resize(nt + 1);
+		direct_rules_[nt] = { &ri.store.automaton(it->second), nullptr, 0,
+			false,
+			static_cast<std::uint8_t>(!po.regular_longest_end ? 2
+				: ri.longest.contains(nt) ? 1
+				: ri.undecided.contains(nt) ? 0 : 2) };
+		for (size_t p : g.prod_ids_of_literal(g.nt(nt))) {
+			if (!ok) break;
+			const lits<C, T>& c = g[p][0];
+			// a conjunction or a negation needs the chart
+			ok = g.n_conjs(p) == 1 && !c.neg && c.la == lookahead::none;
+			for (const lit<C, T>& l : c)
+				if (l.nt() && met.insert(l.n()).second)
+					todo.push_back(l.n());
+		}
+	}
+	// an item of one end at each start makes the walk of a list unique
+	auto one_end = [&](const lit<C, T>& l) {
+		if (!l.nt()) return !l.is_null();
+		const std::uint8_t k = g.nt_kinds(l.n());
+		if (k & g.lookahead_kind) return false;
+		if (k & g.cc_kind) return true;
+		regular_scan_entry& r = direct_rules_[l.n()];
+		if (!r.longest)
+			r.longest = g.regular_longest(regular_start_, l.n()) ? 1 : 2;
+		return r.longest == 1 && !g.nullable(l);
+	};
+	if (ok) for (size_t nt : met) {
+		if (g.nt_kinds(nt) || !is_ebnf_helper(pnode(g.nt(nt), { 0, 0 })))
+			continue;
+		const auto& ps = g.prod_ids_of_literal(g.nt(nt));
+		if (ps.size() != 2) continue;
+		direct_list d;
+		d.base = d.rec = SIZE_MAX;
+		for (size_t p : ps) {
+			const lits<C, T>& c = g[p][0];
+			if (c.size() == 2 && c[0].nt() && c[0].n() == nt) d.rec = p;
+			else if (c.size() == 1) d.base = p;
+		}
+		if (d.base == SIZE_MAX || d.rec == SIZE_MAX) continue;
+		const lit<C, T>& elem = g[d.rec][0][1];
+		const lit<C, T>& base = g[d.base][0][0];
+		d.null_base = !base.nt() && base.is_null();
+		if ((!d.null_base && !(base == elem)) || !one_end(elem)) continue;
+		d.on = true;
+		if (direct_list_.size() <= nt) direct_list_.resize(nt + 1);
+		direct_list_[nt] = d;
+	}
+	if (direct_ok_.size() <= root) direct_ok_.resize(root + 1, 0);
+	direct_ok_[root] = ok ? 1 : 2;
+	return ok;
+}
+
+template <typename C, typename T>
+parser<C, T>::result parser<C, T>::parse_span_tree(std::vector<T> span,
+	size_t start, std::optional<T> before, std::optional<T> after,
+	parse_options popts)
+{
+	po = popts;
+	span_build_ = popts.regular_span_direct ? span_build::fallback
+		: span_build::parsed;
+	if (!span_direct_ok(start))
+		return parse_span(std::move(span), start, before, after, popts);
+	report_.clear();
+	po.start = start;
+	in_ = std::make_unique<input>(span);
+	in_->before = before, in_->after = after;
+	while (in_->tnext()) {}
+	const lit<C, T> start_lit = g.nt(start);
+	// a rule that the build makes one leaf stays a scanned leaf
+	regular_scan_init(start_lit);
+	lr0_.reset();
+	// a lookahead reads the terminal before it from the input
+	pos_ = SIZE_MAX;
+	look_failed_ = false;
+	direct_ = true, direct_failed_ = false, direct_steps_ = 0;
+	direct_budget_ = direct_steps_per_char * (span.size() + 1)
+		+ direct_steps_min;
+	direct_walks_.clear();
+	const tref fr = build_bintree(start_lit, po);
+	direct_ = false;
+	if (direct_failed_ || span_failed_ || look_failed_ || !fr)
+		return parse_span(std::move(span), start, before, after, popts);
+	span_build_ = span_build::direct;
+	if (!popts.regular_span_direct_check) {
+		result r(*this, std::move(in_), fr, true, error{});
+		po = o.parse_opts;
+		return r;
+	}
+	const trefs direct = span_result_;
+	const size_t to = span_offset_ + span.size();
+	auto r = parse_span(std::move(span), start, before, after, popts);
+	// the store interns the nodes, so an equal tree has the same tref
+	if (r.found && !r.has_error() && span_result_ != direct)
+		r.report().error(idni::diagnostics::code::internal_error,
+			messages::regular_span_direct_differs,
+			{{ label::name, to_std_string(g.nts.get(start)) },
+			 { label::from, span_offset_ }, { label::to, to }});
+	return r;
+}
+
+template <typename C, typename T>
+void parser<C, T>::direct_child_ends(const lit<C, T>& l, size_t s,
+	size_t b, bool last, std::vector<size_t>& ends)
+{
+	auto put = [&](size_t e) { if (!last || e == b) ends.push_back(e); };
+	if (!l.nt()) {
+		if (l.is_null()) put(s);
+		else if (s < b && in_->tat(s) == l.t()) put(s + 1);
+		return;
+	}
+	const size_t nt = l.n();
+	const std::uint8_t kind = g.nt_kinds(nt);
+	if (kind & g.lookahead_kind) {
+		const bool avail = in_->tavail(s);
+		const T ch = avail ? in_->tat(s) : in_->after ? *in_->after : T();
+		if (look_holds(nt, s, ch, !avail && !in_->after)) put(s);
+		return;
+	}
+	// the scan of the item engine takes a class by the same production
+	if (kind & g.cc_kind) {
+		if (s < b && g.get_char_class_production(l, in_->tat(s))
+			!= static_cast<size_t>(-1)) put(s + 1);
+		return;
+	}
+	if (nt >= direct_rules_.size() || !direct_rules_[nt].d) {
+		direct_failed_ = true;
+		return;
+	}
+	regular_scan_entry& r = direct_rules_[nt];
+	bool universal = false;
+	direct_scan_.clear();
+	size_t span = 0;
+	bool ended = false;
+	direct_steps_ += regular_ends(r, s, direct_scan_, universal, span,
+		ended);
+	if (universal || direct_steps_ > direct_budget_) {
+		direct_failed_ = true;
+		return;
+	}
+	std::erase_if(direct_scan_, [&](size_t k) { return s + k > b; });
+	keep_longest_end(nt, r, direct_scan_);
+	for (size_t k : direct_scan_) put(s + k);
+}
+
+template <typename C, typename T>
+bool parser<C, T>::direct_split(const lits<C, T>& c, size_t a, size_t b,
+	std::vector<pnode>& pack)
+{
+	auto& st = direct_choices_;
+	auto& ends = direct_ends_;
+	st.clear(), ends.clear();
+	const size_t k = c.size();
+	auto open = [&](size_t i, size_t from) {
+		const size_t first = ends.size();
+		direct_child_ends(c[i], from, b, i + 1 == k, ends);
+		st.push_back({ first, ends.size() - first, 0 });
+	};
+	// the ends of each child from the shortest give the lowest tuple first
+	open(0, a);
+	while (!st.empty() && !direct_failed_) {
+		direct_choice& top = st.back();
+		if (top.next == top.count) {
+			ends.resize(top.first);
+			st.pop_back();
+			continue;
+		}
+		const size_t e = ends[top.first + top.next++];
+		if (st.size() == k) {
+			pack.clear();
+			size_t from = a;
+			for (size_t i = 0; i != k; ++i) {
+				const size_t to = ends[st[i].first + st[i].next - 1];
+				pack.push_back(pnode(c[i], { from, to }));
+				from = to;
+			}
+			return true;
+		}
+		if (++direct_steps_ > direct_budget_) {
+			direct_failed_ = true;
+			break;
+		}
+		open(st.size(), e);
+	}
+	return false;
+}
+
+template <typename C, typename T>
+void parser<C, T>::direct_packs(const pnode& n, value_packs& packs) {
+	if (direct_failed_) return;
+	const size_t nt = n.first.n(), a = n.second[0], b = n.second[1];
+	const std::uint8_t kind = g.nt_kinds(nt);
+	// a lookahead matches with zero width and has no children
+	if (kind & g.lookahead_kind) return;
+	if (kind & g.cc_kind) {
+		if (b == a + 1)
+			packs.insert({ pnode(lit<C, T>{ in_->tat(a) }, { a, b }) });
+		else direct_failed_ = true;
+		return;
+	}
+	if (nt < direct_list_.size() && direct_list_[nt].on) {
+		const direct_list& d = direct_list_[nt];
+		const lit<C, T>& elem = g[d.rec][0][1];
+		auto [it, fresh] = direct_walks_.try_emplace(
+			std::uint64_t(nt) << 32 | a);
+		std::vector<size_t>& ends = it->second;
+		// the nested helper nodes of the list read one walk
+		if (fresh) {
+			ends.push_back(a);
+			const size_t last = in_->tpos();
+			for (size_t at = a; !direct_failed_; ) {
+				direct_items_.clear();
+				direct_child_ends(elem, at, last, false, direct_items_);
+				if (direct_items_.size() != 1 || direct_items_[0] == at)
+					break;
+				at = direct_items_[0];
+				ends.push_back(at);
+				if (++direct_steps_ > direct_budget_) direct_failed_ = true;
+			}
+		}
+		const auto e = std::lower_bound(ends.begin(), ends.end(), b);
+		if (direct_failed_ || e == ends.end() || *e != b) {
+			direct_failed_ = true;
+			return;
+		}
+		const size_t i = static_cast<size_t>(e - ends.begin());
+		const bool base = d.null_base ? i == 0 : i == 1;
+		const bool rec = i >= (d.null_base ? size_t{1} : size_t{2});
+		if (!base && !rec) {
+			direct_failed_ = true;
+			return;
+		}
+		const size_t p = base && rec ? std::min(d.base, d.rec)
+			: base ? d.base : d.rec;
+		if (p == d.base)
+			packs.insert({ pnode(g[p][0][0],
+				{ a, d.null_base ? a : ends[1] }) });
+		else packs.insert({ pnode(g[p][0][0], { a, ends[i - 1] }),
+			pnode(g[p][0][1], { ends[i - 1], b }) });
+		return;
+	}
+	std::vector<pnode> pack;
+	for (size_t p : g.prod_ids_of_literal(n.first))
+		if (direct_split(g[p][0], a, b, pack) || direct_failed_) break;
+	if (pack.empty()) direct_failed_ = true;
+	else packs.insert(std::move(pack));
 }
 
 template <typename C, typename T>
@@ -2426,6 +2722,12 @@ parser<C, T>::result parser<C, T>::_parse() {
 		if (cnt.regular_span_failures)
 			report_.count(label::regular_span_failures,
 				cnt.regular_span_failures);
+		if (cnt.regular_span_direct)
+			report_.count(label::regular_span_direct,
+				cnt.regular_span_direct);
+		if (cnt.regular_span_direct_fallbacks)
+			report_.count(label::regular_span_direct_fallbacks,
+				cnt.regular_span_direct_fallbacks);
 	})
 
 	if (f) {
@@ -3151,6 +3453,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			set = node.second[1];
 		if (set == from + 1 && g.uses_derived_recipe(nt)) {
 			derived_class_packs(nt, from, ad_allowed, packs);
+			return packs;
+		}
+		if (direct_) {
+			direct_packs(node, packs);
 			return packs;
 		}
 		if (!lr0_ && set >= S.size()) return packs;
