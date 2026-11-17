@@ -1,6 +1,7 @@
 // To view the license please visit
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstddef>
@@ -117,5 +118,85 @@ template <typename C> bool isupper(C c) { return isupper<char32_t>(code_point(c)
 template <typename C> bool isxdigit(C c) { return isxdigit<char32_t>(code_point(c)); }
 
 } // idni::charclasses::unicode namespace
+
+namespace detail {
+
+inline void add_range(code_ranges& r, char32_t lo, char32_t hi) {
+	if (!r.empty() && r.back().second + 1 == lo) r.back().second = hi;
+	else r.push_back({ lo, hi });
+}
+
+template <typename C>
+void walk_ranges(code_ranges& r, bool (*fn)(C), char32_t lo, char32_t hi) {
+	for (char32_t c = lo; ; ++c) {
+		if (fn(static_cast<C>(c))) add_range(r, c, c);
+		if (c == hi) break;
+	}
+}
+
+// char_props() reads one row of stage2 for each block of 256 code points,
+// so two blocks with the same row give the same runs.
+template <typename C>
+void table_ranges(code_ranges& r, bool (*fn)(C), char32_t top) {
+	constexpr size_t blocks = sizeof(stage1) / sizeof(stage1[0]);
+	size_t rows = 0;
+	for (size_t b = 0; b != blocks; ++b)
+		rows = std::max<size_t>(rows, stage1[b] + 1u);
+	std::vector<std::vector<std::pair<char32_t, char32_t>>> runs(rows);
+	std::vector<bool> known(rows, false);
+	for (size_t b = 0; b != blocks; ++b) {
+		const char32_t base = static_cast<char32_t>(b << 8);
+		if (base > top) break;
+		const uint16_t row = stage1[b];
+		if (!known[row]) {
+			code_ranges own;
+			walk_ranges(own, fn, base, base + 0xFF);
+			for (const auto& [lo, hi] : own)
+				runs[row].push_back({ lo - base, hi - base });
+			known[row] = true;
+		}
+		for (const auto& [lo, hi] : runs[row]) {
+			if (base + lo > top) break;
+			add_range(r, base + lo, std::min<char32_t>(base + hi, top));
+		}
+	}
+}
+
+} // idni::charclasses::detail namespace
+
+template <typename C>
+code_ranges class_ranges(bool (*fn)(C), range_form form, char32_t top) {
+	code_ranges r;
+	if constexpr (sizeof(C) == 1) {
+		detail::walk_ranges(r, fn, 0, std::min<char32_t>(top, 0xFF));
+		return r;
+	}
+	switch (form) {
+	case range_form::walk:
+		detail::walk_ranges(r, fn, 0, top);
+		break;
+	case range_form::ascii:
+		detail::add_range(r, 0, std::min<char32_t>(top, 0x7F));
+		break;
+	case range_form::any:
+		detail::add_range(r, 0, top);
+		if constexpr (terminal_traits<C>::has_invalid_value) {
+			const char32_t bad = static_cast<char32_t>(
+				terminal_traits<C>::invalid_value());
+			if (bad > top) break;
+			r.clear();
+			if (bad > 0) detail::add_range(r, 0, bad - 1);
+			if (bad < top) detail::add_range(r, bad + 1, top);
+		}
+		break;
+	case range_form::ascii_table:
+		detail::walk_ranges(r, fn, 0, std::min<char32_t>(top, 0x7F));
+		break;
+	case range_form::unicode_table:
+		detail::table_ranges(r, fn, top);
+		break;
+	}
+	return r;
+}
 
 } // idni::charclasses namespace
