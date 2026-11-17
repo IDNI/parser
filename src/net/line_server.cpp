@@ -174,24 +174,6 @@ peer_info tcp_peer(line_transport_kind kind, const tcp::socket& s) {
 	return p;
 }
 
-#ifndef _WIN32
-// The user of the peer process of a Unix domain socket.
-std::optional<uint64_t> peer_user(int fd) {
-#if defined(__linux__)
-	ucred cred{};
-	socklen_t len = sizeof cred;
-	if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0)
-		return std::nullopt;
-	return static_cast<uint64_t>(cred.uid);
-#else
-	uid_t uid = 0;
-	gid_t gid = 0;
-	if (::getpeereid(fd, &uid, &gid) != 0) return std::nullopt;
-	return static_cast<uint64_t>(uid);
-#endif
-}
-#endif
-
 // The text of a log field, empty when the field is absent.
 std::string field_text(tref v, std::string_view key) {
 	const std::string* f = string_member(v, key);
@@ -1963,7 +1945,7 @@ void line_server::on_accept(conn_socket sock, peer_info peer) {
 	if (c->session.peer.kind == line_transport_kind::local_socket
 			&& opt.require_same_user
 			&& c->session.peer.user_id
-				!= static_cast<uint64_t>(::getuid())) {
+				!= static_cast<uint64_t>(::geteuid())) {
 		c->refuse(diagnostics::code::invalid_argument,
 			parser_strings::messages::net_peer_refused);
 		return;
