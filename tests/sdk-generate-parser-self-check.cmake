@@ -22,6 +22,7 @@ file(COPY "${SOURCE}/tests/fixtures/header_only_consumer.tgf"
 	DESTINATION "${_consumer}")
 file(RENAME "${_consumer}/header_only_consumer.tgf"
 	"${_consumer}/sdk_generate_consumer.tgf")
+file(WRITE "${_consumer}/sdk_generate_utf8.tgf" "start => '€' 'x'.\n")
 
 # The target tau_test_sdk installs the SDK into SDK_DIR.
 set(SDK_INSTALLED ON)
@@ -51,19 +52,32 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(tauparser CONFIG REQUIRED PATHS "${SDK}/cmake" NO_DEFAULT_PATH)
 set(_grammar "${CMAKE_CURRENT_SOURCE_DIR}/sdk_generate_consumer.tgf")
 generate_parser("${_grammar}")
+generate_parser("${CMAKE_CURRENT_SOURCE_DIR}/sdk_generate_utf8.tgf" UTF8
+	TGF_ARGS --namespace sdk_u8)
 add_executable(consumer src/main.cpp)
-target_link_libraries(consumer PRIVATE sdk_generate_consumer_parser)
+target_link_libraries(consumer PRIVATE sdk_generate_consumer_parser
+	sdk_generate_utf8_parser)
 add_custom_command(TARGET consumer POST_BUILD COMMAND consumer VERBATIM)
 ]=])
 
 file(WRITE "${_consumer}/src/main.cpp" [=[
+#include <type_traits>
+
 #include "parser.h"
 #include "sdk_generate_consumer_parser.generated.h"
+#include "sdk_generate_utf8_parser.generated.h"
+
+static_assert(std::is_same_v<sdk_u8::sdk_generate_utf8_parser::terminal_type,
+	char32_t>, "UTF8 gives a parser of code points");
 
 int main() {
 	sdk_generate_consumer_parser p;
-	auto r = p.parse("x", 1);
-	return r.found ? 0 : 1;
+	if (!p.parse("x", 1).found) return 1;
+	sdk_u8::sdk_generate_utf8_parser u;
+	const char euro_x[] = "\xE2\x82\xAC" "x";
+	if (!u.parse(euro_x, 4).found) return 2;
+	if (u.parse(euro_x, 3).found) return 3;
+	return 0;
 }
 ]=])
 
@@ -93,6 +107,22 @@ foreach(_suffix IN ITEMS .h .cpp)
 	endif()
 endforeach()
 
+# A call with no option runs the plain command of the base form.
+set(_ref_dir "${WORK}/reference")
+file(MAKE_DIRECTORY "${_ref_dir}")
+sdk_consumer_run("the reference tgf gen" "${CMAKE_COMMAND}" -E chdir
+	"${_consumer}" "${_sdk_tgf}" sdk_generate_consumer.tgf gen
+	--header-only false --output-dir "${_ref_dir}")
+foreach(_suffix IN ITEMS .h .cpp)
+	set(_name "sdk_generate_consumer_parser.generated${_suffix}")
+	execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+		"${_gen_dir}/${_name}" "${_ref_dir}/${_name}" RESULT_VARIABLE _rc)
+	if(NOT _rc EQUAL 0)
+		message(FATAL_ERROR "sdk generate-parser: ${_name} differs from "
+			"the plain tgf gen output")
+	endif()
+endforeach()
+
 set(_cases "${WORK}/cases")
 file(MAKE_DIRECTORY "${_cases}")
 file(WRITE "${_cases}/CMakeLists.txt" [=[
@@ -103,7 +133,7 @@ if(CROSS_MODE)
 endif()
 find_package(tauparser CONFIG REQUIRED PATHS "${SDK}/cmake" NO_DEFAULT_PATH)
 if(GENERATE)
-	generate_parser("${GRAMMAR}")
+	generate_parser("${GRAMMAR}" ${GENERATE_ARGS})
 endif()
 ]=])
 function(check_generator_case name expected)
@@ -126,6 +156,8 @@ check_generator_case(cross-explicit pass -DGENERATE=ON -DCROSS_MODE=ON
 	"-DTAU_TGF_EXECUTABLE=${_sdk_tgf}")
 check_generator_case(cross-missing "tau_deps_resolve_host_tgf" -DGENERATE=ON
 	-DCROSS_MODE=ON)
+check_generator_case(unknown-argument "unknown argument 'BOGUS'"
+	-DGENERATE=ON -DGENERATE_ARGS=BOGUS "-DTAU_TGF_EXECUTABLE=${_sdk_tgf}")
 file(RENAME "${_sdk_tgf}" "${_sdk_tgf}.disabled")
 check_generator_case(library-only pass)
 check_generator_case(generator-missing "TAU_TGF_EXECUTABLE" -DGENERATE=ON)
