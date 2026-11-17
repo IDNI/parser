@@ -21,6 +21,8 @@
 #include <utility>
 
 #ifndef _WIN32
+#include <cerrno>
+#include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -457,6 +459,83 @@ TEST_SUITE("line transport: local socket") {
 		t.report().print(os, term::colors(false));
 		CHECK(os.str().find("over the system limit") != std::string::npos);
 		CHECK(os.str().find(path) != std::string::npos);
+	}
+	// Every byte of the next connection on @p listener until it closes. The
+	// Asio accept on macOS refuses a connection whose client closed already
+	// (EINVAL from SO_NOSIGPIPE), so this accept is a plain accept(2).
+	static std::string accept_read_all(int listener) {
+		const int fd = ::accept(listener, nullptr, nullptr);
+		if (fd < 0) return "<accept error " + std::to_string(errno) + ">";
+		std::string bytes;
+		char buf[256];
+		ssize_t n = 0;
+		while ((n = ::read(fd, buf, sizeof buf)) > 0)
+			bytes.append(buf, static_cast<size_t>(n));
+		::close(fd);
+		return bytes;
+	}
+	static connect_target expecting(const std::string& path,
+		std::string user)
+	{
+		connect_target t = local_target(path);
+		t.server_user = std::move(user);
+		return t;
+	}
+	TEST_CASE("a server of the expected user passes") {
+		const std::string path = socket_path();
+		std::filesystem::remove(path);
+		std::string got;
+		{
+			one_peer<local::acceptor> p{ local::endpoint(path) };
+			p.start([&got](local::socket& s) {
+				ba::streambuf buf;
+				got = peer_read(s, buf);
+			});
+			auto t = line_connect(expecting(path,
+				std::to_string(::geteuid())));
+			REQUIRE(t.has_value());
+			CHECK(t.value()->send_line("hello").has_value());
+			CHECK(p.wait_accepted());
+			t.value()->close();
+		}
+		std::filesystem::remove(path);
+		CHECK(got == "hello");
+	}
+	TEST_CASE("a server of another user is refused, the client sends nothing") {
+		const std::string path = socket_path();
+		std::filesystem::remove(path);
+		const std::string other = std::to_string(
+			static_cast<uint64_t>(::geteuid()) + 1);
+		std::string bytes = "<none>";
+		diagnostics::result<std::unique_ptr<line_transport>> t;
+		{
+			one_peer<local::acceptor> p{ local::endpoint(path) };
+			p.thread = std::thread([&bytes, &p] {
+				bytes = accept_read_all(p.acceptor.native_handle());
+			});
+			t = line_connect(expecting(path, other));
+		}
+		std::filesystem::remove(path);
+		REQUIRE_FALSE(t.has_value());
+		INFO(bytes);
+		CHECK(bytes.empty());
+		std::ostringstream os;
+		t.report().print(os, term::colors(false));
+		CHECK(os.str().find(parser_strings::messages::net_server_user_refused)
+			!= std::string::npos);
+		CHECK(os.str().find(path) != std::string::npos);
+		CHECK(os.str().find(other) != std::string::npos);
+	}
+	TEST_CASE("an expected user that is no decimal user id is invalid") {
+		for (const char* user : { "root", "-1", "1x", " 1", "4294967295",
+				"18446744073709551616" }) {
+			auto t = line_connect(expecting(socket_path(), user));
+			REQUIRE_FALSE(t.has_value());
+			std::ostringstream os;
+			t.report().print(os, term::colors(false));
+			CHECK(os.str().find(parser_strings::messages::net_bad_server_user)
+				!= std::string::npos);
+		}
 	}
 }
 #endif
