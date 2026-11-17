@@ -104,6 +104,7 @@ set(TAU_PARSER_HEADERS
 	utility/tree.h
 	utility/tree.tmpl.h
 	utility/tree_options.h
+	utility/utf8_offsets.h
 	utility/utf8char_traits.h
 	net/line_address.h
 	net/line_address.tmpl.h

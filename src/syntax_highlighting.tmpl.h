@@ -583,28 +583,13 @@ inline std::string basic_syntax_highlighting<T>::get_nt_type(
 	return names[ty];
 }
 
-// The steps of utf8_to_u32_conv: the lead byte gives the length, and only
-// continuation bytes follow it, so a bad byte is one terminal.
 template <typename T>
-inline std::vector<size_t> basic_syntax_highlighting<T>::terminal_offsets(
-	const std::string& src)
+inline size_t basic_syntax_highlighting<T>::byte_of(
+	const std::optional<utf8_offsets>& offsets, const std::string& src,
+	size_t tpos)
 {
-	std::vector<size_t> offsets;
-	if constexpr (!std::is_same_v<T, char>) {
-		offsets.reserve(src.size() + 1);
-		size_t i = 0;
-		while (i < src.size()) {
-			offsets.push_back(i);
-			const size_t len = utf8_sequence_length(
-				static_cast<utf8char>(src[i]));
-			++i;
-			for (size_t k = 1; k < len && i < src.size()
-				&& (static_cast<unsigned char>(src[i]) & 0xC0)
-					== 0x80; ++k) ++i;
-		}
-		offsets.push_back(src.size());
-	}
-	return offsets;
+	if (!offsets) return tpos;
+	return offsets->byte_of(tpos).value_or(src.size());
 }
 
 template <typename T>
@@ -679,19 +664,13 @@ inline std::vector<highlight_token>
 
 template <typename T>
 inline void basic_syntax_highlighting<T>::extract_runs(tref root,
-	const std::string& src, const std::vector<size_t>& offsets,
+	const std::string& src, const std::optional<utf8_offsets>& offsets,
 	std::vector<run>& out,
 	const std::unordered_map<tref, uint32_t>& overrides) const
 {
 	using tree = typename parser_type::tree;
 
 	if (!root) return;
-
-	// A tree position counts terminals, a token counts bytes.
-	auto byte_of = [&](size_t tpos) -> size_t {
-		if (offsets.empty()) return tpos;
-		return tpos < offsets.size() ? offsets[tpos] : src.size();
-	};
 
 	// Non-skipped ancestors with their type; the top types the next leaf.
 	struct ctx_entry { tref node; uint32_t type; };
@@ -769,8 +748,8 @@ inline void basic_syntax_highlighting<T>::extract_runs(tref root,
 			// A childless nonterminal (e.g. a char class match)
 			// emits a token for its own span.
 			if (n.children_size() == 0) {
-				size_t s = byte_of(n.value.second[0]);
-				size_t e = byte_of(n.value.second[1]);
+				size_t s = byte_of(offsets, src, n.value.second[0]);
+				size_t e = byte_of(offsets, src, n.value.second[1]);
 				if (s < e) {
 					size_t pnt = parent_nt();
 					uint32_t t = eff_type();
@@ -785,8 +764,8 @@ inline void basic_syntax_highlighting<T>::extract_runs(tref root,
 		}
 
 		// Terminal leaf.
-		size_t s = byte_of(n.value.second[0]);
-		size_t e = byte_of(n.value.second[1]);
+		size_t s = byte_of(offsets, src, n.value.second[0]);
+		size_t e = byte_of(offsets, src, n.value.second[1]);
 		if (s >= e) return true; // skip null/epsilon
 
 		const uint32_t code = detail::terminal_code(n.value.first.t());
@@ -907,11 +886,8 @@ inline std::vector<highlight_token> basic_syntax_highlighting<T>::collect(
 	const std::string& src)
 {
 	std::vector<run> runs;
-	const std::vector<size_t> offsets = terminal_offsets(src);
-	auto byte_of = [&](size_t tpos) -> size_t {
-		if (offsets.empty()) return tpos;
-		return tpos < offsets.size() ? offsets[tpos] : src.size();
-	};
+	std::optional<utf8_offsets> offsets;
+	if constexpr (!std::is_same_v<T, char>) offsets.emplace(src);
 	auto tree_runs = [&](typename parser_type::result& r) {
 		tref tree = r.get_shaped_tree2(highlight_shaping_);
 		std::unordered_map<tref, uint32_t> overrides;
@@ -924,7 +900,7 @@ inline std::vector<highlight_token> basic_syntax_highlighting<T>::collect(
 		// Only advance the fallback start past a prefix that actually parsed.
 		const size_t err_loc = result.parse_error.loc;
 		const size_t err_byte = err_loc == SIZE_MAX ? 0
-			: byte_of(err_loc);
+			: byte_of(offsets, src, err_loc);
 		size_t suffix_start = 0;
 		// An error at the end of the input would just repeat the failed parse.
 		if (err_byte > 0 && err_byte < src.size()) {
