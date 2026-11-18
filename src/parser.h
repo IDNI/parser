@@ -540,6 +540,7 @@ struct dynamic_context {
 template <typename C, typename T> struct grammar_inspector;
 template <typename C, typename T> class parser;
 template <typename C, typename T> struct lr0_recognizer;
+template <typename C, typename T> class inline_table;
 
 /// The regular nonterminals of a grammar and their expressions. The test
 /// covers the enabled productions reachable from one parse start.
@@ -2818,6 +2819,31 @@ private:
 	}
 	/// True for the node of an EBNF helper, which has no node of its own.
 	bool is_ebnf_helper(const pnode& n) const;
+	/// Each loop that builds the nodes of a build calls the same shaping
+	/// rules, so the rules have one copy.
+	struct node_shaper {
+		node_shaper(const parser& p, const shaping_options* s);
+		const parser& p;
+		const shaping_options* shaping;
+		// a tree path in to_inline is not local to one node
+		const bool shape;
+		inline_table<C, T> to_inline;
+		const size_t amb_id;
+		// a span parse stores each node at its position in the parent
+		// input, and its chart keeps the positions in the span
+		const size_t offset;
+		bool check_allowed(const pnode& n) const;
+		bool listed(const pnode& n) const;
+		bool is_ebnf(const pnode& n) const { return p.is_ebnf_helper(n); }
+		bool childless(const pnode& n) const;
+		bool trims_child(const pnode& parent, const pnode& c) const;
+		bool trims_terminals(const pnode& v) const;
+		static void without_terminals(trefs& ch);
+		tref drop_terminals(tref c);
+		tref node_at(const pnode& v, const trefs& ch) const;
+		tref leaf_at(const pnode& v) const { return node_at(v, {}); }
+		tref make(const pnode& v, const trefs& ch);
+	};
 #ifdef DEBUG
 	template <typename CharU>
 	friend std::ostream& operator<<(std::ostream& os, lit<C, T>& l);
