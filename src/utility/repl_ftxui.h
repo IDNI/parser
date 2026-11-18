@@ -18,7 +18,7 @@
 #include "repl.h"
 #include "repl_history.h"
 
-namespace ftxui { class ScreenInteractive; }
+namespace ftxui { class ScreenInteractive; struct Event; }
 
 namespace idni {
 
@@ -122,7 +122,8 @@ struct repl_key_action {
 /// Should be in parity with `repl<>`: same key bindings, history
 /// behaviour and file format, multiline continuation and pipe-mode fallback.
 /// Interactive evaluation runs on a worker thread so the FTXUI loop can show
-/// progress and live output. Pipe mode remains synchronous.
+/// progress and live output. The keys typed during an evaluation go to the
+/// input line after it, in their order. Pipe mode remains synchronous.
 template <typename evaluator_t>
 struct repl_ftxui : repl_front {
 	repl_ftxui(evaluator_t& re, std::string prompt = "> ",
@@ -185,6 +186,8 @@ private:
 
 	std::string input_text_;     ///< current edit buffer (may be multiline)
 	int         cursor_pos_ = 0; ///< cursor index within input_text_
+	/// The keys typed during an evaluation, for the input after it.
+	std::vector<ftxui::Event> typed_keys_;
 
 	ftxui::ScreenInteractive* screen_ = nullptr;
 };

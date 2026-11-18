@@ -40,6 +40,145 @@ def check_prompt_below_answer(tester):
         fail("the prompt is not on the row below the answer", tester)
 
 
+def evaluating(lines):
+    return any("evaluating" in line for line in lines)
+
+
+def input_line(lines):
+    rows = [line.rstrip() for line in lines if line.strip()]
+    return rows[-1] if rows else ""
+
+
+def start_tester(fixture_bin):
+    tester = ReplTester(fixture_bin, "unused", prompt=b"test>")
+    if not tester.wait_ready():
+        tester.close()
+        fail("initial prompt did not appear", tester)
+    tester._drain()
+    return tester
+
+
+def start_eval(tester, command):
+    tester.send(command)
+    if not wait_for(tester, evaluating):
+        fail("the evaluation of " + command + " did not start", tester)
+
+
+def wait_input_line(tester, expected, message):
+    if not wait_for(tester, lambda lines: not evaluating(lines)
+            and input_line(lines) == expected):
+        fail(message + ": the input line is not '" + expected + "'", tester)
+
+
+def check_keys_kept(fixture_bin):
+    """Keys typed during an evaluation go into the input line after it, in
+    their order, each one time."""
+    tester = start_tester(fixture_bin)
+    try:
+        start_eval(tester, "slow")
+        tester.send_text("kept ")
+        tester.send_text("typing")
+        wait_input_line(tester, "test> kept typing",
+            "the keys typed during the evaluation are lost")
+    finally:
+        tester.close()
+
+
+def check_line_typed_during_eval(fixture_bin):
+    """A full line typed during an evaluation runs after it."""
+    tester = start_tester(fixture_bin)
+    try:
+        start_eval(tester, "slow")
+        tester.send("after slow")
+        if not wait_for(tester, lambda lines: any(
+                "evaluated: after slow" in line for line in lines)):
+            fail("the line typed during the evaluation did not run", tester)
+        wait_input_line(tester, "test>",
+            "the REPL did not come back after the typed line")
+        lines = tester.render()
+        first = [i for i, line in enumerate(lines) if "partial output" in line]
+        second = [i for i, line in enumerate(lines)
+            if "evaluated: after slow" in line]
+        if not first or first[-1] > second[0]:
+            fail("the typed line ran before the evaluation ended", tester)
+    finally:
+        tester.close()
+
+
+def check_two_lines_typed_during_eval(fixture_bin):
+    """Two full lines typed during one evaluation run after it, in their
+    order."""
+    tester = start_tester(fixture_bin)
+
+    def rows_in_order(lines):
+        def row(text):
+            found = [i for i, line in enumerate(lines) if text in line]
+            return found[-1] if found else -1
+        output, first, second = (row("partial output"),
+            row("evaluated: first"), row("evaluated: second"))
+        return 0 <= output < first < second
+
+    try:
+        start_eval(tester, "slow")
+        tester.send("first")
+        tester.send("second")
+        if not wait_for(tester, rows_in_order):
+            fail("the two lines typed during the evaluation did not run "
+                "in their order below its output", tester)
+        wait_input_line(tester, "test>",
+            "the REPL did not come back after the two typed lines")
+    finally:
+        tester.close()
+
+
+def check_prompt_after_eval(fixture_bin):
+    """A prompt that the evaluation sets shows only after its end."""
+    tester = start_tester(fixture_bin)
+    screens = []
+
+    def done(lines):
+        screens.append(list(lines))
+        return not evaluating(lines) and any(
+            line.startswith("late>") for line in lines)
+
+    try:
+        start_eval(tester, "late")
+        if not wait_for(tester, done):
+            fail("the prompt of the evaluation did not show", tester)
+        if not any(evaluating(lines) for lines in screens):
+            fail("the evaluation of late ended before the first look", tester)
+        for lines in screens:
+            if evaluating(lines) and any(line.startswith("late>")
+                    for line in lines):
+                fail("the prompt showed during the evaluation", tester)
+        lines = tester.render()
+        output = [i for i, line in enumerate(lines) if "late output" in line]
+        prompt = [i for i, line in enumerate(lines)
+            if line.startswith("late>")]
+        if not output or prompt[-1] < output[-1]:
+            fail("the prompt is not below the output", tester)
+    finally:
+        tester.close()
+
+
+def check_stop_keeps_keys(fixture_bin):
+    """Ctrl-C stops an evaluation, and the keys around it are kept, each one
+    time."""
+    tester = start_tester(fixture_bin)
+    try:
+        start_eval(tester, "loop")
+        tester.send_text("ab")
+        tester.send_ctrl("c")
+        tester.send_text("cd")
+        if not wait_for(tester, lambda lines: any("loop stopped" in line
+                for line in lines)):
+            fail("Ctrl-C did not stop the loop", tester)
+        wait_input_line(tester, "test> abcd",
+            "the keys typed around Ctrl-C are lost")
+    finally:
+        tester.close()
+
+
 def check_plain_stop(fixture_bin):
     """Ctrl-C stops a loop of the plain REPL, which goes on."""
     child = pexpect.spawn(fixture_bin, ["--plain"], timeout=10,
@@ -98,6 +237,19 @@ def main():
     check_plain_stop(args.fixture_bin)
     check_plain_error(args.fixture_bin)
 
+    # each check of the keys of an evaluation runs, so a run shows all failures
+    failed = []
+    for check in (check_keys_kept, check_line_typed_during_eval,
+            check_two_lines_typed_during_eval, check_prompt_after_eval,
+            check_stop_keeps_keys):
+        try:
+            check(args.fixture_bin)
+        except SystemExit:
+            failed.append(check.__name__)
+    if failed:
+        print("failed: " + ", ".join(failed), file=sys.stderr)
+        raise SystemExit(1)
+
     tester = ReplTester(args.fixture_bin, "unused", prompt=b"test>")
     try:
         if not tester.wait_ready():
@@ -114,13 +266,10 @@ def main():
         if not any(command in line for line in tester.render()):
             fail("submitted command disappeared during evaluation", tester)
 
-        tester.send_text("ignored while evaluating")
         if not wait_for(tester, lambda lines: not any(
                 "evaluating" in line for line in lines)):
             fail("evaluation did not finish", tester)
         tester._stabilize(0.2)
-        if "ignored while evaluating" in tester.get_input_line():
-            fail("input changed during evaluation", tester)
 
         tester.send_text("\x1b[A")
         tester._stabilize(0.1)

@@ -40,6 +40,12 @@ struct slow_evaluator {
 			std::cout << "partial output";
 			std::this_thread::sleep_for(200ms);
 			result = 0;
+		} else if (text == "late") {
+			// a new prompt before the end, as an evaluator that reprompts
+			std::cout << "late output\n";
+			front->set_prompt("late> ");
+			std::this_thread::sleep_for(300ms);
+			result = 0;
 		} else if (text == "ask") {
 			auto answer = front->ask_yes_no("Sure? ");
 			++asks;
