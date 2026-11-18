@@ -48,6 +48,26 @@ A `.` ends a statement. The two dots of a range, `'a'..'z'`, do not end it.
 A load with an error, also a bad range, gives no grammar.
 They read each `@escape` of the text before the first statement, so the escape profile is the same as in `from_string`.
 
+An unproductive nonterminal gives a warning by default. Set `unproductive-error`
+in the current options repository to make it an error. The load then gives no grammar.
+The option applies to all string, file, and presplit loaders.
+
+```cpp
+idni::options_repository repo;
+idni::options_scope scope(repo);
+repo.declare(idni::grammar_option_set());
+repo.set("unproductive-error", true);
+auto r = idni::tgf<char>::from_string("start => missing.");
+// r.has_error() is true, and the error names missing.
+```
+
+The `tgf` tool accepts `--unproductive-error` on commands that load a grammar.
+For example, `tgf x.tgf gen --unproductive-error` exits with an error for a missing rule.
+A consumer can use `generate_parser(x.tgf TGF_ARGS --unproductive-error)` to stop its build on that error.
+There is no grammar directive for this option.
+Names from `@dynamic` and invalid classes from `@use` give no unproductive warning or error.
+An invalid class keeps its own load error.
+
 A grammar with `char32_t` terminals takes a range of any Unicode code points.
 A grammar with `char` terminals takes a range up to U+007F.
 See [terminals](tau_grammar_format.md#terminals).

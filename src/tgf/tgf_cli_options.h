@@ -249,6 +249,7 @@ struct tgf_surface_row {
 /// evaluator declare.
 inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 	static const std::vector<tgf_surface_row> v = {
+		{ "unproductive-error", tgf_grammar_commands() },
 		{ "auto-disambiguate", tgf_grammar_commands(), 'a', { "gen" } },
 		{ "nodisambig-list", tgf_grammar_commands(), 'A', { "gen" } },
 		{ "trim-terminals", tgf_grammar_commands() },
