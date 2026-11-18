@@ -1204,6 +1204,46 @@ TEST_SUITE("regular scan: the direct build of a span") {
 		}
 	}
 
+	// a kept child of a class must not outlive a guard change
+	TEST_CASE("a guard change after a parse gives the new child of a class") {
+		const string src = "start => '(' start ')' | w.\n"
+			"w => c+ 'z'.\nc[g] => d.\nc => 'a' | 'b'.\nd => 'a'.\n";
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		REQUIRE(g.bind_options().has_value());
+		parser<char>::options popt{};
+		parser<char> p(g, popt);
+		REQUIRE(p.bind_options().has_value());
+		REQUIRE(repo.set("measure-counters", option_value(true))
+			.has_value());
+		size_t emitted = 0;
+		auto tree = [&](bool direct) {
+			REQUIRE(repo.set("regular-span-direct", option_value(direct))
+				.has_value());
+			const string in = "(abaz)";
+			auto r = p.parse(in.data(), in.size());
+			REQUIRE(r.found);
+			if (direct) emitted += counter(r.report(),
+				"regular span emitter builds");
+			return tree_text<char>(r.get_bintree());
+		};
+		const string before = tree(true);
+		CHECK(before == tree(false));
+		g.productions_enable("g");
+		const string after = tree(true);
+		CHECK(after == tree(false));
+		CHECK(after != before);
+		CHECK(emitted == 2);
+		REQUIRE(repo.set("regular-span-direct", option_value(true))
+			.has_value());
+		p.unbind_options();
+		g.unbind_options();
+	}
+
 	TEST_CASE("the lowest production that parses the span gives the tree") {
 		const string src = "start => x | start ' ' x | '(' start ')'.\n"
 			"x => a | b.\na => 'q'+.\nb => 'q'+.\n";

@@ -1575,7 +1575,7 @@ bool parser<C, T>::span_direct_ok(size_t root) {
 		|| direct_nodisambig_ != go.nodisambig_list)
 	{
 		direct_ok_.clear(), direct_rules_.clear(), direct_list_.clear();
-		direct_sources_.clear();
+		direct_classes_.clear();
 		direct_changes_ = g.changes(), direct_start_ = regular_start_;
 		direct_longest_ = po.regular_longest_end;
 		direct_nodisambig_ = go.nodisambig_list;
@@ -1697,8 +1697,8 @@ bool parser<C, T>::span_direct_ok(size_t root) {
 		}
 	}
 	if (ok) for (size_t nt : classes) {
-		if (direct_sources_.size() <= nt) direct_sources_.resize(nt + 1);
-		direct_sources_[nt] = g.enabled_source_prods(nt);
+		if (direct_classes_.size() <= nt) direct_classes_.resize(nt + 1);
+		direct_classes_[nt] = { g.enabled_source_prods(nt), {} };
 	}
 	// an item of one end at each start makes the walk of a list unique
 	auto one_end = [&](const lit<C, T>& l) {
@@ -3450,6 +3450,20 @@ bool parser<C, T>::node_shaper::listed(const pnode& n) const {
 	return n.first.nt() && p.g.opt().nodisambig_list.count(n.first.n()) > 0;
 }
 
+// A compare of the name for each node is slow, so a build compares the name
+// of each id one time.
+template <typename C, typename T>
+bool parser<C, T>::node_shaper::is_ebnf(const pnode& n) {
+	if (!n.first.nt()) return false;
+	constexpr size_t base = grammar<C, T>::runtime_nt_base;
+	const bool runtime = n.first.n() >= base;
+	const size_t id = runtime ? n.first.n() - base : n.first.n();
+	auto& table = runtime ? ebnf_known_runtime : ebnf_known;
+	if (id >= table.size()) table.resize(id + 1, -1);
+	if (table[id] < 0) table[id] = p.is_ebnf_helper(n) ? 1 : 0;
+	return table[id] == 1;
+}
+
 // The trim drops all children of such a node. A listed node keeps its
 // alternatives, so only a node that the build disambiguates is a leaf.
 template <typename C, typename T>
@@ -4106,10 +4120,28 @@ void parser<C, T>::derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
 	T ch = in_->tat(pos);
 	// a direct build keeps the productions, so a character makes no vector
 	std::vector<size_t> own;
-	const bool kept = direct_ && nt < direct_sources_.size()
-		&& !direct_sources_[nt].empty();
+	const bool kept = direct_ && nt < direct_classes_.size()
+		&& !direct_classes_[nt].sources.empty();
+	if (kept && ad_allowed) {
+		// a grammar or guard change clears direct_classes_ before a build
+		auto [it, fresh] = direct_classes_[nt].child.try_emplace(ch,
+			SIZE_MAX, 0);
+		for (size_t p : direct_classes_[nt].sources) {
+			if (!fresh || it->second.first != SIZE_MAX) break;
+			if (!g.rule_prod_accepts(p, ch)) continue;
+			for (size_t c = 0; c != g[p].size(); ++c)
+				if (!g[p][c].neg) {
+					it->second = { p, c };
+					break;
+				}
+		}
+		const auto [p, c] = it->second;
+		if (p != SIZE_MAX)
+			packs.insert({ pnode(g[p][c][0], { pos, pos + 1 }) });
+		return;
+	}
 	if (!kept) own = g.enabled_source_prods(nt);
-	for (size_t p : kept ? direct_sources_[nt] : own) {
+	for (size_t p : kept ? direct_classes_[nt].sources : own) {
 		if (!g.rule_prod_accepts(p, ch)) continue;
 		// the first positive conjunct gives the children, the others
 		// are checks
