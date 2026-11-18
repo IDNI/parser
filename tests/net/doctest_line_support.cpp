@@ -9,6 +9,11 @@
 #include <string>
 #include <string_view>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <aclapi.h>
+#endif
+
 using namespace idni;
 using jt = format::json::tree;
 
@@ -107,3 +112,51 @@ TEST_SUITE("line support: log entries") {
 			line_log::session_event("new", "abc")));
 	}
 }
+
+#ifdef _WIN32
+TEST_SUITE("line support: user_only_security") {
+	TEST_CASE("a tgf_ session pipe has the own user as owner and the only entry") {
+		const user_only_security security;
+		REQUIRE(security.descriptor());
+		const auto nonce = new_session_id();
+		REQUIRE(nonce.has_value());
+		const std::string name = "\\\\.\\pipe\\tgf_" + *nonce + "_in";
+		SECURITY_ATTRIBUTES sa{};
+		sa.nLength = sizeof sa;
+		sa.lpSecurityDescriptor = security.descriptor();
+		sa.bInheritHandle = FALSE;
+		const HANDLE pipe = ::CreateNamedPipeA(name.c_str(),
+			PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED
+				| FILE_FLAG_FIRST_PIPE_INSTANCE,
+			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
+				| PIPE_REJECT_REMOTE_CLIENTS,
+			1, 65536, 65536, 0, &sa);
+		REQUIRE(pipe != INVALID_HANDLE_VALUE);
+		const auto own = process_token_user(::GetCurrentProcess());
+		const PSID user = token_user_sid(own);
+		REQUIRE(user);
+		PSID owner = nullptr;
+		PACL dacl = nullptr;
+		PSECURITY_DESCRIPTOR sd = nullptr;
+		const DWORD rc = ::GetSecurityInfo(pipe, SE_KERNEL_OBJECT,
+			OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+			&owner, nullptr, &dacl, nullptr, &sd);
+		::CloseHandle(pipe);
+		REQUIRE(rc == ERROR_SUCCESS);
+		CHECK(owner);
+		CHECK((owner && ::EqualSid(owner, user)));
+		REQUIRE(dacl);
+		REQUIRE(dacl->AceCount == 1);
+		void* ace = nullptr;
+		REQUIRE(::GetAce(dacl, 0, &ace));
+		REQUIRE(static_cast<ACE_HEADER*>(ace)->AceType
+			== ACCESS_ALLOWED_ACE_TYPE);
+		auto* allow = static_cast<ACCESS_ALLOWED_ACE*>(ace);
+		CHECK(::EqualSid(&allow->SidStart, user));
+		// Windows maps the generic right at the create, wine keeps it.
+		CHECK((allow->Mask == GENERIC_ALL
+			|| allow->Mask == FILE_ALL_ACCESS));
+		::LocalFree(sd);
+	}
+}
+#endif
