@@ -82,19 +82,17 @@ inline std::optional<option_list> option_list_entries(std::string_view s,
 	}
 }
 
-inline diagnostics::result<option_value> parse_value(option_kind kind,
-	std::string_view text, std::string_view name)
+inline std::optional<option_value> read_value(option_kind kind,
+	std::string_view text, diagnostics::report& rep)
 {
-	namespace ps = parser_strings;
-	diagnostics::result<option_value> r;
 	const std::string trimmed = option_trim(text);
 	switch (kind) {
 	case option_kind::flag: {
 		const std::string w = ascii_to_lower(trimmed);
 		if (w == "true" || w == "on" || w == "1" || w == "yes"
-			|| w == "y" || w == "t") return r.with_value(option_value(true));
+			|| w == "y" || w == "t") return option_value(true);
 		if (w == "false" || w == "off" || w == "0" || w == "no"
-			|| w == "n" || w == "f") return r.with_value(option_value(false));
+			|| w == "n" || w == "f") return option_value(false);
 		break;
 	}
 	case option_kind::numeric: {
@@ -102,21 +100,31 @@ inline diagnostics::result<option_value> parse_value(option_kind kind,
 		const char* end = trimmed.data() + trimmed.size();
 		auto res = std::from_chars(trimmed.data(), end, v);
 		if (!trimmed.empty() && res.ec == std::errc{} && res.ptr == end)
-			return r.with_value(option_value(v));
+			return option_value(v);
 		break;
 	}
 	case option_kind::text:
 		if (trimmed.empty() || trimmed[0] != '"')
-			return r.with_value(option_value(trimmed));
+			return option_value(trimmed);
 		if (option_quote_end(trimmed, 0) == trimmed.size())
-			if (auto v = option_unquote(trimmed, r.report()))
-				return r.with_value(option_value(std::move(*v)));
+			if (auto v = option_unquote(trimmed, rep))
+				return option_value(std::move(*v));
 		break;
 	case option_kind::list:
-		if (auto v = option_list_entries(trimmed, r.report()))
-			return r.with_value(option_value(std::move(*v)));
+		if (auto v = option_list_entries(trimmed, rep))
+			return option_value(std::move(*v));
 		break;
 	}
+	return std::nullopt;
+}
+
+inline diagnostics::result<option_value> parse_value(option_kind kind,
+	std::string_view text, std::string_view name)
+{
+	namespace ps = parser_strings;
+	diagnostics::result<option_value> r;
+	if (auto v = read_value(kind, text, r.report()))
+		return r.with_value(std::move(*v));
 	r.error(diagnostics::code::invalid_argument,
 		ps::messages::option_bad_value,
 		{ { ps::label::name, name }, { ps::label::value, text } });

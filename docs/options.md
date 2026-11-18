@@ -274,9 +274,10 @@ Writes each option from its environment variable. The variable is the prefix as 
 - An option with `from_env` false is not read.
 - An option with an `env_name` reads only that variable. The prefix does not apply to it.
 - An option with no variable keeps its value.
-- A bad value is an error. The error names the variable first, then the detail. The other variables are still read.
+- A bad value is one error. The error names the variable, the option and the value. The other variables are still read.
+- A bad TGF string adds the escape error after it. A codec error becomes its `reason`, with the code of the codec error.
 
-Errors: `option_env_bad_value`, followed by `option_bad_value` or the error of the codec.
+Errors: `option_env_bad_value`.
 
 
 ### diagnostics::result\<parsed_args\> parse_args(int argc, char\*\* argv, const args_config& cfg = {});
@@ -483,11 +484,11 @@ Each error is a message of `parser_strings::messages` in `src/parser_strings.h`.
 | `option_value_kind` | The value has another kind than the option | `type_error` | `set()` of an `option_value` |
 | `option_not_found` | Unknown option | `not_found` | `add_surface()`, `set()`, `set_text()`, `get_text()`, `reset_option()` |
 | `option_not_found` | Unknown option | `invalid_argument` | `parse_args()`: an option that the surface does not have |
-| `option_bad_value` | The option does not take the value | `invalid_argument` | `set_text()`, `load_env()`, `parse_args()`: a text that does not read as the kind. A bad TGF string adds the escape error |
-| `option_env_bad_value` | The option does not take the value of the environment variable | `invalid_argument` | `load_env()`: names the variable, before the detail of the bad value or the codec error |
+| `option_bad_value` | The option does not take the value | `invalid_argument` | `set_text()`, `parse_args()`: a text that does not read as the kind. A bad TGF string adds the escape error |
+| `option_env_bad_value` | The option does not take the value of the environment variable | `invalid_argument`, or the code of the codec error | `load_env()`: `label::name` names the variable, `label::option` the option and `label::value` the value. A codec error gives its message in `label::reason`. A bad TGF string adds the escape error |
 | `option_missing_argument` | Missing argument for option | `invalid_argument` | `parse_args()`: an option with no value after it, or a short letter that needs a value inside a group |
 | `option_unknown_command` | Unknown command | `invalid_argument` | `parse_args()`: a default command that is not declared |
 | `option_second_command` | Only one command is allowed | `invalid_argument` | `parse_args()`: a second command after the first |
 | `option_no_such_input` | Invalid command, or no such file or URL | `invalid_argument` | `parse_args()`: a word that is no command, no file and no URL |
 
-A codec gives its own errors. `parse_args()` and `load_env()` keep them in the report.
+A codec gives its own errors. `parse_args()` keeps them in the report. `load_env()` puts the message of the first one into its own error.
