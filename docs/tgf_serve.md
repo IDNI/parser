@@ -317,6 +317,16 @@ open a new session, and only the session id protects an attached session.
 The id is a secret of the server and of the client: the server logs it and
 the client prints it, so do not share them.
 
+On Windows the session pipes need no check of the server user. The
+parent makes each pipe `\\.\pipe\tgf_<nonce>_<tag>` first, with a nonce
+of 128 random bits, `FILE_FLAG_FIRST_PIPE_INSTANCE`, one instance and an
+access list for the own user only. Then the parent opens the client end
+itself and gives it to the child. So no other process can make the pipe
+or a second instance of it, and the parent is the server and the client.
+The client end still opens with `SECURITY_SQOS_PRESENT |
+SECURITY_IDENTIFICATION`. The checks of `tgf connect` on a local socket or
+a pipe are in [line net](line_net.md).
+
 A session refuses `parse_file` and `load` with `file` with the
 diagnostics code `server_path`. `load` with `name` and `source` works.
 `reload` reloads the stored text of the session grammar, also for a

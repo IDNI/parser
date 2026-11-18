@@ -786,9 +786,11 @@ std::shared_ptr<tgf_child> tgf_serve_state::start_child(
 		SECURITY_ATTRIBUTES csa{};
 		csa.nLength = sizeof csa;
 		csa.bInheritHandle = TRUE;
+		// Defense in depth, the parent opens this end: no impersonation.
 		HANDLE client = ::CreateFileW(name.c_str(),
 			parent_writes ? GENERIC_READ : GENERIC_WRITE,
-			0, &csa, OPEN_EXISTING, 0, nullptr);
+			0, &csa, OPEN_EXISTING,
+			SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
 		if (client == INVALID_HANDLE_VALUE) {
 			::CloseHandle(server);
 			return false;
