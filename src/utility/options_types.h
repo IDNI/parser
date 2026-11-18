@@ -88,6 +88,11 @@ std::optional<std::string> option_unquote(std::string_view quoted,
 std::optional<option_list> option_list_entries(std::string_view s,
 	diagnostics::report& rep);
 
+/// The value of @p text, as parse_value() reads it, or nullopt for a bad
+/// text. @p rep gets only the detail of a bad TGF string.
+std::optional<option_value> read_value(option_kind kind,
+	std::string_view text, diagnostics::report& rep);
+
 /// The value of @p text without the spaces around it. A text or a list
 /// entry may be a TGF string in double quotes. @p name labels an error.
 diagnostics::result<option_value> parse_value(option_kind kind,
