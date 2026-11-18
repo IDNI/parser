@@ -1511,7 +1511,9 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 		MC(if (sp.span_build_ != span_build::parsed)
 			count(sp.span_build_ == span_build::direct
 				? cnt.regular_span_direct
-				: cnt.regular_span_direct_fallbacks);)
+				: cnt.regular_span_direct_fallbacks);
+			if (sp.span_build_ == span_build::direct && sp.span_emitted_)
+				count(cnt.regular_span_emitted);)
 		MC(count(cnt.regular_span_us, static_cast<size_t>(
 			std::chrono::duration_cast<std::chrono::microseconds>(
 				std::chrono::steady_clock::now() - t0).count()));)
@@ -1743,6 +1745,7 @@ parser<C, T>::result parser<C, T>::parse_span_tree(std::vector<T> span,
 	po = popts;
 	span_build_ = popts.regular_span_direct ? span_build::fallback
 		: span_build::parsed;
+	span_emitted_ = false;
 	if (!span_direct_ok(start))
 		return parse_span(std::move(span), start, before, after, popts);
 	report_.clear();
@@ -2814,6 +2817,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 		if (cnt.regular_span_direct_fallbacks)
 			report_.count(label::regular_span_direct_fallbacks,
 				cnt.regular_span_direct_fallbacks);
+		if (cnt.regular_span_emitted)
+			report_.count(label::regular_span_emitted,
+				cnt.regular_span_emitted);
 	})
 
 	if (f) {
@@ -3489,30 +3495,100 @@ tref parser<C, T>::node_shaper::drop_terminals(tref c) {
 	return ch.size() == n ? c : tree::get(t.value, ch);
 }
 
+// a listed node keeps its alternatives, so it keeps a node of its own
 template <typename C, typename T>
-tref parser<C, T>::node_shaper::node_at(const pnode& v, const trefs& ch)
-	const
+bool parser<C, T>::node_shaper::inlines(const pnode& n) {
+	return shape && to_inline(n) && !listed(n);
+}
+
+template <typename C, typename T>
+tref parser<C, T>::node_shaper::node_at(const pnode& v, const tref* ch,
+	size_t n) const
 {
 	return offset ? tree::get(pnode(v.first, { v.second[0] + offset,
-		v.second[1] + offset }), ch) : tree::get(v, ch);
+		v.second[1] + offset }), ch, n) : tree::get(v, ch, n);
 }
 
 // The children come trimmed from the loop that builds the nodes.
 template <typename C, typename T>
-tref parser<C, T>::node_shaper::make(const pnode& v, const trefs& ch) {
-	if (!shape) return node_at(v, ch);
+tref parser<C, T>::node_shaper::make(const pnode& v, const tref* ch,
+	size_t n)
+{
+	if (!shape) return node_at(v, ch, n);
 	const bool amb = v.first.nt() && v.first.n() == amb_id;
-	trefs out;
-	out.reserve(ch.size());
-	for (tref c : ch) {
-		const auto& ct = tree::get(c);
-		if (!to_inline(ct.value)) out.push_back(c);
-		else if (amb) out.push_back(drop_terminals(c));
-		else for (tref cc : ct.children()) out.push_back(cc);
+	made.clear();
+	for (size_t i = 0; i != n; ++i) {
+		const auto& ct = tree::get(ch[i]);
+		if (!to_inline(ct.value)) made.push_back(ch[i]);
+		else if (amb) made.push_back(drop_terminals(ch[i]));
+		else for (tref cc : ct.children()) made.push_back(cc);
 	}
 	if (!amb && !to_inline(v) && trims_terminals(v))
-		without_terminals(out);
-	return node_at(v, out);
+		without_terminals(made);
+	return node_at(v, made);
+}
+
+template <typename C, typename T>
+tref parser<C, T>::emit_direct(const pnode& root, node_shaper& sh) {
+	if (!root.first.nt()) return sh.leaf_at(root);
+	auto& st = emit_stack_;
+	auto& kids = emit_kids_;
+	st.clear(), kids.clear();
+	// one buffer holds the children of all open nodes, so a node makes no
+	// vector
+	auto open = [&](const pnode& n, size_t from) {
+		const bool ebnf = sh.is_ebnf(n);
+		if (!ebnf && sh.childless(n)) {
+			kids.push_back(sh.leaf_at(n));
+			return;
+		}
+		// a span scans only the rules that the trim makes one leaf, so the
+		// item engine takes the span of any other scanned rule
+		if (n.first.nt() && regular_leaf(n.first.n())) {
+			direct_failed_ = true;
+			return;
+		}
+		const size_t first = direct_pool_.size();
+		direct_packs(n, direct_pool_);
+		if (direct_failed_) return;
+		if (direct_pool_.size() == first) {
+			if (!ebnf) kids.push_back(sh.leaf_at(n));
+			return;
+		}
+		const size_t owner = from == SIZE_MAX ? SIZE_MAX
+			: st[from].kids_owner;
+		const bool inl = !ebnf && owner != SIZE_MAX && sh.inlines(n);
+		const size_t self = st.size();
+		st.push_back({ n, first, direct_pool_.size() - first, 0,
+			ebnf || inl ? owner : self,
+			ebnf && from != SIZE_MAX ? st[from].tree_parent
+				: ebnf ? SIZE_MAX : self,
+			kids.size(), ebnf, inl });
+	};
+	open(root, SIZE_MAX);
+	while (!st.empty() && !direct_failed_) {
+		emit_entry& e = st.back();
+		if (e.next_child < e.pack_size) {
+			const pnode nxt = direct_pool_[e.pack_first + e.next_child++];
+			if (e.tree_parent != SIZE_MAX
+				&& sh.trims_child(st[e.tree_parent].node, nxt)) continue;
+			if (!nxt.first.nt()) kids.push_back(sh.leaf_at(nxt));
+			else open(nxt, st.size() - 1);
+			continue;
+		}
+		if (!e.flatten && !e.inl) {
+			const tref r = sh.make(e.node, kids.data() + e.kids_first,
+				kids.size() - e.kids_first);
+			kids.resize(e.kids_first);
+			kids.push_back(r);
+		}
+		direct_pool_drop(e.pack_first);
+		st.pop_back();
+	}
+	if (direct_failed_) return nullptr;
+	span_result_ = kids;
+	span_emitted_ = true;
+	return kids.empty() ? nullptr : kids[0];
 }
 // build_bintree: preprocesses S items and builds a tref directly from them.
 // When auto_disambiguate is on, picks the parse with smallest production id
@@ -3655,8 +3731,6 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		// each lifted helper of this node: its place in children, and
 		// the children of each of its packs
 		std::vector<std::pair<size_t, std::vector<trefs>>> lifts{};
-		// a direct build: the one pack in direct_pool_
-		size_t pool_first = 0, pool_size = 0;
 	};
 	std::vector<frame> stack;
 	trefs result;
@@ -3674,8 +3748,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	// children to that parent at once. A node of its own would copy all
 	// children lifted from below again on each level.
 	auto inlines = [&](const pnode& n, size_t from, bool flatten) {
-		if (!sh.shape || flatten || from == SIZE_MAX || !sh.to_inline(n)
-			|| sh.listed(n)) return false;
+		if (flatten || from == SIZE_MAX || !sh.inlines(n)) return false;
 		const size_t t = to_of(from);
 		return t != SIZE_MAX && !stack[t].amb;
 	};
@@ -3685,12 +3758,12 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t sink = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
 		const bool inl = !amb_node && inlines(n, from, flatten);
-		if (!direct_) visiting.insert(n);
+		visiting.insert(n);
 		if (amb_node) ++shared;
 		stack.push_back(frame{ n, sink,
 			flatten || inl ? to_of(sink) : stack.size(), flatten, inl,
 			amb_node, false, false, std::move(packs), 0, 0,
-			{}, {}, {}, {}, 0, 0 });
+			{}, {}, {}, {} });
 	};
 	// The frame of the node that takes the children of frame fi in the
 	// tree. A helper's children belong to the node of its sink.
@@ -3729,20 +3802,6 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			sink_of(to).push_back(sh.leaf_at(n));
 			return;
 		}
-		// each node of a direct build has one pack, so no set holds it
-		if (direct_) {
-			const size_t first = direct_pool_.size();
-			direct_packs(n, direct_pool_);
-			if (direct_failed_) direct_pool_drop(first);
-			if (direct_pool_.size() == first) {
-				if (!ebnf) sink_of(to).push_back(sh.leaf_at(n));
-				return;
-			}
-			push_frame(n, from, ebnf, false, {});
-			stack.back().pool_first = first;
-			stack.back().pool_size = direct_pool_.size() - first;
-			return;
-		}
 		bool ad_allowed = false;
 		value_packs packs = collect_packs(n, ad_allowed, lift);
 		trefs& out = sink_of(to);
@@ -3772,10 +3831,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		while (!stack.empty()) {
 			size_t fi = stack.size() - 1;
 			frame& f = stack[fi];
-			if (f.pi < (direct_ ? size_t{1} : f.packs.size())) {
-				if (f.ei < (direct_ ? f.pool_size : f.packs[f.pi].size())) {
-					pnode nxt = direct_ ? direct_pool_[f.pool_first + f.ei++]
-						: f.packs[f.pi][f.ei++];
+			if (f.pi < f.packs.size()) {
+				const std::vector<pnode>& pack = f.packs[f.pi];
+				if (f.ei < pack.size()) {
+					pnode nxt = pack[f.ei++];
 					trefs& out = sink_of(f.to);
 					// a lifted helper gives its sink the alternatives, so
 					// it stays, and the stop set drops its children
@@ -3788,7 +3847,6 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 					}
 					if (!nxt.first.nt())
 						out.push_back(sh.leaf_at(nxt));
-					else if (direct_) open_node(nxt, fi);
 					else if (auto hit = built.find(nxt); hit != built.end())
 						out.push_back(hit->second);
 					else if (visiting.count(nxt)) {
@@ -3853,8 +3911,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				built.emplace(f.node, r);
 			if (f.cut && fi > 0) stack[fi - 1].cut = true;
 			if (f.amb && --shared == 0) built.clear();
-			if (direct_) direct_pool_drop(f.pool_first);
-			else visiting.erase(f.node);
+			visiting.erase(f.node);
 			stack.pop_back();
 		}
 		if (span_root_) span_result_ = result;
@@ -3868,7 +3925,9 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	};
 
 	tref ret = report_.step(opts.measure_scopes && opts.measure_forest,
-		label::build_bintree, [&] { return build(root); });
+		label::build_bintree, [&] {
+			return direct_ ? emit_direct(root, sh) : build(root);
+		});
 	if (opts.debug && use_citem_index) report_citem_sizes();
 
 	return ret;
