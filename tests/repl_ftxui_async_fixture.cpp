@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -54,6 +55,17 @@ struct slow_evaluator {
 			std::this_thread::sleep_for(400ms);
 			std::cout << "partial output";
 			std::this_thread::sleep_for(200ms);
+			result = 0;
+		} else if (text == "late") {
+			// a new prompt before the end, as an evaluator that reprompts
+			std::cout << "late output\n";
+			front->set_prompt("late> ");
+			// The test creates late.gate in the working folder after it saw
+			// the evaluation run. The 10 s bound ends a test that never does.
+			const auto end = std::chrono::steady_clock::now() + 10s;
+			while (!std::filesystem::exists("late.gate")
+					&& std::chrono::steady_clock::now() < end)
+				std::this_thread::sleep_for(10ms);
 			result = 0;
 		} else if (text == "ask") {
 			auto answer = front->ask_yes_no("Sure? ");
