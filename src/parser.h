@@ -2724,9 +2724,14 @@ private:
 	std::vector<direct_choice> direct_choices_ = {};
 	std::vector<size_t> direct_ends_ = {}, direct_scan_ = {},
 		direct_items_ = {};
-	/// By class: its enabled source productions, kept for a direct build.
-	/// Empty when not kept.
-	std::vector<std::vector<size_t>> direct_sources_ = {};
+	/// A direct build tests the source productions of a class one time for
+	/// each character, not one time for each node.
+	struct direct_class {
+		std::vector<size_t> sources;
+		mutable ankerl::unordered_dense::map<T, std::pair<size_t, size_t>>
+			child = {};
+	};
+	std::vector<direct_class> direct_classes_ = {};
 	/// Appends the ends of the child l from s that fit in [s, b]. The last
 	/// child of a split ends at b only.
 	void direct_child_ends(const lit<C, T>& l, size_t s, size_t b,
@@ -2839,7 +2844,10 @@ private:
 		trefs made = {};
 		bool check_allowed(const pnode& n) const;
 		bool listed(const pnode& n) const;
-		bool is_ebnf(const pnode& n) const { return p.is_ebnf_helper(n); }
+		// a second table, because the ids that a parse adds start at
+		// runtime_nt_base
+		std::vector<int8_t> ebnf_known = {}, ebnf_known_runtime = {};
+		bool is_ebnf(const pnode& n);
 		bool childless(const pnode& n) const;
 		bool inlines(const pnode& n);
 		bool trims_child(const pnode& parent, const pnode& c) const;
