@@ -2679,6 +2679,9 @@ private:
 	/// How the last call of parse_span_tree made its tree.
 	enum class span_build : std::uint8_t { parsed, direct, fallback };
 	span_build span_build_ = span_build::parsed;
+	/// The emitter builds have their own counter, so a test can see that a
+	/// direct span takes the emitter.
+	bool span_emitted_ = false;
 	/// parse_span with the direct build of the tree when the rules of the
 	/// start allow it.
 	result parse_span_tree(std::vector<T> span, size_t start,
@@ -2802,8 +2805,8 @@ private:
 	/// the DFA of the rules in place of the chart. No pack sets
 	/// direct_failed_.
 	void direct_packs(const pnode& n, std::vector<pnode>& out);
-	/// The packs of a frame of a direct build, one after the other. A
-	/// frame takes its pack at its push and drops it at its pop.
+	/// One buffer holds the packs of all open nodes, so a node makes no
+	/// vector.
 	std::vector<pnode> direct_pool_ = {};
 	/// Takes the one pack of derived_class_packs into direct_pool_.
 	struct direct_pool_insert {
@@ -2832,18 +2835,40 @@ private:
 		// a span parse stores each node at its position in the parent
 		// input, and its chart keeps the positions in the span
 		const size_t offset;
+		// each make reuses it, so a node makes no new vector
+		trefs made = {};
 		bool check_allowed(const pnode& n) const;
 		bool listed(const pnode& n) const;
 		bool is_ebnf(const pnode& n) const { return p.is_ebnf_helper(n); }
 		bool childless(const pnode& n) const;
+		bool inlines(const pnode& n);
 		bool trims_child(const pnode& parent, const pnode& c) const;
 		bool trims_terminals(const pnode& v) const;
 		static void without_terminals(trefs& ch);
 		tref drop_terminals(tref c);
-		tref node_at(const pnode& v, const trefs& ch) const;
-		tref leaf_at(const pnode& v) const { return node_at(v, {}); }
-		tref make(const pnode& v, const trefs& ch);
+		tref node_at(const pnode& v, const tref* ch, size_t n) const;
+		tref node_at(const pnode& v, const trefs& ch) const {
+			return node_at(v, ch.data(), ch.size());
+		}
+		tref leaf_at(const pnode& v) const { return node_at(v, nullptr, 0); }
+		tref make(const pnode& v, const tref* ch, size_t n);
+		tref make(const pnode& v, const trefs& ch) {
+			return make(v, ch.data(), ch.size());
+		}
 	};
+	struct emit_entry {
+		pnode node;
+		size_t pack_first, pack_size, next_child;
+		// a helper or a node to inline has no node, so kids_owner takes its
+		// children. A helper is no tree parent for the trim of its children.
+		size_t kids_owner, tree_parent;
+		size_t kids_first;
+		bool flatten, inl;
+	};
+	std::vector<emit_entry> emit_stack_ = {};
+	trefs emit_kids_ = {};
+	/// A direct build has one pack for each node, so it needs no frames.
+	tref emit_direct(const pnode& root, node_shaper& sh);
 #ifdef DEBUG
 	template <typename CharU>
 	friend std::ostream& operator<<(std::ostream& os, lit<C, T>& l);
