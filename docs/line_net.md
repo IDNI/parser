@@ -61,8 +61,11 @@ That process can give the handle to another process and exit, and a new process 
   user id. The socket file gets the mode `0600`.
 - Windows: each pipe instance has the security descriptor `O:<user SID>D:(A;;GA;;;<user SID>)`. The user of the
   server process is the owner and has full access. No other user has access. The first instance has
-  `FILE_FLAG_FIRST_PIPE_INSTANCE`, so the server does not start when another process holds the name. Each instance
-  has `PIPE_REJECT_REMOTE_CLIENTS`.
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a failed first create prevents the server from starting. Each instance
+  checks its owner, so the listener refuses a pipe of another user before use. After an owner refusal, the listener
+  reports one error per episode and retries after `accept_retry_ms`. A successful owner check ends the episode.
+  Open sessions continue. Before the session takes an accepted handle, the listener creates the next pending
+  instance to keep the pipe name. A failed create keeps the retry path. Each instance has `PIPE_REJECT_REMOTE_CLIENTS`.
 
 The descriptor names the owner. Without an owner, the pipe gets the default owner of the token. For an
 administrator this is the group `BUILTIN\Administrators`, not the user.
@@ -89,6 +92,8 @@ trailing dots of a name. So a name with other characters can open another pipe o
 | `net_bad_server_user` | `invalid_argument` | `server_user` is no decimal user id on Unix, or no SID text on Windows. |
 | `net_own_user_unknown` | `io_error` | Windows: the client cannot read the user of its own process. |
 | `net_pipe_name_form` | `invalid_argument` | Windows: the path does not follow the pipe name rule. |
+| `net_pipe_owner_refused` | `io_error` | Windows: a new pipe instance has another owner than the server user. The listener reports one error per episode and retries after `accept_retry_ms`. Open sessions continue. |
+| `net_pipe_owner_unknown` | `io_error` | Windows: the server cannot read the owner of a new pipe instance. The listener reports one error per episode and retries after `accept_retry_ms`. Open sessions continue. |
 | `net_peer_refused` | `invalid_argument` | Unix: the server refuses a client of another user. |
 
 The constants are in `parser_strings::messages` of `parser_strings.h`.

@@ -512,6 +512,11 @@ struct messages {
 	static constexpr sv net_bad_server_user    =
 		"Invalid expected server user, use a decimal user id on Unix "
 		"or a SID text on Windows";
+	static constexpr sv net_pipe_owner_refused =
+		"The pipe has another owner than the user of the server, so the "
+		"server does not use it";
+	static constexpr sv net_pipe_owner_unknown =
+		"Could not read the owner of the pipe, so the server does not use it";
 	static constexpr sv net_own_user_unknown   =
 		"Could not read the user of this process";
 	static constexpr sv net_pipe_name_form     =

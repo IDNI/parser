@@ -21,6 +21,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <aclapi.h>
 #include <sddl.h>
 #else
 #include <sys/socket.h>
@@ -161,6 +162,21 @@ std::vector<unsigned char> process_token_user(void* process) {
 void* token_user_sid(const std::vector<unsigned char>& user) noexcept {
 	if (user.size() < sizeof(TOKEN_USER)) return nullptr;
 	return reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid;
+}
+
+bool object_owner_is(void* handle, void* user, bool* read_failed) noexcept {
+	if (read_failed) *read_failed = true;
+	if (!user) return false;
+	PSID owner = nullptr;
+	PSECURITY_DESCRIPTOR sd = nullptr;
+	if (::GetSecurityInfo(handle, SE_KERNEL_OBJECT,
+			OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr,
+			&sd) != ERROR_SUCCESS)
+		return false;
+	const bool same = owner && ::EqualSid(owner, user);
+	if (read_failed) *read_failed = !owner;
+	::LocalFree(sd);
+	return same;
 }
 
 user_only_security::user_only_security() {

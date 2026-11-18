@@ -298,18 +298,24 @@ struct server_connection : std::enable_shared_from_this<server_connection> {
 // A named pipe server: one ConnectNamedPipe in flight, a new pipe instance
 // after each accept. The access list allows only the current user.
 struct pipe_listener {
-	pipe_listener(line_server* s, std::wstring n) : srv(s),
-		name(std::move(n)) {}
+	pipe_listener(line_server* s, std::wstring n, std::string p) : srv(s),
+		name(std::move(n)), path(std::move(p)) {}
 
 	line_server* srv;
 	std::wstring name;
+	/// The pipe name as UTF-8, for an error report.
+	std::string path;
 	user_only_security security;
+	std::vector<unsigned char> own_user =
+		process_token_user(::GetCurrentProcess());
 	bool first = true;
+	std::string_view refusal_message;
+	bool refusal_reported = false;
 	std::shared_ptr<ba::windows::stream_handle> pending;
 
 	bool accept_next();
-	/// accept_next, and on a failure again after the retry wait.
 	void accept_or_retry();
+	void retry_after_failure();
 };
 #endif
 
@@ -1327,15 +1333,21 @@ bool line_server::listen_local(const listen_address& a) {
 	std::wstring name(static_cast<size_t>(size), L'\0');
 	::MultiByteToWideChar(CP_UTF8, 0, path.data(),
 		static_cast<int>(path.size()), name.data(), size);
-	auto p = std::make_unique<pipe_listener>(this, std::move(name));
-	if (!p->security.descriptor() || !p->accept_next())
+	auto p = std::make_unique<pipe_listener>(this, std::move(name), path);
+	if (!p->security.descriptor() || !token_user_sid(p->own_user))
 		return failed(parser_strings::messages::net_bind_failed);
+	if (!p->accept_next()) {
+		if (p->refusal_message.empty())
+			return failed(parser_strings::messages::net_bind_failed);
+		p->retry_after_failure();
+	}
 	bound.push_back(a);
 	pipes.push_back(std::move(p));
 	return true;
 }
 
 bool pipe_listener::accept_next() {
+	refusal_message = {};
 	SECURITY_ATTRIBUTES sa{ sizeof(SECURITY_ATTRIBUTES),
 		security.descriptor(), FALSE };
 	// The first instance refuses a name that another process holds.
@@ -1346,15 +1358,27 @@ bool pipe_listener::accept_next() {
 			| PIPE_REJECT_REMOTE_CLIENTS,
 		PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &sa);
 	if (h == INVALID_HANDLE_VALUE) return false;
+	// A later instance joins a pipe that another user can make in the retry
+	// wait. Only our own pipes have our user as owner.
+	bool read_failed = false;
+	if (!object_owner_is(h, token_user_sid(own_user), &read_failed)) {
+		::CloseHandle(h);
+		refusal_message = read_failed
+			? parser_strings::messages::net_pipe_owner_unknown
+			: parser_strings::messages::net_pipe_owner_refused;
+		return false;
+	}
+	refusal_reported = false;
 	first = false;
 	pending = std::make_shared<ba::windows::stream_handle>(srv->io, h);
 	auto pipe = pending;
 	ba::windows::overlapped_ptr op(srv->io,
 		[this, pipe](error_code ec, size_t) {
 			if (srv->stopping) return;
+			// Keep the name alive if the accepted session closes immediately.
+			accept_or_retry();
 			if (!ec) srv->on_accept(conn_socket(std::move(*pipe)),
 				peer_info{ line_transport_kind::local_socket, {}, {} });
-			accept_or_retry();
 		});
 	const BOOL ok = ::ConnectNamedPipe(h, op.get());
 	const DWORD err = ::GetLastError();
@@ -1368,8 +1392,18 @@ bool pipe_listener::accept_next() {
 }
 
 void pipe_listener::accept_or_retry() {
-	if (!accept_next())
-		srv->retry_accept([this] { accept_or_retry(); });
+	if (accept_next()) return;
+	retry_after_failure();
+}
+
+void pipe_listener::retry_after_failure() {
+	if (!refusal_message.empty() && !refusal_reported) {
+		srv->report.error(diagnostics::code::io_error,
+			refusal_message,
+			{ { parser_strings::label::path, path } });
+		refusal_reported = true;
+	}
+	srv->retry_accept([this] { accept_or_retry(); });
 }
 #endif
 

@@ -6,12 +6,15 @@
 #include "net/line_support.h"
 
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <aclapi.h>
+#include <sddl.h>
 #endif
 
 using namespace idni;
@@ -114,37 +117,52 @@ TEST_SUITE("line support: log entries") {
 }
 
 #ifdef _WIN32
+// A failed REQUIRE leaves the test case, so each handle has an owner.
+struct handle_closer {
+	void operator()(HANDLE h) const noexcept { ::CloseHandle(h); }
+};
+using unique_handle = std::unique_ptr<void, handle_closer>;
+
+struct local_freer {
+	void operator()(void* p) const noexcept { ::LocalFree(p); }
+};
+using local_memory = std::unique_ptr<void, local_freer>;
+
+// A pipe of the name form and the flags of the tgf serve session pipes.
+static unique_handle session_pipe(SECURITY_ATTRIBUTES* sa) {
+	const auto nonce = new_session_id();
+	if (!nonce.has_value()) return {};
+	const std::string name = "\\\\.\\pipe\\tgf_" + *nonce + "_in";
+	const HANDLE h = ::CreateNamedPipeA(name.c_str(),
+		PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED
+			| FILE_FLAG_FIRST_PIPE_INSTANCE,
+		PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
+			| PIPE_REJECT_REMOTE_CLIENTS,
+		1, 65536, 65536, 0, sa);
+	return unique_handle(h == INVALID_HANDLE_VALUE ? nullptr : h);
+}
+
 TEST_SUITE("line support: user_only_security") {
 	TEST_CASE("a tgf_ session pipe has the own user as owner and the only entry") {
 		const user_only_security security;
 		REQUIRE(security.descriptor());
-		const auto nonce = new_session_id();
-		REQUIRE(nonce.has_value());
-		const std::string name = "\\\\.\\pipe\\tgf_" + *nonce + "_in";
-		SECURITY_ATTRIBUTES sa{};
-		sa.nLength = sizeof sa;
-		sa.lpSecurityDescriptor = security.descriptor();
-		sa.bInheritHandle = FALSE;
-		const HANDLE pipe = ::CreateNamedPipeA(name.c_str(),
-			PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED
-				| FILE_FLAG_FIRST_PIPE_INSTANCE,
-			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
-				| PIPE_REJECT_REMOTE_CLIENTS,
-			1, 65536, 65536, 0, &sa);
-		REQUIRE(pipe != INVALID_HANDLE_VALUE);
+		SECURITY_ATTRIBUTES sa{ sizeof sa, security.descriptor(), FALSE };
+		const unique_handle pipe = session_pipe(&sa);
+		REQUIRE(pipe.get());
 		const auto own = process_token_user(::GetCurrentProcess());
 		const PSID user = token_user_sid(own);
 		REQUIRE(user);
 		PSID owner = nullptr;
 		PACL dacl = nullptr;
-		PSECURITY_DESCRIPTOR sd = nullptr;
-		const DWORD rc = ::GetSecurityInfo(pipe, SE_KERNEL_OBJECT,
+		PSECURITY_DESCRIPTOR raw = nullptr;
+		const DWORD rc = ::GetSecurityInfo(pipe.get(), SE_KERNEL_OBJECT,
 			OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-			&owner, nullptr, &dacl, nullptr, &sd);
-		::CloseHandle(pipe);
+			&owner, nullptr, &dacl, nullptr, &raw);
+		const local_memory sd(raw);
 		REQUIRE(rc == ERROR_SUCCESS);
 		CHECK(owner);
 		CHECK((owner && ::EqualSid(owner, user)));
+		CHECK(object_owner_is(pipe.get(), user));
 		REQUIRE(dacl);
 		REQUIRE(dacl->AceCount == 1);
 		void* ace = nullptr;
@@ -156,7 +174,36 @@ TEST_SUITE("line support: user_only_security") {
 		// Windows maps the generic right at the create, wine keeps it.
 		CHECK((allow->Mask == GENERIC_ALL
 			|| allow->Mask == FILE_ALL_ACCESS));
-		::LocalFree(sd);
+	}
+	TEST_CASE("object_owner_is: a pipe with the default owner") {
+		const auto own = process_token_user(::GetCurrentProcess());
+		const PSID user = token_user_sid(own);
+		REQUIRE(user);
+		// No owner in the descriptor: wine gives no owner for no descriptor.
+		PSECURITY_DESCRIPTOR raw_open = nullptr;
+		REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorA(
+			"D:(A;;GA;;;WD)", SDDL_REVISION_1, &raw_open, nullptr));
+		const local_memory open_sd(raw_open);
+		SECURITY_ATTRIBUTES sa{ sizeof sa, open_sd.get(), FALSE };
+		const unique_handle pipe = session_pipe(&sa);
+		REQUIRE(pipe.get());
+		PSID owner = nullptr;
+		PSECURITY_DESCRIPTOR raw = nullptr;
+		const DWORD rc = ::GetSecurityInfo(pipe.get(), SE_KERNEL_OBJECT,
+			OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr,
+			&raw);
+		const local_memory sd(raw);
+		REQUIRE(rc == ERROR_SUCCESS);
+		REQUIRE(owner);
+		PSID raw_system = nullptr;
+		REQUIRE(::ConvertStringSidToSidA("S-1-5-18", &raw_system));
+		const local_memory system(raw_system);
+		// Wine and an administrator token give a group as default owner.
+		CHECK(object_owner_is(pipe.get(), owner));
+		CHECK(object_owner_is(pipe.get(), user)
+			== bool(::EqualSid(owner, user)));
+		CHECK_FALSE(object_owner_is(pipe.get(), system.get()));
+		CHECK_FALSE(object_owner_is(pipe.get(), nullptr));
 	}
 }
 #endif
