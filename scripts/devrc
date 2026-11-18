@@ -1376,9 +1376,9 @@ EOF
 # complete-tree manifest, publishes atomically, and sets the out variable. A
 # partial, corrupt, or digest-invalid entry is an error and is never rebuilt.
 #
-# A producer claim serializes cold starts. A waiter removes it when its pid is
-# dead on this host, or when a claim of another host is older than
-# TAU_DEP_CLAIM_STALE seconds (default 21600). Else it polls.
+# A producer claim serializes cold starts. A waiter polls for at most
+# TAU_DEP_CLAIM_TIMEOUT seconds (default 300). A process of another host cannot
+# be checked, so its claim is stale after TAU_DEP_CLAIM_STALE (default 21600 s).
 dep_ensure() {
 	if [ "$#" -lt 5 ]; then
 		echo "dep_ensure: usage: dep_ensure <out-var> <producer|consumer> <dep> <field-block> <producer> [args...]" >&2
