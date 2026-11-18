@@ -342,12 +342,18 @@ private:
 					old_names.insert(cc_name);
 			for (const auto& [cc_name, local] : cc_aliases)
 				cc_locals.insert(local);
-			auto warn_unproductive = [&](const std::string& name) {
+			const bool unproductive_error =
+				idni::options().find("unproductive-error")
+				&& idni::options().get<bool>("unproductive-error");
+			auto report_unproductive = [&](const std::string& name) {
 				// a @use name that is no class got its load error
 				if (cc_locals.count(name)) return;
 				// a @dynamic nonterminal has no alternatives yet
 				if (dynamic_names.count(name)) return;
-				diag->warning(
+				if (unproductive_error) diag->error(code::invalid_argument,
+					messages::unproductive_nonterminal,
+					{{ label::name, name }});
+				else diag->warning(
 					messages::unproductive_nonterminal,
 					{{ label::name, name }});
 			};
@@ -364,12 +370,12 @@ private:
 				}
 				if (name.size() >= 2 && name[0] == '_'
 					&& name[1] == '_') continue;
-				warn_unproductive(name);
+				report_unproductive(name);
 			}
 			std::set<std::string> defined_names;
 			for (auto nt : defined) defined_names.insert(nts.get(nt));
 			for (auto& name : highlight_plain_names)
-				if (!defined_names.count(name)) warn_unproductive(name);
+				if (!defined_names.count(name)) report_unproductive(name);
 		}
 		/// @p line and @p col are the line and the code point column of
 		/// the statement start in its file, both from 0. @p at is the

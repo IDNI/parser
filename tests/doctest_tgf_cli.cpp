@@ -616,6 +616,11 @@ TEST_SUITE("tgf cli: negation cycles") {
 		"e => null.\n";
 	const string no_cycle = "start => a | 'q'.\na => d & ~b.\n"
 		"b => 'y'.\nd => \"x\".\n";
+	// only the variant `on` enables the cycle of `a` and `b`
+	const string guarded = "@variants on: g1; off: g2.\n"
+		"@variant off.\nstart => a | 'q'.\na => d & ~b.\n"
+		"b[g1] => d & ~a.\nb[g2] => d.\nd => \"x\".\n";
+	const string unproductive = "start => missing_rule | 'a'.\n";
 
 	static size_t count_of(const string& text, string_view part) {
 		size_t n = 0;
@@ -682,9 +687,6 @@ TEST_SUITE("tgf cli: negation cycles") {
 	}
 
 	TEST_CASE("the cycle report follows the variant of the command") {
-		const string guarded = "@variants on: g1; off: g2.\n"
-			"@variant off.\nstart => a | 'q'.\na => d & ~b.\n"
-			"b[g1] => d & ~a.\nb[g2] => d.\nd => \"x\".\n";
 		auto on = run_on(guarded, "grammar", { "--variant", "on" });
 		CHECK_MESSAGE(count_of(on.out, parser_strings::messages
 			::negation_cycle_possible) == 1, on.out);
@@ -724,6 +726,51 @@ TEST_SUITE("tgf cli: negation cycles") {
 			e.out);
 		CHECK_MESSAGE(count_of(e.out, parser_strings::messages
 			::negation_cycle_empty) == 1, e.out);
+	}
+
+	// The option goes to the current repository, so it must not reach the
+	// next test.
+	TEST_CASE("unproductive-error stops the tool and names the nonterminal") {
+		options_repository repo;
+		options_scope scope(repo);
+		auto warning = run_on(unproductive, "grammar");
+		CHECK_MESSAGE(warning.code == 0, warning.out);
+		auto error = run_on(unproductive, "grammar",
+			{ "--unproductive-error" });
+		CHECK_MESSAGE(error.code != 0, error.out);
+		CHECK_MESSAGE(count_of(error.out, parser_strings::messages
+			::unproductive_nonterminal) == 1, error.out);
+		CHECK_MESSAGE(count_of(error.out, "name=missing_rule") == 1,
+			error.out);
+	}
+
+	TEST_CASE("unproductive-error keeps the variant of the command") {
+		options_repository repo;
+		options_scope scope(repo);
+		auto on = run_on(guarded, "grammar",
+			{ "--unproductive-error", "--variant", "on" });
+		CHECK_MESSAGE(on.code == 0, on.out);
+		CHECK_MESSAGE(count_of(on.out, parser_strings::messages
+			::negation_cycle_possible) == 1, on.out);
+		auto off = run_on(guarded, "grammar",
+			{ "--unproductive-error", "--variant", "off" });
+		CHECK_MESSAGE(off.code == 0, off.out);
+		CHECK_MESSAGE(off.out.find("Negations") == string::npos, off.out);
+	}
+
+	TEST_CASE("unproductive-error prints the cycle report once") {
+		for (const string cmd : { "grammar", "parse", "test" }) {
+			options_repository repo;
+			options_scope scope(repo);
+			auto w = run_on(warn_cycle, cmd, { "--unproductive-error" });
+			CHECK_MESSAGE(w.code == 0, (cmd + "\n" + w.out));
+			CHECK_MESSAGE(count_of(w.out, parser_strings::messages
+				::negation_cycle_possible) == 1, (cmd + "\n" + w.out));
+			auto e = run_on(empty_cycle, cmd, { "--unproductive-error" });
+			CHECK_MESSAGE(e.code == 1, (cmd + "\n" + e.out));
+			CHECK_MESSAGE(count_of(e.out, parser_strings::messages
+				::negation_cycle_empty) == 1, (cmd + "\n" + e.out));
+		}
 	}
 }
 

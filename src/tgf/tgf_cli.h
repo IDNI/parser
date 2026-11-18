@@ -109,6 +109,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// Load a grammar from text and adopt it. @p name is a label for the
 	/// grammar in state and hello. A later reload reloads the stored text.
 	bool load_source(const std::string& name, const std::string& text);
+	/// Load a grammar file and adopt it, without printing. On success
+	/// tgf_filename names @p filename.
+	bool load_file(const std::string& filename);
 	/// Load a grammar from the bytes of @p filename and keep those bytes
 	/// as the source. A server uses this so a session and a reload see the
 	/// bytes of the load, not a later change of the file.
@@ -221,10 +224,6 @@ private:
 	std::vector<std::pair<std::string, option_value>> argv_values;
 	/// True once argv is written, so a load knows its variant.
 	bool argv_written = false;
-
-	/// Load a grammar file and adopt it, without printing. On success
-	/// tgf_filename names @p filename.
-	bool load_file(const std::string& filename);
 	/// Build the grammar of @p text and adopt it under the name @p name.
 	/// A source-backed grammar reloads from its text, else from its file.
 	bool adopt_grammar(const std::string& name, std::string text,

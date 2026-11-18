@@ -81,6 +81,8 @@ tgf <tgf file> [ repl ] [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
@@ -129,6 +131,8 @@ tgf <tgf file> gen [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --utf8             -U      shorthand: --char-type char --terminal-type char32_t with utf8 recoders (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
@@ -196,6 +200,8 @@ tgf <tgf file> parse [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
@@ -314,6 +320,8 @@ tgf <tgf file> grammar [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
@@ -351,6 +359,8 @@ tgf <tgf file> test [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
@@ -607,6 +617,7 @@ A list option can be additionally updated by `add` and `del` commands.
 ### grammar options
 
 ```
+  unproductive-error        make an unproductive nonterminal a grammar load error                         flag
   auto-disambiguate         enables auto-disambiguation                                                   flag
   nodisambig-list           nonterminals whose ambiguity is kept                                          list
   trim-terminals            trim all terminals                                                            flag

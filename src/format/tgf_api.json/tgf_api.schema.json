@@ -109,6 +109,7 @@
 				"find-error",
 				"stop-at-dead",
 				"build-shaping",
+				"unproductive-error",
 				"auto-disambiguate",
 				"nodisambig-list",
 				"trim-terminals",
@@ -168,6 +169,7 @@
 				"find-error",
 				"stop-at-dead",
 				"build-shaping",
+				"unproductive-error",
 				"auto-disambiguate",
 				"trim-terminals",
 				"inline-char-classes",
@@ -246,6 +248,9 @@
 					"type": "boolean"
 				},
 				"build-shaping": {
+					"type": "boolean"
+				},
+				"unproductive-error": {
 					"type": "boolean"
 				},
 				"auto-disambiguate": {
@@ -400,6 +405,7 @@
 				"find-error",
 				"stop-at-dead",
 				"build-shaping",
+				"unproductive-error",
 				"auto-disambiguate",
 				"nodisambig-list",
 				"trim-terminals",

@@ -1821,8 +1821,15 @@ static int run_tool(int argc, char** argv, const args_config& cfg,
 	parsed_args args = std::move(*read);
 
 	re.set_argv_values(args.values);
+	// A load option of argv applies only to a load after argv. The new
+	// load makes the whole report again and reports its cycles itself.
+	if (grammar_input && idni::options().get<bool>("unproductive-error")) {
+		(void) re.take_report();
+		if (!re.load_file(tool.grammar_file))
+			return re.flush_report(), 1;
+	}
 	// argv sets the variant, and the variant decides the cycles
-	re.report_negation_cycles();
+	else re.report_negation_cycles();
 	if (grammar_input && !args.inputs.empty())
 		args.inputs.erase(args.inputs.begin());
 	// A server keeps the bytes it loaded, so a session and a reload see
