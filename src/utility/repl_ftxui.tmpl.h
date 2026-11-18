@@ -418,10 +418,22 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 			});
 	};
 
-	Component root = CatchEvent(line, [&](Event e) {
+	Component root;
+	// A replayed Enter can start the next evaluation, which then keeps the
+	// keys after it.
+	auto replay_typed_keys = [&] {
+		for (const Event& k : std::exchange(typed_keys_, {}))
+			root->OnEvent(k);
+	};
+	root = CatchEvent(line, [&](Event e) {
 		if (eval_widget_.active()) {
-			if (e == Event::Custom) eval_widget_.handle_custom_event();
-			else if (e == Event::CtrlC) eval_widget_.request_stop();
+			if (e == Event::Custom) {
+				eval_widget_.handle_custom_event();
+				if (!eval_widget_.active()) replay_typed_keys();
+			} else if (e == Event::CtrlC) eval_widget_.request_stop();
+			else if (!e.is_mouse() && !e.is_cursor_position()
+					&& !e.is_cursor_shape())
+				typed_keys_.push_back(std::move(e));
 			return true;
 		}
 		// Single-key hook: let the evaluator claim a keypress (e.g. a
@@ -770,8 +782,10 @@ void repl_ftxui<evaluator_t>::apply_eval_result(int result,
 			history_report_.append(std::move(store_history(text)).report());
 		clear_input();
 	}
-	if (result == 1) screen_->Exit();
-	else if (screen_) screen_->PostEvent(ftxui::Event::Custom);
+	if (result == 1) {
+		typed_keys_.clear();
+		screen_->Exit();
+	} else if (screen_) screen_->PostEvent(ftxui::Event::Custom);
 }
 
 template <typename evaluator_t>
