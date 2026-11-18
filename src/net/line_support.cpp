@@ -169,7 +169,10 @@ user_only_security::user_only_security() {
 	LPWSTR sid = nullptr;
 	if (!::ConvertSidToStringSidW(token_user_sid(user), &sid))
 		return;
-	std::wstring sddl = L"D:(A;;GA;;;" + std::wstring(sid) + L")";
+	// Without an owner the object takes the default owner of the token, a
+	// group for an administrator, so the user is the owner by name.
+	const std::wstring user_sid(sid);
+	std::wstring sddl = L"O:" + user_sid + L"D:(A;;GA;;;" + user_sid + L")";
 	::LocalFree(sid);
 	PSECURITY_DESCRIPTOR d = nullptr;
 	if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(

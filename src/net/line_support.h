@@ -68,8 +68,8 @@ std::vector<unsigned char> process_token_user(void* process);
 /// empty. The SID lives as long as @p user.
 void* token_user_sid(const std::vector<unsigned char>& user) noexcept;
 
-/// The security descriptor "D:(A;;GA;;;<user SID>)": full access for the
-/// user of the process and no access for anyone else.
+/// The security descriptor "O:<user SID>D:(A;;GA;;;<user SID>)": the user
+/// of the process is the owner, with full access, and no one else has access.
 struct user_only_security {
 	user_only_security();
 	~user_only_security();
