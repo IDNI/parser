@@ -25,6 +25,8 @@ template <typename T> struct char_class_fns;
 /// The options of a grammar. The directive names are the option names.
 inline const option_set& grammar_option_set() {
 	static const option_set v = { .options = {
+		{ "unproductive-error", "grammar", false,
+			"make an unproductive nonterminal a grammar load error" },
 		{ "auto-disambiguate", "grammar", true,
 			"enables auto-disambiguation" },
 		{ "nodisambig-list", "grammar", option_list{},
