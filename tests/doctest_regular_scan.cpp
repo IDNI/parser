@@ -1043,7 +1043,7 @@ namespace {
 
 struct direct_tally {
 	size_t inputs = 0, found = 0, bad = 0, direct = 0, fallbacks = 0,
-		amb = 0;
+		amb = 0, emitted = 0;
 	string first;
 };
 
@@ -1077,7 +1077,7 @@ void direct_compare(const string& src, const vector<string>& inputs,
 	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
 	struct run { bool found = false, error = false; string raw, shaped; };
 	auto parse = [&](const string& in, bool direct, bool check,
-		size_t* builds, size_t* fallbacks)
+		size_t* builds, size_t* fallbacks, size_t* emitted)
 	{
 		REQUIRE(repo.set("regular-span-direct", option_value(direct))
 			.has_value());
@@ -1092,13 +1092,17 @@ void direct_compare(const string& src, const vector<string>& inputs,
 			"regular span direct builds");
 		if (fallbacks) *fallbacks += counter(r.report(),
 			"regular span direct fallbacks");
+		if (emitted) *emitted += counter(r.report(),
+			"regular span emitter builds");
 		return out;
 	};
 	for (const auto& in : inputs) {
 		++t.inputs;
-		const run off = parse(in, false, false, nullptr, nullptr);
-		const run on = parse(in, true, false, &t.direct, &t.fallbacks);
-		const run checked = parse(in, true, true, nullptr, nullptr);
+		const run off = parse(in, false, false, nullptr, nullptr, nullptr);
+		const run on = parse(in, true, false, &t.direct, &t.fallbacks,
+			&t.emitted);
+		const run checked = parse(in, true, true, nullptr, nullptr,
+			nullptr);
 		t.found += off.found;
 		t.amb += on.raw.find("__AMB__") != string::npos;
 		if ((off.found != on.found || off.raw != on.raw
@@ -1177,6 +1181,26 @@ TEST_SUITE("regular scan: the direct build of a span") {
 			check(t);
 			CHECK(t.direct > 0);
 			CHECK(t.fallbacks == 0);
+		}
+	}
+
+	TEST_CASE("a direct span takes the emitter with the inline and the trims") {
+		const string src = "@inline v.\n@trim children t.\n"
+			"@trim children terminals ct.\n"
+			"start => x | start ' ' x | '(' start ')'.\n"
+			"x => v ('-' w)* ct? t.\n"
+			"v => ('a' | 'b')+ 'c'?.\n"
+			"w => 'a'+ | 'q' v.\n"
+			"ct => 'k'+.\n"
+			"t => 'z' 'z'?.\n";
+		const vector<string> inputs{ "az", "ab-aa-qbckzz", "(abckkzz) bz",
+			"a-qa-aakz (bz)", "a-" };
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, inputs, t, shaping);
+			check(t);
+			CHECK(t.direct > 0);
+			CHECK(t.emitted == t.direct);
 		}
 	}
 
