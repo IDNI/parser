@@ -880,7 +880,7 @@ TEST_CASE("load_env reads the variables and reports a bad value") {
 	CHECK(f.repo.get<string>("input").empty());
 }
 
-TEST_CASE("load_env names the variable before a codec error") {
+TEST_CASE("load_env gives one error with the reason of a codec error") {
 	fixture f;
 	size_t even = 0;
 	REQUIRE(f.repo.bind("count", even, even_count_codec{}).has_value());
@@ -890,24 +890,27 @@ TEST_CASE("load_env names the variable before a codec error") {
 	f.repo.unbind("count");
 	CHECK(r.has_error());
 	const auto lines = message_lines(r.report());
-	REQUIRE(lines.size() == 2);
+	REQUIRE(lines.size() == 1);
 	CHECK(contains(lines[0], "environment variable"));
 	CHECK(contains(lines[0], "name=OPTTEST_COUNT"));
-	CHECK(contains(lines[1], "name=count"));
+	CHECK(contains(lines[0], "option=count"));
+	CHECK(contains(lines[0], "value=3"));
+	CHECK(contains(lines[0], "reason=The option does not take the value"));
 	CHECK(even == 0u);
 }
 
-TEST_CASE("load_env names the variable before a kind error") {
+TEST_CASE("load_env gives one error for a value of another kind") {
 	fixture f;
 	test_setenv("OPTTEST_COUNT", "x");
 	auto r = f.repo.load_env("OPTTEST_");
 	test_unsetenv("OPTTEST_COUNT");
 	CHECK(r.has_error());
 	const auto lines = message_lines(r.report());
-	REQUIRE(lines.size() == 2);
+	REQUIRE(lines.size() == 1);
 	CHECK(contains(lines[0], "environment variable"));
 	CHECK(contains(lines[0], "name=OPTTEST_COUNT"));
-	CHECK(contains(lines[1], "name=count"));
+	CHECK(contains(lines[0], "option=count"));
+	CHECK(contains(lines[0], "value=x"));
 }
 
 TEST_CASE("load_env reports a bad quoted string with its detail") {
@@ -984,8 +987,9 @@ TEST_CASE("load_env names the own variable in an error") {
 	test_unsetenv("OWNTEST_COUNT");
 	CHECK(r.has_error());
 	const auto lines = message_lines(r.report());
-	REQUIRE(lines.size() == 2);
+	REQUIRE(lines.size() == 1);
 	CHECK(contains(lines[0], "name=OWNTEST_COUNT"));
+	CHECK(contains(lines[0], "option=count"));
 }
 
 TEST_CASE("declare refuses the same option with another own variable") {
