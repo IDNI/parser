@@ -46,6 +46,8 @@ struct option_spec {
 	/// The environment variable that load_env() reads in place of the
 	/// prefix and the name. An empty name keeps the prefix form.
 	std::string env_name = {};
+	/// False hides the fallback in help without changing its value.
+	bool show_default = true;
 	bool operator==(const option_spec&) const = default;
 };
 

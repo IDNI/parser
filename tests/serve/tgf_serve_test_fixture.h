@@ -14,6 +14,7 @@
 #include "format/json/json.h"
 #include "tgf_serve_process.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -101,23 +102,41 @@ struct serve_fixture {
 		for (const auto& a : extra) args.push_back(a);
 		REQUIRE(proc.start(binary.empty() ? tgf_binary_path() : binary,
 			args));
-		std::string line;
-		REQUIRE(proc.read_stdout_line(line, 30000));
-		auto v = idni::format::json::tree::get(std::string_view(line));
-		REQUIRE(v.has_value());
-		idni::tref l = idni::format::json::tree::get(v.value())
-			.find("listening");
-		REQUIRE(l != nullptr);
-		idni::tref p = idni::format::json::tree::get(l).find("port");
-		REQUIRE(p != nullptr);
-		port = static_cast<uint16_t>(
-			idni::format::json::tree::get(p).get_number());
+		const bool websocket = std::any_of(extra.begin(), extra.end(),
+			[](const auto& arg) {
+				return arg == "--ws-port" || arg.starts_with("--ws-port=");
+			});
+		for (size_t i = 0; i < (websocket ? 2u : 1u); ++i) {
+			std::string line;
+			REQUIRE(proc.read_stdout_line(line, 30000));
+			listening_lines.push_back(line);
+			auto v = idni::format::json::tree::get(std::string_view(line));
+			REQUIRE(v.has_value());
+			using tree = idni::format::json::tree;
+			idni::tref l = tree::get(v.value()).find("listening");
+			REQUIRE(l != nullptr);
+			idni::tref p = tree::get(l).find("port");
+			idni::tref k = tree::get(l).find("kind");
+			REQUIRE(p != nullptr);
+			REQUIRE(k != nullptr);
+			REQUIRE(tree::get(p).get_number() > 0);
+			REQUIRE(tree::get(p).get_number() <= 65535);
+			const auto bound = static_cast<uint16_t>(tree::get(p).get_number());
+			if (tree::get(k).get_string() == "tcp") port = bound;
+			else if (tree::get(k).get_string() == "websocket") ws_port = bound;
+			else FAIL("unexpected listener kind");
+		}
+		REQUIRE(port != 0);
+		if (websocket) REQUIRE(ws_port != 0);
 	}
 
 	uint16_t bound_port() const { return port; }
+	uint16_t websocket_port() const { return ws_port; }
 
 	child_process proc;
 	uint16_t port = 0;
+	uint16_t ws_port = 0;
+	std::vector<std::string> listening_lines;
 };
 
 using jt = idni::format::json::tree;

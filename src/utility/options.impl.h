@@ -74,7 +74,8 @@ TAU_PARSER_LIB_INLINE bool same_spec_without_surfaces(const option_spec& a,
 	return a.name == b.name && a.owner == b.owner
 		&& a.fallback == b.fallback && a.help == b.help
 		&& a.from_env == b.from_env && a.raw == b.raw
-		&& a.env_name == b.env_name;
+		&& a.env_name == b.env_name
+		&& a.show_default == b.show_default;
 }
 
 TAU_PARSER_LIB_INLINE bool reads_raw(const option_spec& o) {
@@ -720,7 +721,8 @@ TAU_PARSER_LIB_INLINE void options_repository::help(std::ostream& os,
 					break;
 				}
 			const std::string def = detail::format_value(*declared);
-			if (!def.empty()) os << " (default: " << def << ")";
+			if (o.show_default && !def.empty())
+				os << " (default: " << def << ")";
 			os << "\n";
 		}
 	};

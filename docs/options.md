@@ -66,6 +66,7 @@ struct option_spec {
 	bool from_env = true;
 	bool raw = false;
 	std::string env_name = {};
+	bool show_default = true;
 };
 ```
 
@@ -79,6 +80,10 @@ One option. The fields are:
 - `from_env` - `load_env()` reads the option only when this is true.
 - `raw` - a text option keeps the text as given: no quotes and no trim.
 - `env_name` - the environment variable of the option. `load_env()` reads this name in place of the prefix and the name. An empty name keeps the prefix form.
+- `show_default` - controls whether help prints the fallback. It defaults to true.
+
+Set `show_default` to false when an option uses a fallback only after the user supplies the option.
+This setting does not change the option type, stored value, binding, or command default.
 
 
 ## option_surface
@@ -360,7 +365,9 @@ What one command line gave that is no option, and the options it gave.
 
 Prints the help of `command`, or of the program when `command` is empty. It uses the `args_config` of the last `parse_args()` call.
 
-The help of the program shows the header, the description, the options of the global surface and the commands. The help of a command shows its options. Each row shows the long name, the short letter, the help text and the default. The default of a command row is the value for that command.
+The help of the program shows the header, the description, the options of the global surface and the commands. The help of a command shows its options. Each row shows the long name, short letter, and help text.
+It also shows a nonempty default when `show_default` is true.
+The default of a command row is the value for that command.
 
 ```
 tool <file> [ options ] <command> [ <command options> ]
