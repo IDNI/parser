@@ -106,6 +106,15 @@ inline const option_set& tgf_option_set() {
 			{ "port", "serve", std::size_t{ tgf_default_port },
 				"TCP port of the server, 0 lets serve pick a free port",
 				{ { "serve", 'p' }, { "connect", 'p' } } },
+			{ .name = "ws-port", .owner = "serve",
+				.fallback = std::size_t{ 0 },
+				.help = "add a WebSocket port, 0 picks a free port, absent disables",
+				.surfaces = { { "serve" } }, .show_default = false },
+			{ "allowed-origin", "serve", option_list{},
+				"accept this exact browser Origin, repeat for more. "
+				"Empty refuses browsers because any web page can reach "
+				"the local port. No wildcard or pattern matches",
+				{ { "serve" } } },
 			{ "host", "serve", std::string(tgf_default_host),
 				"host of the server: loopback by default; connect with "
 				"--host and --port accepts a loopback host only, and a "
@@ -158,7 +167,7 @@ inline const option_set& tgf_option_set() {
 			{ "debug-sessions", "serve", false,
 				"print each session log line (in, out, stderr) on stdout",
 				{ { "serve", 'd' } } },
-			{ "tls", "serve", false, "serve TLS on the TCP port",
+			{ "tls", "serve", false, "serve TLS on the TCP and WebSocket ports",
 				{ { "serve" } } },
 			{ "tls-cert", "serve", std::string(),
 				"PEM certificate chain file of --tls", { { "serve" } } },
@@ -178,9 +187,10 @@ inline const option_set& tgf_option_set() {
 				"--colors" },
 			{ "gen", "generate a parser code" },
 			{ "repl", "run TGF repl" },
-			{ "serve", "serve TGF sessions on a TCP port" },
+			{ "serve", "serve TGF sessions on TCP and an optional WebSocket port" },
 			{ "connect", "run a REPL in a tgf serve session at "
-				"[tgf://|tgfs://]<host>[:<port>], localhost:4000 by default",
+				"[tgf://|tgfs://|ws://|wss://]<host>[:<port>], "
+				"localhost:4000 by default",
 				true },
 			{ "test", "run tester (with provided tgf.test file)" },
 			{ "regular", "show the regular nonterminals, the reasons of "

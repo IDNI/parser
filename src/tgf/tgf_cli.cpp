@@ -1319,6 +1319,7 @@ tgf_tool::tgf_tool() {
 	bind("encoder", gen.encoder);
 #ifdef TAU_PARSER_BUILD_SERVE
 	bind("port", serve.port);
+	bind("allowed-origin", serve.allowed_origins);
 	bind("max-sessions", serve.max_sessions);
 	bind("idle-timeout", serve.idle_timeout_minutes);
 	bind("session-memory", serve.session_memory_mb);
@@ -1570,6 +1571,10 @@ static int serve_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 		"-DTAU_PARSER_BUILD_SERVE=ON");
 #else
 	serve_options& opt = tool.serve;
+	if (idni::options().given("ws-port"))
+		opt.ws_port = idni::options().get<size_t>("ws-port");
+	if (opt.ws_port && *opt.ws_port > 65535)
+		return command_line_error("--ws-port must be between 0 and 65535");
 	if (opt.port > 65535)
 		return command_line_error("--port must be between 0 and 65535");
 	if (opt.max_sessions < 1)
@@ -1595,8 +1600,10 @@ static int serve_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	auto r = tgf_serve_run(opt);
 	// The line server marks a busy port with a port attribute and names no option.
 	if (r.report().error_attr(parser_strings::label::port))
-		r.report().info("Use -p <port> for another port, "
-			"or -p 0 for a free port");
+		r.report().info(opt.ws_port
+			? "Use -p <port> for another TCP port or --ws-port <port> "
+				"for another WebSocket port. Use 0 for a free port"
+			: "Use -p <port> for another port, or -p 0 for a free port");
 	// A warning (for example the Windows session memory note) is not an
 	// error, so print the report even on a clean stop.
 	tgf_repl_evaluator_base::print_report(r.report(), opt.json,
