@@ -115,7 +115,6 @@ result<bool> write(const path& p, std::string_view content);
  */
 result<bool> replace(const path& p, std::string_view content);
 
-#ifndef _WIN32
 /// Replaces a file below a trusted folder, with no link in @p relative.
 /// docs/filesystem.md gives the refusals: code::invalid_argument,
 /// code::link_refused and code::io_error.
@@ -130,7 +129,6 @@ result<std::string> read_below(const path& start, const path& relative);
 /// @p relative. The refusals are those of replace_below(), and
 /// docs/filesystem.md gives the modes.
 result<bool> create_private_dirs_below(const path& start, const path& relative);
-#endif
 
 /**
  * @brief Creates every missing folder of a path.
