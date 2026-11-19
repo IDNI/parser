@@ -312,10 +312,15 @@ struct pipe_listener {
 	std::string_view refusal_message;
 	bool refusal_reported = false;
 	std::shared_ptr<ba::windows::stream_handle> pending;
+	// The pipes that sessions hold. With no pending pipe, an ended session
+	// gives its pipe back, so another user cannot make the name.
+	std::set<HANDLE> session_pipes;
 
 	bool accept_next();
+	void listen_on(std::shared_ptr<ba::windows::stream_handle> pipe);
 	void accept_or_retry();
 	void retry_after_failure();
+	bool reuse(ba::windows::stream_handle& pipe);
 };
 #endif
 
@@ -414,6 +419,8 @@ struct line_server {
 	void accept_tcp(size_t i);
 #ifndef _WIN32
 	void accept_local(size_t i);
+#else
+	bool keep_pipe(ba::windows::stream_handle& pipe);
 #endif
 	void on_accept(conn_socket sock, peer_info peer);
 	void retry_accept(std::function<void()> accept);
@@ -440,6 +447,10 @@ struct line_server {
 	std::vector<tcp_listener> tcp_listeners;
 #ifdef _WIN32
 	std::vector<std::unique_ptr<pipe_listener>> pipes;
+#ifdef TAU_LINE_SERVER_TEST_FAULTS
+	// Only the test build defines this fault point.
+	std::atomic<size_t> test_failed_pipe_creates{ 0 };
+#endif
 #else
 	std::vector<std::unique_ptr<local::acceptor>> local_acceptors;
 	std::vector<std::string> socket_files;
@@ -896,6 +907,11 @@ void server_connection::close() {
 			}
 			beast::get_lowest_layer(s).close(ec);
 		} else {
+#ifdef _WIN32
+			if constexpr (std::is_same_v<socket_t,
+					ba::windows::stream_handle>)
+				if (srv->keep_pipe(s)) return;
+#endif
 			if constexpr (requires {
 					s.shutdown(socket_t::shutdown_both, ec); }) {
 				if (close_when_drained && !srv->stopping
@@ -1348,6 +1364,12 @@ bool line_server::listen_local(const listen_address& a) {
 
 bool pipe_listener::accept_next() {
 	refusal_message = {};
+#ifdef TAU_LINE_SERVER_TEST_FAULTS
+	if (const size_t n = srv->test_failed_pipe_creates.load(); n != 0) {
+		srv->test_failed_pipe_creates.store(n - 1);
+		return false;
+	}
+#endif
 	SECURITY_ATTRIBUTES sa{ sizeof(SECURITY_ATTRIBUTES),
 		security.descriptor(), FALSE };
 	// The first instance refuses a name that another process holds.
@@ -1370,17 +1392,34 @@ bool pipe_listener::accept_next() {
 	}
 	refusal_reported = false;
 	first = false;
-	pending = std::make_shared<ba::windows::stream_handle>(srv->io, h);
-	auto pipe = pending;
+	listen_on(std::make_shared<ba::windows::stream_handle>(srv->io, h));
+	return true;
+}
+
+void pipe_listener::listen_on(
+	std::shared_ptr<ba::windows::stream_handle> pipe)
+{
+	pending = pipe;
 	ba::windows::overlapped_ptr op(srv->io,
 		[this, pipe](error_code ec, size_t) {
 			if (srv->stopping) return;
+			// A failed accept keeps its pipe, so the name stays held. A
+			// client that left at once is no fault, and each other error
+			// waits, so a repeated error does not spin the io loop.
+			if (ec && ::DisconnectNamedPipe(pipe->native_handle())) {
+				if (ec.value() == ERROR_NO_DATA) listen_on(pipe);
+				else srv->retry_accept([this, pipe] { listen_on(pipe); });
+				return;
+			}
+			if (pending == pipe) pending.reset();
 			// Keep the name alive if the accepted session closes immediately.
 			accept_or_retry();
-			if (!ec) srv->on_accept(conn_socket(std::move(*pipe)),
+			if (ec) return;
+			session_pipes.insert(pipe->native_handle());
+			srv->on_accept(conn_socket(std::move(*pipe)),
 				peer_info{ line_transport_kind::local_socket, {}, {} });
 		});
-	const BOOL ok = ::ConnectNamedPipe(h, op.get());
+	const BOOL ok = ::ConnectNamedPipe(pipe->native_handle(), op.get());
 	const DWORD err = ::GetLastError();
 	if (!ok && err != ERROR_IO_PENDING) {
 		// a client that connected between the create and the call
@@ -1388,12 +1427,31 @@ bool pipe_listener::accept_next() {
 		else op.complete(error_code(static_cast<int>(err),
 			ba::error::get_system_category()), 0);
 	} else op.release();
-	return true;
 }
 
 void pipe_listener::accept_or_retry() {
+	// A reused pipe listens already, and its accept makes the next pipe.
+	if (pending) return;
 	if (accept_next()) return;
 	retry_after_failure();
+}
+
+// The pipe keeps its owner, so it needs no new owner check.
+bool pipe_listener::reuse(ba::windows::stream_handle& pipe) {
+	if (session_pipes.erase(pipe.native_handle()) == 0 || pending)
+		return false;
+	error_code ec;
+	pipe.cancel(ec);
+	if (!::DisconnectNamedPipe(pipe.native_handle())) return false;
+	listen_on(std::make_shared<ba::windows::stream_handle>(std::move(pipe)));
+	return true;
+}
+
+bool line_server::keep_pipe(ba::windows::stream_handle& pipe) {
+	if (stopping || !pipe.is_open()) return false;
+	for (auto& p : pipes)
+		if (p->reuse(pipe)) return true;
+	return false;
 }
 
 void pipe_listener::retry_after_failure() {
@@ -2202,6 +2260,14 @@ bool line_server_post(std::function<void()> fn) {
 	});
 	return true;
 }
+
+#if defined(_WIN32) && defined(TAU_LINE_SERVER_TEST_FAULTS)
+// Only the test build defines this fault point.
+void line_server_test_fail_pipe_creates(size_t n) {
+	std::lock_guard lock(running_mutex);
+	if (line_server* s = running.load()) s->test_failed_pipe_creates = n;
+}
+#endif
 
 void line_server_stop() {
 	std::lock_guard lock(running_mutex);
