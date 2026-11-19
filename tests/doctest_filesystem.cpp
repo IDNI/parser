@@ -9,6 +9,8 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cstddef>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -20,6 +22,10 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <winioctl.h>
+#endif
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -90,7 +96,246 @@ mode_t mode_of(const fs::path& p) {
 }
 #endif
 
+#ifdef _WIN32
+DWORD make_junction(const fs::path& link, const fs::path& target) {
+	if (!::CreateDirectoryW(link.c_str(), nullptr)) return ::GetLastError();
+	HANDLE h = ::CreateFileW(link.c_str(), GENERIC_WRITE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+		FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	if (h == INVALID_HANDLE_VALUE) {
+		const DWORD error = ::GetLastError();
+		::RemoveDirectoryW(link.c_str());
+		return error;
+	}
+	struct mount_point {
+		DWORD tag;
+		WORD data_length, reserved, substitute_offset, substitute_length;
+		WORD print_offset, print_length;
+		wchar_t names[1];
+	};
+	const fs::path substitute = L"\\??\\" + target;
+	fs::path names = substitute;
+	names.push_back(L'\0');
+	names += target;
+	names.push_back(L'\0');
+	const size_t bytes = offsetof(mount_point, names) + names.size() * sizeof(wchar_t);
+	std::vector<std::max_align_t> storage(
+		(bytes + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
+	auto* data = reinterpret_cast<mount_point*>(storage.data());
+	data->tag = IO_REPARSE_TAG_MOUNT_POINT;
+	data->data_length = static_cast<WORD>(bytes - 8);
+	data->reserved = 0;
+	data->substitute_offset = 0;
+	data->substitute_length = static_cast<WORD>(substitute.size() * sizeof(wchar_t));
+	data->print_offset = static_cast<WORD>((substitute.size() + 1) * sizeof(wchar_t));
+	data->print_length = static_cast<WORD>(target.size() * sizeof(wchar_t));
+	std::memcpy(data->names, names.data(), names.size() * sizeof(wchar_t));
+	DWORD returned = 0;
+	const bool ok = ::DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, data,
+		static_cast<DWORD>(bytes), nullptr, 0, &returned, nullptr) != 0;
+	const DWORD error = ok ? ERROR_SUCCESS : ::GetLastError();
+	::CloseHandle(h);
+	if (!ok) ::RemoveDirectoryW(link.c_str());
+	return error;
+}
+
+struct junction_guard {
+	fs::path link;
+	~junction_guard() { ::RemoveDirectoryW(link.c_str()); }
+};
+#endif
+
 } // namespace
+
+#ifdef _WIN32
+TEST_SUITE("fs below a trusted folder on Windows") {
+
+TEST_CASE("Windows paths work at one and three levels") {
+	temp_folder t("doctest_filesystem_windows_good.tmp");
+	REQUIRE(sfs::create_directories(t.dir / "a/b"));
+	std::string content(70 * 1024, 'x');
+	content[7] = '\0';
+	for (const fs::path& relative : {fs::path(L"data"), fs::path(L"a\\b\\data")}) {
+		auto written = fs::replace_below(t.dir.native(), relative, content);
+		INFO("write error code: ", static_cast<int>(written.report().first_error_code()));
+		if (!written.has_value()) written.report().print(std::cerr);
+		REQUIRE(written.has_value());
+		auto read = fs::read_below(t.dir.native(), relative);
+		REQUIRE(read.has_value());
+		CHECK(read.value() == content);
+		REQUIRE(fs::replace_below(t.dir.native(), relative, "second").has_value());
+		CHECK(read_text((t.dir / relative).native()) == "second");
+		CHECK_FALSE(temp_left((t.dir / relative).native()));
+	}
+	CHECK(fs::read_below(t.dir.native(), L"a/b/data").has_value());
+}
+
+TEST_CASE("Windows folder flush reports its result") {
+	temp_folder t("doctest_filesystem_windows_flush.tmp");
+	HANDLE h = ::CreateFileW(t.dir.c_str(), FILE_READ_ATTRIBUTES | FILE_TRAVERSE
+		| FILE_LIST_DIRECTORY | FILE_WRITE_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	REQUIRE(h != INVALID_HANDLE_VALUE);
+	const bool flushed = ::FlushFileBuffers(h) != 0;
+	const DWORD error = flushed ? ERROR_SUCCESS : ::GetLastError();
+	::CloseHandle(h);
+	MESSAGE("Folder FlushFileBuffers: success=", flushed, ", error=", error);
+	CHECK(flushed);
+}
+
+TEST_CASE("Windows junctions at each folder level are refused") {
+	temp_folder t("doctest_filesystem_windows_junctions.tmp");
+	temp_folder outside("doctest_filesystem_windows_junctions_outside.tmp");
+	REQUIRE(sfs::create_directory(t.dir / "a"));
+	REQUIRE(sfs::create_directory(outside.dir / "b"));
+	REQUIRE(fs::write(outside.file("data"), "outside").has_value());
+	REQUIRE(fs::write(outside.file("b/data"), "outside").has_value());
+	for (const std::string part : {"first", "a/second"}) {
+		const fs::path link = t.file(part);
+		const DWORD error = make_junction(link, outside.dir.native());
+		if (error != ERROR_SUCCESS) {
+			MESSAGE("SKIP junction at ", part, ": FSCTL_SET_REPARSE_POINT error=", error);
+			continue;
+		}
+		junction_guard guard{link};
+		const fs::path relative = fs::to_path(part == "first" ? "first/b/data" : "a/second/data");
+		auto written = fs::replace_below(t.dir.native(), relative, "changed");
+		auto read = fs::read_below(t.dir.native(), relative);
+		CHECK_FALSE(written.has_value());
+		CHECK_FALSE(read.has_value());
+		CHECK(written.report().first_error_code() == diagnostics::code::link_refused);
+		CHECK(read.report().first_error_code() == diagnostics::code::link_refused);
+		CHECK(read_text(outside.file("data")) == "outside");
+		CHECK(read_text(outside.file("b/data")) == "outside");
+		CHECK_FALSE(temp_left(outside.file("data")));
+		CHECK_FALSE(temp_left(outside.file("b/data")));
+		MESSAGE("Junction refusal ran at ", part);
+	}
+}
+
+TEST_CASE("Windows final symbolic links are refused") {
+	temp_folder t("doctest_filesystem_windows_symlink.tmp");
+	REQUIRE(fs::write(t.file("target"), "outside").has_value());
+	if (!::CreateSymbolicLinkW(t.file("link").c_str(), t.file("target").c_str(),
+			SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+		MESSAGE("SKIP final link: CreateSymbolicLinkW error=", ::GetLastError());
+		return;
+	}
+	auto written = fs::replace_below(t.dir.native(), L"link", "changed");
+	auto read = fs::read_below(t.dir.native(), L"link");
+	CHECK_FALSE(written.has_value());
+	CHECK_FALSE(read.has_value());
+	CHECK(written.report().first_error_code() == diagnostics::code::link_refused);
+	CHECK(read.report().first_error_code() == diagnostics::code::link_refused);
+	CHECK(read_text(t.file("target")) == "outside");
+	CHECK_FALSE(temp_left(t.file("link")));
+	MESSAGE("Final symbolic link refusal ran");
+}
+
+TEST_CASE("Windows relative path rules refuse ambiguous names") {
+	temp_folder t("doctest_filesystem_windows_invalid.tmp");
+	const std::vector<fs::path> paths = {L"", L"..", L"a\\..\\b", L"\\a", L"C:\\a",
+		L"C:a", L"a:stream", L"a.", L"a ", L"a\\\\b", L"a\\", fs::path(L"a\0b", 3),
+		L"CON", L"nul", L"Prn", L"aux.txt", L"COM1", L"com9.log", L"LPT1", L"lpt9",
+		L"CONIN$", L"conout$.txt", L"NUL .txt", L"a\\nul.txt\\b", L"a<b", L"a>b",
+		L"a\"b", L"a|b", L"a?b", L"a*b", fs::path(1, L'\x01'), L"a\x1f" L"b", L"COM0",
+		L"lpt0", L"COM\u00B9", L"LPT\u00B3.txt"};
+	for (const auto& relative : paths) {
+		auto written = fs::replace_below(t.dir.native(), relative, "changed");
+		auto read = fs::read_below(t.dir.native(), relative);
+		auto created = fs::create_private_dirs_below(t.dir.native(), relative);
+		CHECK(written.report().first_error_code() == diagnostics::code::invalid_argument);
+		CHECK(read.report().first_error_code() == diagnostics::code::invalid_argument);
+		CHECK(created.report().first_error_code() == diagnostics::code::invalid_argument);
+		CHECK(sfs::is_empty(t.dir));
+	}
+	for (const fs::path name : {L"CONFIG", L"COM10", L"LPT10", L"NULL.txt", L"auxiliary"}) {
+		REQUIRE(fs::replace_below(t.dir.native(), name, "content").has_value());
+		auto read = fs::read_below(t.dir.native(), name);
+		REQUIRE(read.has_value());
+		CHECK(read.value() == "content");
+	}
+}
+
+TEST_CASE("no failed allocation of a Windows replace_below leaves a temp file") {
+	temp_folder t("doctest_filesystem_windows_new.tmp");
+	const fs::path p = t.file("data");
+	// An open target with no delete share makes the rename fail.
+	for (const bool failing : { false, true }) {
+		CAPTURE(failing);
+		REQUIRE(fs::write(p, "old").has_value());
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			HANDLE target = INVALID_HANDLE_VALUE;
+			if (failing) {
+				target = ::CreateFileW(p.c_str(), GENERIC_READ,
+					FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+					OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+				REQUIRE(target != INVALID_HANDLE_VALUE);
+			}
+			std::size_t calls = 0;
+			bool success = false;
+			try {
+				allocation_scope allocations(nth);
+				auto r = fs::replace_below(t.dir.native(), L"data",
+					"new content");
+				calls = new_calls;
+				success = r.has_value();
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+			if (failing) ::CloseHandle(target);
+			REQUIRE_FALSE(temp_left(p));
+			CHECK(read_text(p) == (success ? "new content" : "old"));
+			if (calls < nth) {
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				break;
+			}
+		}
+	}
+}
+
+TEST_CASE("Windows missing folders and nonregular final names are refused") {
+	temp_folder t("doctest_filesystem_windows_missing.tmp");
+	auto written = fs::replace_below(t.dir.native(), L"missing\\data", "changed");
+	auto read = fs::read_below(t.dir.native(), L"missing\\data");
+	CHECK(written.report().first_error_code() == diagnostics::code::io_error);
+	CHECK(read.report().first_error_code() == diagnostics::code::io_error);
+	CHECK(sfs::is_empty(t.dir));
+	REQUIRE(sfs::create_directory(t.dir / "folder"));
+	CHECK(fs::replace_below(t.dir.native(), L"folder", "changed").report().first_error_code()
+		== diagnostics::code::link_refused);
+	CHECK(fs::read_below(t.dir.native(), L"folder").report().first_error_code()
+		== diagnostics::code::link_refused);
+	CHECK(sfs::is_empty(t.dir / "folder"));
+	CHECK_FALSE(temp_left(t.file("folder")));
+}
+
+TEST_CASE("Windows private folders are created and junctions are refused") {
+	temp_folder t("doctest_filesystem_windows_create.tmp");
+	temp_folder outside("doctest_filesystem_windows_create_outside.tmp");
+	REQUIRE(fs::create_private_dirs_below(t.dir.native(), L"a\\b\\c").has_value());
+	REQUIRE(fs::create_private_dirs_below(t.dir.native(), L"a/b/c").has_value());
+	CHECK(sfs::is_directory(t.dir / "a/b/c"));
+	REQUIRE(fs::replace_below(t.dir.native(), L"a\\b\\c\\data", "content").has_value());
+	CHECK(read_text(t.file("a/b/c/data")) == "content");
+	const fs::path link = t.file("a/link");
+	const DWORD error = make_junction(link, outside.dir.native());
+	if (error != ERROR_SUCCESS) {
+		MESSAGE("SKIP create junction: FSCTL_SET_REPARSE_POINT error=", error);
+		return;
+	}
+	junction_guard guard{link};
+	auto created = fs::create_private_dirs_below(t.dir.native(), L"a\\link\\new");
+	CHECK_FALSE(created.has_value());
+	CHECK(created.report().first_error_code() == diagnostics::code::link_refused);
+	CHECK(sfs::is_empty(outside.dir));
+	MESSAGE("Folder creation junction refusal ran");
+}
+
+}
+#endif
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 TEST_SUITE("fs below a trusted folder") {

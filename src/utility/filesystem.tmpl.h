@@ -26,6 +26,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winternl.h>
 #include <io.h>
 #else
 #include <unistd.h>
@@ -319,11 +320,16 @@ private:
 	file_handle f_;
 };
 
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
 // Deletes a temp file below an open folder, with no allocation, until keep().
+// Windows deletes it by its own handle, so the handle outlives the guard.
 class temp_guard {
 public:
+#ifdef _WIN32
+	explicit temp_guard(HANDLE file) : file_(file) {}
+#else
 	temp_guard(int folder, const path& name) : folder_(folder), name_(name) {}
+#endif
 	~temp_guard() { (void)remove(); }
 	temp_guard(const temp_guard&) = delete;
 	temp_guard& operator=(const temp_guard&) = delete;
@@ -331,11 +337,22 @@ public:
 	// Zero or the system error.
 	int remove() noexcept {
 		if (!std::exchange(armed_, false)) return 0;
+#ifdef _WIN32
+		FILE_DISPOSITION_INFO disposition{TRUE};
+		return ::SetFileInformationByHandle(file_, FileDispositionInfo,
+			&disposition, sizeof(disposition))
+			? 0 : static_cast<int>(::GetLastError());
+#else
 		return ::unlinkat(folder_, name_.c_str(), 0) == 0 ? 0 : errno;
+#endif
 	}
 private:
+#ifdef _WIN32
+	HANDLE file_;
+#else
 	int folder_;
 	const path& name_;
+#endif
 	bool armed_ = true;
 };
 #endif
@@ -354,6 +371,25 @@ inline path unique_suffix() {
 		+ std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 #endif
 }
+
+#ifdef _WIN32
+// The Win32 path calls cannot open such a name, or they open a device.
+inline bool windows_reserved_name(const path& part) {
+	for (const wchar_t c : part)
+		if ((c >= 1 && c <= 31) || (c != 0 && std::wcschr(L"<>\"|?*", c)))
+			return true;
+	path base = part.substr(0, part.find(L'.'));
+	while (!base.empty() && base.back() == L' ') base.pop_back();
+	for (auto& c : base) if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
+	if (base == L"CON" || base == L"NUL" || base == L"PRN" || base == L"AUX"
+			|| base == L"CONIN$" || base == L"CONOUT$") return true;
+	if (base.size() != 4 || (base.compare(0, 3, L"COM") != 0 && base.compare(0, 3, L"LPT") != 0))
+		return false;
+	const wchar_t digit = base[3];
+	return (digit >= L'0' && digit <= L'9') || digit == L'\u00B9' || digit == L'\u00B2'
+		|| digit == L'\u00B3';
+}
+#endif
 
 inline bool relative_parts(const path& relative, std::vector<path>& parts,
 	diagnostics::report& rep)
@@ -377,7 +413,8 @@ inline bool relative_parts(const path& relative, std::vector<path>& parts,
 			return invalid();
 #ifdef _WIN32
 		if (part.find(L':') != path::npos || part.back() == L'.'
-				|| part.back() == L' ') return invalid();
+				|| part.back() == L' ' || windows_reserved_name(part))
+			return invalid();
 #endif
 		parts.push_back(std::move(part));
 		if (end == path::npos) return true;
@@ -440,6 +477,18 @@ inline bool sync_folder(const path& dir) {
 	return closed && ok;
 }
 #else
+inline bool write_flushed_handle(HANDLE h, std::string_view text) {
+	while (!text.empty()) {
+		const DWORD chunk = static_cast<DWORD>(
+			std::min<size_t>(text.size(), 1u << 30));
+		DWORD n = 0;
+		if (!::WriteFile(h, text.data(), chunk, &n, nullptr)) return false;
+		if (n == 0) { ::SetLastError(ERROR_WRITE_FAULT); return false; }
+		text.remove_prefix(n);
+	}
+	return ::FlushFileBuffers(h) != 0;
+}
+
 // A new temp file with a unique name next to @p p, with the whole of
 // @p text flushed to the disk before the handle closes. CREATE_NEW never
 // opens a file of another writer.
@@ -456,15 +505,7 @@ inline bool write_flushed_temp(const path& p, std::string_view text,
 			break;
 	}
 	if (h == INVALID_HANDLE_VALUE) { temp.clear(); return false; }
-	bool ok = true;
-	while (ok && !text.empty()) {
-		const DWORD chunk = static_cast<DWORD>(
-			std::min<size_t>(text.size(), 1u << 30));
-		DWORD n = 0;
-		ok = ::WriteFile(h, text.data(), chunk, &n, nullptr) && n != 0;
-		if (ok) text.remove_prefix(n);
-	}
-	ok = ok && ::FlushFileBuffers(h);
+	const bool ok = write_flushed_handle(h, text);
 	const DWORD saved = ::GetLastError();
 	const bool closed = ::CloseHandle(h) != 0;
 	if (!ok) ::SetLastError(saved);
@@ -473,6 +514,192 @@ inline bool write_flushed_temp(const path& p, std::string_view text,
 #endif
 
 } // namespace detail
+
+#ifdef _WIN32
+namespace detail {
+
+// Only the driver kit header ntifs.h declares these names, not the Windows SDK.
+struct rename_information {
+	BOOLEAN ReplaceIfExists;
+	HANDLE RootDirectory;
+	ULONG FileNameLength;
+	WCHAR FileName[1];
+};
+static_assert(offsetof(rename_information, FileName) == 2 * sizeof(void*) + sizeof(ULONG));
+using set_information_file = NTSTATUS (NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, ULONG);
+constexpr ULONG file_rename_information = 10;
+
+struct native_file_api {
+	decltype(&::NtCreateFile) create = nullptr;
+	set_information_file set_information = nullptr;
+	decltype(&::RtlNtStatusToDosError) error = nullptr;
+	native_file_api() {
+		const HMODULE module = ::GetModuleHandleW(L"ntdll.dll");
+		if (!module) return;
+		load(module, "NtCreateFile", create);
+		load(module, "NtSetInformationFile", set_information);
+		load(module, "RtlNtStatusToDosError", error);
+	}
+private:
+	template <typename F>
+	static void load(HMODULE module, const char* name, F& f) {
+		const auto proc = ::GetProcAddress(module, name);
+		static_assert(sizeof(f) == sizeof(proc));
+		std::memcpy(&f, &proc, sizeof(f));
+	}
+};
+
+inline const native_file_api& native_files() {
+	static const native_file_api api;
+	return api;
+}
+
+inline unique_handle open_relative(HANDLE parent, const path& name,
+	ACCESS_MASK access, ULONG disposition, ULONG options)
+{
+	const auto& api = native_files();
+	if (!api.create || !api.error) {
+		::SetLastError(ERROR_PROC_NOT_FOUND);
+		return unique_handle{};
+	}
+	if (name.size() > 32766) {
+		::SetLastError(ERROR_FILENAME_EXCED_RANGE);
+		return unique_handle{};
+	}
+	UNICODE_STRING text{};
+	text.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+	text.MaximumLength = static_cast<USHORT>(text.Length + sizeof(wchar_t));
+	text.Buffer = const_cast<PWSTR>(name.c_str());
+	OBJECT_ATTRIBUTES attributes{};
+	InitializeObjectAttributes(&attributes, &text, OBJ_CASE_INSENSITIVE, parent, nullptr);
+	IO_STATUS_BLOCK io{};
+	HANDLE file = invalid_file_handle;
+	const NTSTATUS status = api.create(&file, access | SYNCHRONIZE,
+		&attributes, &io, nullptr, FILE_ATTRIBUTE_NORMAL,
+		FILE_SHARE_READ | FILE_SHARE_WRITE, disposition,
+		options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+		nullptr, 0);
+	if (status < 0) {
+		::SetLastError(api.error(status));
+		return unique_handle{};
+	}
+	return unique_handle(file);
+}
+
+inline bool check_below_handle(HANDLE file, const path& full, bool directory,
+	diagnostics::report& rep)
+{
+	FILE_ATTRIBUTE_TAG_INFO info{};
+	if (!::GetFileInformationByHandleEx(file, FileAttributeTagInfo, &info, sizeof(info))) {
+		private_path_error(rep, "failed to examine relative path", full,
+			static_cast<int>(::GetLastError()));
+		return false;
+	}
+	if (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+		private_path_error(rep, "reparse point is refused", full,
+			diagnostics::code::link_refused);
+		return false;
+	}
+	if (directory) {
+		if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) return true;
+		private_path_error(rep, "path is not a folder", full, ERROR_DIRECTORY);
+		return false;
+	}
+	if ((info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			|| ::GetFileType(file) != FILE_TYPE_DISK) {
+		private_path_error(rep, "path is not a regular file", full,
+			diagnostics::code::link_refused);
+		return false;
+	}
+	return true;
+}
+
+inline void relative_open_error(HANDLE parent, const path& name,
+	const path& full, DWORD error, diagnostics::report& rep)
+{
+	auto probe = open_relative(parent, name, FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+	FILE_ATTRIBUTE_TAG_INFO info{};
+	const bool reparse = probe.get() != invalid_file_handle
+		&& ::GetFileInformationByHandleEx(probe.get(), FileAttributeTagInfo, &info, sizeof(info))
+		&& (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
+	private_path_error(rep, "failed to open relative path", full,
+		static_cast<int>(error), reparse ? diagnostics::code::link_refused
+			: diagnostics::code::io_error);
+}
+
+inline unique_handle walk_below(const path& start, const std::vector<path>& parts,
+	path& full, diagnostics::report& rep, bool create = false, bool write = false)
+{
+	const size_t count = parts.size() - (create ? 0 : 1);
+	const ACCESS_MASK base = FILE_READ_ATTRIBUTES | FILE_TRAVERSE;
+	auto access = [&](bool final) -> ACCESS_MASK {
+		return base | (create ? FILE_ADD_SUBDIRECTORY : 0)
+			| (write && final ? FILE_WRITE_DATA | FILE_LIST_DIRECTORY : 0);
+	};
+	full = start;
+	unique_handle folder(::CreateFileW(start.c_str(), access(count == 0),
+		FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+	if (folder.get() == invalid_file_handle) {
+		private_path_error(rep, "failed to open start folder", full,
+			static_cast<int>(::GetLastError()));
+		return folder;
+	}
+	BY_HANDLE_FILE_INFORMATION start_info{};
+	if (!::GetFileInformationByHandle(folder.get(), &start_info)) {
+		private_path_error(rep, "failed to examine start folder", full,
+			static_cast<int>(::GetLastError()));
+		return unique_handle{};
+	}
+	if (!(start_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+		private_path_error(rep, "start path is not a folder", full, ERROR_DIRECTORY);
+		return unique_handle{};
+	}
+	for (size_t i = 0; i < count; ++i) {
+		full += L"\\" + parts[i];
+		auto next = open_relative(folder.get(), parts[i], access(i + 1 == count),
+			create ? FILE_OPEN_IF : FILE_OPEN, FILE_DIRECTORY_FILE);
+		if (next.get() == invalid_file_handle) {
+			const DWORD error = ::GetLastError();
+			relative_open_error(folder.get(), parts[i], full, error, rep);
+			return next;
+		}
+		if (!check_below_handle(next.get(), full, true, rep)) return unique_handle{};
+		folder = std::move(next);
+	}
+	if (!create) full += L"\\" + parts.back();
+	return folder;
+}
+
+// The ntdll call keeps the name relative to @p folder. The Win32 rename
+// call of Wine makes it a full path, which a root folder handle refuses.
+inline bool rename_relative(HANDLE file, HANDLE folder, const path& name) {
+	const auto& api = native_files();
+	if (!api.set_information || !api.error) {
+		::SetLastError(ERROR_PROC_NOT_FOUND);
+		return false;
+	}
+	const size_t bytes = offsetof(rename_information, FileName)
+		+ (name.size() + 1) * sizeof(wchar_t);
+	std::vector<std::max_align_t> buffer(
+		(bytes + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
+	auto* info = reinterpret_cast<rename_information*>(buffer.data());
+	info->ReplaceIfExists = TRUE;
+	info->RootDirectory = folder;
+	info->FileNameLength = static_cast<ULONG>(name.size() * sizeof(wchar_t));
+	std::memcpy(info->FileName, name.c_str(), (name.size() + 1) * sizeof(wchar_t));
+	IO_STATUS_BLOCK io{};
+	const NTSTATUS status = api.set_information(file, &io, info,
+		static_cast<ULONG>(bytes), file_rename_information);
+	if (status < 0) {
+		::SetLastError(api.error(status));
+		return false;
+	}
+	return true;
+}
+
+} // namespace detail
+#endif
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 namespace detail {
@@ -552,7 +779,6 @@ inline unique_handle walk_below(const path& start,
 } // namespace detail
 #endif
 
-#ifndef _WIN32
 inline result<bool> create_private_dirs_below(const path& start, const path& relative) {
 	result<bool> r;
 	std::vector<path> parts;
@@ -564,7 +790,7 @@ inline result<bool> create_private_dirs_below(const path& start, const path& rel
 #else
 	path full;
 	auto folder = detail::walk_below(start, parts, full, r.report(), true);
-	if (folder.get() < 0) return r;
+	if (folder.get() == invalid_file_handle) return r;
 	return r.with_value(true);
 #endif
 }
@@ -579,6 +805,59 @@ inline result<bool> replace_below(const path& start, const path& relative,
 	detail::private_path_error(r.report(), "operation is unsupported", start,
 		diagnostics::code::unsupported_operation);
 	return r;
+#elif defined(_WIN32)
+	path full;
+	auto folder = detail::walk_below(start, parts, full, r.report(), false, true);
+	if (folder.get() == invalid_file_handle) return r;
+	const path& name = parts.back();
+	{
+		auto target = detail::open_relative(folder.get(), name, FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+		if (target.get() == invalid_file_handle) {
+			const DWORD error = ::GetLastError();
+			if (error != ERROR_FILE_NOT_FOUND) {
+				detail::relative_open_error(folder.get(), name, full, error, r.report());
+				return r;
+			}
+		} else if (!detail::check_below_handle(target.get(), full, false, r.report())) return r;
+	}
+	detail::unique_handle file;
+	for (unsigned attempt = 0; attempt < 100; ++attempt) {
+		const path temp = name + path(detail::temp_infix.begin(), detail::temp_infix.end())
+			+ detail::unique_suffix();
+		file = detail::open_relative(folder.get(), temp,
+			GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, FILE_CREATE, FILE_NON_DIRECTORY_FILE);
+		const DWORD error = ::GetLastError();
+		if (file.get() != invalid_file_handle
+				|| (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS)) break;
+	}
+	if (file.get() == invalid_file_handle) {
+		detail::private_path_error(r.report(), "failed to create temp file", full,
+			static_cast<int>(::GetLastError()));
+		return r;
+	}
+	detail::temp_guard guard(file.get());
+	auto fail = [&](std::string_view message, DWORD error) {
+		const int remove_error = guard.remove();
+		detail::private_path_error(r.report(), message, full, static_cast<int>(error));
+		if (remove_error) detail::private_path_error(r.report(),
+			"failed to delete temp file", full, remove_error);
+		return std::move(r);
+	};
+	if (!detail::write_flushed_handle(file.get(), content))
+		return fail("failed to write temp file to disk", ::GetLastError());
+	if (!detail::rename_relative(file.get(), folder.get(), name))
+		return fail("failed to replace file", ::GetLastError());
+	guard.keep();
+	if (const int error = file.reset()) {
+		detail::private_path_error(r.report(), "failed to close replaced file", full, error);
+		return r;
+	}
+	if (!::FlushFileBuffers(folder.get())) {
+		detail::private_path_error(r.report(), "failed to sync target folder", full,
+			static_cast<int>(::GetLastError()));
+		return r;
+	}
+	return r.with_value(true);
 #else
 	path full;
 	auto folder = detail::walk_below(start, parts, full, r.report());
@@ -638,6 +917,35 @@ inline result<std::string> read_below(const path& start, const path& relative) {
 	detail::private_path_error(r.report(), "operation is unsupported", start,
 		diagnostics::code::unsupported_operation);
 	return r;
+#elif defined(_WIN32)
+	path full;
+	auto folder = detail::walk_below(start, parts, full, r.report());
+	if (folder.get() == invalid_file_handle) return r;
+	auto file = detail::open_relative(folder.get(), parts.back(), GENERIC_READ, FILE_OPEN, 0);
+	if (file.get() == invalid_file_handle) {
+		const DWORD error = ::GetLastError();
+		detail::relative_open_error(folder.get(), parts.back(), full, error, r.report());
+		return r;
+	}
+	if (!detail::check_below_handle(file.get(), full, false, r.report())) return r;
+	std::vector<char> buffer(1 << 16);
+	std::string content;
+	for (;;) {
+		DWORD n = 0;
+		if (!::ReadFile(file.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &n, nullptr)) {
+			const DWORD error = ::GetLastError();
+			if (error == ERROR_HANDLE_EOF) break;
+			detail::private_path_error(r.report(), "failed to read file", full, static_cast<int>(error));
+			return r;
+		}
+		if (n == 0) break;
+		content.append(buffer.data(), n);
+	}
+	if (const int error = file.reset()) {
+		detail::private_path_error(r.report(), "failed to close file", full, error);
+		return r;
+	}
+	return r.with_value(std::move(content));
 #else
 	path full;
 	auto folder = detail::walk_below(start, parts, full, r.report());
@@ -677,7 +985,6 @@ inline result<std::string> read_below(const path& start, const path& relative) {
 	return r.with_value(std::move(content));
 #endif
 }
-#endif
 
 inline result<bool> replace(const path& p, std::string_view content) {
 	using label = idni::parser_strings::label;
