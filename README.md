@@ -90,6 +90,9 @@ Above program prints:
 
 - Forest traversal API with callbacks and extraction of trees and graphs to deal with transformations and with ambiguity.
 - `tgf` tool to test grammars in TGF file or to generate a C++ code representing a parser for a given TGF file.
+- [Syntax highlighting](docs/tgf_tool.md#highlight) of a text with the tokens that the `@highlight` directives of its grammar give (`src/syntax_highlighting.h`).
+- [treemr](src/format/treemr/README.md) - a tree matcher: a pattern language to match and replace nodes of a parse tree.
+- Editor extensions with the highlight of the grammar: [VS Code](editors/vscode/README.md), [Vim and Neovim](editors/vim/README.md) and [Fresh](editors/fresh/README.md).
 - Predefined or custom classes of characters defined by a function (`<cctype>`-like functions).
 - Optional [recoding](docs/recoders.md) of an input string into another type which can be used for lexing, reencoding or accessing binary data.
 - [own UTF-8 support](docs/utf8.md).
