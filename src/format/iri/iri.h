@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -99,6 +100,7 @@ struct base_components {
 struct resolution {
 	std::string text;
 	base_components components;
+	std::optional<std::string> fragment;
 };
 
 /// Reads the components of @p base, an IRI with a scheme. The same thread
@@ -168,6 +170,83 @@ private:
 	mutable cache_map cache_;
 };
 
+/// An IRI reference of RFC 3987. A setter keeps the value when its grammar
+/// check fails, so a value is always an IRI reference. The setters check no
+/// bidi rule, see bidi_ok. The thread rule of is_iri applies.
+class value {
+public:
+	value() = default;
+
+	std::optional<std::string_view> scheme() const;
+	std::optional<std::string> authority() const;
+	std::optional<std::string_view> userinfo() const;
+	std::optional<std::string_view> host() const;
+	std::optional<host_kind> kind() const;
+	std::optional<std::string_view> port() const;
+	/// The port as a number, with the errors of uri_port.
+	diagnostics::result<std::optional<std::uint16_t>> port_number() const;
+	std::string_view path() const;
+	std::optional<std::string_view> query() const;
+	std::optional<std::string_view> fragment() const;
+	bool is_absolute() const;
+
+	diagnostics::result<void> set_scheme(std::string_view s);
+	diagnostics::result<void> clear_scheme();
+	diagnostics::result<void> set_authority(std::string_view a);
+	diagnostics::result<void> clear_authority();
+	diagnostics::result<void> set_userinfo(std::string_view u);
+	void clear_userinfo();
+	/// With no authority, it makes an authority with only the host.
+	diagnostics::result<void> set_host(std::string_view h);
+	diagnostics::result<void> set_port(std::string_view p);
+	diagnostics::result<void> set_port(std::uint16_t p);
+	void clear_port();
+	diagnostics::result<void> set_path(std::string_view p);
+	diagnostics::result<void> set_query(std::string_view q);
+	void clear_query();
+	diagnostics::result<void> set_fragment(std::string_view f);
+	void clear_fragment();
+
+	/// Resolves @p ref against this value by RFC 3986 section 5.2. This value
+	/// must have a scheme, as a base of parse_base.
+	diagnostics::result<value> resolve(std::string_view ref) const;
+
+	bool operator==(const value&) const = default;
+
+private:
+	struct authority_parts {
+		std::optional<std::string> userinfo; // absent without '@'
+		std::string host;                    // can be empty
+		std::optional<std::string> port;     // absent without ':'
+		host_kind kind = host_kind::reg_name;
+		bool operator==(const authority_parts&) const = default;
+	};
+	friend diagnostics::result<value> parse(std::string_view text);
+	friend diagnostics::result<value> parse_absolute(std::string_view text);
+
+	static value from_parts(const uri_parts& p);
+	static diagnostics::result<authority_parts> parse_authority(
+		std::string_view text);
+	// Checks @p p as the path of a value with the given parts.
+	static diagnostics::result<void> check_path(bool has_scheme,
+		bool has_authority, std::string_view p);
+
+	std::optional<std::string> scheme_;
+	std::optional<authority_parts> authority_;
+	std::string path_;
+	std::optional<std::string> query_;
+	std::optional<std::string> fragment_;
+};
+
+/// Reads @p text by the rule iri_reference. The thread rule of is_iri applies.
+diagnostics::result<value> parse(std::string_view text);
+/// Reads @p text by the rule iri, so the value has a scheme. The thread rule
+/// of is_iri applies.
+diagnostics::result<value> parse_absolute(std::string_view text);
+/// The text of @p v by RFC 3986 section 5.3.
+std::string to_string(const value& v);
+std::ostream& operator<<(std::ostream& os, const value& v);
+
 namespace detail {
 
 // RFC 3987 section 4.1: an IRI holds no literal bidi format character.
@@ -192,6 +271,10 @@ inline constexpr std::string_view port_empty = "a port is empty";
 inline constexpr std::string_view port_non_digit =
 	"a port is not decimal digits";
 inline constexpr std::string_view port_too_big = "a port is above 65535";
+inline constexpr std::string_view part_invalid =
+	"an IRI part does not match its rule";
+inline constexpr std::string_view part_needs_authority =
+	"an IRI part needs an authority";
 
 // One component of RFC 3987 section 4.2, with the name of its rule.
 struct bidi_component {
@@ -571,6 +654,15 @@ inline std::string merge_paths(const base_components& base,
 	return std::string(bp.substr(0, slash + 1)) + std::string(ref_path);
 }
 
+// RFC 3986 section 3.3: with no authority, a path cannot start with "//".
+// The dot segment "/." keeps such a path, and a resolve removes it again.
+inline bool needs_dot_segment(const std::optional<std::string>& authority,
+	std::string_view path)
+{
+	return !authority.has_value() && path.size() >= 2 && path[0] == '/'
+		&& path[1] == '/';
+}
+
 inline std::string recompose_iri(std::string_view scheme,
 	const std::optional<std::string>& authority, std::string_view path,
 	const std::optional<std::string>& query,
@@ -585,6 +677,7 @@ inline std::string recompose_iri(std::string_view scheme,
 		out.append("//");
 		out.append(*authority);
 	}
+	if (needs_dot_segment(authority, path)) out.append("/.");
 	out.append(path);
 	if (query.has_value()) {
 		out.push_back('?');
@@ -667,10 +760,15 @@ inline diagnostics::result<resolution> resolve(const base_components& base,
 	}
 	if (ref_p.fragment.has_value())
 		t_frag = std::string(*ref_p.fragment);
+	// The components keep the path of the text, so a parse of the text
+	// gives the same components.
+	if (detail::needs_dot_segment(t.authority, t.path))
+		t.path.insert(0, "/.");
 	resolution out;
 	out.text = detail::recompose_iri(t.scheme, t.authority, t.path, t.query,
 		t_frag);
 	out.components = std::move(t);
+	out.fragment = std::move(t_frag);
 	return std::move(r).with_value(std::move(out));
 }
 
@@ -777,6 +875,312 @@ inline void base_chain::disable_cache() {
 inline bool base_chain::cache_enabled() const { return bound_.has_value(); }
 
 inline std::size_t base_chain::cache_size() const { return cache_.size(); }
+
+namespace detail {
+
+inline bool matches_rule(std::string_view text, size_t rule) {
+	iri_parser::parse_options po;
+	po.start = rule;
+	return iri_parser::instance().matches(text.data(), text.size(), po);
+}
+
+template <typename T>
+diagnostics::result<T> part_error(std::string_view message,
+	std::string_view component, std::string_view text)
+{
+	using label = parser_strings::label;
+	return diagnostics::result<T>().with_error(
+		diagnostics::code::invalid_argument, message,
+		{ { label::component, component }, { label::value, text } });
+}
+
+// Each rule of a part takes the empty text. The path rules get no empty text,
+// see check_path.
+inline diagnostics::result<void> check_part(std::string_view text,
+	size_t rule, std::string_view component)
+{
+	if (!text.empty() && !matches_rule(text, rule))
+		return part_error<void>(part_invalid, component, text);
+	return diagnostics::result<void>().with_value();
+}
+
+} // namespace detail
+
+inline value value::from_parts(const uri_parts& p) {
+	value v;
+	if (!p.scheme.empty()) v.scheme_ = std::string(p.scheme);
+	if (p.authority.has_value()) {
+		authority_parts a;
+		if (p.userinfo) a.userinfo = std::string(*p.userinfo);
+		if (p.host) a.host = std::string(*p.host);
+		if (p.port) a.port = std::string(*p.port);
+		if (p.kind) a.kind = *p.kind;
+		v.authority_ = std::move(a);
+	}
+	v.path_ = std::string(p.path);
+	if (p.query) v.query_ = std::string(*p.query);
+	if (p.fragment) v.fragment_ = std::string(*p.fragment);
+	return v;
+}
+
+inline diagnostics::result<value::authority_parts> value::parse_authority(
+	std::string_view text)
+{
+	const std::string ref = "//" + std::string(text);
+	std::optional<uri_parts> p;
+	const bool found = detail::parse_iri_reference(ref, [&](tref root) {
+		p = detail::uri_parts_from_tree(root, ref);
+	});
+	if (!found || !p || !p->authority || !p->path.empty() || p->query
+			|| p->fragment)
+		return detail::part_error<authority_parts>(detail::part_invalid,
+			"iauthority", text);
+	const value v = from_parts(*p);
+	return diagnostics::result<authority_parts>(*v.authority_);
+}
+
+inline diagnostics::result<void> value::check_path(bool has_scheme,
+	bool has_authority, std::string_view p)
+{
+	if (p.empty()) return diagnostics::result<void>().with_value();
+	if (has_authority)
+		return p[0] == '/'
+			? detail::check_part(p, iri_parser::ipath_abempty, "ipath")
+			: detail::part_error<void>(detail::part_invalid, "ipath", p);
+	if (p[0] == '/')
+		return p.size() >= 2 && p[1] == '/'
+			? detail::part_error<void>(detail::part_invalid, "ipath", p)
+			: detail::check_part(p, iri_parser::ipath_absolute, "ipath");
+	return detail::check_part(p, has_scheme ? iri_parser::ipath_rootless
+		: iri_parser::ipath_noscheme, "ipath");
+}
+
+inline std::optional<std::string_view> value::scheme() const {
+	if (!scheme_) return std::nullopt;
+	return std::string_view(*scheme_);
+}
+
+inline std::optional<std::string> value::authority() const {
+	if (!authority_) return std::nullopt;
+	std::string out;
+	if (authority_->userinfo) {
+		out.append(*authority_->userinfo);
+		out.push_back('@');
+	}
+	out.append(authority_->host);
+	if (authority_->port) {
+		out.push_back(':');
+		out.append(*authority_->port);
+	}
+	return out;
+}
+
+inline std::optional<std::string_view> value::userinfo() const {
+	if (!authority_ || !authority_->userinfo) return std::nullopt;
+	return std::string_view(*authority_->userinfo);
+}
+
+inline std::optional<std::string_view> value::host() const {
+	if (!authority_) return std::nullopt;
+	return std::string_view(authority_->host);
+}
+
+inline std::optional<host_kind> value::kind() const {
+	if (!authority_) return std::nullopt;
+	return authority_->kind;
+}
+
+inline std::optional<std::string_view> value::port() const {
+	if (!authority_ || !authority_->port) return std::nullopt;
+	return std::string_view(*authority_->port);
+}
+
+inline diagnostics::result<std::optional<std::uint16_t>>
+	value::port_number() const
+{
+	uri_parts p;
+	p.port = port();
+	return uri_port(p);
+}
+
+inline std::string_view value::path() const { return path_; }
+
+inline std::optional<std::string_view> value::query() const {
+	if (!query_) return std::nullopt;
+	return std::string_view(*query_);
+}
+
+inline std::optional<std::string_view> value::fragment() const {
+	if (!fragment_) return std::nullopt;
+	return std::string_view(*fragment_);
+}
+
+inline bool value::is_absolute() const { return scheme_.has_value(); }
+
+inline diagnostics::result<void> value::set_scheme(std::string_view s) {
+	if (s.empty() || !detail::matches_rule(s, iri_parser::scheme))
+		return detail::part_error<void>(detail::part_invalid, "scheme", s);
+	scheme_ = std::string(s);
+	return diagnostics::result<void>().with_value();
+}
+
+inline diagnostics::result<void> value::clear_scheme() {
+	auto r = check_path(false, authority_.has_value(), path_);
+	if (r.has_value()) scheme_.reset();
+	return r;
+}
+
+inline diagnostics::result<void> value::set_authority(std::string_view a) {
+	auto parts = parse_authority(a);
+	if (!parts.has_value()) {
+		diagnostics::result<void> r;
+		r.append(std::move(parts).report());
+		return r;
+	}
+	auto r = check_path(scheme_.has_value(), true, path_);
+	if (r.has_value()) authority_ = std::move(parts).value();
+	return r;
+}
+
+inline diagnostics::result<void> value::clear_authority() {
+	auto r = check_path(scheme_.has_value(), false, path_);
+	if (r.has_value()) authority_.reset();
+	return r;
+}
+
+inline diagnostics::result<void> value::set_userinfo(std::string_view u) {
+	if (!authority_)
+		return detail::part_error<void>(detail::part_needs_authority,
+			"iuserinfo", u);
+	auto r = detail::check_part(u, iri_parser::iuserinfo, "iuserinfo");
+	if (r.has_value()) authority_->userinfo = std::string(u);
+	return r;
+}
+
+inline void value::clear_userinfo() {
+	if (authority_) authority_->userinfo.reset();
+}
+
+inline diagnostics::result<void> value::set_host(std::string_view h) {
+	auto parts = parse_authority(h);
+	if (!parts.has_value() || parts.value().userinfo || parts.value().port)
+		return detail::part_error<void>(detail::part_invalid, "ihost", h);
+	auto r = check_path(scheme_.has_value(), true, path_);
+	if (!r.has_value()) return r;
+	if (!authority_) authority_ = authority_parts{};
+	authority_->host = std::move(parts.value().host);
+	authority_->kind = parts.value().kind;
+	return r;
+}
+
+inline diagnostics::result<void> value::set_port(std::string_view p) {
+	if (!authority_)
+		return detail::part_error<void>(detail::part_needs_authority,
+			"port", p);
+	auto r = detail::check_part(p, iri_parser::port, "port");
+	if (r.has_value()) authority_->port = std::string(p);
+	return r;
+}
+
+inline diagnostics::result<void> value::set_port(std::uint16_t p) {
+	return set_port(std::to_string(p));
+}
+
+inline void value::clear_port() {
+	if (authority_) authority_->port.reset();
+}
+
+inline diagnostics::result<void> value::set_path(std::string_view p) {
+	auto r = check_path(scheme_.has_value(), authority_.has_value(), p);
+	if (r.has_value()) path_ = std::string(p);
+	return r;
+}
+
+inline diagnostics::result<void> value::set_query(std::string_view q) {
+	auto r = detail::check_part(q, iri_parser::iquery, "iquery");
+	if (r.has_value()) query_ = std::string(q);
+	return r;
+}
+
+inline void value::clear_query() { query_.reset(); }
+
+inline diagnostics::result<void> value::set_fragment(std::string_view f) {
+	auto r = detail::check_part(f, iri_parser::ifragment, "ifragment");
+	if (r.has_value()) fragment_ = std::string(f);
+	return r;
+}
+
+inline void value::clear_fragment() { fragment_.reset(); }
+
+inline diagnostics::result<value> value::resolve(std::string_view ref) const {
+	using label = parser_strings::label;
+	diagnostics::result<value> r;
+	if (!scheme_)
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::not_iri, { { label::value, to_string(*this) } });
+	base_components base;
+	base.scheme = *scheme_;
+	base.authority = authority();
+	base.path = path_;
+	base.query = query_;
+	auto x = ::idni::format::iri::resolve(base, ref);
+	if (!x.has_value()) {
+		r.append(std::move(x).report());
+		return r;
+	}
+	resolution& res = x.value();
+	value v;
+	v.scheme_ = std::move(res.components.scheme);
+	if (res.components.authority) {
+		auto a = parse_authority(*res.components.authority);
+		assert(a.has_value());
+		if (!a.has_value()) {
+			r.append(std::move(a).report());
+			return r;
+		}
+		v.authority_ = std::move(a).value();
+	}
+	v.path_ = std::move(res.components.path);
+	v.query_ = std::move(res.components.query);
+	v.fragment_ = std::move(res.fragment);
+	return std::move(r).with_value(std::move(v));
+}
+
+inline diagnostics::result<value> parse(std::string_view text) {
+	using label = parser_strings::label;
+	diagnostics::result<value> r;
+	if (!detail::parse_iri_reference(text, [&r, text](tref root) {
+		r = r.with_value(value::from_parts(
+			detail::uri_parts_from_tree(root, text)));
+	}))
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::not_iri, { { label::value, text } });
+	return r;
+}
+
+inline diagnostics::result<value> parse_absolute(std::string_view text) {
+	using label = parser_strings::label;
+	diagnostics::result<value> r;
+	if (!detail::parse_iri(text, [&r, text](tref root) {
+		r = r.with_value(value::from_parts(
+			detail::uri_parts_from_tree(root, text)));
+	}))
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::not_iri, { { label::value, text } });
+	return r;
+}
+
+inline std::string to_string(const value& v) {
+	std::optional<std::string> query, fragment;
+	if (auto q = v.query()) query = std::string(*q);
+	if (auto f = v.fragment()) fragment = std::string(*f);
+	return detail::recompose_iri(v.scheme().value_or(std::string_view{}),
+		v.authority(), v.path(), query, fragment);
+}
+
+inline std::ostream& operator<<(std::ostream& os, const value& v) {
+	return os << to_string(v);
+}
 
 } // namespace idni::format::iri
 
