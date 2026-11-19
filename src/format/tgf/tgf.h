@@ -168,6 +168,8 @@ struct tgf {
 		bool in_char = false;
 		bool in_escape = false;
 		bool had_parse_error = false;
+		struct statement { const char* text; size_t size, line, col, offset; };
+		std::vector<statement> statements;
 
 		auto escape = [&in_escape](char c) {
 			bool ret = in_escape;
@@ -201,10 +203,20 @@ struct tgf {
 				for (size_t j = at.line_start; j != last; ++j)
 					if ((c[j] & 0xC0) != 0x80) ++col_start;
 				last = i + 1;
-				int ret = b.parse(nc, nl, at.line - 1, R, po,
-					col_start, static_cast<size_t>(nc - c));
-				if (ret == 1) { had_parse_error = true; break; }
+				statements.push_back({ nc, nl, at.line - 1, col_start,
+					static_cast<size_t>(nc - c) });
 			}
+		}
+		// the whole file has one escape profile, also before its @escape
+		for (const auto& st : statements)
+			if (std::string_view(st.text, st.size).find("escape")
+				!= std::string_view::npos)
+					b.prescan_escape(st.text, st.size, R, po);
+		b.escape_prescanned_ = true;
+		for (const auto& st : statements) {
+			int ret = b.parse(st.text, st.size, st.line, R, po, st.col,
+				st.offset);
+			if (ret == 1) { had_parse_error = true; break; }
 		}
 		// a statement with a semantic error, a bad range for example,
 		// fails the load as a parse error does
@@ -269,6 +281,12 @@ private:
 		std::vector<std::string> range_entries_;
 		struct negation_only_place { std::string name; size_t line, col; };
 		std::vector<negation_only_place> negation_only_places_{};
+		/// The @escape profile of the terminals, by its name
+		std::string escape_name_ = "tgf";
+		idni::escapes::profile string_profile_ = idni::escapes::tgf_string;
+		idni::escapes::profile char_profile_ = idni::escapes::tgf_char;
+		/// A presplit load reads each @escape before its first statement.
+		bool escape_prescanned_ = false;
 		grammar_builder(nonterminals<C, T>& nts_)
 			: nts(nts_),
 			  nts_handle(std::shared_ptr<nonterminals<C, T>>(
@@ -391,6 +409,25 @@ private:
 			build(trv(root), &res.report(), r.get_terminals());
 			line_base_ = 0, col_base_ = 0;
 			return 0;
+		}
+		/// Apply each @escape of the statement at @p s, and nothing else.
+		/// A statement that does not parse gets its error in the build.
+		void prescan_escape(const char* s, size_t l,
+			idni::diagnostics::result<grammar<C, T>>& res,
+			tgf_parser::parse_options po)
+		{
+			po.start = tgf_parser::start_statement;
+			po = load_parse_options(po);
+			auto r = tgf_parser::instance().parse(s, l, po);
+			if (!r.found) return;
+			diag = &res.report();
+			source_ = r.get_terminals();
+			trv t(r.get_shaped_tree2());
+			auto directives = (t || tgf_parser::statement)
+				|| tgf_parser::directive;
+			for (const auto& d : directives())
+				if (dir_name(d) == "escape") escape_dir(d);
+			source_.clear();
 		}
 		grammar<C, T> g() {
 			// a presplit load of no statement never runs build()
@@ -597,6 +634,9 @@ private:
 		else if (name == "variants")   variants_dir(t);
 		else if (name == "variant")    variant_dir(t);
 		else if (name == "regular")    regular_dir(t);
+		else if (name == "escape") {
+			if (!escape_prescanned_) escape_dir(t);
+		}
 		else if (diag) diag->warning(messages::unknown_directive,
 			{{ label::name, name }});
 	}
@@ -662,6 +702,31 @@ private:
 			return;
 		}
 		set_option("variant", args.front());
+	}
+
+	// @escape name. selects the escape profile of the terminals
+	void escape_dir(const trv& t) {
+		std::vector<std::string> args = dynamic_cmd_words(t);
+		for (auto& p : (t || tgf_parser::dir_pair)())
+		for (auto& lst : (p || tgf_parser::dir_list)())
+		for (auto& a : (lst || tgf_parser::dir_arg)())
+			args.push_back(dir_arg_text(a | trv::only_child));
+		const std::string name = args.size() == 1 ? args.front()
+			: span_text(t);
+		idni::escapes::profile p;
+		if      (name == "tgf")    p = idni::escapes::tgf_string;
+		else if (name == "json")   p = idni::escapes::json;
+		else if (name == "c_like") p = idni::escapes::c_like;
+		else if (name == "csv")    p = idni::escapes::csv;
+		else {
+			if (diag) diag->error(code::invalid_argument,
+				messages::unknown_escape_profile,
+				{{ label::name, name }});
+			return;
+		}
+		escape_name_ = name;
+		string_profile_ = char_profile_ = p;
+		char_profile_.delim = '\'';
 	}
 
 	void use_dir(const trv& /*t*/) {
@@ -1045,12 +1110,29 @@ private:
 			const idni::escapes::profile& p
 				= idni::escapes::tgf_string)
 		{
-			auto dec = idni::escapes::decode(s, p);
+			auto dec = decode_escapes<idni::escapes::decoded>(s, p);
 			if (!dec.has_value()) {
 				if (diag) diag->append(std::move(dec.report()));
 				return {};
 			}
 			return from_str<C>(std::move(dec).value());
+		}
+		// The csv decoder reads a backslash as text, so a profile with
+		// no backslash escape refuses each escape here.
+		template <typename R>
+		R decode_escapes(const std::string& s,
+			const idni::escapes::profile& p)
+		{
+			if (p.prefix != '\\') {
+				R r;
+				r.error(code::invalid_argument,
+					messages::escape_not_in_profile,
+					{{ label::value, s }, { label::name, escape_name_ }});
+				return r;
+			}
+			if constexpr (std::is_same_v<R, idni::escapes::u32decoded>)
+				return idni::escapes::u32decode(s, p);
+			else return idni::escapes::decode(s, p);
 		}
 		// Raw grammar text is UTF-8. A char32_t grammar matches its code
 		// points, and a char grammar matches its bytes.
@@ -1066,7 +1148,8 @@ private:
 			const idni::escapes::profile& p)
 		{
 			if constexpr (std::is_same_v<T, char32_t>) {
-				auto dec = idni::escapes::u32decode(txt, p);
+				auto dec = decode_escapes<
+					idni::escapes::u32decoded>(txt, p);
 				if (!dec.has_value()) {
 					if (diag) diag->append(std::move(dec.report()));
 					return prods_t(std::vector<T>{});
@@ -1097,15 +1180,15 @@ private:
 		}
 		prods_t terminal_char(const trv& t) {
 			auto [txt, escaped] = terminal_char_text(t);
-			return escaped ? escaped_text(txt, idni::escapes::tgf_char)
+			return escaped ? escaped_text(txt, char_profile_)
 				: raw_text(txt);
 		}
 		/// The code points of one end of a range. Raw text cannot hold a
 		/// surrogate, so only an escape can give one, as a decoder error.
 		idni::escapes::u32decoded range_end(const trv& t) {
 			auto [txt, escaped] = terminal_char_text(t);
-			if (escaped) return idni::escapes::u32decode(txt,
-				idni::escapes::tgf_char);
+			if (escaped) return decode_escapes<
+				idni::escapes::u32decoded>(txt, char_profile_);
 			idni::escapes::u32decoded r;
 			r.emplace(to_u32string(txt));
 			return r;
@@ -1176,10 +1259,19 @@ private:
 				+ to_std_string(nts.get(*nt)));
 			return prods_t(lit_t(*nt, &nts));
 		}
+		// A run of escapes decodes in one call, so a UTF-16 surrogate
+		// pair of json gives one code point.
 		prods_t terminal_string(const trv& t) {
 			prods_t r{};
+			std::string run;
+			auto flush = [&] {
+				if (run.empty()) return;
+				r = r + escaped_text(run, string_profile_);
+				run.clear();
+			};
 			for (auto& ch : (t | trv::children)()) {
 				if ((ch | trv::nonterminal) == tgf_parser::unescaped_s) {
+					flush();
 					auto txt = ch | trv::terminals;
 					// unescaped_s may be a span-only leaf
 					if (txt.empty()) txt = span_text(ch);
@@ -1193,10 +1285,10 @@ private:
 					if ((txt.empty() || txt.size() == 1))
 						if (auto st = span_text(ch); !st.empty())
 							txt = std::move(st);
-					r = r + escaped_text(txt,
-						idni::escapes::tgf_string);
+					run += txt;
 				}
 			}
+			flush();
 			return r;
 		}
 		prods_t terminal_hex(const trv& t) {

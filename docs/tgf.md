@@ -46,6 +46,7 @@ auto r = p.parse("hi");    // r.found == true
 The presplit loaders `from_string_presplit` and `from_file_presplit` split the text into statements first.
 A `.` ends a statement. The two dots of a range, `'a'..'z'`, do not end it.
 A load with an error, also a bad range, gives no grammar.
+They read each `@escape` of the text before the first statement, so the escape profile is the same as in `from_string`.
 
 A grammar with `char32_t` terminals takes a range of any Unicode code points.
 A grammar with `char` terminals takes a range up to U+007F.
