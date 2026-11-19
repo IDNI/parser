@@ -265,6 +265,10 @@ struct messages {
 		"The variant is defined twice";
 	static constexpr sv unknown_variant =
 		"The grammar defines no such variant";
+	static constexpr sv unknown_escape_profile =
+		"Unknown escape profile. Use tgf, json, c_like or csv";
+	static constexpr sv escape_not_in_profile =
+		"The escape profile does not allow this escape";
 	// chart field limits
 	static constexpr sv input_too_long =
 		"Input is longer than the largest parse position";

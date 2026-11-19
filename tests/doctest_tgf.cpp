@@ -314,6 +314,116 @@ TEST_SUITE("tgf: directives") {
 }
 
 // ---------------------------------------------------------------------------
+// TEST SUITE: @escape selects the escape profile of the terminals
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("tgf: @escape directive") {
+
+	// The load report of `src`, from both loads. Empty when both load.
+	static vector<string> escape_load_errors(const string& src) {
+		vector<string> errors;
+		for (bool presplit : { false, true }) {
+			nonterminals<char> nts;
+			auto gr = presplit
+				? tgf<char>::from_string_presplit(nts, src)
+				: tgf<char>::from_string(nts, src);
+			if (gr.has_value()) continue;
+			ostringstream printed;
+			gr.report().print(printed);
+			errors.push_back(printed.str());
+		}
+		return errors;
+	}
+
+	TEST_CASE("@escape json refuses a \\x escape") {
+		auto errors = escape_load_errors(
+			"@escape json.\nstart => \"\\x41\".\n");
+		REQUIRE(errors.size() == 2);
+		for (const auto& e : errors) CHECK(e.find("\\x") != string::npos);
+	}
+
+	TEST_CASE("@escape json accepts plain text and its own escapes") {
+		expect_tgf_parses("@escape json.\nstart => \"A\".\n", "A");
+		expect_tgf_parses("@escape json.\nstart => \"\\n\\u0041\".\n",
+			"\nA");
+		expect_tgf_parses("@escape json.\nstart => '\\''.\n", "'");
+	}
+
+	TEST_CASE("@escape csv refuses each backslash escape") {
+		for (const string src : { "@escape csv.\nstart => \"\\n\".\n",
+			"@escape csv.\nstart => '\\n'.\n" })
+		{
+			CAPTURE(src);
+			auto errors = escape_load_errors(src);
+			REQUIRE(errors.size() == 2);
+			for (const auto& e : errors) CHECK(e.find(parser_strings
+				::messages::escape_not_in_profile) != string::npos);
+		}
+		expect_tgf_parses("@escape csv.\nstart => \"a,b\".\n", "a,b");
+	}
+
+	TEST_CASE("no @escape keeps the tgf escapes") {
+		expect_tgf_parses("start => \"\\x41\\a\".\n", "A\a");
+		expect_tgf_parses("@escape tgf.\nstart => \"\\x41\".\n", "A");
+		expect_tgf_parses("@escape c_like.\nstart => \"\\x41\".\n", "A");
+	}
+
+	TEST_CASE("an unknown profile name is an error with the name") {
+		auto errors = escape_load_errors(
+			"@escape nope.\nstart => \"a\".\n");
+		REQUIRE(errors.size() == 2);
+		const string msg(parser_strings::messages::unknown_escape_profile);
+		for (const auto& e : errors) {
+			const size_t first = e.find(msg);
+			CHECK(first != string::npos);
+			CHECK(e.find(msg, first + 1) == string::npos);
+			CHECK(e.find("nope") != string::npos);
+		}
+	}
+
+	TEST_CASE("the last @escape wins for the whole file") {
+		expect_tgf_parses("@escape json.\n@escape tgf.\n"
+			"start => \"\\x41\".\n", "A");
+		CHECK(escape_load_errors("start => \"\\x41\".\n@escape json.\n")
+			.size() == 2);
+		CHECK(escape_load_errors("@escape json.\nstart => \"\\x41\".\n"
+			"@escape tgf.\n").empty());
+	}
+
+	TEST_CASE("both loads give the same grammar") {
+		// the pair is an error under tgf, so only the prescan loads it
+		const string src = "start => \"\\uD83D\\uDE00\" | b.\n"
+			"@escape json.\nb => \"\\u00e9\".\n";
+		vector<string> printed;
+		for (bool presplit : { false, true }) {
+			nonterminals<char> nts;
+			auto gr = presplit
+				? tgf<char>::from_string_presplit(nts, src)
+				: tgf<char>::from_string(nts, src);
+			REQUIRE(gr.has_value());
+			ostringstream out;
+			gr.value().print_internal_grammar(out);
+			printed.push_back(out.str());
+		}
+		CHECK(printed[0] == printed[1]);
+	}
+
+	TEST_CASE("@escape json decodes a surrogate pair") {
+		nonterminals<char, char32_t> nts;
+		auto gr = tgf<char, char32_t>::from_string(nts,
+			"@escape json.\nstart => \"\\uD83D\\uDE00\".\n");
+		REQUIRE(gr.has_value());
+		grammar<char, char32_t> g = std::move(gr).value();
+		parser<char, char32_t>::options o;
+		o.codec.decode = idni::utf8_to_u32_conv;
+		o.codec.encode = idni::u32_to_utf8_conv;
+		parser<char, char32_t> p(g, o);
+		const string smile = "\xF0\x9F\x98\x80";
+		CHECK(p.parse(smile.c_str(), smile.size()).found);
+	}
+}
+
+// ---------------------------------------------------------------------------
 // TEST SUITE: boolean operators in TGF syntax (&, ~)
 //
 // Verifies the TGF lexer/parser correctly produces conjunction and negation
