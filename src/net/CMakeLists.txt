@@ -11,35 +11,46 @@ else()
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_support.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/tls_trust.cpp")
 endif()
-tauparser_setup(tauparser_net PUBLIC tauparser)
+
+# The test copy of the net library in tests/net must build with the same
+# settings as the shipped library.
+# CMAKE_CURRENT_FUNCTION_LIST_DIR needs CMake 3.17, and tests/net calls the
+# function from another folder, so the folder is an internal cache entry.
+set(TAUPARSER_NET_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE INTERNAL "")
+function(tauparser_net_setup target)
+	tauparser_setup(${target} PUBLIC tauparser)
+	include(GNUInstallDirs)
+	target_include_directories(${target} PUBLIC
+		$<BUILD_INTERFACE:${TAUPARSER_NET_SRC_DIR}/..>
+		$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}>
+	)
+	if(NOT EMSCRIPTEN)
+		# Only the private line_server_asio.h includes Boost, and a program
+		# outside this repository uses line_server_post, so only this build
+		# reads Boost.
+		target_include_directories(${target} SYSTEM PUBLIC
+			$<BUILD_INTERFACE:${TAU_BOOST_INCLUDE_DIR_RESOLVED}>)
+		find_package(Threads REQUIRED)
+		target_link_libraries(${target} PUBLIC Threads::Threads)
+		tau_parser_use_boringssl(${target} PRIVATE)
+	endif()
+	if(WIN32)
+		# crypt32 gives the Windows ROOT store to the TLS trust store.
+		target_link_libraries(${target} PUBLIC ws2_32 mswsock advapi32
+			crypt32)
+	endif()
+endfunction()
+
+tauparser_net_setup(tauparser_net)
 if(NOT WIN32)
 	target_compile_options(tauparser_net PRIVATE -fPIC)
 endif()
-include(GNUInstallDirs)
-target_include_directories(tauparser_net PUBLIC
-	$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>
-	$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}>
-)
 if(EMSCRIPTEN)
 	# JSPI needs the wasm exceptions, so each consumer also takes them.
 	target_compile_options(tauparser_net PUBLIC
 		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
 	target_link_options(tauparser_net INTERFACE
 		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sJSPI -Wno-experimental)
-else()
-	# Only the private line_server_asio.h includes Boost, and a program
-	# outside this repository uses line_server_post, so only this build
-	# reads Boost.
-	target_include_directories(tauparser_net SYSTEM PUBLIC
-		$<BUILD_INTERFACE:${TAU_BOOST_INCLUDE_DIR_RESOLVED}>)
-	find_package(Threads REQUIRED)
-	target_link_libraries(tauparser_net PUBLIC Threads::Threads)
-	tau_parser_use_boringssl(tauparser_net PRIVATE)
-endif()
-if(WIN32)
-	# crypt32 gives the Windows ROOT store to the TLS trust store.
-	target_link_libraries(tauparser_net PUBLIC ws2_32 mswsock advapi32
-		crypt32)
 endif()
 
 if(TAU_PARSER_INSTALL)

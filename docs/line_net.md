@@ -66,6 +66,12 @@ That process can give the handle to another process and exit, and a new process 
   reports one error per episode and retries after `accept_retry_ms`. A successful owner check ends the episode.
   Open sessions continue. Before the session takes an accepted handle, the listener creates the next pending
   instance to keep the pipe name. A failed create keeps the retry path. Each instance has `PIPE_REJECT_REMOTE_CLIENTS`.
+  The listener keeps the pipe name while it runs. When a session ends and the listener has no pending instance, the
+  listener disconnects the pipe of that session and uses it as the next pending instance. A failed accept keeps its
+  pipe. After a client that left at once, the pipe listens again at once. After another error, it listens again after
+  `accept_retry_ms`. One rare case gives the name free: an accept fails, its disconnect fails, and the next create
+  fails. Then no instance holds the name until the retry after `accept_retry_ms`. A stop closes all pipes.
+  A reused session pipe drops the reply that the old client did not read yet. This occurs only after a failed create.
 
 The descriptor names the owner. Without an owner, the pipe gets the default owner of the token. For an
 administrator this is the group `BUILTIN\Administrators`, not the user.
