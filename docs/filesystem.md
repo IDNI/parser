@@ -74,16 +74,14 @@ The call follows links in parent folders. It replaces a symbolic link at the fin
 ## replace_below and read_below
 
 ```cpp
-#ifndef _WIN32
 result<bool> replace_below(const path& start, const path& relative,
     std::string_view content);
 result<std::string> read_below(const path& start, const path& relative);
-#endif
 ```
 
 These calls take a trusted start folder and a relative file path. `replace_below` writes `content` and returns `true` on success. `read_below` returns the file's bytes on success. Neither call follows a symbolic link in a relative folder or at the final name. The final name must be a regular file, but `replace_below` also permits a missing final file.
 
-The caller trusts `start` and its path. The call follows links in that path and opens the start folder for each call. Every relative folder must already exist. Neither call creates folders. The declarations are currently unavailable on Windows.
+The caller trusts `start` and its path. The call follows links in that path and opens the start folder for each call. Every relative folder must already exist. Neither call creates folders.
 
 The relative path must be nonempty and must not be absolute. On POSIX, `/` separates its parts. Each part must be nonempty and must differ from `.` and `..`. A trailing `/`, doubled `/`, or NUL byte is invalid. For example, `a/b/data` is valid, but `a//data`, `a/../data`, and `/data` are invalid.
 
@@ -97,9 +95,9 @@ The relative path must be nonempty and must not be absolute. On POSIX, `/` separ
 
 For a walk refusal, `label::path` holds the start and the relative parts through the refused part. For example, a link at `first` in `first/b/data` gives a path that ends with `/first`. Invalid relative paths give the relative path in `label::path`. Emscripten gives the start path. Other file errors name the target path. A failed system call also gives its error number in `label::error_number`.
 
-`replace_below` creates a unique temp file in the final folder, with mode 0600 less the bits of the umask. It writes and syncs that file, closes it, renames it, then syncs the folder. A replacement also has this mode when the old file had wider permissions. The temp name is longer than the file name, so a file name near the name limit of the file system gives `code::io_error`. Both calls open the last folder for reading, because the sync needs it, so this folder needs read permission. The write and rename use the open folder handle. A failure before a successful rename deletes the temp file. A cleanup failure also enters the error report.
+`replace_below` creates a unique temp file in the final folder. On POSIX, it has mode 0600 less the bits of the umask, also when the old file had wider permissions. The temp name is longer than the file name, so a file name near the name limit of the file system gives `code::io_error`. On POSIX, both calls open the last folder for reading, because the sync needs it, so this folder needs read permission. The call writes and syncs the temp file. POSIX closes it before the rename. Windows keeps it open for the rename by handle. The call then syncs the folder. The write and rename use the open folder handle. A failure before a successful rename deletes the temp file. A cleanup failure also enters the error report.
 
-A failed folder sync after the rename returns `code::io_error` after the target content changes. An error therefore does not always mean that the old content remains. A link placed at the final name after the initial check is replaced by the rename without changing its target.
+A failed folder sync after the rename returns `code::io_error` after the target content changes. An error therefore does not always mean that the old content remains. A link placed at the final name after the initial check never changes its target. The rename replaces the link, or fails when the link is a folder link on Windows.
 
 `read_below` opens the final file without a link, then checks that the open file is regular. A FIFO cannot block the open, and a terminal device cannot become the controlling terminal. Both calls keep open folder handles during the relative walk, so a renamed folder does not redirect a later step through its replacement.
 
@@ -107,14 +105,12 @@ A failed folder sync after the rename returns `code::io_error` after the target 
 ## create_private_dirs_below
 
 ```cpp
-#ifndef _WIN32
 result<bool> create_private_dirs_below(const path& start, const path& relative);
-#endif
 ```
 
 `create_private_dirs_below` creates every missing folder of `relative` below the trusted `start` folder. It returns `true` on success, also when all folders already exist. It uses the same relative path rules and folder walk as `replace_below` and `read_below`. Links in the trusted start path are followed. A link in any relative part is refused.
 
-Each new folder has mode 0700, independent of the process umask. An existing folder keeps its mode. The call repairs a new folder's mode before it opens that folder, because a restrictive umask can remove all access permissions. The mode repair does not follow a symbolic link. Two callers can create the same folders. If one caller creates a part first, the other opens and checks it.
+On POSIX, each new folder has mode 0700, independent of the process umask. An existing folder keeps its mode. The call repairs a new folder's mode before it opens that folder, because a restrictive umask can remove all access permissions. The mode repair does not follow a symbolic link. Two callers can create the same folders. If one caller creates a part first, the other opens and checks it.
 
 | Failure | Code |
 | --- | --- |
@@ -123,7 +119,15 @@ Each new folder has mode 0700, independent of the process umask. An existing fol
 | File in a relative part or failed system call | `code::io_error` |
 | Emscripten, after the relative path check passes | `code::unsupported_operation` |
 
-`label::path` holds the start plus the relative parts through the failed part. Invalid input gives the relative path instead, and Emscripten gives the start path. A failed system call also gives `label::error_number`. A failure can leave folders that the call already created. The call does not undo those folders. The declaration is unavailable on Windows.
+`label::path` holds the start plus the relative parts through the failed part. Invalid input gives the relative path instead, and Emscripten gives the start path. A failed system call also gives `label::error_number`. A failure can leave folders that the call already created. The call does not undo those folders.
+
+### Windows path and handle rules
+
+The three calls are available on POSIX and Windows. On Windows, both `/` and `\` separate relative parts. A root name such as `C:` or a leading separator is invalid. A colon in any part is invalid, so a path cannot name an alternate data stream. A part that ends with a dot or space is also invalid. A device name is invalid without regard to case, also with an extension: `CON`, `NUL`, `PRN`, `AUX`, `COM0` to `COM9`, `LPT0` to `LPT9`, `COM` and `LPT` with the superscript digits `¹`, `²`, and `³`, `CONIN$`, and `CONOUT$`. The characters `<`, `>`, `"`, `|`, `?`, `*`, and the control characters 1 to 31 are invalid. Each invalid part gives `code::invalid_argument`.
+
+Windows refuses every reparse point in a relative part or at the final file name, including cloud file tags. It returns `code::link_refused`. A link in the trusted start path is still followed. The walk opens each part relative to the parent folder handle and does not share delete access. The write creates, renames, and deletes its temp file through handles. It flushes the temp file before rename and the final folder after rename. A failed folder flush returns `code::io_error` after the content changes.
+
+Mode 0600 for files and mode 0700 for new folders apply to POSIX. On Windows, new folders and the temp file inherit the access rules of the parent folder. Emscripten still returns `code::unsupported_operation` after the relative path check passes.
 
 
 ## the handle and mapping operations
