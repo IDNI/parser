@@ -61,6 +61,49 @@ result<std::string> expand_home(std::string_view p);
 `expand_home` replaces a leading `~` or `~/` of a UTF-8 path by the home folder: `HOME`, or `USERPROFILE` on Windows. A path without a leading `~` stays as it is. `~<user>` is an error with `code::invalid_argument` and the path in `label::path`. An unset or empty home variable is an error with `code::runtime_error` and the name of the variable in `label::name`.
 
 
+## replace
+
+```cpp
+result<bool> replace(const path& p, std::string_view content);
+```
+
+`replace` writes a unique temp file in the target folder, syncs it, and replaces the target with one rename. A reader sees either the old content or the new content. On POSIX, the new file has mode 0600. The call syncs the folder after the rename.
+
+The call follows links in parent folders. It replaces a symbolic link at the final name and leaves that link's target unchanged. Use `replace_below` to refuse links below a trusted folder.
+
+## replace_below and read_below
+
+```cpp
+#ifndef _WIN32
+result<bool> replace_below(const path& start, const path& relative,
+    std::string_view content);
+result<std::string> read_below(const path& start, const path& relative);
+#endif
+```
+
+These calls take a trusted start folder and a relative file path. `replace_below` writes `content` and returns `true` on success. `read_below` returns the file's bytes on success. Neither call follows a symbolic link in a relative folder or at the final name. The final name must be a regular file, but `replace_below` also permits a missing final file.
+
+The caller trusts `start` and its path. The call follows links in that path and opens the start folder for each call. Every relative folder must already exist. Neither call creates folders. The declarations are currently unavailable on Windows.
+
+The relative path must be nonempty and must not be absolute. On POSIX, `/` separates its parts. Each part must be nonempty and must differ from `.` and `..`. A trailing `/`, doubled `/`, or NUL byte is invalid. For example, `a/b/data` is valid, but `a//data`, `a/../data`, and `/data` are invalid.
+
+| Failure | Code |
+| --- | --- |
+| Empty or absolute relative path, empty part, `.`, `..`, or NUL | `code::invalid_argument` |
+| Symbolic link in a relative folder or at the final name | `code::link_refused` |
+| Final name is not a regular file, for example a folder or FIFO | `code::link_refused` |
+| Missing folder or failed system call | `code::io_error` |
+| Emscripten, after the relative path check passes | `code::unsupported_operation` |
+
+For a walk refusal, `label::path` holds the start and the relative parts through the refused part. For example, a link at `first` in `first/b/data` gives a path that ends with `/first`. Invalid relative paths give the relative path in `label::path`. Emscripten gives the start path. Other file errors name the target path. A failed system call also gives its error number in `label::error_number`.
+
+`replace_below` creates a unique temp file in the final folder, with mode 0600 less the bits of the umask. It writes and syncs that file, closes it, renames it, then syncs the folder. A replacement also has this mode when the old file had wider permissions. The temp name is longer than the file name, so a file name near the name limit of the file system gives `code::io_error`. Both calls open the last folder for reading, because the sync needs it, so this folder needs read permission. The write and rename use the open folder handle. A failure before a successful rename deletes the temp file. A cleanup failure also enters the error report.
+
+A failed folder sync after the rename returns `code::io_error` after the target content changes. An error therefore does not always mean that the old content remains. A link placed at the final name after the initial check is replaced by the rename without changing its target.
+
+`read_below` opens the final file without a link, then checks that the open file is regular. A FIFO cannot block the open, and a terminal device cannot become the controlling terminal. Both calls keep open folder handles during the relative walk, so a renamed folder does not redirect a later step through its replacement.
+
+
 ## the handle and mapping operations
 
 ```
