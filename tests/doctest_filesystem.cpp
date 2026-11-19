@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <thread>
 #include <sstream>
 #include <string>
@@ -22,6 +23,8 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -88,6 +91,213 @@ mode_t mode_of(const fs::path& p) {
 #endif
 
 } // namespace
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_SUITE("fs below a trusted folder") {
+
+TEST_CASE("good paths at one and three levels") {
+	temp_folder t("doctest_filesystem_below_good.tmp");
+	REQUIRE(sfs::create_directories(t.dir / "a" / "b"));
+	for (const std::string relative : {"data", "a/b/data"}) {
+		CAPTURE(relative);
+		REQUIRE(fs::replace_below(t.dir.native(), relative, "first").has_value());
+		auto read = fs::read_below(t.dir.native(), relative);
+		REQUIRE(read.has_value());
+		CHECK(read.value() == "first");
+		CHECK(mode_of(t.file(relative)) == 0600);
+		REQUIRE(::chmod(t.file(relative).c_str(), 0644) == 0);
+		REQUIRE(fs::replace_below(t.dir.native(), relative, "second").has_value());
+		CHECK(read_text(t.file(relative)) == "second");
+		CHECK(mode_of(t.file(relative)) == 0600);
+		CHECK_FALSE(temp_left(t.file(relative)));
+	}
+}
+
+TEST_CASE("links at the final name and each folder level are refused") {
+	temp_folder t("doctest_filesystem_below_links.tmp");
+	REQUIRE(sfs::create_directories(t.dir / "a" / "b"));
+	REQUIRE(sfs::create_directories(t.dir / "outside" / "b"));
+	REQUIRE(fs::write(t.file("outside/data"), "outside").has_value());
+	REQUIRE(fs::write(t.file("outside/b/data"), "outside").has_value());
+	REQUIRE(fs::write(t.file("a/b/data"), "inside").has_value());
+	REQUIRE(::symlink(t.file("outside/data").c_str(), t.file("final").c_str()) == 0);
+	REQUIRE(::symlink(t.file("outside").c_str(), t.file("first").c_str()) == 0);
+	REQUIRE(::symlink(t.file("outside").c_str(), t.file("a/second").c_str()) == 0);
+	for (const std::string relative : {"final", "first/b/data", "a/second/data"}) {
+		CAPTURE(relative);
+		auto written = fs::replace_below(t.dir.native(), relative, "changed");
+		CHECK_FALSE(written.has_value());
+		CHECK(written.report().first_error_code() == diagnostics::code::link_refused);
+		auto read = fs::read_below(t.dir.native(), relative);
+		CHECK_FALSE(read.has_value());
+		CHECK(read.report().first_error_code() == diagnostics::code::link_refused);
+		const std::string_view suffix = relative == "first/b/data" ? "/first"
+			: relative == "a/second/data" ? "/a/second" : "/final";
+		for (const auto* report : {&written.report(), &read.report()}) {
+			const auto path = report->error_text_attr(parser_strings::label::path);
+			REQUIRE(path.has_value());
+			CHECK(path->ends_with(suffix));
+		}
+		CHECK(read_text(t.file("outside/data")) == "outside");
+		CHECK(read_text(t.file("outside/b/data")) == "outside");
+		CHECK(read_text(t.file("a/b/data")) == "inside");
+		CHECK_FALSE(temp_left(t.file(relative)));
+	}
+	CHECK(sfs::is_symlink(t.dir / "final"));
+	CHECK(sfs::is_symlink(t.dir / "first"));
+	CHECK(sfs::is_symlink(t.dir / "a/second"));
+}
+
+TEST_CASE("a folder link to outside the start is refused") {
+	temp_folder t("doctest_filesystem_below_escape.tmp");
+	temp_folder outside("doctest_filesystem_below_outside.tmp");
+	REQUIRE(fs::write(outside.file("data"), "outside").has_value());
+	REQUIRE(::symlink(outside.dir.c_str(), t.file("link").c_str()) == 0);
+	auto written = fs::replace_below(t.dir.native(), "link/data", "changed");
+	CHECK_FALSE(written.has_value());
+	CHECK(written.report().first_error_code() == diagnostics::code::link_refused);
+	auto read = fs::read_below(t.dir.native(), "link/data");
+	CHECK_FALSE(read.has_value());
+	CHECK(read.report().first_error_code() == diagnostics::code::link_refused);
+	CHECK(read_text(outside.file("data")) == "outside");
+	CHECK_FALSE(temp_left(outside.file("data")));
+}
+
+TEST_CASE("invalid relative paths are refused") {
+	temp_folder t("doctest_filesystem_below_invalid.tmp");
+	REQUIRE(sfs::create_directory(t.dir / "a"));
+	REQUIRE(fs::write(t.file("data"), "unchanged").has_value());
+	const std::vector<std::string> paths = {"", ".", "..", "./data", "a/../data",
+		"a//data", "a/", "/data", std::string("data\0extra", 10)};
+	for (const auto& relative : paths) {
+		CAPTURE(relative);
+		auto written = fs::replace_below(t.dir.native(), relative, "changed");
+		CHECK_FALSE(written.has_value());
+		CHECK(written.report().first_error_code() == diagnostics::code::invalid_argument);
+		auto read = fs::read_below(t.dir.native(), relative);
+		CHECK_FALSE(read.has_value());
+		CHECK(read.report().first_error_code() == diagnostics::code::invalid_argument);
+		CHECK(read_text(t.file("data")) == "unchanged");
+		CHECK_FALSE(temp_left(t.file("data")));
+		CHECK_FALSE(temp_left(t.file("a/data")));
+	}
+}
+
+TEST_CASE("a missing folder gives io_error without creating it") {
+	temp_folder t("doctest_filesystem_below_missing.tmp");
+	auto written = fs::replace_below(t.dir.native(), "missing/data", "content");
+	CHECK_FALSE(written.has_value());
+	CHECK(written.report().first_error_code() == diagnostics::code::io_error);
+	auto read = fs::read_below(t.dir.native(), "missing/data");
+	CHECK_FALSE(read.has_value());
+	CHECK(read.report().first_error_code() == diagnostics::code::io_error);
+	CHECK(sfs::is_empty(t.dir));
+}
+
+TEST_CASE("a final folder or FIFO is refused") {
+	temp_folder t("doctest_filesystem_below_special.tmp");
+	REQUIRE(sfs::create_directory(t.dir / "folder"));
+	REQUIRE(fs::write(t.file("folder/data"), "unchanged").has_value());
+	REQUIRE(::mkfifo(t.file("fifo").c_str(), 0600) == 0);
+	for (const std::string relative : {"folder", "fifo"}) {
+		CAPTURE(relative);
+		auto written = fs::replace_below(t.dir.native(), relative, "changed");
+		CHECK_FALSE(written.has_value());
+		CHECK(written.report().first_error_code() == diagnostics::code::link_refused);
+		auto read = fs::read_below(t.dir.native(), relative);
+		CHECK_FALSE(read.has_value());
+		CHECK(read.report().first_error_code() == diagnostics::code::link_refused);
+		CHECK(read_text(t.file("folder/data")) == "unchanged");
+		CHECK_FALSE(temp_left(t.file(relative)));
+	}
+	struct stat st{};
+	REQUIRE(::lstat(t.file("fifo").c_str(), &st) == 0);
+	CHECK(S_ISFIFO(st.st_mode));
+}
+
+// The file size limit of the process, so a longer write fails with EFBIG.
+struct file_size_limit {
+	struct rlimit old{};
+	struct sigaction old_action{};
+	explicit file_size_limit(rlim_t limit) {
+		REQUIRE(::getrlimit(RLIMIT_FSIZE, &old) == 0);
+		struct sigaction ignore{};
+		ignore.sa_handler = SIG_IGN;
+		REQUIRE(::sigaction(SIGXFSZ, &ignore, &old_action) == 0);
+		struct rlimit next = old;
+		next.rlim_cur = limit;
+		REQUIRE(::setrlimit(RLIMIT_FSIZE, &next) == 0);
+	}
+	~file_size_limit() {
+		(void)::setrlimit(RLIMIT_FSIZE, &old);
+		(void)::sigaction(SIGXFSZ, &old_action, nullptr);
+	}
+};
+
+TEST_CASE("a failed write gives its error number and leaves no temp file") {
+	temp_folder t("doctest_filesystem_below_write.tmp");
+	REQUIRE(fs::write(t.file("data"), "old").has_value());
+	auto written = [&] {
+		file_size_limit limit(3);
+		return fs::replace_below(t.dir.native(), "data", "new content");
+	}();
+	REQUIRE_FALSE(written.has_value());
+	CHECK(has_io_error(written.report()));
+	CHECK(written.report().error_attr(parser_strings::label::error_number)
+		== EFBIG);
+	CHECK(read_text(t.file("data")) == "old");
+	CHECK_FALSE(temp_left(t.file("data")));
+}
+
+TEST_CASE("no failed allocation of replace_below leaves a temp file") {
+	temp_folder t("doctest_filesystem_below_new.tmp");
+	for (const bool failing : { false, true }) {
+		CAPTURE(failing);
+		REQUIRE(fs::write(t.file("data"), "old").has_value());
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			std::size_t calls = 0;
+			bool success = false;
+			{
+				std::optional<file_size_limit> limit;
+				if (failing) limit.emplace(rlim_t{ 3 });
+				try {
+					allocation_scope allocations(nth);
+					auto r = fs::replace_below(t.dir.native(), "data",
+						"new content");
+					calls = new_calls;
+					success = r.has_value();
+				} catch (const std::bad_alloc&) {
+					calls = nth;
+				}
+			}
+			REQUIRE_FALSE(temp_left(t.file("data")));
+			CHECK(read_text(t.file("data"))
+				== (success ? "new content" : "old"));
+			if (calls < nth) {
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				break;
+			}
+		}
+	}
+}
+
+TEST_CASE("a link in the trusted start path is followed") {
+	temp_folder t("doctest_filesystem_below_start.tmp");
+	REQUIRE(sfs::create_directory(t.dir / "real"));
+	REQUIRE(::symlink(t.file("real").c_str(), t.file("link").c_str()) == 0);
+	REQUIRE(fs::replace_below(t.file("link"), "data", "content").has_value());
+	auto read = fs::read_below(t.file("link"), "data");
+	REQUIRE(read.has_value());
+	CHECK(read.value() == "content");
+	CHECK(read_text(t.file("real/data")) == "content");
+	CHECK(mode_of(t.file("real/data")) == 0600);
+	CHECK_FALSE(temp_left(t.file("real/data")));
+}
+
+}
+#endif
 
 TEST_SUITE("fs::replace") {
 

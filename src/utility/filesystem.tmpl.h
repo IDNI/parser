@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -276,20 +277,22 @@ namespace detail {
 
 // The error of a private folder or file: the path and the system error.
 inline void private_path_error(diagnostics::report& rep,
-	std::string_view msg, const path& p, int err)
+	std::string_view msg, const path& p, int err,
+	diagnostics::code code = diagnostics::code::io_error)
 {
 	using label = idni::parser_strings::label;
-	rep.error(diagnostics::code::io_error, msg,
+	rep.error(code, msg,
 		{ { label::path, to_utf8(p) },
 		  { label::error_number, static_cast<int_t>(err) } });
 }
 
 // The error of a private file when the system gives no error number.
 inline void private_path_error(diagnostics::report& rep,
-	std::string_view msg, const path& p)
+	std::string_view msg, const path& p,
+	diagnostics::code code = diagnostics::code::io_error)
 {
 	using label = idni::parser_strings::label;
-	rep.error(diagnostics::code::io_error, msg,
+	rep.error(code, msg,
 		{ { label::path, to_utf8(p) } });
 }
 
@@ -315,6 +318,72 @@ public:
 private:
 	file_handle f_;
 };
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// Deletes a temp file below an open folder, with no allocation, until keep().
+class temp_guard {
+public:
+	temp_guard(int folder, const path& name) : folder_(folder), name_(name) {}
+	~temp_guard() { (void)remove(); }
+	temp_guard(const temp_guard&) = delete;
+	temp_guard& operator=(const temp_guard&) = delete;
+	void keep() { armed_ = false; }
+	// Zero or the system error.
+	int remove() noexcept {
+		if (!std::exchange(armed_, false)) return 0;
+		return ::unlinkat(folder_, name_.c_str(), 0) == 0 ? 0 : errno;
+	}
+private:
+	int folder_;
+	const path& name_;
+	bool armed_ = true;
+};
+#endif
+
+inline path unique_suffix() {
+	static std::atomic<unsigned> counter{0};
+#ifdef _WIN32
+	wchar_t unique[40];
+	::swprintf(unique, 40, L"%lx.%x.%llx", ::GetCurrentProcessId(),
+		counter.fetch_add(1),
+		static_cast<unsigned long long>(::GetTickCount64()));
+	return unique;
+#else
+	return std::to_string(::getpid()) + "."
+		+ std::to_string(counter.fetch_add(1)) + "."
+		+ std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+#endif
+}
+
+inline bool relative_parts(const path& relative, std::vector<path>& parts,
+	diagnostics::report& rep)
+{
+	auto invalid = [&] {
+		private_path_error(rep, "invalid relative path", relative,
+			diagnostics::code::invalid_argument);
+		return false;
+	};
+	if (relative.empty() || relative.find(path::value_type{}) != path::npos)
+		return invalid();
+#ifdef _WIN32
+	const path separators = L"/\\";
+#else
+	const path separators = "/";
+#endif
+	for (size_t pos = 0; ; ) {
+		const size_t end = relative.find_first_of(separators, pos);
+		path part = relative.substr(pos, end == path::npos ? end : end - pos);
+		if (part.empty() || part == to_path(".") || part == to_path(".."))
+			return invalid();
+#ifdef _WIN32
+		if (part.find(L':') != path::npos || part.back() == L'.'
+				|| part.back() == L' ') return invalid();
+#endif
+		parts.push_back(std::move(part));
+		if (end == path::npos) return true;
+		pos = end + 1;
+	}
+}
 
 #ifndef _WIN32
 // The whole of @p text, also after a short write or a signal.
@@ -377,14 +446,9 @@ inline bool sync_folder(const path& dir) {
 inline bool write_flushed_temp(const path& p, std::string_view text,
 	path& temp)
 {
-	static std::atomic<unsigned> counter{ 0 };
 	HANDLE h = INVALID_HANDLE_VALUE;
 	for (int attempt = 0; attempt != 100; ++attempt) {
-		wchar_t unique[40];
-		::swprintf(unique, 40, L"%lx.%x.%llx", ::GetCurrentProcessId(),
-			counter.fetch_add(1),
-			static_cast<unsigned long long>(::GetTickCount64()));
-		temp = p + path(temp_infix.begin(), temp_infix.end()) + unique;
+		temp = p + path(temp_infix.begin(), temp_infix.end()) + unique_suffix();
 		h = ::CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr,
 			CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (h != INVALID_HANDLE_VALUE
@@ -409,6 +473,166 @@ inline bool write_flushed_temp(const path& p, std::string_view text,
 #endif
 
 } // namespace detail
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+namespace detail {
+
+inline void below_open_error(diagnostics::report& rep, int parent,
+	const path& name, const path& full, int error)
+{
+	struct stat st{};
+	const bool refused = ::fstatat(parent, name.c_str(), &st,
+		AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(st.st_mode);
+	private_path_error(rep, "failed to open path below start", full, error,
+		refused ? diagnostics::code::link_refused : diagnostics::code::io_error);
+}
+
+inline unique_handle walk_below(const path& start,
+	const std::vector<path>& parts, path& full, diagnostics::report& rep)
+{
+	full = start;
+	unique_handle folder(::open(start.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+	if (folder.get() < 0) {
+		private_path_error(rep, "failed to open start folder", full, errno);
+		return folder;
+	}
+	for (size_t i = 0; i + 1 < parts.size(); ++i) {
+		full += "/" + parts[i];
+		int access = O_RDONLY;
+#ifdef O_PATH
+		if (i + 2 < parts.size()) access = O_PATH;
+#endif
+		unique_handle next(::openat(folder.get(), parts[i].c_str(),
+			access | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+		if (next.get() < 0) {
+			const int error = errno;
+			struct stat st{};
+			const bool link = (error == ELOOP || error == ENOTDIR || error == EMLINK)
+				&& ::fstatat(folder.get(), parts[i].c_str(), &st,
+					AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode);
+			private_path_error(rep, "failed to open relative folder", full, error,
+				link ? diagnostics::code::link_refused : diagnostics::code::io_error);
+			return next;
+		}
+		folder = std::move(next);
+	}
+	full += "/" + parts.back();
+	return folder;
+}
+
+} // namespace detail
+#endif
+
+#ifndef _WIN32
+inline result<bool> replace_below(const path& start, const path& relative,
+	std::string_view content)
+{
+	result<bool> r;
+	std::vector<path> parts;
+	if (!detail::relative_parts(relative, parts, r.report())) return r;
+#ifdef __EMSCRIPTEN__
+	detail::private_path_error(r.report(), "operation is unsupported", start,
+		diagnostics::code::unsupported_operation);
+	return r;
+#else
+	path full;
+	auto folder = detail::walk_below(start, parts, full, r.report());
+	if (folder.get() < 0) return r;
+	const path& name = parts.back();
+	struct stat st{};
+	if (::fstatat(folder.get(), name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+		if (!S_ISREG(st.st_mode)) {
+			detail::private_path_error(r.report(), "path is not a regular file", full,
+				diagnostics::code::link_refused);
+			return r;
+		}
+	} else if (errno != ENOENT) {
+		detail::private_path_error(r.report(), "failed to examine target", full, errno);
+		return r;
+	}
+	path temp;
+	detail::unique_handle file;
+	for (unsigned attempt = 0; attempt < 100; ++attempt) {
+		temp = name + path(detail::temp_infix) + detail::unique_suffix();
+		file = detail::unique_handle(::openat(folder.get(), temp.c_str(),
+			O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+		if (file.get() >= 0 || errno != EEXIST) break;
+	}
+	if (file.get() < 0) {
+		detail::private_path_error(r.report(), "failed to create temp file", full, errno);
+		return r;
+	}
+	detail::temp_guard guard(folder.get(), temp);
+	auto fail = [&](std::string_view message, int error) {
+		const int remove_error = guard.remove();
+		detail::private_path_error(r.report(), message, full, error);
+		if (remove_error) detail::private_path_error(r.report(),
+			"failed to delete temp file", full, remove_error);
+		return std::move(r);
+	};
+	if (!detail::write_all(file.get(), content) || !detail::sync_fd(file.get()))
+		return fail("failed to write temp file to disk", errno);
+	if (const int error = file.reset())
+		return fail("failed to close temp file", error);
+	if (::renameat(folder.get(), temp.c_str(), folder.get(), name.c_str()) != 0)
+		return fail("failed to replace file", errno);
+	guard.keep();
+	if (!detail::sync_fd(folder.get())) {
+		detail::private_path_error(r.report(), "failed to sync target folder", full, errno);
+		return r;
+	}
+	return r.with_value(true);
+#endif
+}
+
+inline result<std::string> read_below(const path& start, const path& relative) {
+	result<std::string> r;
+	std::vector<path> parts;
+	if (!detail::relative_parts(relative, parts, r.report())) return r;
+#ifdef __EMSCRIPTEN__
+	detail::private_path_error(r.report(), "operation is unsupported", start,
+		diagnostics::code::unsupported_operation);
+	return r;
+#else
+	path full;
+	auto folder = detail::walk_below(start, parts, full, r.report());
+	if (folder.get() < 0) return r;
+	detail::unique_handle file(::openat(folder.get(), parts.back().c_str(),
+		O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY));
+	if (file.get() < 0) {
+		detail::below_open_error(r.report(), folder.get(), parts.back(), full, errno);
+		return r;
+	}
+	struct stat st{};
+	if (::fstat(file.get(), &st) != 0) {
+		detail::private_path_error(r.report(), "failed to examine file", full, errno);
+		return r;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		detail::private_path_error(r.report(), "path is not a regular file", full,
+			diagnostics::code::link_refused);
+		return r;
+	}
+	std::vector<char> buffer(1 << 16);
+	std::string content;
+	for (;;) {
+		const ssize_t n = ::read(file.get(), buffer.data(), buffer.size());
+		if (n < 0 && errno == EINTR) continue;
+		if (n < 0) {
+			detail::private_path_error(r.report(), "failed to read file", full, errno);
+			return r;
+		}
+		if (n == 0) break;
+		content.append(buffer.data(), static_cast<size_t>(n));
+	}
+	if (const int error = file.reset()) {
+		detail::private_path_error(r.report(), "failed to close file", full, error);
+		return r;
+	}
+	return r.with_value(std::move(content));
+#endif
+}
+#endif
 
 inline result<bool> replace(const path& p, std::string_view content) {
 	using label = idni::parser_strings::label;

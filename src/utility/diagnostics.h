@@ -65,6 +65,7 @@ enum class code : uint16_t {
 	invalid_utf8             = 20,
 	out_of_memory            = 21,
 	locked                   = 23,
+	link_refused             = 24,
 
 	// 01 band — warnings
 	/// A warning message.

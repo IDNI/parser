@@ -137,6 +137,7 @@ using id_t = idni::int_t;
 	X(invalid_utf8,             "Invalid UTF-8.") \
 	X(out_of_memory,            "Out of memory.") \
 	X(locked,                   "Locked.") \
+	X(link_refused,             "Link refused.") \
 	X(warning,                  "Warning.") \
 	X(info,                     "Info.") \
 	X(info_micros,              "Time.") \
