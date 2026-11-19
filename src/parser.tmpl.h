@@ -1925,7 +1925,7 @@ void parser<C, T>::direct_packs(const pnode& n, std::vector<pnode>& out) {
 		const lit<C, T>& elem = g[d.rec][0][1];
 		auto [it, fresh] = direct_walks_.try_emplace(
 			std::uint64_t(nt) << 32 | a);
-		std::vector<size_t>& ends = it->second;
+		std::vector<size_t>& ends = it->second.ends;
 		// the nested helper nodes of the list read one walk
 		if (fresh) {
 			ends.push_back(a);
@@ -1940,12 +1940,17 @@ void parser<C, T>::direct_packs(const pnode& n, std::vector<pnode>& out) {
 				if (++direct_steps_ > direct_budget_) direct_failed_ = true;
 			}
 		}
-		const auto e = std::lower_bound(ends.begin(), ends.end(), b);
-		if (direct_failed_ || e == ends.end() || *e != b) {
-			direct_failed_ = true;
-			return;
+		if (direct_failed_) return;
+		size_t& i = it->second.last;
+		if (i && ends[i - 1] == b) --i;
+		else if (i >= ends.size() || ends[i] != b) {
+			const auto e = std::lower_bound(ends.begin(), ends.end(), b);
+			if (e == ends.end() || *e != b) {
+				direct_failed_ = true;
+				return;
+			}
+			i = static_cast<size_t>(e - ends.begin());
 		}
-		const size_t i = static_cast<size_t>(e - ends.begin());
 		const bool base = d.null_base ? i == 0 : i == 1;
 		const bool rec = i >= (d.null_base ? size_t{1} : size_t{2});
 		if (!base && !rec) {
