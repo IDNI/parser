@@ -125,6 +125,11 @@ result<bool> replace_below(const path& start, const path& relative,
 /// Reads a regular file below a trusted folder, with no link in
 /// @p relative. The refusals are those of replace_below().
 result<std::string> read_below(const path& start, const path& relative);
+
+/// Creates private folders below a trusted folder, with no link in
+/// @p relative. The refusals are those of replace_below(), and
+/// docs/filesystem.md gives the modes.
+result<bool> create_private_dirs_below(const path& start, const path& relative);
 #endif
 
 /**

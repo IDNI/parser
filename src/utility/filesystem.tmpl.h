@@ -488,7 +488,8 @@ inline void below_open_error(diagnostics::report& rep, int parent,
 }
 
 inline unique_handle walk_below(const path& start,
-	const std::vector<path>& parts, path& full, diagnostics::report& rep)
+	const std::vector<path>& parts, path& full, diagnostics::report& rep,
+	bool create = false)
 {
 	full = start;
 	unique_handle folder(::open(start.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
@@ -496,11 +497,39 @@ inline unique_handle walk_below(const path& start,
 		private_path_error(rep, "failed to open start folder", full, errno);
 		return folder;
 	}
-	for (size_t i = 0; i + 1 < parts.size(); ++i) {
+	const size_t count = parts.size() - (create ? 0 : 1);
+	for (size_t i = 0; i < count; ++i) {
 		full += "/" + parts[i];
+		if (create) {
+			const bool made = ::mkdirat(folder.get(), parts[i].c_str(), 0700) == 0;
+			if (!made && errno != EEXIST) {
+				private_path_error(rep, "failed to create relative folder", full, errno);
+				return unique_handle{};
+			}
+			if (made) {
+				struct stat st{};
+				if (::fstatat(folder.get(), parts[i].c_str(), &st,
+						AT_SYMLINK_NOFOLLOW) != 0) {
+					private_path_error(rep, "failed to examine new folder", full, errno);
+					return unique_handle{};
+				}
+				if (!S_ISDIR(st.st_mode)) {
+					private_path_error(rep, "new folder is not a directory", full, ENOTDIR,
+						S_ISLNK(st.st_mode) ? diagnostics::code::link_refused
+							: diagnostics::code::io_error);
+					return unique_handle{};
+				}
+				// With a restrictive umask, the open fails before the repair.
+				if ((st.st_mode & 07777) != 0700 && ::fchmodat(folder.get(),
+						parts[i].c_str(), 0700, AT_SYMLINK_NOFOLLOW) != 0) {
+					private_path_error(rep, "failed to set new folder mode", full, errno);
+					return unique_handle{};
+				}
+			}
+		}
 		int access = O_RDONLY;
 #ifdef O_PATH
-		if (i + 2 < parts.size()) access = O_PATH;
+		if (create || i + 1 < count) access = O_PATH;
 #endif
 		unique_handle next(::openat(folder.get(), parts[i].c_str(),
 			access | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
@@ -516,7 +545,7 @@ inline unique_handle walk_below(const path& start,
 		}
 		folder = std::move(next);
 	}
-	full += "/" + parts.back();
+	if (!create) full += "/" + parts.back();
 	return folder;
 }
 
@@ -524,6 +553,22 @@ inline unique_handle walk_below(const path& start,
 #endif
 
 #ifndef _WIN32
+inline result<bool> create_private_dirs_below(const path& start, const path& relative) {
+	result<bool> r;
+	std::vector<path> parts;
+	if (!detail::relative_parts(relative, parts, r.report())) return r;
+#ifdef __EMSCRIPTEN__
+	detail::private_path_error(r.report(), "operation is unsupported", start,
+		diagnostics::code::unsupported_operation);
+	return r;
+#else
+	path full;
+	auto folder = detail::walk_below(start, parts, full, r.report(), true);
+	if (folder.get() < 0) return r;
+	return r.with_value(true);
+#endif
+}
+
 inline result<bool> replace_below(const path& start, const path& relative,
 	std::string_view content)
 {

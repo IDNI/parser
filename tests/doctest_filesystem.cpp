@@ -296,6 +296,104 @@ TEST_CASE("a link in the trusted start path is followed") {
 	CHECK_FALSE(temp_left(t.file("real/data")));
 }
 
+TEST_CASE("new private folders have mode 0700 regardless of umask") {
+	temp_folder t("doctest_filesystem_below_create_modes.tmp");
+	REQUIRE(sfs::create_directory(t.dir / "existing"));
+	REQUIRE(::chmod(t.file("existing").c_str(), 0751) == 0);
+	struct mask_guard {
+		mode_t previous = ::umask(0777);
+		~mask_guard() { ::umask(previous); }
+	};
+	{
+		mask_guard mask;
+		REQUIRE(fs::create_private_dirs_below(t.dir.native(), "existing/a/b").has_value());
+	}
+	CHECK(mode_of(t.file("existing")) == 0751);
+	CHECK(mode_of(t.file("existing/a")) == 0700);
+	CHECK(mode_of(t.file("existing/a/b")) == 0700);
+	REQUIRE(fs::create_private_dirs_below(t.dir.native(), "existing/a/b").has_value());
+	CHECK(mode_of(t.file("existing")) == 0751);
+	REQUIRE(fs::replace_below(t.dir.native(), "existing/a/b/data", "content").has_value());
+	CHECK(read_text(t.file("existing/a/b/data")) == "content");
+}
+
+TEST_CASE("private folder creation refuses links and files in a part") {
+	temp_folder t("doctest_filesystem_below_create_refused.tmp");
+	temp_folder outside("doctest_filesystem_below_create_outside.tmp");
+	REQUIRE(sfs::create_directory(t.dir / "a"));
+	REQUIRE(fs::write(outside.file("sentinel"), "outside").has_value());
+	REQUIRE(::symlink(outside.dir.c_str(), t.file("link").c_str()) == 0);
+	REQUIRE(::symlink(outside.dir.c_str(), t.file("a/link").c_str()) == 0);
+	for (const std::string relative : {"link/new", "a/link/new", "link"}) {
+		CAPTURE(relative);
+		auto r = fs::create_private_dirs_below(t.dir.native(), relative);
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::link_refused);
+		const auto path = r.report().error_text_attr(parser_strings::label::path);
+		REQUIRE(path.has_value());
+		CHECK(path->ends_with("/link"));
+		CHECK_FALSE(sfs::exists(outside.dir / "new"));
+		CHECK(read_text(outside.file("sentinel")) == "outside");
+	}
+	REQUIRE(fs::write(t.file("file"), "unchanged").has_value());
+	for (const std::string relative : {"file", "file/child"}) {
+		auto r = fs::create_private_dirs_below(t.dir.native(), relative);
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::io_error);
+		CHECK(read_text(t.file("file")) == "unchanged");
+	}
+}
+
+TEST_CASE("private folder creation checks relative paths before creating anything") {
+	temp_folder t("doctest_filesystem_below_create_invalid.tmp");
+	const std::vector<std::string> paths = {"", "..", "../escape", t.file("absolute"),
+		"a/../b", "a//b", "a/", ".", std::string("a\0b", 3)};
+	for (const auto& relative : paths) {
+		CAPTURE(relative);
+		auto r = fs::create_private_dirs_below(t.dir.native(), relative);
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::invalid_argument);
+		CHECK(r.report().error_text_attr(parser_strings::label::path) == relative);
+		CHECK(sfs::is_empty(t.dir));
+	}
+}
+
+#if defined(__linux__) && defined(O_PATH)
+TEST_CASE("an existing last folder needs no read permission for creation") {
+	temp_folder t("doctest_filesystem_below_search_only.tmp");
+	REQUIRE(sfs::create_directory(t.dir / "last"));
+	REQUIRE(::chmod(t.file("last").c_str(), 0311) == 0);
+	auto r = fs::create_private_dirs_below(t.dir.native(), "last");
+	const mode_t mode = mode_of(t.file("last"));
+	REQUIRE(::chmod(t.file("last").c_str(), 0700) == 0);
+	CHECK(r.has_value());
+	CHECK(mode == 0311);
+}
+#endif
+
+TEST_CASE("two threads can create the same private folders") {
+	temp_folder t("doctest_filesystem_below_create_threads.tmp");
+	std::atomic<unsigned> ready{0};
+	std::atomic<bool> start{false};
+	bool first = false, second = false;
+	auto create = [&](bool& success) {
+		++ready;
+		while (!start.load()) std::this_thread::yield();
+		success = fs::create_private_dirs_below(t.dir.native(), "a/b/c").has_value();
+	};
+	std::thread a(create, std::ref(first)), b(create, std::ref(second));
+	while (ready.load() != 2) std::this_thread::yield();
+	start = true;
+	a.join();
+	b.join();
+	REQUIRE(first);
+	REQUIRE(second);
+	for (const std::string relative : {"a", "a/b", "a/b/c"})
+		CHECK(mode_of(t.file(relative)) == 0700);
+	REQUIRE(fs::replace_below(t.dir.native(), "a/b/c/data", "content").has_value());
+	CHECK(read_text(t.file("a/b/c/data")) == "content");
+}
+
 }
 #endif
 
@@ -394,6 +492,66 @@ TEST_CASE("two writers never mix their content") {
 	const std::string last = read_text(p);
 	CHECK((last == a || last == b));
 	CHECK_FALSE(temp_left(p));
+}
+
+TEST_CASE("a folder swap cannot redirect replace_below") {
+#ifdef __EMSCRIPTEN__
+	MESSAGE("The no-link calls require a native POSIX file system.");
+#else
+	temp_folder t("doctest_filesystem_below_race.tmp");
+	temp_folder outside("doctest_filesystem_below_race_outside.tmp");
+	REQUIRE(sfs::create_directories(t.dir / "live/inner"));
+	REQUIRE(sfs::create_directory(outside.dir / "inner"));
+	REQUIRE(fs::write(outside.file("inner/existing"), "outside").has_value());
+	const fs::path live = t.file("live"), parked = t.file("parked");
+	std::atomic<bool> ready{false}, proceed{false}, stop{false}, swap_failed{false};
+	unsigned swaps = 0;
+	std::thread swapper([&] {
+		do {
+			if (::rename(live.c_str(), parked.c_str()) != 0
+					|| ::symlink(outside.dir.c_str(), live.c_str()) != 0) {
+				swap_failed = true;
+				break;
+			}
+			ready = true;
+			// the first write proves that a planted link redirects nothing
+			while (!proceed.load() && !stop.load()) std::this_thread::yield();
+			std::this_thread::yield();
+			if (::unlink(live.c_str()) != 0 || ::rename(parked.c_str(), live.c_str()) != 0) {
+				swap_failed = true;
+				break;
+			}
+			++swaps;
+		} while (!stop.load());
+		ready = true;
+	});
+	while (!ready.load()) std::this_thread::yield();
+	bool bad_result = false;
+	for (unsigned i = 0; i < 2000; ++i) {
+		const fs::path relative = i % 2 ? "live/inner/new" : "live/inner/existing";
+		auto r = fs::replace_below(t.dir.native(), relative, "inside");
+		if (!r.has_value()) {
+			const auto code = r.report().first_error_code();
+			if (code != diagnostics::code::link_refused && code != diagnostics::code::io_error)
+				bad_result = true;
+		}
+		proceed = true;
+	}
+	stop = true;
+	proceed = true;
+	swapper.join();
+	CHECK_FALSE(swap_failed.load());
+	CHECK(swaps > 0);
+	CHECK_FALSE(bad_result);
+	CHECK(read_text(outside.file("inner/existing")) == "outside");
+	CHECK_FALSE(sfs::exists(outside.dir / "inner/new"));
+	size_t entries = 0;
+	for ([[maybe_unused]] const auto& entry : sfs::recursive_directory_iterator(outside.dir))
+		++entries;
+	CHECK(entries == 2);
+	CHECK_FALSE(temp_left(t.file("live/inner/existing")));
+	CHECK_FALSE(temp_left(outside.file("inner/existing")));
+#endif
 }
 #endif
 
