@@ -229,6 +229,7 @@ Click on a type name in this list to see the detailed documentation of its API:
 ### Classes and structs usable for building command line interfaces
 
 - [repl](docs/repl.md) - gives a terminal REPL UI. It supports only Linux now
+- [`repl_client_evaluator_base`](docs/repl_client_evaluator.md) - the evaluator of a REPL client that runs its statements on a REPL server
 - term_colors - gives terminal color escape codes
 
 ### Functions
