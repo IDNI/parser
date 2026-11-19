@@ -90,7 +90,7 @@ The relative path must be nonempty and must not be absolute. On POSIX, `/` separ
 | Empty or absolute relative path, empty part, `.`, `..`, or NUL | `code::invalid_argument` |
 | Symbolic link in a relative folder or at the final name | `code::link_refused` |
 | Final name is not a regular file, for example a folder or FIFO | `code::link_refused` |
-| Missing folder or failed system call | `code::io_error` |
+| Missing folder, file in a relative folder part, or failed system call | `code::io_error` |
 | Emscripten, after the relative path check passes | `code::unsupported_operation` |
 
 For a walk refusal, `label::path` holds the start and the relative parts through the refused part. For example, a link at `first` in `first/b/data` gives a path that ends with `/first`. Invalid relative paths give the relative path in `label::path`. Emscripten gives the start path. Other file errors name the target path. A failed system call also gives its error number in `label::error_number`.
@@ -213,6 +213,7 @@ The lock file stays after the release. A removal of the file races with a new lo
 Limits:
 
 - Only the last part of the path is checked for a symbolic link. A symbolic link in a parent folder is followed.
+- To refuse a link in each folder below a trusted folder, use `replace_below`, `read_below`, and `create_private_dirs_below`.
 - No lock on a network file system is promised.
 - WebAssembly has one process and no real lock, so `try_lock` always fails there.
 
