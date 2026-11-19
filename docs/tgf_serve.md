@@ -222,6 +222,16 @@ The client parses each REPL line itself. `load "f"` and `parse file "f"`
 read the file on the client and send its text; the server never reads a
 path a client gives. `quit` ends the client and leaves the session alive.
 
+The client refuses some lines itself and sends nothing: a JSON line longer
+than the line limit, a line with a CR, an LF or a NUL inside, and a `load`
+or `parse_file` request whose file it cannot read. With `--json` the
+client writes one error line with the `id` of the request, or `null` when
+it cannot read the id. Then it reads the next line. In the REPL, the
+statement fails and the next statement runs. The link stays open.
+
+`tgf connect` uses the shared client evaluator. See
+[repl_client_evaluator_base](repl_client_evaluator.md).
+
 An attach prints the answers the session buffered while no client was
 attached before the first prompt, under one `earlier answers:` header,
 with the same renderer as a normal answer.

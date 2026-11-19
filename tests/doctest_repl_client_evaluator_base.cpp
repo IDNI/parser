@@ -55,6 +55,26 @@ private:
 	std::shared_ptr<peer_state> peer;
 };
 
+dg::result<std::unique_ptr<line_transport>> open_fake(
+	std::shared_ptr<peer_state> peer, const connect_options& client, htref& first)
+{
+	std::unique_ptr<line_transport> link = std::make_unique<fake_transport>(peer);
+	std::string line;
+	if (link->read_line(line) != read_status::ok) {
+		link->close();
+		return dg::error<std::unique_ptr<line_transport>>(
+			dg::code::io_error, "first read failed");
+	}
+	auto parsed = json_parse_line(line, client.read);
+	if (!parsed.has_value() || !parsed.value()) {
+		link->close();
+		return dg::error<std::unique_ptr<line_transport>>(
+			dg::code::parse_error, "invalid first response");
+	}
+	first = jt::geth(parsed.value());
+	return dg::result<std::unique_ptr<line_transport>>(std::move(link));
+}
+
 using evaluator = repl_evaluator_base<tgf_repl_parser, tgf_repl_parser::statement>;
 template <typename E = evaluator>
 struct test_client : repl_client_evaluator_base<tgf_repl_parser,
@@ -97,21 +117,7 @@ protected:
 		const connect_options& client, std::string_view cmd, htref& first) override
 	{
 		command = cmd;
-		std::unique_ptr<line_transport> link = std::make_unique<fake_transport>(peer);
-		std::string line;
-		if (link->read_line(line) != read_status::ok) {
-			link->close();
-			return dg::error<std::unique_ptr<line_transport>>(
-				dg::code::io_error, "first read failed");
-		}
-		auto parsed = json_parse_line(line, client.read);
-		if (!parsed.has_value() || !parsed.value()) {
-			link->close();
-			return dg::error<std::unique_ptr<line_transport>>(
-				dg::code::parse_error, "invalid first response");
-		}
-		first = jt::geth(parsed.value());
-		return dg::result<std::unique_ptr<line_transport>>(std::move(link));
+		return open_fake(peer, client, first);
 	}
 	opening accept_opening(tref response, dg::report& rep) override {
 		if (reject) {
@@ -177,6 +183,45 @@ struct custom_test_client : test_client<custom_evaluator> {
 	tref state() const override { return server_state(); }
 };
 
+// The example client of docs/repl_client_evaluator.md.
+using example_client_base = repl_client_evaluator_base<tgf_repl_parser,
+	tgf_repl_parser::statement>;
+
+struct example_client : example_client_base {
+	using example_client_base::example_client_base;
+
+protected:
+	dg::result<void> render_result(const cmd_result& result,
+		std::ostream& out) override
+	{
+		out << result.cmd << ' ' << jt::get(result.data->get()).to_str() << '\n';
+		return {};
+	}
+	std::string prompt_text() const override {
+		const std::string* node = format::json::string_member(
+			server_state(), "node");
+		return (node ? *node : std::string("-")) + "> ";
+	}
+};
+
+// The example client with a fake server in place of line_client_open().
+struct fake_example_client : example_client {
+	fake_example_client(std::ostream& out, std::shared_ptr<peer_state> p)
+		: example_client(out, repl_base_options{ .colors = false },
+			repl_history_policy{}), peer(std::move(p)) {}
+	using example_client::prompt_text;
+
+protected:
+	dg::result<std::unique_ptr<line_transport>> open_transport(
+		const connect_options& client, std::string_view, htref& first) override
+	{
+		return open_fake(peer, client, first);
+	}
+
+private:
+	std::shared_ptr<peer_state> peer;
+};
+
 struct stream_capture {
 	std::ostringstream output;
 	std::streambuf* cout_buffer = std::cout.rdbuf(output.rdbuf());
@@ -226,6 +271,30 @@ TEST_CASE("client open keeps hello and state with a custom evaluator base") {
 	CHECK(*format::json::string_member(client.state(), "node") == "one");
 	CHECK_FALSE(client.take_report().has_error());
 	CHECK(peer->closes == 0);
+}
+
+TEST_CASE("example client renders an eval result and prompts with the new state") {
+	std::ostringstream out;
+	auto peer = std::make_shared<peer_state>();
+	fake_example_client client(out, peer);
+	REQUIRE(client.open(connect_options{}));
+	CHECK(client.prompt_text() == "one> ");
+	eval_result answer;
+	cmd_result version;
+	version.cmd = "version";
+	version.data = jt::geth(jt::build_object({
+		jt::build_pair("v", jt::build_integer(1)) }));
+	answer.results.push_back(std::move(version));
+	peer->answers.push_back(jt::get(json_eval_response(jt::build_integer(1),
+		answer, jt::build_object({
+			jt::build_pair("node", jt::build_string("two")) }))).to_str());
+	auto result = client.eval("version");
+	REQUIRE(result.has_value());
+	CHECK(result.value() == 0);
+	CHECK(peer->sent == std::vector<std::string>{
+		R"({"id":1,"cmd":"eval","src":"version"})" });
+	CHECK(out.str() == "version {\"v\":1}\n");
+	CHECK(client.prompt_text() == "two> ");
 }
 
 TEST_CASE("client rejects missing or invalid hello and closes the link") {

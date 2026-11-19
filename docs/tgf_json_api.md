@@ -366,9 +366,13 @@ The exit code is `1` when the status is `error`, else `0`.
   the `hello` line of the session. With a grammar file, the answer of
   its `load` follows. A `load` or `parse_file` request with `file` reads
   the file on the client and sends its text. A line that is no JSON goes
-  to the session unchanged. When that line holds a line end or a NUL
-  byte, the client sends nothing, writes one error line with `"id":null`
-  and reads the next line.
+  to the session unchanged. The client refuses a line that it cannot send,
+  for example a line with a line end or a NUL byte inside, and writes a
+  local error line,
+  `{"id":..,"status":"error","state":{..},"report":{..}}`. The `id` is
+  the id of the request, or `null` when the client cannot read it. The
+  loop then reads the next line. `connect` uses the shared client
+  evaluator, see [repl_client_evaluator_base](repl_client_evaluator.md).
 - `serve --json` writes `{"listening":{"kind":"tcp","port":<port>}}`
   first, with `"secure":true` under `--tls`, then one line per server
   event: `{"t":..,"dir":"event","event":..,"session":..}`, with
