@@ -33,7 +33,7 @@ fi
 if [ ! -f "$EMSCRIPTEN_BUILD/CMakeCache.txt" ]; then
 	echo "Configuring emscripten build..."
 	cmake -B "$EMSCRIPTEN_BUILD" --preset release-wasm \
-		-DTAU_PARSER_BUILD_EMSCRIPTEN=ON
+		-DTAU_PARSER_BUILD_EMSCRIPTEN=ON "$@"
 fi
 
 JOBS="$(dep_jobs)"
@@ -68,7 +68,7 @@ for (const [langId, entry] of Object.entries(grammars)) {
 
 # --- compile the extension's TypeScript -------------------------------------
 echo "Installing extension dependencies and compiling TypeScript..."
-( cd "$EXT_DIR" && npm install && npx tsc -p . )
+( cd "$EXT_DIR" && npm ci && npm run compile )
 
 # --- smoke test --------------------------------------------------------------
 echo "Running WASM smoke test..."
@@ -77,6 +77,7 @@ node "$TOP/tests/syntax_highlighting/test_syntax_highlighting.mjs" "$EXT_DIR"
 echo ""
 echo "Extension ready at: $EXT_DIR"
 echo "To install, symlink:"
+echo "  ~/.vscode/extensions/tgf        -> $EXT_DIR"
 echo "  ~/.cursor/extensions/tgf        -> $EXT_DIR"
 echo "  ~/.cursor-server/extensions/tgf -> $EXT_DIR"
 echo "Remove an old tgf-syntax-highlighting link, else both extensions load."
