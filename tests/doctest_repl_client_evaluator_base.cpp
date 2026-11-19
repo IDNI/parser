@@ -118,7 +118,8 @@ protected:
 			rep.error(dg::code::invalid_argument, "custom hello refused");
 			return opening::reject;
 		}
-		if (replay && jt::get(response).find("buffered")) return opening::replay;
+		if (replay && response && jt::get(response).find("buffered"))
+			return opening::replay;
 		return base::accept_opening(response, rep);
 	}
 	void open_failed(dg::report& rep) override {
@@ -130,7 +131,7 @@ protected:
 			repl_client_request{ repl_client_line(R"({"cmd":"version"})"), false });
 		return base::request_of(statement);
 	}
-	dg::result<void> prepare_request(repl_client_line& line) override {
+	dg::result<void> prepare_request(repl_client_line& line, htref&) override {
 		if (prepare_error) return dg::error<void>(dg::code::invalid_argument, "request refused");
 		if (add_field && !line.empty() && line.back() == '}')
 			line.insert(line.size() - 1, R"(,"note":"s")");

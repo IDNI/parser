@@ -498,6 +498,10 @@ struct messages {
 		"This system cannot resolve a non-ASCII host name";
 	static constexpr sv connect_server_failed  =
 		"Could not connect to the server";
+	static constexpr sv statement_outside_input =
+		"The statement is outside the parsed input.";
+	static constexpr sv answer_without_result  =
+		"The server answer has no command result.";
 	// line net
 	static constexpr sv net_bad_address        =
 		"Invalid server address, use <scheme>://<host>[:<port>], "

@@ -10,10 +10,15 @@
 #include "../src/tgf/tgf_cli.h"
 #include "../src/tgf/tgf_connect.h"
 #include "../src/tgf/tgf_serve.h"
+#include "../src/tgf/repl_client_evaluator.h"
 #include "format/json/json.h"
 #include "net/line_test_peer.h"
+#include "net/line_transport.h"
+#include "utility/repl_client_evaluator_base.h"
 
 #include <chrono>
+#include <deque>
+#include <memory>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -669,6 +674,204 @@ TEST_CASE("connect: prints the answers buffered before an attach") {
 	// The server holds the session log open, so stop it before the remove.
 	f.proc.stop();
 	std::filesystem::remove_all(dir);
+}
+
+namespace {
+
+struct fake_peer {
+	std::deque<std::string> answers;
+	std::vector<std::string> sent;
+	size_t closes = 0;
+	size_t destroyed = 0;
+};
+
+struct fake_transport : line_transport {
+	explicit fake_transport(std::shared_ptr<fake_peer> p) : peer(std::move(p)) {}
+	~fake_transport() override { ++peer->destroyed; }
+	read_status read_line(std::string& line) override {
+		if (peer->answers.empty()) return read_status::closed;
+		line = std::move(peer->answers.front());
+		peer->answers.pop_front();
+		return read_status::ok;
+	}
+	bool peer_closed() override { return false; }
+	void close() override { ++peer->closes; }
+	void set_limits(const line_limits&) override {}
+protected:
+	bool write_line(std::string_view line) override {
+		peer->sent.emplace_back(line);
+		return true;
+	}
+private:
+	std::shared_ptr<fake_peer> peer;
+};
+
+// The tgf client on a fake link: the first answer is the opening line.
+struct fake_client : repl_client_evaluator {
+	fake_client(std::ostream& out, std::shared_ptr<fake_peer> p, bool json)
+		: repl_client_evaluator(out, repl_options(json, false)),
+		  peer(std::move(p)) {}
+	using repl_client_evaluator::transport;
+	std::string command;
+
+protected:
+	diagnostics::result<std::unique_ptr<line_transport>> open_transport(
+		const connect_options&, std::string_view cmd, htref& first) override
+	{
+		command = cmd;
+		auto link = std::make_unique<fake_transport>(peer);
+		std::string line;
+		REQUIRE(link->read_line(line) == read_status::ok);
+		first = jt::geth(jt::get(std::string_view(line)).value());
+		return diagnostics::result<std::unique_ptr<line_transport>>(
+			std::move(link));
+	}
+
+private:
+	std::shared_ptr<fake_peer> peer;
+};
+
+constexpr const char* fake_hello =
+	R"({"hello":{"session":"fake"},"state":{}})";
+constexpr const char* fake_version =
+	R"({"cmd":"version","status":"ok","result":{"version":"fake-version"}})";
+
+std::vector<std::string> lines_of(const std::string& text) {
+	std::vector<std::string> lines;
+	std::istringstream in(text);
+	for (std::string l; std::getline(in, l); ) lines.push_back(l);
+	return lines;
+}
+
+} // namespace
+
+TEST_CASE("connect --json: a refused line gets one error and the link stays") {
+	auto peer = std::make_shared<fake_peer>();
+	peer->answers = { fake_hello, R"({"id":2,"status":"ok"})" };
+	std::ostringstream sink;
+	fake_client remote(sink, peer, true);
+	REQUIRE(remote.open_session(client_of({})));
+	auto* link = remote.transport();
+	// A NUL byte makes the transport refuse the line before a write.
+	std::istringstream in(std::string("{\"id\":1}\0x\n", 11)
+		+ "{\"id\":2,\"cmd\":\"version\"}\n");
+	CHECK(remote.run_json(in) == 0);
+	CHECK(remote.transport() == link);
+	CHECK(peer->closes == 0);
+	CHECK(peer->sent == std::vector<std::string>{
+		R"({"id":2,"cmd":"version"})" });
+	const auto lines = lines_of(sink.str());
+	REQUIRE(lines.size() == 3);
+	CHECK(member(parse_line(lines[0]), "hello") != nullptr);
+	const auto error = parse_line(lines[1]);
+	CHECK(member(error, "id")->is_null());
+	CHECK(member(error, "status")->get_string() == "error");
+	CHECK(member(parse_line(lines[2]), "id")->get_number() == 2);
+}
+
+TEST_CASE("connect --json: a failed file read keeps the request id") {
+	auto peer = std::make_shared<fake_peer>();
+	peer->answers = { fake_hello };
+	std::ostringstream sink;
+	fake_client remote(sink, peer, true);
+	REQUIRE(remote.open_session(client_of({})));
+	auto* link = remote.transport();
+	std::istringstream in(R"({"id":7,"cmd":"load","file":""})" "\n"
+		R"({"id":8,"cmd":"parse_file","file":""})" "\n");
+	CHECK(remote.run_json(in) == 0);
+	CHECK(remote.transport() == link);
+	CHECK(peer->sent.empty());
+	const auto lines = lines_of(sink.str());
+	REQUIRE(lines.size() == 3);
+	const auto load = parse_line(lines[1]);
+	CHECK(member(load, "id")->get_number() == 7);
+	CHECK(member(load, "status")->get_string() == "error");
+	const auto parse = parse_line(lines[2]);
+	CHECK(member(parse, "id")->get_number() == 8);
+	CHECK(member(parse, "status")->get_string() == "error");
+}
+
+TEST_CASE("connect --json: an answer that is no JSON keeps the request id") {
+	auto peer = std::make_shared<fake_peer>();
+	peer->answers = { fake_hello, "not json" };
+	std::ostringstream sink;
+	fake_client remote(sink, peer, true);
+	REQUIRE(remote.open_session(client_of({})));
+	std::istringstream in(R"({"id":9,"cmd":"version"})" "\n");
+	CHECK(remote.run_json(in) == 0);
+	const auto lines = lines_of(sink.str());
+	REQUIRE(lines.size() == 2);
+	const auto error = parse_line(lines[1]);
+	CHECK(member(error, "id")->get_number() == 9);
+	CHECK(member(error, "status")->get_string() == "error");
+}
+
+TEST_CASE("connect: a new session without hello fails and closes the link") {
+	auto peer = std::make_shared<fake_peer>();
+	peer->answers = { fake_version, fake_hello };
+	std::ostringstream sink;
+	fake_client remote(sink, peer, false);
+	CHECK_FALSE(remote.open_session(client_of({})));
+	CHECK(remote.command == "new");
+	CHECK(remote.take_report().has_error());
+	CHECK(remote.transport() == nullptr);
+	CHECK(remote.session_id().empty());
+	CHECK(peer->closes == 1);
+	CHECK(peer->destroyed == 1);
+	CHECK(peer->answers.size() == 1);
+	CHECK(sink.str().empty());
+}
+
+TEST_CASE("connect: a failed attach prints the buffered answers and cleans up") {
+	diagnostics::report unknown;
+	unknown.error(diagnostics::code::invalid_argument,
+		parser_strings::messages::unknown_session);
+	auto peer = std::make_shared<fake_peer>();
+	peer->answers = { fake_version, jt::get(tgf_repl_evaluator_base::
+		error_response(jt::_null(), unknown)).to_str() };
+	std::ostringstream sink, err;
+	fake_client remote(sink, peer, false);
+	auto old = std::cerr.rdbuf(err.rdbuf());
+	const bool opened = remote.open_session(client_of({}, "abc"));
+	std::cerr.rdbuf(old);
+	CHECK_FALSE(opened);
+	CHECK(err.str().find(parser_strings::messages::unknown_session)
+		!= std::string::npos);
+	CHECK(remote.command == "attach");
+	CHECK(report_text(remote.take_report()).find(
+		parser_strings::messages::connect_failed) != std::string::npos);
+	CHECK(remote.transport() == nullptr);
+	CHECK(remote.session_id().empty());
+	CHECK(peer->closes == 1);
+	CHECK(peer->destroyed == 1);
+	CHECK(sink.str() == "earlier answers:\nfake-version\n");
+}
+
+TEST_CASE("connect: an attach skips a buffered line that is no JSON") {
+	auto peer = std::make_shared<fake_peer>();
+	peer->answers = { fake_version, "not json", fake_version, fake_hello };
+	std::ostringstream sink;
+	fake_client remote(sink, peer, false);
+	REQUIRE(remote.open_session(client_of({}, "abc")));
+	CHECK(remote.session_id() == "fake");
+	CHECK(remote.transport() != nullptr);
+	CHECK(sink.str() == "earlier answers:\nfake-version\nfake-version\n");
+	CHECK_FALSE(remote.take_report().has_error());
+}
+
+TEST_CASE("connect --json: the hello line is written one time") {
+	auto peer = std::make_shared<fake_peer>();
+	peer->answers = { fake_version, fake_hello };
+	std::ostringstream sink;
+	fake_client remote(sink, peer, true);
+	REQUIRE(remote.open_session(client_of({}, "abc")));
+	std::istringstream first(""), second("");
+	CHECK(remote.run_json(first) == 0);
+	CHECK(remote.run_json(second) == 0);
+	const auto lines = lines_of(sink.str());
+	REQUIRE(lines.size() == 2);
+	CHECK(member(parse_line(lines[0]), "cmd")->get_string() == "version");
+	CHECK(member(parse_line(lines[1]), "hello") != nullptr);
 }
 
 #ifdef TAU_TEST_HAS_TGF_CONNECT
