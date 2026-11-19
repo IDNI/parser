@@ -33,6 +33,8 @@
 
 #include <boost/asio.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core/flat_buffer.hpp>
+#include <boost/beast/websocket.hpp>
 
 using namespace idni;
 using namespace idni::format;
@@ -167,6 +169,200 @@ static std::string hello_session(const htref& v) {
 	auto s = member(hello, "session");
 	REQUIRE(s != nullptr);
 	return std::string(s->get_string());
+}
+
+
+namespace beast = boost::beast;
+
+struct serve_ws_client {
+	serve_ws_client(uint16_t port, const std::string& origin = "") {
+		if (!origin.empty()) ws.set_option(
+			beast::websocket::stream_base::decorator(
+				[origin](beast::websocket::request_type& req) {
+					req.set(beast::http::field::origin, origin);
+				}));
+		REQUIRE_FALSE(run([&](auto done) {
+			ws.next_layer().async_connect(tcp::endpoint(
+				ba::ip::make_address("127.0.0.1"), port), done);
+		}));
+		handshake_error = run([&](auto done) {
+			ws.async_handshake(response, "127.0.0.1:" + std::to_string(port),
+				"/", done);
+		});
+		ws.text(true);
+	}
+
+	~serve_ws_client() {
+		error_code ec;
+		ws.next_layer().close(ec);
+	}
+
+	template <typename Start>
+	error_code run(Start start) {
+		io.restart();
+		error_code result = ba::error::timed_out;
+		ba::steady_timer deadline(io, std::chrono::seconds(10));
+		deadline.async_wait([&](error_code ec) {
+			if (!ec) {
+				error_code ignored;
+				ws.next_layer().close(ignored);
+			}
+		});
+		start([&](error_code ec) {
+			result = ec;
+			deadline.cancel();
+		});
+		io.run();
+		return result;
+	}
+
+	void send(const std::string& line) {
+		REQUIRE_FALSE(handshake_error);
+		REQUIRE_FALSE(run([&](auto done) {
+			ws.async_write(ba::buffer(line),
+				[done](error_code ec, size_t) { done(ec); });
+		}));
+	}
+
+	std::string read_line() {
+		beast::flat_buffer buffer;
+		REQUIRE_FALSE(run([&](auto done) {
+			ws.async_read(buffer,
+				[done](error_code ec, size_t) { done(ec); });
+		}));
+		return std::string(static_cast<const char*>(buffer.data().data()),
+			buffer.size());
+	}
+
+	ba::io_context io;
+	beast::websocket::stream<tcp::socket> ws{io};
+	beast::websocket::response_type response;
+	error_code handshake_error;
+};
+
+TEST_SUITE("tgf serve: websocket") {
+	TEST_CASE("WebSocket parse matches TCP without an Origin header") {
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0" });
+		serve_client tcp_client(f.bound_port());
+		serve_ws_client ws_client(f.websocket_port());
+		REQUIRE_FALSE(ws_client.handshake_error);
+		tcp_client.send(R"({"cmd":"new"})");
+		ws_client.send(R"({"cmd":"new"})");
+		CHECK_FALSE(hello_session(parse_line(tcp_client.read_line())).empty());
+		CHECK_FALSE(hello_session(parse_line(ws_client.read_line())).empty());
+		const std::string request = R"({"id":1,"cmd":"parse","input":"12"})";
+		tcp_client.send(request);
+		ws_client.send(request);
+		auto tcp_reply = parse_line(tcp_client.read_line());
+		auto ws_reply = parse_line(ws_client.read_line());
+		REQUIRE(member(tcp_reply, "result") != nullptr);
+		REQUIRE(member(ws_reply, "result") != nullptr);
+		CHECK(member(ws_reply, "status")->get_string() == "ok");
+		CHECK(member(ws_reply, "status")->get_string()
+			== member(tcp_reply, "status")->get_string());
+		CHECK(member(ws_reply, "result")->to_str()
+			== member(tcp_reply, "result")->to_str());
+	}
+
+	TEST_CASE("WebSocket refuses browser origins before a session starts") {
+		for (const bool configured : { false, true }) {
+			CAPTURE(configured);
+			std::vector<std::string> extra = { "--ws-port", "0" };
+			if (configured) extra.insert(extra.end(), {
+				"--allowed-origin", "https://ok.example" });
+			serve_fixture f(1, 16777216, "", true, "", extra);
+			for (const auto& origin : { "https://evil.example",
+					"https://ok.example.evil", "https://ok.example:443", "null" }) {
+				CAPTURE(origin);
+				serve_ws_client refused(f.websocket_port(), origin);
+				CHECK(refused.handshake_error
+					== beast::websocket::error::upgrade_declined);
+				CHECK(refused.response.result() == beast::http::status::forbidden);
+				CHECK(refused.response.body().find("hello") == std::string::npos);
+			}
+			serve_client c(f.bound_port());
+			c.send(R"({"cmd":"new"})");
+			CHECK_FALSE(hello_session(parse_line(c.read_line())).empty());
+		}
+	}
+
+	TEST_CASE("WebSocket accepts each repeated exact allowed Origin") {
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0",
+			"--allowed-origin", "https://one.example",
+			"--allowed-origin", "https://two.example" });
+		for (const auto& origin : { "https://one.example", "https://two.example" }) {
+			CAPTURE(origin);
+			serve_ws_client c(f.websocket_port(), origin);
+			REQUIRE_FALSE(c.handshake_error);
+			c.send(R"({"cmd":"new"})");
+			CHECK_FALSE(hello_session(parse_line(c.read_line())).empty());
+			c.send(R"({"id":1,"cmd":"parse","input":"12"})");
+			auto reply = parse_line(c.read_line());
+			CHECK(member(reply, "status")->get_string() == "ok");
+			REQUIRE(member(member(reply, "result"), "tree") != nullptr);
+		}
+	}
+
+	TEST_CASE("WebSocket port zero reports both ports and omission keeps TCP only") {
+		{
+			serve_fixture f;
+			CHECK(f.websocket_port() == 0);
+			CHECK(f.listening_lines.size() == 1);
+			std::string line;
+			CHECK_FALSE(f.proc.read_stdout_line(line, 200));
+		}
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0" });
+		REQUIRE(f.listening_lines.size() == 2);
+		CHECK(f.bound_port() != f.websocket_port());
+		CHECK(member(member(parse_line(f.listening_lines[0]), "listening"),
+			"kind")->get_string() == "tcp");
+		auto ws_event = parse_line(f.listening_lines[1]);
+		auto listener = member(ws_event, "listening");
+		CHECK(member(listener, "kind")->get_string() == "websocket");
+		CHECK(member(listener, "path")->get_string() == "/");
+		serve_client tcp_client(f.bound_port());
+		tcp_client.send(R"({"cmd":"new"})");
+		CHECK_FALSE(hello_session(parse_line(tcp_client.read_line())).empty());
+		serve_ws_client ws_client(f.websocket_port());
+		ws_client.send(R"({"cmd":"new"})");
+		CHECK_FALSE(hello_session(parse_line(ws_client.read_line())).empty());
+	}
+
+	TEST_CASE("WebSocket port rejects values above 65535 before binding") {
+		auto r = capture_tgf_run({ "tgf", "serve", "--ws-port", "65536",
+			"--no-log" });
+		CHECK(r.code == 1);
+		CHECK(r.out.find("--ws-port must be between 0 and 65535")
+			!= std::string::npos);
+	}
+
+	TEST_CASE("WebSocket busy port hint names the WebSocket option") {
+		serve_fixture f;
+		child_process proc;
+		REQUIRE(proc.start(tgf_binary_path(), { "serve", "--port", "0",
+			"--ws-port", std::to_string(f.bound_port()), "--no-log" }));
+		std::string line;
+		REQUIRE(proc.read_stdout_line(line, 30000));
+		CHECK(line.find("--ws-port") != std::string::npos);
+	}
+
+	TEST_CASE("WebSocket address reaches tgf connect") {
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0" });
+		child_process proc;
+		REQUIRE(proc.start(tgf_binary_path(), { "connect", "--json",
+			"ws://127.0.0.1:" + std::to_string(f.websocket_port()) }));
+		std::string line;
+		REQUIRE(proc.read_stdout_line(line, 20000));
+		CHECK_FALSE(hello_session(parse_line(line)).empty());
+		REQUIRE(proc.write_stdin(R"({"id":1,"cmd":"parse","input":"12"})"));
+		REQUIRE(proc.read_stdout_line(line, 20000));
+		auto reply = parse_line(line);
+		CHECK(member(reply, "status")->get_string() == "ok");
+		REQUIRE(member(member(reply, "result"), "tree") != nullptr);
+		REQUIRE(proc.write_stdin(R"({"id":2,"cmd":"quit"})"));
+		REQUIRE(proc.read_stdout_line(line, 20000));
+		CHECK(member(parse_line(line), "status")->get_string() == "quit");
+	}
 }
 
 
@@ -964,6 +1160,36 @@ static std::string tls_fixture(const std::string& name) {
 }
 
 TEST_SUITE("tgf serve: tls") {
+	TEST_CASE("WebSocket TLS secures both listeners and reaches wss connect") {
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0",
+			"--tls", "--tls-cert", tls_fixture("server.pem"),
+			"--tls-key", tls_fixture("server-key.pem") });
+		for (const auto& line : f.listening_lines) {
+			auto event = parse_line(line);
+			auto secure = member(member(event, "listening"), "secure");
+			REQUIRE(secure != nullptr);
+			CHECK(secure->get_bool());
+		}
+		for (const bool websocket : { false, true }) {
+			CAPTURE(websocket);
+			child_process proc;
+			const std::string address = std::string(websocket ? "wss" : "tgfs")
+				+ "://127.0.0.1:"
+				+ std::to_string(websocket ? f.websocket_port() : f.bound_port());
+			REQUIRE(proc.start(tgf_binary_path(), { "connect", "--json",
+				address, "--ca-file", tls_fixture("ca.pem") }));
+			std::string line;
+			REQUIRE(proc.read_stdout_line(line, 20000));
+			CHECK_FALSE(hello_session(parse_line(line)).empty());
+			REQUIRE(proc.write_stdin(R"({"id":1,"cmd":"parse","input":"12"})"));
+			REQUIRE(proc.read_stdout_line(line, 20000));
+			CHECK(member(parse_line(line), "status")->get_string() == "ok");
+			REQUIRE(proc.write_stdin(R"({"id":2,"cmd":"quit"})"));
+			REQUIRE(proc.read_stdout_line(line, 20000));
+			CHECK(member(parse_line(line), "status")->get_string() == "quit");
+		}
+	}
+
 	TEST_CASE("serve --tls and connect tgfs:// --ca-file: a request and its reply") {
 		serve_fixture f(16, 16777216, "", true, "", { "--tls",
 			"--tls-cert", tls_fixture("server.pem"),

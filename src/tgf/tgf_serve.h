@@ -6,7 +6,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "tgf_cli.h"
 #include "utility/diagnostics.h"
@@ -18,6 +20,10 @@ namespace idni {
 struct serve_options {
 	/// TCP port, at most 65535. 0 lets the system pick a free port.
 	size_t port = 4000;
+	/// Unset keeps TCP only. 0 lets the system pick a WebSocket port.
+	std::optional<size_t> ws_port{};
+	/// Exact browser origins. Empty refuses every request with Origin.
+	std::vector<std::string> allowed_origins{};
 	/// Refuse a new session at this count.
 	size_t max_sessions = 16;
 	/// End a session after this many minutes with no traffic. 0 disables
@@ -62,7 +68,7 @@ struct serve_options {
 	/// True also prints each session log line (in, out and stderr) on
 	/// stdout, with the session id. It works with no_log too.
 	bool debug_sessions = false;
-	/// True serves TLS on the port with tls_cert_file and tls_key_file.
+	/// True secures both listeners with tls_cert_file and tls_key_file.
 	bool tls = false;
 	/// The PEM certificate chain of tls.
 	std::string tls_cert_file{};
@@ -76,10 +82,9 @@ struct serve_options {
 	tgf_repl_evaluator* evaluator = nullptr;
 };
 
-/// Run the TCP server until a stop signal. Its first stdout line names the
-/// port: `{"listening":{"kind":"tcp","port":<port>}}` with
-/// @ref serve_options::json, else `listening on 127.0.0.1:<port>`. Each later server event prints one
-/// stdout line in the same mode, and server.log gets the event as JSON.
+/// Run until a stop signal. Each listener prints its kind and bound port.
+/// JSON wraps them in "listening". WebSocket also gives path.
+/// Text gives the address. Server events also go to server.log as JSON.
 /// With @ref serve_options::debug_sessions each session log line prints too.
 /// A busy port is an error that names the port. The returned report
 /// carries every server error, including a failed log write; the value is

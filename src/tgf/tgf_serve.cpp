@@ -1293,6 +1293,12 @@ static diagnostics::result<int> serve_run_impl(const serve_options& opt)
 	// the caller checks the range of the port
 	o.listen = { { .kind = line_transport_kind::tcp,
 		.port = static_cast<uint16_t>(opt.port), .secure = opt.tls } };
+	if (opt.ws_port) o.listen.push_back({
+		.kind = line_transport_kind::websocket,
+		.port = static_cast<uint16_t>(*opt.ws_port), .secure = opt.tls });
+	// Any web page can reach this local port. The empty allowlist refuses
+	// every browser Origin to protect the sessions.
+	o.allowed_origins = opt.allowed_origins;
 	o.tls_cert_file = opt.tls_cert_file;
 	o.tls_key_file = opt.tls_key_file;
 	// The relay counts the children, so a connection is no session.
