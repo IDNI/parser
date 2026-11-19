@@ -2768,6 +2768,10 @@ private:
 			child = {};
 	};
 	std::vector<direct_class> direct_classes_ = {};
+	/// The class test of a direct build for each class and character below
+	/// 128: 0 not tested, 1 the class matches, 2 it does not match.
+	std::vector<std::array<std::uint8_t, 128>> direct_cc_ = {};
+	bool direct_class_matches(const lit<C, T>& l, T ch);
 	/// Appends the ends of the child l from s that fit in [s, b]. The last
 	/// child of a split ends at b only.
 	void direct_child_ends(const lit<C, T>& l, size_t s, size_t b,
