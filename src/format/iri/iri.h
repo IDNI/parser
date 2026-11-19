@@ -4,6 +4,7 @@
 #ifndef __IDNI__PARSER__FORMAT__IRI_H__
 #define __IDNI__PARSER__FORMAT__IRI_H__
 
+#include <algorithm>
 #include <cstdint>
 #include <cassert>
 #include <cstddef>
@@ -19,6 +20,7 @@
 #include "../../utility/characters.h"
 #include "../../utility/diagnostics.h"
 #include "../../utility/tree.h"
+#include "../../utility/unicode_normalization.h"
 #include "../../utility/utf8_offsets.h"
 #include "../../parser_strings.h"
 #include "iri_parser.generated.h"
@@ -210,6 +212,7 @@ public:
 	/// Resolves @p ref against this value by RFC 3986 section 5.2. This value
 	/// must have a scheme, as a base of parse_base.
 	diagnostics::result<value> resolve(std::string_view ref) const;
+	diagnostics::result<value> relativize(const value& target) const;
 
 	bool operator==(const value&) const = default;
 
@@ -246,6 +249,7 @@ diagnostics::result<value> parse_absolute(std::string_view text);
 /// The text of @p v by RFC 3986 section 5.3.
 std::string to_string(const value& v);
 std::ostream& operator<<(std::ostream& os, const value& v);
+value normalize(const value& v);
 
 namespace detail {
 
@@ -1180,6 +1184,222 @@ inline std::string to_string(const value& v) {
 
 inline std::ostream& operator<<(std::ostream& os, const value& v) {
 	return os << to_string(v);
+}
+
+namespace detail {
+
+inline bool is_unreserved(char c) {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		|| (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_'
+		|| c == '~';
+}
+
+inline int hex_digit(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+inline void append_triplet(std::string& out, unsigned char b) {
+	constexpr std::string_view digits = "0123456789ABCDEF";
+	out.push_back('%');
+	out.push_back(digits[b >> 4]);
+	out.push_back(digits[b & 0xF]);
+}
+
+// RFC 3986 section 6.2.2.1 and 6.2.2.2. A part of a value holds only whole
+// triplets, so each '%' starts one.
+inline std::string normalize_triplets(std::string_view s) {
+	std::string out;
+	for (size_t i = 0; i < s.size(); ++i) {
+		if (s[i] != '%' || i + 2 >= s.size()) {
+			out.push_back(s[i]);
+			continue;
+		}
+		const int hi = hex_digit(s[i + 1]), lo = hex_digit(s[i + 2]);
+		const char c = static_cast<char>(hi * 16 + lo);
+		if (is_unreserved(c)) out.push_back(c);
+		else append_triplet(out, static_cast<unsigned char>(c));
+		i += 2;
+	}
+	return out;
+}
+
+// RFC 3986 section 2.2: gen-delims and sub-delims.
+inline bool is_delimiter(char c) {
+	return std::string_view(":/?#[]@!$&'()*+,;=").find(c)
+		!= std::string_view::npos;
+}
+
+// NFC runs between the triplets and the delimiters, so a combining mark never
+// changes a hex digit or a delimiter. An ASCII result that no part allows,
+// such as '`' of U+1FEF, becomes a triplet.
+inline std::string nfc_part(std::string_view s) {
+	std::string out;
+	auto append_nfc = [&out](std::string_view run) {
+		auto r = charclasses::unicode::to_nfc(run);
+		assert(r.has_value());
+		if (!r.has_value()) {
+			out.append(run);
+			return;
+		}
+		for (char c : r.value()) {
+			const auto b = static_cast<unsigned char>(c);
+			if (b < 0x80 && !iri_keeps(b)) append_triplet(out, b);
+			else out.push_back(c);
+		}
+	};
+	size_t start = 0;
+	for (size_t i = 0; i < s.size();) {
+		const size_t len = s[i] == '%' ? std::min<size_t>(3, s.size() - i)
+			: is_delimiter(s[i]) ? 1 : 0;
+		if (len == 0) {
+			++i;
+			continue;
+		}
+		append_nfc(s.substr(start, i - start));
+		out.append(s.substr(i, len));
+		i += len;
+		start = i;
+	}
+	append_nfc(s.substr(start));
+	return out;
+}
+
+// The letters of a triplet stay upper case.
+inline std::string lower_ascii(std::string s) {
+	for (size_t i = 0; i < s.size(); ++i) {
+		if (s[i] == '%') i += 2;
+		else if (s[i] >= 'A' && s[i] <= 'Z') s[i] = static_cast<char>(
+			s[i] - 'A' + 'a');
+	}
+	return s;
+}
+
+inline bool has_dot_segment(std::string_view path) {
+	size_t i = 0;
+	while (i <= path.size()) {
+		size_t j = path.find('/', i);
+		if (j == std::string_view::npos) j = path.size();
+		const std::string_view seg = path.substr(i, j - i);
+		if (seg == "." || seg == "..") return true;
+		i = j + 1;
+	}
+	return false;
+}
+
+// The segments between the first and the last '/' of @p dir, a path that
+// starts and ends with '/'.
+inline std::vector<std::string_view> dir_segments(std::string_view dir) {
+	std::vector<std::string_view> out;
+	for (size_t i = 1; i < dir.size();) {
+		const size_t j = dir.find('/', i);
+		out.push_back(dir.substr(i, j - i));
+		i = j + 1;
+	}
+	return out;
+}
+
+} // namespace detail
+
+inline value normalize(const value& v) {
+	auto part = [](std::string_view s) {
+		return detail::nfc_part(detail::normalize_triplets(s));
+	};
+	auto opt_part = [&](std::optional<std::string_view> s)
+		-> std::optional<std::string>
+	{
+		if (!s) return std::nullopt;
+		return part(*s);
+	};
+	const std::string scheme = detail::lower_ascii(
+		std::string(v.scheme().value_or(std::string_view{})));
+	std::optional<std::string> authority;
+	if (v.host()) {
+		std::string a;
+		if (auto u = v.userinfo()) a += part(*u) + "@";
+		a += detail::lower_ascii(part(*v.host()));
+		if (auto p = v.port()) a += ":" + std::string(*p);
+		authority = std::move(a);
+	}
+	std::string path = part(v.path());
+	// A relative reference keeps its dot segments: a resolve gives them
+	// their meaning.
+	if (v.is_absolute()) path = remove_dot_segments(path);
+	const std::string text = detail::recompose_iri(scheme, authority, path,
+		opt_part(v.query()), opt_part(v.fragment()));
+	auto r = parse(text);
+	assert(r.has_value());
+	if (!r.has_value()) return v;
+	return std::move(r).value();
+}
+
+inline diagnostics::result<value> value::relativize(const value& target) const
+{
+	using label = parser_strings::label;
+	diagnostics::result<value> r;
+	if (!scheme_ || !target.scheme_)
+		return r.with_error(diagnostics::code::invalid_argument,
+			detail::not_iri, { { label::value,
+				to_string(scheme_ ? target : *this) } });
+	auto as_value = [&](std::string ref) -> diagnostics::result<value> {
+		if (target.query_) ref += "?" + *target.query_;
+		if (target.fragment_) ref += "#" + *target.fragment_;
+		auto x = parse(ref);
+		assert(x.has_value());
+		if (!x.has_value()) return diagnostics::result<value>(target);
+		return x;
+	};
+	const auto whole = [&] { return diagnostics::result<value>(target); };
+	if (*scheme_ != *target.scheme_) return whole();
+	if (authority_ != target.authority_) {
+		if (!target.authority_) return whole();
+		return as_value("//" + *target.authority() + target.path_);
+	}
+	if (detail::has_dot_segment(target.path_)) return whole();
+	if (target.path_ == path_) {
+		if (target.query_ == query_) {
+			value ref;
+			ref.fragment_ = target.fragment_;
+			return diagnostics::result<value>(std::move(ref));
+		}
+		if (target.query_) return as_value("");
+	}
+	// A reference with a path drops the query of the base, so it names the
+	// path, also when the paths are equal.
+	if (target.path_.empty()) {
+		if (!target.authority_) return whole();
+		return as_value("//" + *target.authority());
+	}
+	const bool base_root = authority_.has_value() && path_.empty();
+	if (target.path_[0] != '/' || (!base_root && (path_.empty()
+			|| path_[0] != '/')))
+		return whole();
+	const std::string_view bp = base_root ? std::string_view("/")
+		: std::string_view(path_);
+	const std::string_view tp = target.path_;
+	// resolve() removes the dot segments after the merge with the base
+	// directory, so the reference counts the segments of the result.
+	const std::string bdir = remove_dot_segments(bp.substr(0,
+		bp.rfind('/') + 1));
+	const auto bd = detail::dir_segments(bdir);
+	const auto td = detail::dir_segments(tp.substr(0, tp.rfind('/') + 1));
+	size_t common = 0;
+	while (common < bd.size() && common < td.size()
+			&& bd[common] == td[common]) ++common;
+	std::string ref;
+	for (size_t k = common; k < bd.size(); ++k) ref += "../";
+	for (size_t k = common; k < td.size(); ++k)
+		ref += std::string(td[k]) + "/";
+	ref += tp.substr(tp.rfind('/') + 1);
+	// An empty reference names the base. A first segment with ':' reads as
+	// a scheme, and a start with '/' reads as an absolute path.
+	if (ref.empty()) ref = "./";
+	else if (common == bd.size() && (ref[0] == '/'
+			|| ref.substr(0, ref.find('/')).find(':') != std::string::npos))
+		ref.insert(0, "./");
+	return as_value(std::move(ref));
 }
 
 } // namespace idni::format::iri
