@@ -14,10 +14,10 @@
 
 start : "a,b\r\n1,2", "\"a\",b\r\n1,2".
 
-start > file > ^ header record $ : "a,b\r\n1,2".
-start >> header > ^ name name $ : "a,b\r\n1,2".
-start >> header > name > non_escaped : "a,b\r\n1,2".
-start >> header > name > escaped : "\"a\",b\r\n1,2".
+file > ^ header record $ : "a,b\r\n1,2".
+file >> header > ^ name name $ : "a,b\r\n1,2".
+file >> header > name > non_escaped : "a,b\r\n1,2".
+file >> header > name > escaped : "\"a\",b\r\n1,2".
 
 # ===========================================================================
 # 2  A HEADER LINE WITH NO RECORD IS REJECTED
@@ -32,4 +32,4 @@ start >> header > name > escaped : "\"a\",b\r\n1,2".
 # ===========================================================================
 
 # EOL sits between header and record before shaping trims it away.
-@raw start > file > header EOL record : "a,b\r\n1,2".
+@raw file > header EOL record : "a,b\r\n1,2".
