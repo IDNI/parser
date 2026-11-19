@@ -12,8 +12,8 @@
 
 start : "a,b", "1,2,3", "abc,def".
 
-start > file > record > ^ non_escaped non_escaped $ : "a,b".
-start > file > record > ^ non_escaped non_escaped non_escaped $ : "1,2,3".
+record > ^ non_escaped non_escaped $ : "a,b".
+record > ^ non_escaped non_escaped non_escaped $ : "1,2,3".
 
 # ===========================================================================
 # 2  MULTIPLE RECORDS -- LF only
@@ -21,8 +21,8 @@ start > file > record > ^ non_escaped non_escaped non_escaped $ : "1,2,3".
 
 start : "a,b\nc,d", "1,2,3\n4,5,6".
 
-start > file > ^ record record $ : "a,b\nc,d".
-start > file > ^ record $ : "a,b\n".
+file > ^ record record $ : "a,b\nc,d".
+file > ^ record $ : "a,b\n".
 
 # ===========================================================================
 # 3  EMPTY FIELDS
@@ -30,8 +30,8 @@ start > file > ^ record $ : "a,b\n".
 
 start : "a,,c", ",", ",a", "a,", ",,", "\"\"".
 
-start > file > record > ^ non_escaped! non_escaped! $ : ",".
-start > file > record > ^ non_escaped non_escaped! non_escaped $ : "a,,c".
+record > ^ non_escaped! non_escaped! $ : ",".
+record > ^ non_escaped non_escaped! non_escaped $ : "a,,c".
 
 # ===========================================================================
 # 4  QUOTED (ESCAPED) FIELDS
@@ -40,20 +40,20 @@ start > file > record > ^ non_escaped non_escaped! non_escaped $ : "a,,c".
 start : "\"a\"", "\"a,b\"", "\"a\"\"b\"",
         "\"line1\nline2\"", "\"she said \"\"hi\"\"\"".
 
-start > file > record > escaped! : "\"\"".
-start > file > record > escaped >> LF : "\"a\nline\"".
-start > file > record > "a\nline" : "\"a\nline\"".
+record > escaped! : "\"\"".
+escaped >> LF : "\"a\nline\"".
+record > "a\nline" : "\"a\nline\"".
 
 # comma inside quotes survives as a leaf, sep_char folds into it
-start > file > record > escaped > ^ 'a' ',' 'b' $ : "\"a,b\"".
+escaped > ^ 'a' ',' 'b' $ : "\"a,b\"".
 
 # a doubled quote survives as its own escaped_quote node
-start > file > record > "she said \"hi\"" : "\"she said \"\"hi\"\"\"".
-start > file > record > escaped >> '"' : "\"she said \"\"hi\"\"\"".
-start > file > record > escaped > escaped_quote > '"' : "\"she said \"\"hi\"\"\"".
+record > "she said \"hi\"" : "\"she said \"\"hi\"\"\"".
+escaped >> '"' : "\"she said \"\"hi\"\"\"".
+escaped > escaped_quote > '"' : "\"she said \"\"hi\"\"\"".
 
 # a quoted separator does not change the record's field count
-start > file > record > ^ escaped non_escaped $ : "\"a,b\",c".
+record > ^ escaped non_escaped $ : "\"a,b\",c".
 
 # ===========================================================================
 # 5  NEGATION -- CRLF and tab must be rejected
@@ -72,17 +72,17 @@ start > file > record > ^ escaped non_escaped $ : "\"a,b\",c".
 # 6  STRUCTURAL MATCHERS
 # ===========================================================================
 
-start > file > record > non_escaped : "abc", "hello".
-start > file > record > escaped     : "\"a\"", "\"line\nbreak\"".
-start > file > record > ^ non_escaped escaped $ : "a,\"b\"".
+record > non_escaped : "abc", "hello".
+record > escaped     : "\"a\"", "\"line\nbreak\"".
+record > ^ non_escaped escaped $ : "a,\"b\"".
 
 # ===========================================================================
 # 7  RAW ROWS
 # ===========================================================================
 
 # SEP is the comma node and EOL is the lf node before shaping trims them.
-@raw start >> SEP : "a,b".
-@raw start >> EOL : "a\nb".
+@raw record >> SEP : "a,b".
+@raw file >> EOL : "a\nb".
 
 # ===========================================================================
 # 8  REALISTIC
@@ -92,5 +92,5 @@ start : "name,age,city\nAlice,30,New York\nBob,25,London",
         "a,\"b,c\",d",
         "1,\"\",3".
 
-start > file > ^ record record record $ :
+file > ^ record record record $ :
 	"name,age,city\nAlice,30,New York\nBob,25,London".
