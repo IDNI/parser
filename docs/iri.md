@@ -399,6 +399,74 @@ Thus a resolve puts the dot segment `/.` before such a path, in the text and in 
 A later resolve removes the dot segment again, and puts it back.
 A value never holds such a path: `set_path("//bar")` with no authority is an error.
 
+## Normalize a value
+
+```
+value format::iri::normalize(const value& v);
+```
+
+`normalize()` does the syntax-based normalization of RFC 3986 section 6.2.2 and the NFC of RFC 3987 section 5.3.2.2.
+It does no IDNA. It never fails, and the result is again a value.
+
+| step | RFC | example |
+|---|---|---|
+| the scheme and the host in lower case (ASCII letters only) | RFC 3986 6.2.2.1 | `HTTP://Example.COM/` gives `http://example.com/` |
+| upper case hex digits in each percent triplet | RFC 3986 6.2.2.1 | `%7b` gives `%7B` |
+| the triplet of an `unreserved` character as the character | RFC 3986 6.2.2.2 | `%7Euser` gives `~user` |
+| NFC of the text between the triplets and the delimiters, with `to_nfc()` | RFC 3987 5.3.2.2 | `e` and U+0301 give U+00E9 |
+| the dot segments with `remove_dot_segments()` | RFC 3986 6.2.2.3 | `/a/./b/../c` gives `/a/c` |
+
+- The steps run in this order, so a decoded triplet is part of the NFC, and a decoded `%2E` is a dot segment.
+- Only ASCII letters change their case. A host such as `RÉSUMÉ.example` gives `rÉsumÉ.example`.
+  A Unicode case mapping is a part of IDNA.
+- The userinfo, the path, the query and the fragment keep the case of their letters.
+- NFC does not cross a percent triplet or a delimiter of RFC 3986 section 2.2 (`:/?#[]@!$&'()*+,;=`).
+  Each triplet and each delimiter stays as it is. Thus `%2A` and U+0301 stay `%2A` and U+0301,
+  and `=` and U+0338 in a query stay `=` and U+0338. NFC of the whole text gives `%2Á` and `≠` there.
+- NFC maps a few characters to ASCII that no part allows, for example U+1FEF to `` ` ``.
+  Such a character becomes a percent triplet: the path `/a` and U+1FEF gives `/a%60`.
+- A relative reference keeps its dot segments, because a resolve gives them their meaning.
+- A path that starts with `//` and has no authority gets `/.`, as in a resolve. `x:/a/..//b` gives `x:/.//b`.
+- `normalize()` does no scheme-based normalization (RFC 3986 section 6.2.3).
+  Thus `http://example.com`, `http://example.com:/` and `http://example.com:80/` stay as they are.
+- `normalize(normalize(v)) == normalize(v)`.
+
+To compare two IRIs, compare their normal forms: `normalize(a) == normalize(b)`.
+
+## Relativize a value
+
+```
+diagnostics::result<value> value::relativize(const value& target) const;
+```
+
+`relativize()` is the reverse of `value::resolve()`. It gives a reference that resolves against this value to `target`.
+The rule: `resolve(base, to_string(base.relativize(t).value()))` gives `resolve(base, to_string(t))`.
+
+- Both values must have a scheme. Else the result is the error `not an IRI`.
+- The values are compared as they are. Call `normalize()` on both values first.
+- The shortest form comes first: `#s` for an other fragment, `?y` for an other query, then a relative path,
+  then a network-path reference such as `//g`.
+- A relative path starts with `./` when it is empty, when its first segment holds `:`, or when it starts with `/`.
+- The result is `target` itself for an other scheme, for a target with no authority under a base with one,
+  for a path with no `/` at the start, and for a target path with a dot segment.
+- A base directory with a dot segment counts its segments after `remove_dot_segments()`, as a resolve does.
+  For the base `http://a/b/./c`, the target `http://a/b/g` gives `g`.
+
+| base `http://a/b/c/d;p?q`, target | reference |
+|---|---|
+| `http://a/b/c/g` | `g` |
+| `http://a/g` | `../../g` |
+| `http://g` | `//g` |
+| `http://a/b/c/d;p?y` | `?y` |
+| `http://a/b/c/d;p?q#s` | `#s` |
+| `http://a/b/c/d;p?q` | the empty reference |
+| `http://a/b/c/d;p` | `d;p` |
+| `http://a/b/c/` | `./` |
+| `http://a/b/c/g:x` | `./g:x` |
+| `https://a/b/c/g` | `https://a/b/c/g` |
+
+`normalize()` and `relativize()` use the shared IRI parser, so the thread rule of `is_iri` applies.
+
 ## Names
 
 A TGF name cannot have a `-`, so the grammar uses the RFC names in snake case.
