@@ -2752,7 +2752,13 @@ private:
 	static constexpr size_t direct_steps_min = 4096;
 	/// The ends of the items of each list helper walk, by the helper and
 	/// its start.
-	ankerl::unordered_dense::map<std::uint64_t, std::vector<size_t>>
+	struct direct_walk {
+		std::vector<size_t> ends;
+		/// The index of the end of the last node, so the nested helper
+		/// node reads the end before it with no search.
+		size_t last = 0;
+	};
+	ankerl::unordered_dense::map<std::uint64_t, direct_walk>
 		direct_walks_ = {};
 	/// The buffers of direct_split and direct_child_ends.
 	struct direct_choice { size_t first, count, next; };
