@@ -454,7 +454,7 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  sorted_citem(std::move(other.sorted_citem)),
 	  rsorted_citem(std::move(other.rsorted_citem)),
 	  use_citem_index(other.use_citem_index),
-	  any_conj(other.any_conj),
+	  any_conj(other.any_conj), any_neg(other.any_neg),
 	  complete_memo(std::move(other.complete_memo)),
 	  dyn_child_span(std::move(other.dyn_child_span)),
 	  dyn_child_ids(std::move(other.dyn_child_ids)),
@@ -597,6 +597,8 @@ void parser<C, T>::prepare()
 	if (!grow_children.empty()) g.exclude_from_char_classes(grow_children);
 	for (size_t p = 0; p < g.size(); p++)
 		if (g.conjunctive(p)) { any_conj = true; break; }
+	for (size_t p = 0; p < g.size() && !any_neg; p++)
+		for (const lits<C, T>& cj : g[p]) any_neg = any_neg || cj.neg;
 }
 template <typename C, typename T>
 std::basic_string<C> parser<C, T>::get_fresh_tnt() {
@@ -2724,7 +2726,10 @@ parser<C, T>::result parser<C, T>::_parse() {
 	};
 	error err;
 	if (!fnd && !po.recognize_only && !look_failed_) {
-		if ((po.first_sets || !regular_scan_.empty())
+		// The choice of the error set reads the items of the conjuncts,
+		// and the GC drops them.
+		const bool gc_hides = po.enable_gc && any_neg;
+		if ((po.first_sets || !regular_scan_.empty() || gc_hides)
 			&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty()))
 		{
 			// First sets and a failed DFA scan can hide a longer
@@ -2733,13 +2738,18 @@ parser<C, T>::result parser<C, T>::_parse() {
 			const auto saved = po;
 			po.measure_counters = po.measure_scopes
 				= po.measure_each_pos = false;
+			if (gc_hides) po.enable_gc = false;
 			MC(count_replay_ = saved.measure_counters;)
 			error_replay = true;
+			// The GC leaves the reach and the scan spans of the first
+			// run as they are, so a replay with the GC off has its window.
 			error_window_ = po.enable_gc ? 0 : error_window_of(
 				lr0_skip ? lr0_reach_ : chart_reach_);
 			window_entered_ = window_missed_ = false;
 			if (error_window_) run_earley();
-			if (!window_entered_ || window_missed_) {
+			// the sets before the window hold no incomplete item
+			if (!window_entered_ || window_missed_ || negation_tail()
+				|| negation_before_window()) {
 				error_window_ = 0;
 				po.regular_scan = po.first_sets = false;
 				run_earley();
@@ -3162,6 +3172,184 @@ std::string parser<C, T>::lit_words(const lit<C, T>& l) const {
 	return lit_text(l);
 }
 template <typename C, typename T>
+std::set<size_t> parser<C, T>::positive_rules() const {
+	std::set<size_t> seen;
+	const lit<C, T> start = po.start != SIZE_MAX ? g.nt(po.start)
+		: g.start_literal();
+	if (!start.nt()) return seen;
+	std::vector<size_t> todo{ start.n() };
+	seen.insert(start.n());
+	while (!todo.empty()) {
+		const size_t n = todo.back();
+		todo.pop_back();
+		for (size_t p : g.prod_ids_of_literal(g.nt(n))) {
+			// a rule of negated conjuncts only has no positive part
+			bool positive = false;
+			for (const lits<C, T>& cj : g[p]) positive = positive || !cj.neg;
+			for (const lits<C, T>& cj : g[p]) if (!cj.neg || !positive)
+				for (const lit<C, T>& l : cj)
+					if (l.nt() && seen.insert(l.n()).second)
+						todo.push_back(l.n());
+		}
+	}
+	return seen;
+}
+template <typename C, typename T>
+typename parser<C, T>::positive_support parser<C, T>::support_facts() const {
+	positive_support s;
+	s.rules = positive_rules();
+	const lit<C, T> start = po.start != SIZE_MAX ? g.nt(po.start)
+		: g.start_literal();
+	if (start.nt()) s.start = start.n();
+	std::set<size_t> neg;
+	std::vector<size_t> todo;
+	auto add = [&](size_t n) { if (neg.insert(n).second) todo.push_back(n); };
+	for (size_t p = 0; p < g.size(); ++p)
+		for (const lits<C, T>& cj : g[p]) if (cj.neg)
+			for (const lit<C, T>& l : cj) if (l.nt()) add(l.n());
+	while (!todo.empty()) {
+		const size_t n = todo.back();
+		todo.pop_back();
+		for (size_t p : g.prod_ids_of_literal(g.nt(n)))
+			for (const lits<C, T>& cj : g[p])
+				for (const lit<C, T>& l : cj) if (l.nt()) add(l.n());
+	}
+	for (size_t n : neg) if (s.rules.contains(n)) s.shared.insert(n);
+	return s;
+}
+// A rule that only positive conjuncts reach needs no chain: each parent of
+// its items is positive.
+template <typename C, typename T>
+bool parser<C, T>::supported(const item& x, positive_support& s) {
+	if (negative(x)) return false;
+	const size_t r = get_nt(x).n();
+	if (!s.rules.contains(r)) return false;
+	if (!s.shared.contains(r) || (r == s.start && x.from == 0)) return true;
+	return supported_waits(x.from, s).contains(r);
+}
+// The sets of the parents come first, so a long chain needs no deep stack.
+// A set before the window holds no full chart, so it supports nothing, and
+// a negation tail then runs the full replay.
+template <typename C, typename T>
+const std::set<size_t>& parser<C, T>::supported_waits(size_t k,
+	positive_support& s)
+{
+	if (auto it = s.waits.find(k); it != s.waits.end()) return it->second;
+	auto waits_shared = [&](const item& y) {
+		if (completed(y)) return false;
+		const lit<C, T> l = get_lit(y);
+		return l.nt() && s.shared.contains(l.n());
+	};
+	auto chained = [&](const item& y) {
+		const size_t r = get_nt(y).n();
+		return !negative(y) && s.shared.contains(r)
+			&& !(r == s.start && y.from == 0);
+	};
+	std::vector<size_t> todo{ k };
+	while (!todo.empty()) {
+		const size_t j = todo.back();
+		if (s.waits.contains(j)) { todo.pop_back(); continue; }
+		bool ready = true;
+		if (j >= error_window_) for (const item& y : S[j])
+			if (y.from < j && waits_shared(y) && chained(y)
+				&& !s.waits.contains(y.from))
+				todo.push_back(y.from), ready = false;
+		if (!ready) continue;
+		todo.pop_back();
+		std::set<size_t> w;
+		if (j >= error_window_) {
+			for (const item& y : S[j])
+				if (waits_shared(y) && (chained(y) ? y.from < j
+					&& s.waits.at(y.from).contains(get_nt(y).n())
+					: !negative(y) && s.rules.contains(get_nt(y).n())))
+					w.insert(get_lit(y).n());
+			// a prediction of this set takes the support of its rule
+			for (bool more = true; more; ) {
+				more = false;
+				for (const item& y : S[j])
+					if (y.from == j && waits_shared(y) && chained(y)
+						&& w.contains(get_nt(y).n())
+						&& w.insert(get_lit(y).n()).second)
+						more = true;
+			}
+		}
+		s.waits.emplace(j, std::move(w));
+	}
+	return s.waits.at(k);
+}
+template <typename C, typename T>
+bool parser<C, T>::positive_reach(size_t j, positive_support& s) {
+	auto positive = [&](const item& x) { return supported(x, s); };
+	for (const item& x : S[j]) if (positive(x)) return true;
+	if (j == 0 || j <= error_window_) return false;
+	// a scan that ends a conjunct leaves the end to its group, not to S[j]
+	const T ch = in_->tat(j - 1);
+	for (const item& y : S[j - 1]) {
+		if (!positive(y) || completed(y) || !g.conjunctive(y.prod)
+			|| y.dot + 1 != n_literals(y)) continue;
+		const lit<C, T>& l = get_lit(y);
+		if (!l.nt() && !l.is_null() && l.t() == ch) return true;
+	}
+	return false;
+}
+template <typename C, typename T>
+size_t parser<C, T>::last_set() {
+	for (size_t i = in_->tpos() + 1; i-- > 0; ) if (S[i].size()) return i;
+	return SIZE_MAX;
+}
+// A set that only a negated conjunct reaches gives no error position: the
+// positive conjunct died at an earlier set.
+template <typename C, typename T>
+size_t parser<C, T>::error_set() {
+	const size_t last = any_conj ? last_set() : SIZE_MAX;
+	if (last == SIZE_MAX) return in_->tpos();
+	positive_support s = support_facts();
+	for (size_t j = last + 1; j-- > 0; )
+		if (positive_reach(j, s)) return j;
+	return in_->tpos();
+}
+template <typename C, typename T>
+bool parser<C, T>::negation_item(const item& t) const {
+	return !g.conjunctive(t.prod) && completed(t)
+		&& get_nt(t).to_std_string().rfind("__N_", 0) == 0;
+}
+// divert() keeps the end of a conjunct out of the chart, but the chart holds
+// the item before its last literal and the end of that literal.
+template <typename C, typename T>
+bool parser<C, T>::conjunct_ended(size_t p, size_t c, size_t f, size_t i) {
+	const lits<C, T>& cj = g[p][c];
+	const size_t n = cj.size();
+	if (!n) return f == i;
+	auto waits_at = [&](size_t k) {
+		return S[k].find(item(k, p, c, f, n - 1)) != S[k].end();
+	};
+	const lit<C, T>& l = cj[n - 1];
+	if (!l.nt()) return l.is_null() ? i == in_->tpos() && waits_at(i)
+		: i > f && l.t() == in_->tat(i - 1) && waits_at(i - 1);
+	for (const item& x : S[i])
+		if (completed(x) && x.from >= f && get_nt(x).n() == l.n()
+			&& ((n == 1 && x.from == f) || waits_at(x.from)))
+			return true;
+	return false;
+}
+// The report reads the sets of a negated span, and the sets before the
+// window hold no incomplete item.
+template <typename C, typename T>
+bool parser<C, T>::negation_before_window() {
+	const size_t last = error_window_ ? last_set() : SIZE_MAX;
+	if (last == SIZE_MAX) return false;
+	for (const item& x : S[last])
+		if (negation_item(x) && x.from < error_window_) return true;
+	return false;
+}
+template <typename C, typename T>
+bool parser<C, T>::negation_tail() {
+	const size_t last = any_conj ? last_set() : SIZE_MAX;
+	if (last == SIZE_MAX) return false;
+	positive_support s = support_facts();
+	return !positive_reach(last, s);
+}
+template <typename C, typename T>
 typename parser<C, T>::error parser<C, T>::get_error() {
 	DBG(assert(!pack_chart_);)
 	error err;
@@ -3195,7 +3383,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 	in.clear();
 	//DBGP(std::cout << "tpos: " << in.tpos() << "\n";)
 	//DBGP(print_S(std::cout << "S:\n") << "\n";)
-	for (size_t i = in.tpos() + 1; i-- > 0; ) if (S[i].size()) {
+	for (size_t i = error_set() + 1; i-- > 0; ) if (S[i].size()) {
 		//DBG(std::cout << "get_error i pos = " << i << "\n";)
 		// predict() skipped every production whose first literal
 		// could not match the character here; the report must
@@ -3203,10 +3391,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		predict_all_at(i);
 		size_t from = 0;
 		bool unexp_neg = false;
-		auto is_neg = [this](const item& t) {
-			return !g.conjunctive(t.prod) && completed(t)
-				&& get_nt(t).to_std_string().rfind("__N_", 0) == 0;
-		};
+		auto is_neg = [this](const item& t) { return negation_item(t); };
 		// the rules that a rule reaches, the rule too
 		auto reach = [this](size_t h, std::set<size_t>& seen) {
 			std::vector<size_t> todo;
@@ -3229,23 +3414,26 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 				if (cj.neg) continue;
 				std::set<size_t> rules;
 				for (const lit<C, T>& l : cj) if (l.nt()) reach(l.n(), rules);
-				// a conjunct of one rule ends in the chart, a longer one
-				// in its group only
-				const bool one = cj.size() == 1 && cj[0].nt();
-				bool waits = false, ended = false;
+				bool waits = false;
 				for (const item& x : S[i]) {
-					if (completed(x)) {
-						ended = ended || (one && x.from == f
-							&& get_nt(x).n() == cj[0].n());
+					if (completed(x) || x.from == x.set || x.from < f)
 						continue;
-					}
-					if (x.from == x.set || x.from < f) continue;
 					waits = waits || (x.prod == p && x.con == c
 						&& x.from == f) || rules.contains(get_nt(x).n());
 				}
-				if (waits && !ended) return true;
+				if (waits && !conjunct_ended(p, c, f, i)) return true;
 			}
 			return false;
+		};
+		// The negation rejects the span only where each positive conjunct
+		// of p ends on it.
+		auto rejected = [&](size_t p, size_t f) {
+			for (size_t c = 0; c != g.n_conjs(p); ++c) {
+				const lits<C, T>& cj = g[p][c];
+				if (!cj.neg && cj.la == lookahead::none
+					&& !conjunct_ended(p, c, f, i)) return false;
+			}
+			return true;
 		};
 		// The other items of S[i] then belong to the rejected rule. An item
 		// over f, or of another rule, read the text another way (as `a-b-c d`
@@ -3265,15 +3453,16 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 				|| (neg->from == t.from && *neg < t))) continue;
 			const size_t n = get_nt(t).n();
 			std::set<size_t> own;
-			bool open = false;
+			bool open = false, matched = false;
 			reach(n, own);
 			for (size_t p = 0; p < g.size(); ++p)
 				for (const lits<C, T>& cj : g[p])
 					if (cj.neg && cj.size() == 1 && cj[0].nt()
 						&& cj[0].n() == n)
 						reach(g(p).n(), own),
-						open = open || in_progress(p, t.from);
-			if (!open && !read_elsewhere(t.from, own)) neg = &t;
+						open = open || in_progress(p, t.from),
+						matched = matched || rejected(p, t.from);
+			if (!open && matched && !read_elsewhere(t.from, own)) neg = &t;
 		}
 		if (neg) {
 			err.unexp = {};
