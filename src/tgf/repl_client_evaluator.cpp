@@ -8,47 +8,13 @@
 
 #include "parser_strings.h"
 #include "utility/filesystem.h"
-#include "utility/repl.h"
 
 namespace idni {
 
 using jt = format::json::tree;
-using jtt = format::json::tt;
 using format::json::string_member;
 using rp = tgf_repl_parser;
 using tp = tgf_protocol;
-
-// One error for the cause @p got of a failed read. @p closed is the
-// message of the caller for a lost connection.
-static void read_failed(diagnostics::report& rep, read_status got,
-	std::string_view closed)
-{
-	using messages = parser_strings::messages;
-	if (got == read_status::timeout)
-		rep.error(diagnostics::code::io_error, messages::net_read_timeout);
-	else if (got == read_status::too_long)
-		rep.error(diagnostics::code::out_of_range,
-			messages::net_line_too_long);
-	else rep.error(diagnostics::code::io_error, closed);
-}
-
-// Sends @p line or merges the cause into @p rep. Only an io_error loses the
-// link: a refused line leaves it open.
-static bool send_or_report(diagnostics::report& rep, line_transport* link,
-	std::string_view line, bool& gone)
-{
-	if (!link) {
-		rep.error(diagnostics::code::io_error,
-			parser_strings::messages::connection_gone);
-		gone = true;
-		return false;
-	}
-	auto sent = link->send_line(line);
-	if (sent.has_value()) return true;
-	gone = sent.report().first_error_code() == diagnostics::code::io_error;
-	rep.append(std::move(sent).report());
-	return false;
-}
 
 // The long name of the command nonterminal @p nt as a JSON string.
 static tref command_value(size_t nt) {
@@ -88,7 +54,7 @@ static bool inline_file(tref& req, diagnostics::report& rep) {
 }
 
 repl_client_evaluator::repl_client_evaluator(std::ostream& o, options op)
-	: tgf_repl_evaluator_base(op), out(o)
+	: tgf_client_evaluator_base(o, op)
 {
 }
 
@@ -97,211 +63,159 @@ const std::string& repl_client_evaluator::session_id() const noexcept {
 }
 
 tref repl_client_evaluator::state() const {
-	return state_->get();
+	return server_state();
 }
 
 bool repl_client_evaluator::open_session(const connect_options& client)
 {
-	bintree<format::json::node>::gc_pause pause;
-	const bool attach = jt::get(client.open_fields).find(tp::session);
-	htref first;
-	auto l = line_client_open(client,
-		attach ? tp::attach : tp::new_session, first);
-	report.append(l.report());
-	if (!l.has_value()) return false;
-	link = std::move(l).value();
-	// A fresh session answers with one hello line. An attach answers with
-	// the lines the session buffered first, so render those and read on to
-	// the hello. The value is 1 for the hello, -1 for an error of the
-	// server and 0 for a buffered answer.
-	bool earlier_header = false;
-	auto take = [this, &earlier_header](tref resp) {
-		if (opt.json) format::json::write_line(resp, out);
-		if (auto hello = jtt(resp) | jtt::member(tp::hello); hello) {
-			if (auto s = string_member(hello.value(), tp::session);
-					s)
-				session_id_ = *s;
-			if (auto s = jtt(resp) | jtt::member(tp::state);
-					s.is(json_parser::object))
-				state_ = s | jtt::handle;
-			return 1;
-		}
-		// No hello before this line: it is a buffered answer or the
-		// attach error. The server error carries no state and no cmd.
-		const jt& r = jt::get(resp);
-		const std::string* st = string_member(resp, tp::status);
-		if (st && *st == status_name(cmd_status::error)
-				&& !r.find(tp::state) && !r.find(tp::cmd)) {
-			if (tref rep = r.find(tp::report); rep && !opt.json)
-				print_report(format::json::report_of(rep));
-			report.error(diagnostics::code::invalid_argument,
-				parser_strings::messages::connect_failed);
-			return -1;
-		}
-		if (opt.json) return 0;
-		if (!earlier_header) {
-			out << "earlier answers:\n";
-			earlier_header = true;
-		}
-		render_response(resp, "");
-		return 0;
-	};
-	for (int got = take(first->get()); ; ) {
-		if (got != 0) return got > 0;
-		std::string line;
-		if (const read_status got = link->read_line(line);
-				got != read_status::ok) {
-			read_failed(report, got,
-				parser_strings::messages::connect_failed);
-			return false;
-		}
-		auto v = jt::get(std::string_view(line));
-		got = v.has_value() ? take(v.value()) : 0;
-	}
+	attach_ = jt::get(client.open_fields).find(tp::session);
+	earlier_header_ = false;
+	opening_lines_ = 0;
+	session_id_.clear();
+	return open(client, attach_ ? tp::attach : tp::new_session);
 }
 
-// Render one response object the way a normal answer is rendered. The
-// reply of an `eval` request carries one entry per statement in `results`.
-cmd_status repl_client_evaluator::render_response(tref resp,
-	const std::string& fallback_cmd)
+// A fresh session answers with one hello line. An attach answers with the
+// lines the session buffered first, so render those and read on to the
+// hello. An attach skips a buffered line that is no JSON.
+auto repl_client_evaluator::accept_opening(tref resp, diagnostics::report& rep)
+	-> opening
 {
-	if (auto st = jtt(resp) | jtt::member(tp::state);
-			st.is(json_parser::object))
-		state_ = st | jtt::handle;
-	auto render_one = [this](tref r, const std::string& cmd0) {
-		cmd_result cr;
-		cr.cmd = cmd0;
-		if (auto c = string_member(r, tp::cmd); c) cr.cmd = *c;
-		if (auto s = string_member(r, tp::status); s)
-			cr.status = status_of(*s);
-		if (tref d = jt::get(r).find(tp::result); d)
-			cr.data = jt::geth(d);
-		render_text(cr, out);
-		// The client prints the whole report through the text printer
-		// of the local REPL, so its info and timing nodes appear in
-		// the same cases.
-		if (auto rep = jtt(r) | jtt::member(tp::report);
-				rep.is(json_parser::object))
-			print_report(format::json::report_of(rep.value()));
-	};
-	const std::string* top = string_member(resp, tp::status);
-	if (auto rs = jtt(resp) | jtt::member(tp::results);
-			rs.is(json_parser::arr)) {
-		for (tref e : rs | jtt::children | jtt::refs) render_one(e, "");
-		if (auto rep = jtt(resp) | jtt::member(tp::report);
-				rep.is(json_parser::object))
-			print_report(format::json::report_of(rep.value()));
-	} else render_one(resp, fallback_cmd);
-	out.flush();
-	return top ? status_of(*top) : cmd_status::ok;
+	const bool earlier = opening_lines_++ != 0;
+	if (!resp) return attach_ && earlier ? opening::replay
+		: tgf_client_evaluator_base::accept_opening(resp, rep);
+	if (opt.json) format::json::write_line(resp, out_);
+	const jt& r = jt::get(resp);
+	if (!r.is_object()) return attach_ ? opening::replay
+		: tgf_client_evaluator_base::accept_opening(resp, rep);
+	if (tref hello = r.find(tp::hello); hello && jt::get(hello).is_object()) {
+		if (const std::string* s = string_member(hello, tp::session); s)
+			session_id_ = *s;
+		hello_written_ = opt.json;
+		return opening::accept;
+	}
+	if (!attach_) return tgf_client_evaluator_base::accept_opening(resp, rep);
+	// The attach error carries no state and no cmd.
+	const std::string* st = string_member(resp, tp::status);
+	if (st && *st == status_name(cmd_status::error)
+			&& !r.find(tp::state) && !r.find(tp::cmd)) {
+		if (tref report = r.find(tp::report); report && !opt.json)
+			print_report(format::json::report_of(report));
+		rep.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::connect_failed);
+		return opening::reject;
+	}
+	keep_state(resp);
+	if (opt.json) return opening::replay;
+	if (!earlier_header_) {
+		out_ << "earlier answers:\n";
+		earlier_header_ = true;
+	}
+	std::vector<cmd_result> results;
+	diagnostics::report envelope;
+	if (tref rs = r.find(tp::results); rs && jt::get(rs).is_array()) {
+		results = json_eval_results_of(resp);
+		if (tref e = r.find(tp::report); e)
+			envelope = format::json::report_of(e);
+	} else results.push_back(json_cmd_result_of(resp));
+	render_results(results, envelope);
+	return opening::replay;
 }
 
-cmd_status repl_client_evaluator::request(tref req, bool& gone) {
+void repl_client_evaluator::render_results(std::vector<cmd_result>& results,
+	const diagnostics::report& envelope)
+{
+	for (const auto& r : results) {
+		render_text(r, out_);
+		print_report(r.report);
+	}
+	print_report(envelope);
+	out_.flush();
+}
+
+diagnostics::result<void> repl_client_evaluator::render_result(
+	const cmd_result& result, std::ostream& out)
+{
+	render_text(result, out);
+	return {};
+}
+
+void repl_client_evaluator::before_results(std::vector<cmd_result>& results) {
+	for (auto& r : results) if (r.cmd.empty()) r.cmd = pending_cmd_;
+}
+
+diagnostics::result<void> repl_client_evaluator::prepare_request(
+	repl_client_line& line, htref& id)
+{
 	bintree<format::json::node>::gc_pause pause;
-	gone = false;
-	const std::string* cmd = string_member(req, tp::cmd);
-	const std::string name = cmd ? *cmd : std::string();
-	tref id = jt::_null();
-	if (tref i = jt::get(req).find(tp::id); i) id = i;
-	diagnostics::report read_rep;
-	if (!inline_file(req, read_rep)) {
-		if (opt.json) format::json::write_line(
-			error_response(id, read_rep), out);
-		else print_report(read_rep);
-		return cmd_status::error;
-	}
-	if (!send_or_report(report, link.get(), jt::get(req).to_str(), gone))
-		return cmd_status::error;
-	std::string line;
-	if (const read_status got = link->read_line(line);
-			got != read_status::ok) {
-		read_failed(report, got,
-			parser_strings::messages::connection_gone);
-		gone = true;
-		return cmd_status::error;
-	}
-	auto p = jt::get(std::string_view(line));
-	if (!p.has_value()) {
-		if (opt.json) out << line << "\n" << std::flush;
-		else out << "error: the server sent an unreadable response\n";
-		return cmd_status::error;
-	}
-	const tref resp = p.value();
-	if (opt.json) {
-		format::json::write_line(resp, out);
-		const std::string* st = string_member(resp, tp::status);
-		return st ? status_of(*st) : cmd_status::error;
-	}
-	return render_response(resp, name);
+	diagnostics::result<void> res;
+	auto parsed = json_parse_line(std::string_view(line), read_);
+	// The session answers a line that is no JSON with its own error.
+	if (!parsed.has_value() || !parsed.value()
+			|| !jt::get(parsed.value()).is_object()) return res;
+	tref req = parsed.value();
+	if (tref i = jt::get(req).find(tp::id); i) id = jt::geth(i);
+	if (!inline_file(req, res.report())) return res;
+	if (req == parsed.value()) return res;
+	line = jt::get(req).to_str();
+	return res;
 }
 
 cmd_status repl_client_evaluator::load_grammar(const std::string& path) {
 	bintree<format::json::node>::gc_pause pause;
-	bool gone = false;
-	return request(jt::build_object({
+	pending_cmd_ = name_of(rp::load_cmd);
+	const std::string req = jt::get(jt::build_object({
 		jt::build_pair(tp::cmd, command_value(rp::load_cmd)),
-		jt::build_pair(tp::file, jt::build_string(path)) }), gone);
+		jt::build_pair(tp::file, jt::build_string(path)) })).to_str();
+	if (!opt.json) {
+		eval_result answer = request(req, false);
+		before_results(answer.results);
+		render_results(answer.results, answer.report);
+		return answer.status;
+	}
+	repl_client_line line(req);
+	htref id;
+	auto ready = prepare_request(line, id);
+	if (!ready.has_value()) {
+		format::json::write_line(error_response(jt::_null(), ready.report()),
+			out_);
+		return cmd_status::error;
+	}
+	std::string answer;
+	auto sent = exchange(std::string_view(line), answer);
+	if (!sent.has_value()) {
+		report.append(std::move(sent).report());
+		return cmd_status::error;
+	}
+	out_ << answer << '\n' << std::flush;
+	auto parsed = json_parse_line(answer, read_);
+	const std::string* st = parsed.has_value() && parsed.value()
+		? string_member(parsed.value(), tp::status) : nullptr;
+	return st ? status_of(*st) : cmd_status::error;
 }
 
 int repl_client_evaluator::run_json(std::istream& in) {
-	for (std::string line; std::getline(in, line); ) {
-		drop_cr(line);
-		if (line.empty()) continue;
-		bool gone = false;
-		cmd_status st = cmd_status::ok;
-		bool is_json = true;
-		{
-			bintree<format::json::node>::gc_pause pause;
-			auto parsed = jt::get(std::string_view(line));
-			is_json = parsed.has_value();
-			if (is_json) st = request(parsed.value(), gone);
-		}
-		jt::gc_if_grown();
-		if (!is_json) {
-			// The session answers a line that is no JSON with its
-			// own error, so pass it on unchanged.
-			diagnostics::report refused;
-			if (!send_or_report(refused, link.get(), line, gone)) {
-				if (gone) {
-					report.append(std::move(refused));
-					return 1;
-				}
-				format::json::write_line(
-					error_response(jt::_null(), refused), out);
-				continue;
-			}
-			std::string answer;
-			if (link->read_line(answer) != read_status::ok) return 1;
-			out << answer << "\n" << std::flush;
-			continue;
-		}
-		if (gone) return 1;
-		if (st == cmd_status::quit) return 0;
-	}
-	return 0;
+	return run_json(in, out_);
 }
 
-cmd_result repl_client_evaluator::run_statement(const trv& s) {
-	cmd_result cr;
-	cr.cmd = name_of(s | trv::nonterminal);
-	bool gone = false;
+diagnostics::result<repl_client_request> repl_client_evaluator::request_of(
+	const trv& statement)
+{
+	bintree<format::json::node>::gc_pause pause;
+	pending_cmd_ = name_of(statement | trv::nonterminal);
 	diagnostics::report rep;
-	tref req = request_of(s, rep);
+	tref req = command_request(statement, rep);
 	// a text that does not decode is never sent
 	if (rep.has_error()) {
-		if (opt.json) format::json::write_line(
-			error_response(jt::_null(), rep), out);
-		else print_report(rep);
-		cr.status = cmd_status::error;
-		return cr;
+		diagnostics::result<repl_client_request> failed;
+		failed.report().append(std::move(rep));
+		return failed;
 	}
-	cr.status = request(req, gone);
-	// A lost connection ends the REPL; the report carries the error.
-	if (gone) cr.status = cmd_status::quit;
-	return cr;
+	return diagnostics::result<repl_client_request>(repl_client_request{
+		repl_client_line(jt::get(req).to_str()), false });
 }
 
-tref repl_client_evaluator::request_of(const trv& n,
+tref repl_client_evaluator::command_request(const trv& n,
 	diagnostics::report& rep)
 {
 	const auto nt = n | trv::nonterminal;

@@ -76,9 +76,13 @@ bool repl_client_evaluator_base<P, S, O, E>::open(
 	if (!opened.has_value()) return fail();
 	link_ = std::move(opened).value();
 	if (!link_) return fail();
-	for (;;) {
+	for (diagnostics::report unreadable; ; ) {
 		const opening action = accept_opening(first ? first->get() : nullptr, rep);
-		if (action == opening::reject) return fail();
+		if (action == opening::reject) {
+			rep.append(std::move(unreadable));
+			return fail();
+		}
+		unreadable = {};
 		if (action == opening::accept) {
 			hello_ = first;
 			if (first) keep_state(first->get());
@@ -92,11 +96,11 @@ bool repl_client_evaluator_base<P, S, O, E>::open(
 			return fail();
 		}
 		auto parsed = json_parse_line(line, read_);
-		if (!parsed.has_value() || !parsed.value()) {
-			rep.append(std::move(parsed).report());
-			return fail();
+		if (parsed.has_value() && parsed.value()) first = jt::geth(parsed.value());
+		else {
+			first.reset();
+			unreadable = std::move(parsed).report();
 		}
-		first = jt::geth(parsed.value());
 	}
 }
 
@@ -203,14 +207,14 @@ repl_client_evaluator_base<P, S, O, E>::request_of(const trv& statement) {
 	const auto& [begin, end] = P::tree::get(statement.values().front()).value.second;
 	if (begin > end || end > source_.size())
 		return diagnostics::error<repl_client_request>(diagnostics::code::out_of_range,
-			"The statement is outside the parsed input.");
+			parser_strings::messages::statement_outside_input);
 	return diagnostics::result<repl_client_request>(repl_client_request{ eval_line(
 		std::string_view(source_).substr(begin, end - begin)), true });
 }
 
 template <typename P, size_t S, typename O, typename E>
 diagnostics::result<void> repl_client_evaluator_base<P, S, O, E>::prepare_request(
-	repl_client_line&)
+	repl_client_line&, htref&)
 {
 	return {};
 }
@@ -224,7 +228,7 @@ void repl_client_evaluator_base<P, S, O, E>::after_result(const cmd_result&, boo
 template <typename P, size_t S, typename O, typename E>
 void repl_client_evaluator_base<P, S, O, E>::bad_answer(diagnostics::report& rep) {
 	if (!rep.has_error()) rep.error(diagnostics::code::parse_error,
-		"The server answer has no command result.");
+		parser_strings::messages::answer_without_result);
 }
 
 template <typename P, size_t S, typename O, typename E>
@@ -243,7 +247,8 @@ eval_result repl_client_evaluator_base<P, S, O, E>::request(
 		return std::move(result);
 	};
 	repl_client_line prepared(line.begin(), line.end());
-	auto ready = prepare_request(prepared);
+	htref id;
+	auto ready = prepare_request(prepared, id);
 	if (!ready.has_value()) return fail(std::move(ready).report(), cmd_status::error);
 	std::string answer;
 	auto exchanged = exchange(std::string_view(prepared), answer);
@@ -342,16 +347,18 @@ int repl_client_evaluator_base<P, S, O, E>::run_json(std::istream& in, std::ostr
 		if (!line.empty() && line.back() == '\r') line.pop_back();
 		if (!too_long && line.find_first_not_of(" \t\r") == repl_client_line::npos) continue;
 		diagnostics::result<void> sent;
+		htref id;
 		if (too_long) sent.error(diagnostics::code::out_of_range,
 			parser_strings::messages::line_too_long);
-		else sent = prepare_request(line);
+		else sent = prepare_request(line, id);
 		std::string answer;
 		if (sent.has_value()) sent = exchange(std::string_view(line), answer);
 		if (!sent.has_value()) {
 			if (!link_) return 1;
 			{
 				bintree<format::json::node>::gc_pause pause;
-				format::json::write_line(json_error_response(jt::_null(),
+				format::json::write_line(json_error_response(
+					id ? id->get() : jt::_null(),
 					server_state(), sent.report()), out);
 			}
 			jt::gc_if_grown();
@@ -363,7 +370,8 @@ int repl_client_evaluator_base<P, S, O, E>::run_json(std::istream& in, std::ostr
 			if (!parsed.has_value() || !parsed.value() || !jt::get(parsed.value()).is_object()) {
 				auto rep = std::move(parsed).report();
 				bad_answer(rep);
-				format::json::write_line(json_error_response(jt::_null(), server_state(), rep), out);
+				format::json::write_line(json_error_response(
+					id ? id->get() : jt::_null(), server_state(), rep), out);
 			} else out << answer << '\n' << std::flush;
 		}
 		jt::gc_if_grown();

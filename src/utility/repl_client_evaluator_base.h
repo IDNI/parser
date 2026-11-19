@@ -47,10 +47,13 @@ struct repl_client_evaluator_base : E {
 protected:
 	virtual diagnostics::result<std::unique_ptr<line_transport>> open_transport(
 		const connect_options& client, std::string_view command, htref& first);
+	/// @p response is nullptr for an opening line that is no JSON.
 	virtual opening accept_opening(tref response, diagnostics::report& rep);
 	virtual void open_failed(diagnostics::report& rep);
 	virtual diagnostics::result<repl_client_request> request_of(const trv& statement);
-	virtual diagnostics::result<void> prepare_request(repl_client_line& line);
+	/// Sets @p id to the id of the request when the hook reads it.
+	virtual diagnostics::result<void> prepare_request(repl_client_line& line,
+		htref& id);
 	virtual void before_results(std::vector<cmd_result>& results);
 	virtual diagnostics::result<void> render_result(
 		const cmd_result& result, std::ostream& out) = 0;
