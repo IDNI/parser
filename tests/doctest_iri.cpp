@@ -2026,3 +2026,164 @@ TEST_SUITE("iri: a path that starts with // and no authority") {
 		CHECK(format::iri::to_string(r.value()) == "foo:/.//g");
 	}
 }
+
+namespace {
+
+std::string normalized(const std::string& text) {
+	return format::iri::to_string(format::iri::normalize(parsed_value(text)));
+}
+
+} // namespace
+
+TEST_SUITE("iri: normalize") {
+	TEST_CASE("the examples of RFC 3986 section 6.2.2") {
+		CHECK(normalized("HTTP://www.Example.com/")
+			== "http://www.example.com/");
+		CHECK(normalized("eXAMPLE://a/./b/../b/%63/%7bfoo%7d")
+			== "example://a/b/c/%7Bfoo%7D");
+		CHECK(normalized("http://example.com/%7Euser")
+			== "http://example.com/~user");
+		CHECK(normalized("http://a/%3a%2f%3F") == "http://a/%3A%2F%3F");
+	}
+
+	TEST_CASE("the case of the scheme, the host and the triplets") {
+		CHECK(normalized("HTTP://User@Example.COM:80/A?B#C")
+			== "http://User@example.com:80/A?B#C");
+		CHECK(normalized("http://[2001:DB8::A]/") == "http://[2001:db8::a]/");
+		CHECK(normalized("http://%41%42.example/") == "http://ab.example/");
+		CHECK(normalized("http://h/%e2%82%ac?%c3%a9#%2d")
+			== "http://h/%E2%82%AC?%C3%A9#-");
+		CHECK(normalized("http://R\u00C9SUM\u00C9.Example/")
+			== "http://r\u00C9sum\u00C9.example/");
+	}
+
+	TEST_CASE("NFC of a host, a path, a query and a fragment") {
+		CHECK(normalized("http://re\u0301sume\u0301.example/")
+			== "http://r\u00E9sum\u00E9.example/");
+		CHECK(normalized("http://h/cafe\u0301?cafe\u0301#cafe\u0301")
+			== "http://h/caf\u00E9?caf\u00E9#caf\u00E9");
+		CHECK(normalized("http://\u212A.example/") == "http://k.example/");
+		CHECK(normalized("http://h/%41\u0301") == "http://h/\u00C1");
+		CHECK(normalized("http://h/a\u1FEF") == "http://h/a%60");
+	}
+
+	TEST_CASE("NFC does not cross a percent triplet") {
+		for (const char* text : { "http://h/%2A\u0301",
+				"http://h/%E2%82%AC\u0301", "http://h/%2F\u0307",
+				"http://h/%7B\u0300", "http://h/?%2A\u0301#%2A\u0301" }) {
+			CAPTURE(text);
+			const std::string upper = "HTTP" + std::string(text).substr(4);
+			CHECK(normalized(upper) == text);
+			CHECK(format::iri::parse(normalized(upper)).has_value());
+		}
+		CHECK(normalized("HTTP://h/%7b\u0300") == "http://h/%7B\u0300");
+	}
+
+	TEST_CASE("NFC does not cross a delimiter") {
+		for (const char* text : { "http://h/?a=\u0338b", "http://h/a=\u0338b",
+				"http://u=\u0338@h/", "http://h/#a=\u0338b" }) {
+			CAPTURE(text);
+			const std::string upper = "HTTP" + std::string(text).substr(4);
+			CHECK(normalized(upper) == text);
+		}
+		CHECK(normalized("http://h/?a=e\u0301") == "http://h/?a=\u00E9");
+	}
+
+	TEST_CASE("the dot segments") {
+		CHECK(normalized("http://a/b/c/./../../g") == "http://a/g");
+		CHECK(normalized("http://a/b/%2E%2E/c") == "http://a/c");
+		CHECK(normalized("x:a/../b") == "x:/b");
+		CHECK(normalized("x:/a/..//b") == "x:/.//b");
+		CHECK(normalized("../a/./b") == "../a/./b");
+		CHECK(normalized("../%7ea") == "../~a");
+	}
+
+	TEST_CASE("no scheme-based normalization") {
+		for (const char* text : { "http://example.com",
+				"http://example.com:/", "http://example.com:80/",
+				"http://h?", "http://h#" }) {
+			CAPTURE(text);
+			CHECK(normalized(text) == text);
+		}
+	}
+
+	TEST_CASE("normalize keeps a normal value and is idempotent") {
+		for (const char* text : { "HTTP://www.Example.com/",
+				"eXAMPLE://a/./b/../b/%63/%7bfoo%7d", "http://h/a\u1FEF",
+				"x:/a/..//b", "http://re\u0301sume\u0301.example/",
+				"", "#F", "//H/%7e", "http://h/%2A\u0301",
+				"http://h/%E2%82%AC\u0301", "http://h/%2F\u0307",
+				"http://h/%7b\u0300", "http://h/?a=\u0338b" }) {
+			CAPTURE(text);
+			const std::string once = normalized(text);
+			CHECK(normalized(once) == once);
+		}
+	}
+}
+
+TEST_SUITE("iri: relativize") {
+	TEST_CASE("the references of RFC 3986 section 5.4.1 back") {
+		const value base = parsed_value("http://a/b/c/d;p?q");
+		const std::pair<const char*, const char*> cases[] = {
+			{ "g:h", "g:h" }, { "http://a/b/c/g", "g" },
+			{ "http://a/b/c/g/", "g/" }, { "http://a/g", "../../g" },
+			{ "http://g", "//g" }, { "http://a/b/c/d;p?y", "?y" },
+			{ "http://a/b/c/g?y", "g?y" }, { "http://a/b/c/d;p?q#s", "#s" },
+			{ "http://a/b/c/g#s", "g#s" }, { "http://a/b/c/;x", ";x" },
+			{ "http://a/b/c/d;p?q", "" }, { "http://a/b/c/", "./" },
+			{ "http://a/b/", "../" }, { "http://a/", "../../" },
+			{ "http://a/b/g", "../g" }, { "http://a/b/c/d;p", "d;p" },
+			{ "http://a/b/c/g:x", "./g:x" }, { "http://a/b/c//x", ".//x" },
+			{ "http://a", "//a" }, { "https://a/b/c/g", "https://a/b/c/g" } };
+		for (const auto& [target, ref] : cases) {
+			CAPTURE(target);
+			const auto r = base.relativize(parsed_value(target));
+			REQUIRE(r.has_value());
+			CHECK(format::iri::to_string(r.value()) == ref);
+		}
+	}
+
+	TEST_CASE("relativize then resolve gives the target") {
+		std::vector<std::string> bases = { "http://a/b/c/d;p?q", "http://a",
+			"http://a/", "http://a/b/c/", "x:a", "x:/a/b", "http://u@a:1/b?q#f",
+			"http://a/b/./c", "http://a/b/../c/d", "http://a/./b/",
+			"http://a/b/c/./../../d", "http://a/../b/c" };
+		std::vector<std::string> targets = { "http://a", "http://a/",
+			"http://a/b/c/d;p", "http://a/b/c/d;p?q", "http://a/b/c/d;p?q#",
+			"http://a/x/y/z?k#f", "http://a/b//c", "http://a//", "http://b/c",
+			"http://u@a:1/b", "http://u@a:1/b?q", "x:a", "x:b", "x:/a/c",
+			"x:/a/b/", "x://h/a", "y:/a/b", "http://a/b/c/g:x", "http://a/./b",
+			"http://a/b/../c" };
+		for (const auto& b : bases) {
+			const value base = parsed_value(b);
+			for (const auto& t : targets) {
+				CAPTURE(b);
+				CAPTURE(t);
+				const auto r = base.relativize(parsed_value(t));
+				REQUIRE(r.has_value());
+				const auto back = base.resolve(format::iri::to_string(r.value()));
+				const auto want = base.resolve(t);
+				REQUIRE(back.has_value());
+				REQUIRE(want.has_value());
+				CHECK(back.value() == want.value());
+			}
+		}
+	}
+
+	TEST_CASE("a base directory with a dot segment") {
+		const value base = parsed_value("http://a/b/./c");
+		const auto r = base.relativize(parsed_value("http://a/b/g"));
+		REQUIRE(r.has_value());
+		CHECK(format::iri::to_string(r.value()) == "g");
+		const auto up = parsed_value("http://a/b/../c/d")
+			.relativize(parsed_value("http://a/g"));
+		REQUIRE(up.has_value());
+		CHECK(format::iri::to_string(up.value()) == "../g");
+	}
+
+	TEST_CASE("relativize needs two IRIs with a scheme") {
+		const value base = parsed_value("http://a/b");
+		CHECK_FALSE(base.relativize(parsed_value("g")).has_value());
+		CHECK_FALSE(parsed_value("g").relativize(base).has_value());
+	}
+}
