@@ -1708,7 +1708,7 @@ bool parser<C, T>::span_direct_ok(size_t root) {
 		detail::grow_by_copy(direct_classes_, nt + 1);
 		// a field by field write, because a move of child allocates
 		direct_class& dc = direct_classes_[nt];
-		dc.sources = g.enabled_source_prods(nt);
+		dc.derived = true, dc.sources = g.enabled_source_prods(nt);
 		dc.child.clear();
 	}
 	// an item of one end at each start makes the walk of a list unique
@@ -1889,7 +1889,11 @@ void parser<C, T>::direct_packs(const pnode& n, std::vector<pnode>& out) {
 	const std::uint8_t kind = g.nt_kinds(nt);
 	// a lookahead matches with zero width and has no children
 	if (kind & g.lookahead_kind) return;
-	if (b == a + 1 && g.uses_derived_recipe(nt)) {
+	// span_direct_ok keeps each class below the root, so a node of one
+	// character needs no search of the class sets of the grammar
+	if (b == a + 1 && nt < direct_classes_.size()
+		&& direct_classes_[nt].derived)
+	{
 		direct_pool_insert pool{ out };
 		derived_class_packs(nt, a, true, pool);
 		return;
