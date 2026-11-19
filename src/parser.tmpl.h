@@ -3651,13 +3651,22 @@ void parser<C, T>::pre_process(const item& i) {
 }
 
 template <typename C, typename T>
+typename parser<C, T>::shaper_tables& parser<C, T>::tables_for(bool shape,
+	const shaping_options* s) const
+{
+	static const shaping_options no_shaping{};
+	const shaping_options& opts = shape ? *s : no_shaping;
+	if (!shaper_tables_ || !shaper_tables_->fits(g.changes(), shape, opts))
+		shaper_tables_ = std::make_unique<shaper_tables>(g.changes(), shape,
+			opts);
+	return *shaper_tables_;
+}
+
+template <typename C, typename T>
 parser<C, T>::node_shaper::node_shaper(const parser& p,
 	const shaping_options* s) : p(p), shaping(s),
-	shape(s && !s->has_inline_path()),
-	to_inline([&]() -> const shaping_options& {
-		static const shaping_options no_shaping{};
-		return shape ? *s : no_shaping;
-	}()),
+	shape(s && !s->has_inline_path()), tables(p.tables_for(shape, s)),
+	to_inline(tables.to_inline),
 	amb_id(p.g.ambiguity_nt().n()), offset(p.span_offset_) {}
 
 template <typename C, typename T>
@@ -3681,7 +3690,7 @@ bool parser<C, T>::node_shaper::is_ebnf(const pnode& n) {
 	constexpr size_t base = grammar<C, T>::runtime_nt_base;
 	const bool runtime = n.first.n() >= base;
 	const size_t id = runtime ? n.first.n() - base : n.first.n();
-	auto& table = runtime ? ebnf_known_runtime : ebnf_known;
+	auto& table = runtime ? tables.ebnf_known_runtime : tables.ebnf_known;
 	if (id >= table.size()) table.resize(id + 1, -1);
 	if (table[id] < 0) table[id] = p.is_ebnf_helper(n) ? 1 : 0;
 	return table[id] == 1;
