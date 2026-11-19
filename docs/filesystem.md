@@ -104,6 +104,28 @@ A failed folder sync after the rename returns `code::io_error` after the target 
 `read_below` opens the final file without a link, then checks that the open file is regular. A FIFO cannot block the open, and a terminal device cannot become the controlling terminal. Both calls keep open folder handles during the relative walk, so a renamed folder does not redirect a later step through its replacement.
 
 
+## create_private_dirs_below
+
+```cpp
+#ifndef _WIN32
+result<bool> create_private_dirs_below(const path& start, const path& relative);
+#endif
+```
+
+`create_private_dirs_below` creates every missing folder of `relative` below the trusted `start` folder. It returns `true` on success, also when all folders already exist. It uses the same relative path rules and folder walk as `replace_below` and `read_below`. Links in the trusted start path are followed. A link in any relative part is refused.
+
+Each new folder has mode 0700, independent of the process umask. An existing folder keeps its mode. The call repairs a new folder's mode before it opens that folder, because a restrictive umask can remove all access permissions. The mode repair does not follow a symbolic link. Two callers can create the same folders. If one caller creates a part first, the other opens and checks it.
+
+| Failure | Code |
+| --- | --- |
+| Bad relative path | `code::invalid_argument` |
+| Symbolic link in a relative part | `code::link_refused` |
+| File in a relative part or failed system call | `code::io_error` |
+| Emscripten, after the relative path check passes | `code::unsupported_operation` |
+
+`label::path` holds the start plus the relative parts through the failed part. Invalid input gives the relative path instead, and Emscripten gives the start path. A failed system call also gives `label::error_number`. A failure can leave folders that the call already created. The call does not undo those folders. The declaration is unavailable on Windows.
+
+
 ## the handle and mapping operations
 
 ```
