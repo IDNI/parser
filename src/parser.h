@@ -2873,6 +2873,29 @@ private:
 	}
 	/// True for the node of an EBNF helper, which has no node of its own.
 	bool is_ebnf_helper(const pnode& n) const;
+	/// The decisions of node_shaper for each nonterminal id. A span parser
+	/// builds many trees, so the tables stay over its builds while the
+	/// grammar and the shaping options that they read stay the same.
+	struct shaper_tables {
+		shaper_tables(size_t changes, bool shape, const shaping_options& s)
+			: changes(changes), shape(shape), opts(s), to_inline(opts) {}
+		// the key holds the options that node_to_inline reads
+		bool fits(size_t c, bool sh, const shaping_options& s) const {
+			return c == changes && sh == shape
+				&& s.inline_char_classes == opts.inline_char_classes
+				&& s.to_inline == opts.to_inline;
+		}
+		const size_t changes;
+		const bool shape;
+		const shaping_options opts;
+		inline_table<C, T> to_inline;
+		// a second table, because the ids that a parse adds start at
+		// runtime_nt_base
+		std::vector<int8_t> ebnf_known = {}, ebnf_known_runtime = {};
+	};
+	// to_inline reads opts of its own object, so the object never moves
+	mutable std::unique_ptr<shaper_tables> shaper_tables_ = {};
+	shaper_tables& tables_for(bool shape, const shaping_options* s) const;
 	/// Each loop that builds the nodes of a build calls the same shaping
 	/// rules, so the rules have one copy.
 	struct node_shaper {
@@ -2881,7 +2904,8 @@ private:
 		const shaping_options* shaping;
 		// a tree path in to_inline is not local to one node
 		const bool shape;
-		inline_table<C, T> to_inline;
+		shaper_tables& tables;
+		inline_table<C, T>& to_inline;
 		const size_t amb_id;
 		// a span parse stores each node at its position in the parent
 		// input, and its chart keeps the positions in the span
@@ -2890,9 +2914,6 @@ private:
 		trefs made = {};
 		bool check_allowed(const pnode& n) const;
 		bool listed(const pnode& n) const;
-		// a second table, because the ids that a parse adds start at
-		// runtime_nt_base
-		std::vector<int8_t> ebnf_known = {}, ebnf_known_runtime = {};
 		bool is_ebnf(const pnode& n);
 		bool childless(const pnode& n) const;
 		bool inlines(const pnode& n);
