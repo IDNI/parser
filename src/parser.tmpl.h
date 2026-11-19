@@ -1583,7 +1583,7 @@ bool parser<C, T>::span_direct_ok(size_t root) {
 		|| direct_nodisambig_ != go.nodisambig_list)
 	{
 		direct_ok_.clear(), direct_rules_.clear(), direct_list_.clear();
-		direct_classes_.clear();
+		direct_classes_.clear(), direct_cc_.clear();
 		direct_changes_ = g.changes(), direct_start_ = regular_start_;
 		direct_longest_ = po.regular_longest_end;
 		direct_nodisambig_ = go.nodisambig_list;
@@ -1817,8 +1817,7 @@ void parser<C, T>::direct_child_ends(const lit<C, T>& l, size_t s,
 	}
 	// the scan of the item engine takes a class by the same production
 	if (kind & g.cc_kind) {
-		if (s < b && g.get_char_class_production(l, in_->tat(s))
-			!= static_cast<size_t>(-1)) put(s + 1);
+		if (s < b && direct_class_matches(l, in_->tat(s))) put(s + 1);
 		return;
 	}
 	if (nt >= direct_rules_.size() || !direct_rules_[nt].d) {
@@ -1839,6 +1838,23 @@ void parser<C, T>::direct_child_ends(const lit<C, T>& l, size_t s,
 	std::erase_if(direct_scan_, [&](size_t k) { return s + k > b; });
 	keep_longest_end(nt, r, direct_scan_);
 	for (size_t k : direct_scan_) put(s + k);
+}
+
+// The class sets of the grammar are maps, so a direct build keeps the test
+// of each ASCII character.
+template <typename C, typename T>
+bool parser<C, T>::direct_class_matches(const lit<C, T>& l, T ch) {
+	const size_t nt = l.n();
+	// a negative char converts to a large value, so it takes the class sets
+	std::uint64_t u = 128;
+	if constexpr (std::is_integral_v<T>) u = static_cast<std::uint64_t>(ch);
+	if (u >= 128) return g.get_char_class_production(l, ch)
+		!= static_cast<size_t>(-1);
+	if (direct_cc_.size() <= nt) direct_cc_.resize(nt + 1, {});
+	std::uint8_t& known = direct_cc_[nt][static_cast<size_t>(u)];
+	if (!known) known = g.get_char_class_production(l, ch)
+		!= static_cast<size_t>(-1) ? 1 : 2;
+	return known == 1;
 }
 
 template <typename C, typename T>
