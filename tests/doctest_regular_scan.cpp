@@ -1184,6 +1184,25 @@ TEST_SUITE("regular scan: the direct build of a span") {
 		}
 	}
 
+	TEST_CASE("a span with classes and nested lists gives the tree of the parse") {
+		const string src = "@use char class digit, alpha.\n"
+			"start => x | start ' ' x.\n"
+			"x => k (',' k)* | n+.\n"
+			"k => c+ digit*.\n"
+			"c => 'a' | 'b' | d.\n"
+			"d => 'q' | 'r'.\n"
+			"n => alpha digit.\n";
+		const vector<string> inputs{ "ab12,qa,r", "aaa", "x1y2 z3",
+			"ab,ab,ab,ab,ab", "a, b", "1", "qrq9 b1,a22", "a1a1 a" };
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, inputs, t, shaping);
+			check(t);
+			CHECK(t.direct > 0);
+			CHECK(t.fallbacks == 0);
+		}
+	}
+
 	TEST_CASE("a direct span takes the emitter with the inline and the trims") {
 		const string src = "@inline v.\n@trim children t.\n"
 			"@trim children terminals ct.\n"
