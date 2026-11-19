@@ -308,6 +308,97 @@ std::size_t cache_size() const;
   A move keeps the entries.
 
 
+## The IRI value
+
+`format::iri::value` holds an IRI reference of RFC 3987 as its parts. It can be relative.
+
+```
+diagnostics::result<value> format::iri::parse(std::string_view text);          // rule iri_reference
+diagnostics::result<value> format::iri::parse_absolute(std::string_view text); // rule iri
+std::string format::iri::to_string(const value& v);
+std::ostream& operator<<(std::ostream& os, const value& v);
+```
+
+- A text that is not the rule is an error with the code `invalid_argument`, the message `not an IRI` and the text in the label `value`.
+- `to_string()` never fails. It gives the text by RFC 3986 section 5.3. `to_string(parse(t).value())` is `t`.
+- `operator==` compares the parts as they are, with no normalization.
+- An absent part and an empty part are different, as in the grammar.
+  An absent part is an empty `std::optional`. An empty part is a present empty text.
+  `http://h?` has an empty query, and `http://h` has no query. `http://h:` has an empty port.
+- The path is always present, and it can be empty. A scheme is never empty.
+
+### The getters
+
+| getter | return type | rule |
+|---|---|---|
+| `scheme()` | `std::optional<std::string_view>` | `scheme` |
+| `authority()` | `std::optional<std::string>` | `iauthority` |
+| `userinfo()` | `std::optional<std::string_view>` | `iuserinfo` |
+| `host()` | `std::optional<std::string_view>` | `ihost` |
+| `kind()` | `std::optional<host_kind>` | `ip_literal`, `ipv4address` or `ireg_name` |
+| `port()` | `std::optional<std::string_view>` | `port` |
+| `port_number()` | `diagnostics::result<std::optional<std::uint16_t>>` | `port`, with the errors of `uri_port()` |
+| `path()` | `std::string_view` | `ipath` |
+| `query()` | `std::optional<std::string_view>` | `iquery` |
+| `fragment()` | `std::optional<std::string_view>` | `ifragment` |
+| `is_absolute()` | `bool` | true with a scheme |
+
+The table "Names" below gives the RFC name of each rule.
+
+### The setters
+
+Each setter checks its part with the grammar. A failed setter keeps the value as it is, so a value is always an IRI reference.
+The error has the code `invalid_argument`, the grammar name of the part in the label `component` and the text in the label `value`.
+
+| setter | check |
+|---|---|
+| `set_scheme(s)` | rule `scheme` |
+| `clear_scheme()` | the path is then a path with no scheme: no `:` in the first segment |
+| `set_authority(a)` | rule `iauthority`, and the path is empty or starts with `/` |
+| `clear_authority()` | the path does not start with `//` |
+| `set_userinfo(u)` | rule `iuserinfo`, and an authority is present |
+| `set_host(h)` | rule `ihost`. With no authority, it makes an authority with only the host |
+| `set_port(p)` | rule `port`, and an authority is present. A `std::uint16_t` is also legal |
+| `set_path(p)` | the path rule of the other parts, see below |
+| `set_query(q)` | rule `iquery` |
+| `set_fragment(f)` | rule `ifragment` |
+
+`clear_userinfo()`, `clear_port()`, `clear_query()` and `clear_fragment()` cannot fail, so they return nothing.
+
+The path rule of RFC 3986 section 3.3 and section 4.2:
+
+| parts | path |
+|---|---|
+| an authority | `ipath_abempty`: empty, or starts with `/` |
+| a scheme and no authority | `ipath_absolute`, `ipath_rootless` or `ipath_empty`: it does not start with `//` |
+| no scheme and no authority | `ipath_absolute`, `ipath_noscheme` or `ipath_empty`: no `:` in the first segment |
+
+The setters check only the grammar. They do not check the bidi rules, the same as `is_iri`.
+To check the bidi rules of a value, call `bidi_ok(to_string(v))`.
+
+`parse()`, `parse_absolute()`, `value::resolve()` and the setters use the shared IRI parser.
+Thus only one thread may use them at a time, as for `is_iri`.
+
+### Resolve against a value
+
+```
+diagnostics::result<value> value::resolve(std::string_view ref) const;
+```
+
+It resolves `ref` against the value by RFC 3986 section 5.2 with `resolve()` on components.
+The value must have a scheme, as a base of `parse_base()`. Else the result is the error `not an IRI`.
+`resolution` has the field `fragment`, so the result value comes from the components with no new parse of the text.
+
+### A path that starts with `//` and no authority
+
+With no authority, a path cannot start with `//` (RFC 3986 section 3.3).
+A resolve can make such a path, for example `foo:/.//bar` against itself gives the path `//bar`.
+The text `foo://bar` then reads `bar` as the authority.
+Thus a resolve puts the dot segment `/.` before such a path, in the text and in the components.
+`resolve("foo:/.//bar", "foo:/.//bar")` gives `foo:/.//bar`, and the components have the path `/.//bar`.
+A later resolve removes the dot segment again, and puts it back.
+A value never holds such a path: `set_path("//bar")` with no authority is an error.
+
 ## Names
 
 A TGF name cannot have a `-`, so the grammar uses the RFC names in snake case.
