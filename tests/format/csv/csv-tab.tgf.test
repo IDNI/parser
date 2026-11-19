@@ -12,12 +12,12 @@
 
 start : "a\tb", "1\t2\t3", "abc\tdef", "a,b", "x\t123".
 
-start > file > record > ^ non_escaped non_escaped $ : "a\tb".
-start > file > record > ^ non_escaped non_escaped non_escaped $ : "1\t2\t3".
+record > ^ non_escaped non_escaped $ : "a\tb".
+record > ^ non_escaped non_escaped non_escaped $ : "1\t2\t3".
 
 # comma is not the enabled separator, it stays inside one field.
-start > file > record > ^ non_escaped $ : "a,b".
-start > file > record > "a,b" : "a,b".
+record > ^ non_escaped $ : "a,b".
+record > "a,b" : "a,b".
 
 # ===========================================================================
 # 2  MULTIPLE RECORDS -- CRLF
@@ -25,8 +25,8 @@ start > file > record > "a,b" : "a,b".
 
 start : "a\tb\r\nc\td", "1\t2\t3\r\n4\t5\t6".
 
-start > file > ^ record record $ : "a\tb\r\nc\td".
-start > file > ^ record $ : "a\tb\r\n".
+file > ^ record record $ : "a\tb\r\nc\td".
+file > ^ record $ : "a\tb\r\n".
 
 # ===========================================================================
 # 3  EMPTY FIELDS (tab)
@@ -34,8 +34,8 @@ start > file > ^ record $ : "a\tb\r\n".
 
 start : "a\t\tc", "\t", "\ta", "a\t", "\t\t".
 
-start > file > record > ^ non_escaped! non_escaped! $ : "\t".
-start > file > record > ^ non_escaped non_escaped! non_escaped $ : "a\t\tc".
+record > ^ non_escaped! non_escaped! $ : "\t".
+record > ^ non_escaped non_escaped! non_escaped $ : "a\t\tc".
 
 # ===========================================================================
 # 4  QUOTED (ESCAPED) FIELDS -- still valid, comma inside quotes is data
@@ -43,25 +43,25 @@ start > file > record > ^ non_escaped non_escaped! non_escaped $ : "a\t\tc".
 
 start : "\"a\"", "\"hello world\"", "\"a,b\"", "\"a\"\"b\"", "\"\"".
 
-start > file > record > escaped! : "\"\"".
-start > file > record > ^ escaped $ : "\"a,b\"".
+record > escaped! : "\"\"".
+record > ^ escaped $ : "\"a,b\"".
 
 # comma is plain TEXTDATA under the tab dialect, so it survives inside
 # an escaped field, unlike a comma parsed under the comma dialect.
-start > file > record > escaped > ^ 'a' ',' 'b' $ : "\"a,b\"".
+escaped > ^ 'a' ',' 'b' $ : "\"a,b\"".
 
 # a tab separator inside quotes survives as a leaf, sep_char folds into it
-start > file > record > escaped > ^ 'a' '\t' 'b' $ : "\"a\tb\"".
+escaped > ^ 'a' '\t' 'b' $ : "\"a\tb\"".
 
 # a quoted separator does not change the record's field count
-start > file > record > ^ escaped non_escaped $ : "\"a\tb\"\tc".
+record > ^ escaped non_escaped $ : "\"a\tb\"\tc".
 
 # ===========================================================================
 # 5  EOL AND NEGATION -- LF ends a record, a bare CR does not
 # ===========================================================================
 
 # a bare LF is also a record end, and gives the same fields as CRLF.
-start > file > ^ record record $ : "a\tb\r\nc\td", "a\tb\nc\td".
+file > ^ record record $ : "a\tb\r\nc\td", "a\tb\nc\td".
 
 # bare CR (not part of CRLF or LF): CR is not TEXTDATA, parse fails.
 ~start : "a\tb\rc\td".
@@ -73,17 +73,17 @@ start > file > ^ record record $ : "a\tb\r\nc\td", "a\tb\nc\td".
 # 6  STRUCTURAL MATCHERS
 # ===========================================================================
 
-start > file > record > non_escaped : "abc", "123", "a,b".
-start > file > record > escaped     : "\"a\"", "\"line\r\nbreak\"".
-start > file > record > ^ escaped non_escaped $ : "\"a\"\tb".
+record > non_escaped : "abc", "123", "a,b".
+record > escaped     : "\"a\"", "\"line\r\nbreak\"".
+record > ^ escaped non_escaped $ : "\"a\"\tb".
 
 # ===========================================================================
 # 7  RAW ROWS
 # ===========================================================================
 
 # SEP is the tab node and EOL is the crlf node before shaping trims them.
-@raw start >> SEP : "a\tb".
-@raw start >> EOL : "a\r\nb".
+@raw record >> SEP : "a\tb".
+@raw file >> EOL : "a\r\nb".
 
 # ===========================================================================
 # 8  REALISTIC
@@ -92,4 +92,4 @@ start > file > record > ^ escaped non_escaped $ : "\"a\"\tb".
 start : "col1\tcol2\r\nval1\tval2",
         "one\t\"two\"\tthree".
 
-start > file > ^ record record $ : "col1\tcol2\r\nval1\tval2".
+file > ^ record record $ : "col1\tcol2\r\nval1\tval2".
