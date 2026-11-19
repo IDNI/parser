@@ -2762,6 +2762,7 @@ private:
 	/// A direct build tests the source productions of a class one time for
 	/// each character, not one time for each node.
 	struct direct_class {
+		bool derived = false;
 		std::vector<size_t> sources;
 		mutable ankerl::unordered_dense::map<T, std::pair<size_t, size_t>>
 			child = {};
