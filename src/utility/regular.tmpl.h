@@ -407,7 +407,7 @@ expr store<C>::deriv(expr r, symbol prev, code c) {
 
 template <typename C>
 void store<C>::sets_of(expr r, std::vector<std::uint32_t>& all,
-	std::vector<std::uint32_t>& behind) const
+	std::vector<std::uint32_t>& behind, std::vector<std::uint32_t>* ahead) const
 {
 	std::vector<bool> seen(nodes_.size(), false);
 	std::vector<expr> st{ r };
@@ -418,10 +418,12 @@ void store<C>::sets_of(expr r, std::vector<std::uint32_t>& all,
 		if (n.k == kind::set || n.k == kind::ahead || n.k == kind::behind)
 			all.push_back(n.set);
 		if (n.k == kind::behind) behind.push_back(n.set);
+		if (n.k == kind::ahead && ahead) ahead->push_back(n.set);
 		for (expr a : n.args)
 			if (!seen[a]) seen[a] = true, st.push_back(a);
 	}
-	for (auto* v : { &all, &behind }) {
+	for (auto* v : { &all, &behind, ahead }) {
+		if (!v) continue;
 		std::sort(v->begin(), v->end());
 		v->erase(std::unique(v->begin(), v->end()), v->end());
 	}
@@ -517,8 +519,8 @@ std::string store<C>::show(expr r, std::size_t max) const {
 
 template <typename C>
 dfa<C>::dfa(store<C>& rs, expr root) : rs_(rs), root_(root) {
-	std::vector<std::uint32_t> sets, behind;
-	rs_.sets_of(root_, sets, behind);
+	std::vector<std::uint32_t> sets, behind, ahead;
+	rs_.sets_of(root_, sets, behind, &ahead);
 	if constexpr (sizeof(C) == 1) {
 		nclass_ = 256;
 		rep_.resize(256);
@@ -570,6 +572,25 @@ dfa<C>::dfa(store<C>& rs, expr root) : rs_(rs), root_(root) {
 		prev_sig_.push_back(sigs.try_emplace(std::move(key),
 			static_cast<std::uint32_t>(sigs.size())).first->second);
 	}
+	// a derivative makes no lookahead, so the next character matters to
+	// nullable only through the lookahead sets of the root
+	std::map<std::vector<bool>, std::uint32_t> looks;
+	for (std::uint32_t c = 0; c <= nclass_; ++c) {
+		std::vector<bool> key;
+		for (auto id : ahead) key.push_back(rs_.set_of(id).contains(
+			rep_symbol(c)));
+		look_group_.push_back(looks.try_emplace(std::move(key),
+			static_cast<std::uint32_t>(looks.size())).first->second);
+	}
+	group_first_.assign(looks.size() + 1, 0);
+	for (auto g : look_group_) ++group_first_[g + 1];
+	for (size_t g = 1; g != group_first_.size(); ++g)
+		group_first_[g] += group_first_[g - 1];
+	group_classes_.resize(look_group_.size());
+	std::vector<std::uint32_t> fill(group_first_.begin(),
+		group_first_.end() - 1);
+	for (std::uint32_t c = 0; c <= nclass_; ++c)
+		group_classes_[fill[look_group_[c]]++] = c;
 	starts_.assign(nclass_ + 1, -1);
 	dead_ = get(rs_.empty_set(), nclass_);
 }
@@ -620,12 +641,21 @@ typename dfa<C>::state_id dfa<C>::step(state_id s, std::uint32_t c) {
 	return t;
 }
 
-// an entry of acc_ is 0 or 1 when known, 2 when not computed
+// An entry of acc_ is 0 or 1 when known, 2 when not computed, and 3 or 4
+// when the test of another class of its lookahead group gave 0 or 1. Each
+// class still takes its own accept test, so the step counts stay the same.
 template <typename C>
 std::uint8_t dfa<C>::accepts(state_id s, std::uint32_t c) {
+	std::uint8_t* row = acc_.data() + static_cast<size_t>(s) * (stride() + 1);
+	if (row[c] > 2) return row[c] -= 3;
 	const state& st = states_[static_cast<size_t>(s)];
 	const std::uint8_t a = rs_.nullable(st.r, st.prep, rep_symbol(c)) ? 1 : 0;
-	acc_[static_cast<size_t>(s) * (stride() + 1) + c] = a;
+	const std::uint32_t g = look_group_[c];
+	for (auto i = group_first_[g]; i != group_first_[g + 1]; ++i) {
+		std::uint8_t& e = row[group_classes_[i]];
+		if (e == 2) e = static_cast<std::uint8_t>(a + 3);
+	}
+	row[c] = a;
 	return a;
 }
 

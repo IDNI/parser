@@ -147,9 +147,11 @@ public:
 	bool nullable(expr r, symbol prev, symbol next);
 	/// the derivative by the character c that follows prev
 	expr deriv(expr r, symbol prev, code c);
-	/// the ids of all char sets of r, and of its lookbehind sets
+	/// the ids of all char sets of r, of its lookbehind sets and of its
+	/// lookahead sets
 	void sets_of(expr r, std::vector<std::uint32_t>& all,
-		std::vector<std::uint32_t>& behind) const;
+		std::vector<std::uint32_t>& behind,
+		std::vector<std::uint32_t>* ahead = nullptr) const;
 	/// the lazy DFA of r, kept for the life of the store
 	dfa<C>& automaton(expr r);
 	/// the number of distinct nodes of r
@@ -255,6 +257,8 @@ private:
 	std::vector<std::uint32_t> bound_class_;
 	std::array<std::uint32_t, 128> ascii_{};
 	std::vector<std::uint32_t> prev_sig_;  // for each class and the edge
+	// the classes and the edge grouped by the lookahead sets, as lists
+	std::vector<std::uint32_t> look_group_, group_first_, group_classes_;
 	std::vector<state> states_;
 	std::vector<state_id> next_;   // nclass_ entries for each state
 	std::vector<std::uint8_t> acc_; // nclass_ + 1 entries for each state
