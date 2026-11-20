@@ -35,6 +35,67 @@ TEST_CASE("a universal state stops a bounded scan before the next read") {
 
 namespace {
 
+template <typename C>
+expr fresh_deriv(store<C>& rs, expr r, symbol prev, code c) {
+	const node n = rs[r];
+	switch (n.k) {
+	case kind::empty: case kind::eps: case kind::ahead: case kind::behind:
+		return rs.empty_set();
+	case kind::set:
+		return rs.set_of(n.set).contains(c) ? rs.epsilon() : rs.empty_set();
+	case kind::cat: {
+		const expr a = n.args[0], b = n.args[1];
+		expr d = rs.cat(fresh_deriv(rs, a, prev, c), b);
+		return rs.nullable(a, prev, c)
+			? rs.alt({ d, fresh_deriv(rs, b, prev, c) }) : d;
+	}
+	case kind::star: return rs.cat(fresh_deriv(rs, n.args[0], prev, c), r);
+	case kind::neg: return rs.neg(fresh_deriv(rs, n.args[0], prev, c));
+	case kind::alt: case kind::conj: {
+		vector<expr> ds;
+		for (expr a : n.args) ds.push_back(fresh_deriv(rs, a, prev, c));
+		return n.k == kind::alt ? rs.alt(std::move(ds)) : rs.conj(std::move(ds));
+	}
+	}
+	return rs.empty_set();
+}
+
+template <typename C>
+void check_deriv_memo(code high) {
+	store<C> rs;
+	const expr a = rs.chars('a', 'a'), b = rs.chars('b', 'b');
+	const expr look = rs.alt({ rs.ahead(char_set::of('a')),
+		rs.behind(char_set::at_edge()), rs.behind(char_set::of(high)) });
+	const expr shared = rs.conj({ look, rs.neg(rs.ahead(char_set::of('b'))) });
+	const expr prefix = rs.alt({ shared, rs.cat(a, rs.star(b)) });
+	const expr root = rs.alt({ rs.seq({ prefix, prefix, a }),
+		rs.cat(prefix, rs.neg(rs.cat(b, look))),
+		rs.seq({ rs.ahead(char_set::at_edge()), b }),
+		rs.seq({ rs.ahead(char_set::of(high)), rs.chars(high, high) }) });
+	const size_t initial = rs.size();
+	vector<expr> roots{ root };
+	for (expr r = 0; r < initial; ++r) roots.push_back(r);
+	for (symbol prev : { edge, symbol('a'), symbol('b'), symbol(high) })
+		for (code c : { code('a'), code('b'), high }) {
+			const size_t count = roots.size();
+			for (size_t i = 0; i < count; ++i) {
+				const expr r = roots[i];
+				CAPTURE(prev);
+				CAPTURE(c);
+				CAPTURE(r);
+				const expr actual = rs.deriv(r, prev, c);
+				CHECK(actual == fresh_deriv(rs, r, prev, c));
+				if (i == 0) roots.push_back(actual);
+			}
+		}
+	CHECK(rs.size() > initial);
+}
+
+TEST_CASE("derivatives equal fresh nullable calls across contexts and new nodes") {
+	check_deriv_memo<char>(0xe9);
+	check_deriv_memo<char32_t>(0x1f600);
+}
+
 // An expression tree of the test, apart from the store, so that the naive
 // matcher also checks the similarity rules of the store.
 struct rx;

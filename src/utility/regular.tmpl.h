@@ -295,8 +295,15 @@ bool store<C>::nullable(expr r, symbol prev, symbol next) {
 	if (!nodes_[r].look) return nodes_[r].null;
 	if (++null_gen_ == 0)
 		std::fill(null_stamp_.begin(), null_stamp_.end(), 0), null_gen_ = 1;
+	return nullable_memo(r, prev, next);
+}
+
+template <typename C>
+bool store<C>::nullable_memo(expr r, symbol prev, symbol next) {
+	if (!nodes_[r].look) return nodes_[r].null;
 	null_stamp_.resize(nodes_.size(), 0);
 	null_val_.resize(nodes_.size(), 0);
+	if (null_stamp_[r] == null_gen_) return null_val_[r];
 	auto value = [&](expr x) -> bool {
 		return nodes_[x].look ? null_val_[x] : nodes_[x].null;
 	};
@@ -336,6 +343,9 @@ bool store<C>::nullable(expr r, symbol prev, symbol next) {
 
 template <typename C>
 expr store<C>::deriv(expr r, symbol prev, code c) {
+	// Every nullable query in this call has the same previous and next symbols.
+	if (++null_gen_ == 0)
+		std::fill(null_stamp_.begin(), null_stamp_.end(), 0), null_gen_ = 1;
 	if (++der_gen_ == 0)
 		std::fill(der_stamp_.begin(), der_stamp_.end(), 0), der_gen_ = 1;
 	// the nodes made below are never derived in this call
@@ -362,7 +372,7 @@ expr store<C>::deriv(expr r, symbol prev, code c) {
 			case kind::cat: {
 				const expr a = nodes_[x].args[0], b = nodes_[x].args[1];
 				der_stack_.push_back({ a, false });
-				if (nullable(a, prev, c)) der_stack_.push_back({ b, false });
+				if (nullable_memo(a, prev, c)) der_stack_.push_back({ b, false });
 				break;
 			}
 			default:
@@ -377,7 +387,7 @@ expr store<C>::deriv(expr r, symbol prev, code c) {
 		case kind::cat: {
 			const expr a = nodes_[x].args[0], b = nodes_[x].args[1];
 			d = cat(der_val_[a], b);
-			if (nullable(a, prev, c)) d = alt({ d, der_val_[b] });
+			if (nullable_memo(a, prev, c)) d = alt({ d, der_val_[b] });
 			break;
 		}
 		case kind::star: d = cat(der_val_[nodes_[x].args[0]], x); break;
