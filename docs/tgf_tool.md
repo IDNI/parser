@@ -52,6 +52,8 @@ tgf <tgf file> [ repl ] [ <options> ]
         --help             -h      detailed information about options (default: false)
         --highlight                highlight types, each entry written as type: nonterminal
         --highlight-auto           highlight by name and content heuristics (default: false)
+        --highlight-variant
+                                   the head rule and the treemr pattern of the variant of a text
         --init-stdin               read one init line before the first hello, used by tgf serve (default: false)
         --inline                   tree paths to inline, each written as a > b
         --inline-char-classes
@@ -103,6 +105,8 @@ tgf <tgf file> gen [ <options> ]
         --help             -h      detailed information about options (default: false)
         --highlight                highlight types, each entry written as type: nonterminal
         --highlight-auto           highlight by name and content heuristics (default: false)
+        --highlight-variant
+                                   the head rule and the treemr pattern of the variant of a text
         --inline                   tree paths to inline, each written as a > b
         --inline-char-classes
                                    inline character classes (default: false)
@@ -160,6 +164,8 @@ tgf <tgf file> parse [ <options> ]
         --help             -h      detailed information about options (default: false)
         --highlight                highlight types, each entry written as type: nonterminal
         --highlight-auto           highlight by name and content heuristics (default: false)
+        --highlight-variant
+                                   the head rule and the treemr pattern of the variant of a text
         --inline                   tree paths to inline, each written as a > b
         --inline-char-classes
                                    inline character classes (default: false)
@@ -217,6 +223,55 @@ The option `colors` has the default `false` on this command, so the command prin
 
 An input that does not parse gives the tokens of the parsed part, then the tokens of a fallback that reads the rest by its characters, as the VS Code extension does. The command then exits with `0`, because an editor shows a file while it changes. A grammar that does not load gives the error and exit code `1`.
 
+### The variant of the head of a text
+
+A grammar with `@variants` can take the variant of a text from the head of the text. The directive `@highlight variant` names a head rule and a treemr pattern:
+
+```
+@highlight variant: <head rule>, <treemr pattern>.
+```
+
+The command parses the text from the head rule first. Then it runs the pattern on the tree of the head. The text of the last capture of the first match is the variant name. The command gives the tokens of the whole text under that variant.
+
+The same value comes from the option `--highlight-variant "<head rule>, <treemr pattern>"`, or from `set_option("highlight-variant", "<head rule>, <treemr pattern>")` of the JS module.
+
+An example grammar. `v1` and `v2` parse the same words, but with another token type:
+
+```
+@use char class alpha, alnum, space, any.
+@variants v1: g1; v2: g2.
+@variant v1.
+@highlight keyword: word_a; string: word_b.
+@highlight variant: head, directive > (key > "variant") % (value).
+start     => _ [ directive _ ] item (_ item)* _.
+head      => _ [ directive ] [ rest ].
+rest      => any+ & ~('@' any*).
+directive => '@' key ' ' value '.'.
+key       => "variant" | "other".
+value     => alnum+.
+item[g1]  => word_a.
+item[g2]  => word_b.
+word_a    => alpha+.
+word_b    => alpha+.
+_         => space*.
+```
+
+With this grammar, `abc` is a `keyword`. The text `@variant v2.` and then `abc` on the next line gives this last token:
+
+```
+{"start":13,"end":16,"line":1,"col":0,"type":"string"}
+```
+
+The rules:
+
+- The last valid `@highlight variant` line wins. A bad line gives a warning and keeps the earlier value.
+- A head rule that the grammar does not define gives a warning, and the grammar has no head rule. A rule with no production is not defined. This is also true for `--highlight-variant` and `set_option`.
+- The head rule parses the whole text, so its last part takes the rest of the text. In the example, `rest` does this.
+- The head rule must not use guarded productions. The head parse runs under the variant of the last text, so a guard in the head rule changes the result.
+- The default variant is a named variant: the variant of `@variant`, the first profile of `@variants`, `--variant` or `set_option("variant", ...)`. A text with no match of the pattern goes back to the default variant. A head that does not parse also gives the default variant, with no warning.
+- An unknown variant name gives the warning `The grammar defines no such variant` and the tokens of the default variant. The command prints the warning to stderr and exits with `0`. The JS module gives the warning through `text_diagnostics()` after each `get_tokens()`. `diagnostics()` keeps the diagnostics of the grammar.
+- When a head rule is set, the highlighter selects the variant of the grammar that it uses. With the parser of a host, it changes the variant of the grammar of the host. So a host selects its default variant before it builds the highlighter. A grammar with no head rule keeps the variant that the host selects.
+
 The editor plugins described in `editors/fresh/README.md` and `editors/vim/README.md` (Vim 9 and Neovim) run this command and color the tokens.
 
 Options for `grammar` command:
@@ -239,6 +294,8 @@ tgf <tgf file> grammar [ <options> ]
         --help             -h      detailed information about options (default: false)
         --highlight                highlight types, each entry written as type: nonterminal
         --highlight-auto           highlight by name and content heuristics (default: false)
+        --highlight-variant
+                                   the head rule and the treemr pattern of the variant of a text
         --inline                   tree paths to inline, each written as a > b
         --inline-char-classes
                                    inline character classes (default: false)
@@ -277,6 +334,8 @@ tgf <tgf file> test [ <options> ]
         --help             -h      detailed information about options (default: false)
         --highlight                highlight types, each entry written as type: nonterminal
         --highlight-auto           highlight by name and content heuristics (default: false)
+        --highlight-variant
+                                   the head rule and the treemr pattern of the variant of a text
         --inline                   tree paths to inline, each written as a > b
         --inline-char-classes
                                    inline character classes (default: false)
@@ -562,6 +621,7 @@ A list option can be additionally updated by `add` and `del` commands.
   conjunct-prefix           rewrite a positive conjunct with a free tail or a free head                   flag
   highlight-auto            highlight by name and content heuristics                                      flag
   highlight                 highlight types, each entry written as type: nonterminal                      list
+  highlight-variant         the head rule and the treemr pattern of the variant of a text                 list
   dynamic                   default values for a @dynamic nonterminal, each entry written as name=value   list
   variants                  profiles of enabled productions, each entry written as name=guard             list
   variant                   the selected profile of enabled productions                                   text
