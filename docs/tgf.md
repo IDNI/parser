@@ -92,6 +92,40 @@ There is no grammar directive for this option.
 Names from `@dynamic` and invalid classes from `@use` give no unproductive warning or error.
 An invalid class keeps its own load error.
 
+Set `describe-rules` in the current options repository to keep a description of each rule of the TGF text.
+The option has the owner `load` and defaults to `false`. It applies to all string, file, and presplit loaders.
+`grammar::descriptions()` gives the descriptions, or null when the load did not keep them.
+The value maps the id of each nonterminal to its `rule_description` (`src/grammar_description.h`).
+A description holds the alternatives of all statements of the rule, in source order.
+Each alternative holds its elements in the form of the TGF text, its production guard, and a flag for a conjunction.
+
+| TGF | element |
+|---|---|
+| `name`, `null` | `symbol` |
+| `'a'`, `"abc"`, a hex terminal, `"abc"/i` | `terminal`, with the decoded characters as written |
+| `'a'..'z'` | `symbol`, with the nonterminal of the range class |
+| `X?`, `[ ... ]` | `optional` |
+| `X+`, `{ ... }` | `repeat` with `min` 1 |
+| `X*` | `repeat` with `min` 0 |
+| `( ... )` | `group` |
+| a lookahead or a lookbehind | `lookahead` |
+| `~X` | `negation` |
+| `factor :name` | `symbol` with `label` true |
+
+A label is a rule of its own, with its own description.
+An optional, a repeat, a lookahead or a negation of a group takes the alternatives of the group as its body.
+An alternative with a conjunction keeps the elements of its first conjunct that is not a negation.
+The helper rules of the load, for example `__E_start_0`, have no description.
+
+```cpp
+idni::options_repository repo;
+idni::options_scope scope(repo);
+repo.declare(idni::grammar_option_set());
+repo.set("describe-rules", true);
+auto r = idni::tgf<char>::from_string("start => (start 'x'):more | 'x'.");
+// r.value().descriptions() has the rules start and more.
+```
+
 A grammar with `char32_t` terminals takes a range of any Unicode code points.
 A grammar with `char` terminals takes a range up to U+007F.
 See [terminals](tau_grammar_format.md#terminals).

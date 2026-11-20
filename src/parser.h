@@ -43,6 +43,7 @@
 
 #include "parser_strings.h"
 #include "grammar_options.h"
+#include "grammar_description.h"
 
 #define DEFAULT_BINARIZE false
 #define DEFAULT_INCR_GEN_FOREST false
@@ -1001,6 +1002,14 @@ public:
 	/// The table's handle. It owns the table only when the grammar created
 	/// it. A caller-provided table gives a handle that owns nothing.
 	std::shared_ptr<nonterminals<C, T>> nts_ptr() const { return nts_handle_; }
+	/// The rule descriptions of a TGF load with describe-rules, or null.
+	const std::shared_ptr<const rule_descriptions<C, T>>& descriptions()
+		const { return descriptions_; }
+	void set_descriptions(
+		std::shared_ptr<const rule_descriptions<C, T>> d)
+	{
+		descriptions_ = std::move(d);
+	}
 	// Bottom-up derivation fixpoint.
 	// seeds: (nonterminal_literal, position) pairs representing known memberships.
 	// Returns: set of all derivable (literal, span) pairs via unit-rule closure.
@@ -1131,6 +1140,7 @@ private:
 	/// Owns the table when the grammar was built without a caller-provided
 	/// one. Aliases the caller's table otherwise.
 	std::shared_ptr<nonterminals<C, T>> nts_handle_;
+	std::shared_ptr<const rule_descriptions<C, T>> descriptions_ = {};
 	nonterminals<C, T>& nts;
 	lit<C, T> start;
 	char_class_fns<T> cc_fns = {};

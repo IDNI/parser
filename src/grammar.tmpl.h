@@ -964,6 +964,7 @@ grammar<C, T>::grammar(grammar&& o) : grammar(std::move(o), o.release_options())
 template <typename C, typename T>
 grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	: opt_(std::move(o.opt_)), nts_handle_(std::move(o.nts_handle_)),
+	  descriptions_(std::move(o.descriptions_)),
 	  nts(o.nts), start(std::move(o.start)), cc_fns(std::move(o.cc_fns)),
 	  ntsm(std::move(o.ntsm)), ntsm_by_nt(std::move(o.ntsm_by_nt)),
 	  grdm(std::move(o.grdm)), guards(std::move(o.guards)),
