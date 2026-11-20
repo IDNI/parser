@@ -218,6 +218,7 @@ set(DOCTESTS
 	iri
 	punycode
 	idna
+	iri_idna
 	measure
 	memory_map THREADS PART2
 	repl_history
