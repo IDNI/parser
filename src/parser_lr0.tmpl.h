@@ -849,10 +849,12 @@ struct lr0_recognizer {
 			if (!claims[k >> 32]) continue;
 			live.emplace(k, targets{ static_cast<uint32_t>(le.size()),
 				t.n_entries, static_cast<uint32_t>(li.size()), t.n_items });
-			le.insert(le.end(), memo_entries.begin() + t.entries,
-				memo_entries.begin() + t.entries + t.n_entries);
-			li.insert(li.end(), memo_items.begin() + t.items,
-				memo_items.begin() + t.items + t.n_items);
+			const auto entries = std::span<const entry>(memo_entries)
+				.subspan(t.entries, t.n_entries);
+			const auto items = std::span<const item>(memo_items)
+				.subspan(t.items, t.n_items);
+			le.insert(le.end(), entries.begin(), entries.end());
+			li.insert(li.end(), items.begin(), items.end());
 		}
 		// a copy, because the move of a dense table allocates in noexcept
 		memo = live;
