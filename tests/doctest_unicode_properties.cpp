@@ -6,6 +6,8 @@
 #include "utility/python_charclasses.h"
 #include "utility/unicode_properties.h"
 #include "utility/bidi_class.h"
+#include "utility/idna_mapping.h"
+#include "utility/joining_type.h"
 
 #include <string>
 #include <string_view>
@@ -386,6 +388,129 @@ TEST_SUITE("bidi class") {
 		if (version == "16.0.0") {
 			CHECK(bidi_class_of(0x1ACF) == bidi_class::L);
 			CHECK(bidi_class_of(0x2B96) == bidi_class::L);
+			return;
+		}
+		FAIL_CHECK("unsupported TAU_PARSER_TEST_UNICODE_VERSION");
+	}
+}
+
+// The expected types come from extracted/DerivedJoiningType.txt.
+TEST_SUITE("joining type") {
+
+	TEST_CASE("the joining table has the selected version") {
+		CHECK(std::string_view(tables::joining_unicode_version)
+			== expected_unicode_version());
+	}
+
+	TEST_CASE("one code point of each type") {
+		const std::pair<char32_t, joining_type> cases[] = {
+			{ 0x200D, joining_type::C }, { 0x0640, joining_type::C },
+			{ 0x0628, joining_type::D }, { 0xA872, joining_type::L },
+			{ 0x0627, joining_type::R }, { 0x0300, joining_type::T },
+			{ 0x00AD, joining_type::T }, { 0x0041, joining_type::U },
+			{ 0x200C, joining_type::U },
+		};
+		for (const auto& [cp, type] : cases) {
+			CAPTURE(static_cast<uint32_t>(cp));
+			CHECK(joining_type_of(cp) == type);
+		}
+	}
+
+	TEST_CASE("the ends of the code space") {
+		CHECK(joining_type_of(0x0000) == joining_type::U);
+		CHECK(joining_type_of(0x10FFFF) == joining_type::U);
+		CHECK(joining_type_of(0x110000) == joining_type::U);
+		CHECK(joining_type_of(0xFFFFFFFF) == joining_type::U);
+	}
+
+	TEST_CASE("code points whose type differs between 16.0.0 and 17.0.0") {
+		const auto version = expected_unicode_version();
+		if (version == "17.0.0") {
+			CHECK(joining_type_of(0x088F) == joining_type::D);
+			CHECK(joining_type_of(0x1ACF) == joining_type::T);
+			return;
+		}
+		if (version == "16.0.0") {
+			CHECK(joining_type_of(0x088F) == joining_type::U);
+			CHECK(joining_type_of(0x1ACF) == joining_type::U);
+			return;
+		}
+		FAIL_CHECK("unsupported TAU_PARSER_TEST_UNICODE_VERSION");
+	}
+}
+
+// The expected lines come from IdnaMappingTable.txt of UTS #46.
+TEST_SUITE("idna mapping") {
+
+	static void check_idna(char32_t cp, idna_status status,
+		std::u32string_view mapping)
+	{
+		CAPTURE(static_cast<uint32_t>(cp));
+		const auto got = idna_mapping_of(cp);
+		CHECK(got.status == status);
+		CHECK(got.mapping == mapping);
+	}
+
+	TEST_CASE("the idna table has the selected version") {
+		CHECK(std::string_view(tables::idna_unicode_version)
+			== expected_unicode_version());
+	}
+
+	TEST_CASE("valid code points have no mapping") {
+		check_idna(U'a', idna_status::valid, U"");
+		check_idna(U'-', idna_status::valid, U"");
+		check_idna(0x0000, idna_status::valid, U"");
+		check_idna(0x0640, idna_status::valid, U"");
+	}
+
+	TEST_CASE("mapped code points") {
+		check_idna(U'A', idna_status::mapped, U"a");
+		check_idna(0x00A0, idna_status::mapped, U" ");
+		check_idna(0x0130, idna_status::mapped, U"i\u0307");
+		check_idna(0x2163, idna_status::mapped, U"iv");
+		check_idna(0x3002, idna_status::mapped, U".");
+		check_idna(0xFF0E, idna_status::mapped, U".");
+		check_idna(0x1E900, idna_status::mapped, U"\U0001E922");
+	}
+
+	TEST_CASE("the longest mapping") {
+		check_idna(0xFDFA, idna_status::mapped,
+			U"\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 "
+			U"\u0639\u0644\u064A\u0647 \u0648\u0633\u0644\u0645");
+	}
+
+	TEST_CASE("deviation code points") {
+		check_idna(0x00DF, idna_status::deviation, U"ss");
+		check_idna(0x03C2, idna_status::deviation, U"\u03C3");
+		check_idna(0x200C, idna_status::deviation, U"");
+		check_idna(0x200D, idna_status::deviation, U"");
+	}
+
+	TEST_CASE("ignored code points") {
+		check_idna(0x00AD, idna_status::ignored, U"");
+		check_idna(0x200B, idna_status::ignored, U"");
+	}
+
+	TEST_CASE("disallowed code points") {
+		check_idna(0x0378, idna_status::disallowed, U"");
+		check_idna(0x2488, idna_status::disallowed, U"");
+		check_idna(0xD800, idna_status::disallowed, U"");
+		check_idna(0xE000, idna_status::disallowed, U"");
+		check_idna(0x10FFFF, idna_status::disallowed, U"");
+		check_idna(0x110000, idna_status::disallowed, U"");
+		check_idna(0xFFFFFFFF, idna_status::disallowed, U"");
+	}
+
+	TEST_CASE("code points whose status differs between 16.0.0 and 17.0.0") {
+		const auto version = expected_unicode_version();
+		if (version == "17.0.0") {
+			check_idna(0x088F, idna_status::valid, U"");
+			check_idna(0xA7CE, idna_status::mapped, U"\uA7CF");
+			return;
+		}
+		if (version == "16.0.0") {
+			check_idna(0x088F, idna_status::disallowed, U"");
+			check_idna(0xA7CE, idna_status::disallowed, U"");
 			return;
 		}
 		FAIL_CHECK("unsupported TAU_PARSER_TEST_UNICODE_VERSION");
