@@ -485,6 +485,28 @@ TEST_SUITE("regular: similarity rules") {
 		CHECK(rs.size() == m);
 		CHECK(m > n);
 	}
+
+	TEST_CASE("each kind of node made two times gets the same id") {
+		store<char> rs;
+		auto build = [&] {
+			const expr a = rs.chars('a', 'c'), b = rs.chars('x', 'x');
+			const expr look = rs.ahead(char_set::of('y')),
+				back = rs.behind(char_set::at_edge());
+			const expr ab = rs.cat(a, b), ba = rs.cat(b, a);
+			return vector<expr>{ a, b, look, back, ab, ba,
+				rs.cat(ab, rs.cat(ba, look)), rs.alt({ ab, ba, back }),
+				rs.conj({ ab, rs.neg(ba) }), rs.star(ab), rs.neg(look),
+				rs.alt({ rs.star(a), rs.conj({ back, look }) }) };
+		};
+		const vector<expr> first = build();
+		const size_t count = rs.size();
+		CHECK(build() == first);
+		CHECK(rs.size() == count);
+		// equal operands in another order, kind or set make another node
+		CHECK(first[4] != first[5]);
+		CHECK(rs.alt({ first[4], first[5] }) != rs.conj({ first[4], first[5] }));
+		CHECK(rs.ahead(char_set::of('y')) != rs.ahead(char_set::of('z')));
+	}
 }
 
 TEST_SUITE("regular: char sets") {

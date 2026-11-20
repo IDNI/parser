@@ -99,14 +99,14 @@ inline std::uint64_t char_set_hash::operator()(const char_set& s) const {
 
 // ---- node -------------------------------------------------------------------
 
-inline std::uint64_t node_hash::operator()(const node& n) const {
-	std::uint64_t h = portable_hash(n.args);
-	hash_combine(h, n.k, n.set);
-	return h;
-}
-
-inline bool node_eq::operator()(const node& a, const node& b) const {
-	return a.k == b.k && a.set == b.set && a.args == b.args;
+template <typename C>
+bool store<C>::slot_equal::operator()(const probe& p, const slot& x) const
+	noexcept
+{
+	if (p.hash != x.hash) return false;
+	const node& n = p.nodes[x.id];
+	return n.k == p.k && n.set == p.set
+		&& std::ranges::equal(n.args, p.args);
 }
 
 // The table holds the new element and the index gets it last. A throw of the
@@ -126,38 +126,42 @@ template <typename C>
 store<C>::store() {
 	empty_ = make(kind::empty, 0, {});
 	eps_ = make(kind::eps, 0, {});
-	all_ = make(kind::neg, 0, { empty_ });
+	const expr none[] = { empty_ };
+	all_ = make(kind::neg, 0, none);
 	any_ = set(char_set::range(0, max_code));
 }
 
 template <typename C>
-expr store<C>::make(kind k, std::uint32_t set, std::vector<expr> args) {
-	node n{ k, set, std::move(args), false, false, false };
+expr store<C>::make(kind k, std::uint32_t set, std::span<const expr> args) {
+	bool look = false, back = false, null = false;
 	// children exist before their parent, so the attributes need no walk
-	for (expr a : n.args)
-		n.look = n.look || nodes_[a].look,
-		n.back = n.back || nodes_[a].back;
+	for (expr a : args)
+		look = look || nodes_[a].look, back = back || nodes_[a].back;
 	switch (k) {
 	case kind::empty: case kind::set: break;
-	case kind::eps: case kind::star: n.null = true; break;
-	case kind::ahead: n.look = true; break;
-	case kind::behind: n.look = n.back = true; break;
-	case kind::cat:
-		n.null = nodes_[n.args[0]].null && nodes_[n.args[1]].null;
-		break;
+	case kind::eps: case kind::star: null = true; break;
+	case kind::ahead: look = true; break;
+	case kind::behind: look = back = true; break;
+	case kind::cat: null = nodes_[args[0]].null && nodes_[args[1]].null; break;
 	case kind::alt:
-		for (expr a : n.args) n.null = n.null || nodes_[a].null;
+		for (expr a : args) null = null || nodes_[a].null;
 		break;
 	case kind::conj:
-		n.null = true;
-		for (expr a : n.args) n.null = n.null && nodes_[a].null;
+		null = true;
+		for (expr a : args) null = null && nodes_[a].null;
 		break;
-	case kind::neg: n.null = !nodes_[n.args[0]].null; break;
+	case kind::neg: null = !nodes_[args[0]].null; break;
 	}
-	if (auto it = ids_.find(n); it != ids_.end()) return it->second;
+	std::uint64_t h = args.size();
+	for (expr a : args) hash_combine(h, a);
+	hash_combine(h, k, set);
+	if (auto it = ids_.find(probe{ h, k, set, args, nodes_ });
+			it != ids_.end())
+		return it->id;
 	const expr id = static_cast<expr>(nodes_.size());
-	nodes_.push_back(n);
-	index_last(nodes_, [&] { ids_.emplace(std::move(n), id); });
+	nodes_.push_back({ k, set, std::vector<expr>(args.begin(), args.end()),
+		look, back, null });
+	index_last(nodes_, [&] { ids_.insert(slot{ h, id }); });
 	return id;
 }
 
@@ -200,14 +204,20 @@ expr store<C>::cat(expr a, expr b) {
 	if (a == eps_) return b;
 	if (b == eps_) return a;
 	if (a == all_ && b == all_) return all_;
+	if (nodes_[a].k != kind::cat) {
+		const expr ab[] = { a, b };
+		return make(kind::cat, 0, ab);
+	}
 	// (x y) b is x (y b), so a chain stays right-nested
 	std::vector<expr> chain;
 	while (nodes_[a].k == kind::cat)
 		chain.push_back(nodes_[a].args[0]), a = nodes_[a].args[1];
 	chain.push_back(a);
 	expr r = b;
-	for (size_t i = chain.size(); i-- > 0; )
-		r = make(kind::cat, 0, { chain[i], r });
+	for (size_t i = chain.size(); i-- > 0; ) {
+		const expr xr[] = { chain[i], r };
+		r = make(kind::cat, 0, xr);
+	}
 	return r;
 }
 
@@ -235,7 +245,8 @@ expr store<C>::conj(std::vector<expr> xs) { return nary(kind::conj, std::move(xs
 template <typename C>
 expr store<C>::neg(expr a) {
 	if (nodes_[a].k == kind::neg) return nodes_[a].args[0];
-	return make(kind::neg, 0, { a });
+	const expr x[] = { a };
+	return make(kind::neg, 0, x);
 }
 
 template <typename C>
@@ -243,7 +254,8 @@ expr store<C>::star(expr a) {
 	if (a == empty_ || a == eps_) return eps_;
 	if (nodes_[a].k == kind::star) return a;
 	if (a == any_ || a == all_) return all_;
-	return make(kind::star, 0, { a });
+	const expr x[] = { a };
+	return make(kind::star, 0, x);
 }
 
 template <typename C>
@@ -287,7 +299,7 @@ expr store<C>::nary(kind k, std::vector<expr> xs) {
 			return zero;
 	if (f.empty()) return unit;
 	if (f.size() == 1) return f[0];
-	return make(k, 0, std::move(f));
+	return make(k, 0, f);
 }
 
 template <typename C>
