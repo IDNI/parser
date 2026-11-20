@@ -416,7 +416,8 @@ inline void basic_token_classifier<T>::init(const grammar<char, T>& g,
 		"unicode_alnum", "unicode_alpha", "unicode_blank",
 		"unicode_cntrl", "unicode_digit", "unicode_graph",
 		"unicode_lower", "unicode_printable", "unicode_punct",
-		"unicode_space", "unicode_upper", "unicode_xdigit"
+		"unicode_space", "unicode_upper", "unicode_xdigit",
+		"unicode_xid_start", "unicode_xid_continue"
 	};
 	static const std::set<std::string> digit_cc_names = {
 		"digit", "xdigit", "unicode_digit", "unicode_xdigit"

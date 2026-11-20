@@ -77,6 +77,20 @@ For ASCII, the table gives the same result as `<cctype>` in the C locale.
 The ASCII symbols in `ispunct` are ``$ + < = > ^ ` | ~``.
 TAB is blank, but it is not printable.
 
+The Unicode set has two more functions for identifiers, as in UAX #31.
+They have no plain function:
+```
+template <typename C> bool isxid_start(C c);    // XID_Start
+template <typename C> bool isxid_continue(C c); // XID_Continue
+```
+
+- The `char32_t` functions read the properties of the same names from
+  `DerivedCoreProperties.txt`, through `is_xid_start` and `is_xid_continue`
+  of `unicode_properties.h`.
+- The `char` functions give the `char32_t` answer for ASCII, and false
+  above U+007F. So `A` to `Z` and `a` to `z` start an identifier, and the
+  digits and `_` continue it.
+
 ## Unicode properties
 
 `src/utility/unicode_properties.h` gives more properties of one code point,
@@ -92,6 +106,8 @@ A value above U+10FFFF has no property.
 | `has_numeric_value(cp)` | True when Numeric_Type is Decimal, Digit or Numeric, for example U+00BD |
 | `is_cased(cp)` | True for the property Cased |
 | `is_case_ignorable(cp)` | True for the property Case_Ignorable |
+| `is_xid_start(cp)` | True for the property XID_Start. U+005F and U+037A have no XID_Start |
+| `is_xid_continue(cp)` | True for the property XID_Continue, for example U+005F or U+00B7 |
 | `to_lower(cp)` | The simple lowercase mapping, or `cp` |
 | `to_lower_full(cp, out)` | Appends the unconditional full lowercase mapping to `out`, else the simple one |
 | `to_lower_full(text, out)` | Appends the full lowercase mapping of each code point of `text` to `out`, with the Final_Sigma rule |

@@ -47,6 +47,8 @@ template <typename C> bool ispunct(C c);
 template <typename C> bool isspace(C c);
 template <typename C> bool isupper(C c);
 template <typename C> bool isxdigit(C c);
+template <typename C> bool isxid_start(C c);
+template <typename C> bool isxid_continue(C c);
 
 } // idni::charclasses::unicode namespace
 
@@ -59,7 +61,8 @@ enum class range_form : std::uint8_t {
 	ascii,    // the code points 0 to 0x7F
 	any,      // each code point except the invalid terminal
 	ascii_table, // a class that is empty above 0x7F
-	unicode_table // a class that reads only char_props()
+	unicode_table, // a class that reads only char_props()
+	property_table // a class that reads only unicode::property_word()
 };
 
 /// The code points from 0 to \p top that \p fn accepts, as ranges. The result
