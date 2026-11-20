@@ -44,3 +44,82 @@ tref e = (pbuilder(one) | int_node, pbuilder(plus), pbuilder(two) | int_node)
 ```
 
 Here `int_node`, `add_node` and `expr_node` are `P::pnode` values.
+
+# generated builders
+
+`tgf grammar.tgf gen --builders` writes `NAME_builders.generated.h` beside the parser header `NAME.generated.h`.
+`NAME` is the name of the parser, by default the base name of the grammar file with `_parser`.
+The header has the namespace `NAME_builders`, inside the namespace of `--namespace` when it is set.
+In C++, set `parser_gen_options::builders` to `true` for `generate_parser_cpp()`.
+
+The generator reads the rule descriptions of the grammar. See [tgf](tgf.md).
+`generate_parser_cpp_from_string()`, `generate_parser_cpp_from_file()` and `tgf gen` set the load option `describe-rules` for their load.
+A grammar without rule descriptions, for example a grammar made in C++ code, gives an error, and the generator writes no file.
+
+## functions
+
+The header has one function `make_NAME()` for each rule of the TGF text and for each label.
+A function returns the node of its rule, with `tref` children, or `nullptr` for a wrong argument.
+A helper rule of the load, for example `__E_list_0`, gets no function.
+A function adds the children of an optional, a repeat or a group directly to its node.
+So a built tree has no helper node, as a shaped parse tree.
+
+The parameters of an alternative come from its elements:
+
+| Element | Parameter |
+|---|---|
+| terminal | none. The function makes one leaf for each character |
+| rule or label | `tref` |
+| character class or range | `terminal_type`, the character. The function makes the class node with one leaf |
+| `null`, lookahead | none |
+| optional, with a body of no parameter | `bool` |
+| optional, with a body of one parameter `P` | `std::optional<P>` |
+| optional, with a body of more parameters | `std::optional<std::tuple<P...>>` |
+| repeat, with a body of no parameter | `std::size_t`, the count |
+| repeat, with a body of one parameter `P` | `std::vector<P>` |
+| repeat, with a body of more parameters | `std::vector<std::tuple<P...>>` |
+| group of one alternative | the parameters of the alternative, in place |
+| group of alternatives that each hold one rule | one `tref`. The function checks its nonterminal |
+
+A repeat with the least count 1 and no item gives `nullptr`. A debug build stops at an assert.
+
+A parameter of a rule or a class has the name of its symbol. Another parameter has the name `p` with its index.
+Two parameters of one symbol get the index, for example `a_0` and `a_1`.
+A name that the header uses, a C++ keyword or the name of another parameter gets a suffix such as `_0`.
+For example, `clash => ch_ 'x'.` gives `make_clash(tref ch__0)`, because the body uses `ch_`.
+
+These forms give a warning and no function:
+
+| Form | Result |
+|---|---|
+| a negation or a conjunction in an alternative | no function for the alternative |
+| a group of alternatives of other forms | no function for the rule. Give the group a label |
+| a `@dynamic` rule | no function |
+
+## overloads
+
+Each alternative of a rule gives one overload of `make_NAME()`.
+The alternatives that each hold one rule give one overload with one `tref`, which checks the nonterminal of its argument.
+Two overloads with the same parameters get a first tag parameter `alt<K>`, where `K` is the index of the alternative.
+`bool`, `std::size_t` and `terminal_type` count as the same parameter, because they convert into each other.
+A call with a tag reads `make_op(alt<1>{})`.
+
+## shaped()
+
+`shaped(root)` applies the shaping of the grammar to a complete tree: `@trim`, `@inline` and a path inline.
+Apply it to the root only. A path inline needs the ancestors of a node.
+It uses `parser::shape()`, the shape steps of a parse result.
+
+```cpp
+namespace eb = builders_expr_parser_builders;
+tref n = eb::make_factor(eb::make_number({ '4', '2' }));
+tref root = eb::make_start(eb::make_expr(eb::make_term(n)));
+std::string text = builders_expr_parser::tree::get(root).get_terminals(); // "42"
+tref tree = eb::shaped(root); // the shaped tree of a parse of "42"
+```
+
+## limits
+
+A built tree has spans `{ 0, 0 }`.
+A trimmed rule, for example whitespace, needs its node as an argument, because the text of the tree has no other source.
+`shaped()` then removes the node, as for a parse.

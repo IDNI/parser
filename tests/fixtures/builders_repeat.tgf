@@ -1,0 +1,4 @@
+@use char classes digit.
+start => list.
+list  => '[' (item (',' item)*)? ']'.
+item  => digit+.

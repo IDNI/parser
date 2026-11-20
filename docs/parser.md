@@ -62,6 +62,13 @@ auto r2 = p.parse("input.txt");
 auto r3 = p.parse(is, { .max_length = 10, .eof = '\n' });
 ```
 
+### static tref shape(tref t, const shaping_options& opts, const symbol_type& amb = {}, diagnostics::report* rep = nullptr);
+
+Applies the shape steps of a parse result to the tree `t`: the trim, the inline of nodes, the inline of tree paths and the trim of terminals.
+It needs no parse result, so it also shapes a built tree, for example a tree of the [generated builders](tree_builders.md#generated-builders).
+The children of a node with the literal `amb` stay. A non null `rep` gets one measure scope for each step.
+
+
 ### bool found();
 
 `found` method returns true if the last `parse` method call matched a starting literal production rule. This means that the parsed input was parsed fully and successfully and there exists at least one tree with a root being the starting literal. If this method returns false use `parser<C, T>::get_error()` to obtain more information.

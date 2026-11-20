@@ -92,6 +92,7 @@ Options for `gen` command:
 tgf <tgf file> gen [ <options> ]
         --auto-disambiguate
                            -a      enables auto-disambiguation (default: true)
+        --builders                 write a header with a make_ function for each rule (default: false)
         --char-classes             character classes, an entry is a class, class as name or range as name
         --char-type        -C      input character type (e.g. char, char32_t) (default: char)
         --decoder          -d      decoder function
@@ -147,6 +148,9 @@ A rule with the name of a C macro, for example `EOF`, `NULL` or `errno`, or of a
 With `--utf8`, `gen` loads the grammar with `char32_t` terminals, as the generated parser reads them.
 A range above U+007F, for example `'\u00E0'..'\u00FF'`, needs `--utf8`.
 Without `--utf8`, `gen` loads the grammar with `char` terminals.
+
+With `--builders`, `gen` also writes `NAME_builders.generated.h`, with a function `make_NAME()` for each rule.
+See [generated builders](tree_builders.md#generated-builders).
 
 
 Options for `parse` command:
