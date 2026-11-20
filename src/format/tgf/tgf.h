@@ -273,6 +273,9 @@ private:
 		std::string highlight_variant_head{};
 		/// The name of the first @variants profile of the file.
 		std::string first_variant{};
+		/// The line and the column of each @api target, for the checks
+		/// of g()
+		std::map<std::string, std::pair<size_t, size_t>> api_places_{};
 		/// The directives of this load, so a load never writes into the
 		/// repository of the thread.
 		idni::options_repository own_;
@@ -505,6 +508,7 @@ private:
 			grammar<C, T> gr(nts_handle, ps,
 				prods_t(nts(own_.get<std::string>("start"))), cc, {},
 				diag);
+			check_api_targets(gr);
 			if (descs_) gr.set_descriptions(descs_);
 			// the bind pushes the directives through the codec, which
 			// reports a name the grammar does not have
@@ -513,6 +517,9 @@ private:
 				keep(gr.bind_options());
 				gr.unbind_options();
 			}
+			for (const auto& [target, at] : api_places_)
+				if (const auto id = nts.find(from_str<C>(target)))
+					gr.set_api_place(*id, at.first, at.second);
 			// @enable and @variant rebuild the grammar after its load
 			keep(gr.check_lookaheads());
 			keep(gr.check_regular());
@@ -531,6 +538,28 @@ private:
 				{{ label::name, highlight_variant_head }});
 			highlight_variant_head.clear();
 			set_option("highlight-variant", option_list{});
+		}
+		/// A presplit load builds each statement alone, so only g() sees
+		/// all the rules. A bad target goes out of the option, so the bind
+		/// does not report it again.
+		void check_api_targets(const grammar<C, T>& gr) {
+			if (api_places_.empty()) return;
+			option_list kept;
+			for (const auto& entry : own_.get<option_list>("api")) {
+				const std::string target = idni::detail::option_trim(
+					std::string_view(entry).substr(0, entry.find(':')));
+				const auto id = nts.find(from_str<C>(target));
+				if (id && gr.api_target(*id, dynamic_names)) {
+					kept.push_back(entry);
+					continue;
+				}
+				const auto [line, col] = api_places_[target];
+				if (diag) diag->error(code::invalid_argument,
+					messages::api_unknown_target, {
+					{ label::target, target },
+					{ label::line, line }, { label::col, col } });
+			}
+			set_option("api", std::move(kept));
 		}
 		/// A start with negations only accepts each input that no negation
 		/// matches. Below the start, also as a use of the start in a body,
@@ -795,6 +824,7 @@ private:
 		else if (name == "variants")   variants_dir(t);
 		else if (name == "variant")    { if (is_root()) variant_dir(t); }
 		else if (name == "regular")    regular_dir(t);
+		else if (name == "api")        api_dir(t);
 		else if (name == "escape") {
 			if (!escape_prescanned_) escape_dir(t);
 		}
@@ -888,6 +918,59 @@ private:
 		escape_name_ = name;
 		string_profile_ = char_profile_ = p;
 		char_profile_.delim = '\'';
+	}
+
+	// @api name. or @api name :shape, key=value, ... .
+	void api_dir(const trv& t) {
+		const auto [line, col] = position(t);
+		auto fail = [&](std::string_view msg, const std::string& target,
+			const std::string& option)
+		{
+			if (!diag) return;
+			if (option.empty()) diag->error(code::invalid_argument, msg, {
+				{ label::target, target },
+				{ label::line, line }, { label::col, col } });
+			else diag->error(code::invalid_argument, msg, {
+				{ label::target, target }, { label::option, option },
+				{ label::line, line }, { label::col, col } });
+		};
+		// each list holds the texts of its arguments, and a target or a
+		// shape is one plain symbol
+		std::vector<std::vector<std::string>> lists;
+		bool plain = true;
+		for (auto& p : (t || tgf_parser::dir_pair)())
+		for (auto& lst : (p || tgf_parser::dir_list)()) {
+			auto& args = lists.emplace_back();
+			for (auto& a : (lst || tgf_parser::dir_arg)()) {
+				auto c = a | trv::only_child;
+				if (args.empty() && (c | trv::nonterminal)
+					!= tgf_parser::dir_sym) plain = false;
+				args.push_back(dir_arg_text(c));
+			}
+		}
+		const auto words = dynamic_cmd_words(t);
+		const size_t pairs = (t || tgf_parser::dir_pair)().size();
+		std::string target, shape;
+		std::vector<std::string> options;
+		if (words.size() == 1 && lists.empty()) target = words.front();
+		else if (words.empty() && pairs == 1 && plain
+			&& lists.front().size() == 1)
+		{
+			target = lists.front().front();
+			if (lists.size() == 2) {
+				shape = lists[1].front();
+				options.assign(lists[1].begin() + 1, lists[1].end());
+			}
+		}
+		else return fail(messages::api_form, !words.empty() ? words.front()
+			: !lists.empty() ? lists.front().front() : std::string(),
+			span_text(t));
+		api_override o;
+		if (auto p = idni::detail::read_api_override(shape, options, o))
+			return fail(p->message, target, p->option);
+		if (!api_places_.emplace(target, std::pair{ line, col }).second)
+			return fail(messages::api_target_twice, target, {});
+		edit_list("api", { idni::detail::api_entry(target, o) });
 	}
 
 	// the pre-pass collects the classes, and a whole-file load expands each

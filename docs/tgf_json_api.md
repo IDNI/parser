@@ -295,6 +295,9 @@ Each `@` directive of the grammar file writes a grammar option, so
   profile. A write of `enabled-productions` keeps `variant` when that
   profile has the same guards. Else it sets `variant` to the first
   profile in name order with the same guards, or to empty.
+- `api`: an entry for each `@api` directive, `name` or
+  `name: shape key=value ...`. A list option. The section `@api` of
+  `tau_grammar_format.md` gives the shapes and their options.
 
 ## The tree
 
