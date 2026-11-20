@@ -124,6 +124,7 @@ set(TAU_PARSER_HEADERS
 	utility/utf8char_traits.h
 	utility/wait.h
 	utility/wait.tmpl.h
+	net/fd_passing.h
 	net/line_address.h
 	net/line_address.tmpl.h
 	net/line_transport.h
