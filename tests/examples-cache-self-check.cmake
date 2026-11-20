@@ -1,7 +1,7 @@
 # A test build must turn the examples on by itself, also with a kept cache,
 # but a value OFF of the user must stay.
 
-cmake_minimum_required(VERSION 3.22)
+cmake_minimum_required(VERSION 3.24...3.31)
 
 foreach(_v SOURCE TMPDIR Python3_EXECUTABLE GENERATOR CXX)
 	if(NOT DEFINED ${_v} OR "${${_v}}" STREQUAL "")
