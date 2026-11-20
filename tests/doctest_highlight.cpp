@@ -1324,4 +1324,21 @@ TEST_CASE("a head rule with no production gives the warning once") {
 	CHECK(count_of(hl.diagnostics(), unknown) == 1);
 }
 
+TEST_CASE("text_diagnostics holds the warnings of the last text") {
+	const string_view unknown = parser_strings::messages::unknown_variant;
+	syntax_highlighting hl(head_grammar("head"));
+	REQUIRE(hl.good());
+	hl.get_tokens("@variant v9.\nabc");
+	CHECK(count_of(hl.text_diagnostics(), unknown) == 1);
+	CHECK(hl.text_diagnostics().find("v9") != string::npos);
+	CHECK(hl.text_diagnostics().find("\x1b[") == string::npos);
+	CHECK(count_of(hl.diagnostics(), unknown) == 0);
+	hl.get_tokens("abc");
+	CHECK(hl.text_diagnostics().empty());
+	REQUIRE(hl.byte_tokens("@variant v9.\nabc").has_value());
+	CHECK(count_of(hl.text_diagnostics(), unknown) == 1);
+	hl.get_tokens("");
+	CHECK(hl.text_diagnostics().empty());
+}
+
 #endif // PROJECT_SOURCE_DIR
