@@ -323,6 +323,27 @@ inline diagnostics::result<highlights_codec::pairs>
 	return r.with_value(std::move(out));
 }
 
+inline option_value highlight_variant_codec::to_value(const value& hv) const
+{
+	if (hv.first.empty()) return option_list{};
+	return option_list{ hv.first, hv.second };
+}
+
+inline diagnostics::result<highlight_variant_codec::value>
+	highlight_variant_codec::from_value(const option_value& v) const
+{
+	namespace ps = parser_strings;
+	diagnostics::result<value> r;
+	const option_list* entries = option_list_of(v, r.report());
+	if (!entries) return r;
+	if (entries->empty()) return r.with_value(value{});
+	if (entries->size() != 2 || (*entries)[0].empty()
+		|| (*entries)[1].empty())
+			return r.with_error(diagnostics::code::invalid_argument,
+				ps::messages::highlight_variant_form);
+	return r.with_value(value{ (*entries)[0], (*entries)[1] });
+}
+
 template <typename C>
 option_value dynamic_codec<C>::to_value(const values& m) const {
 	option_list out;
