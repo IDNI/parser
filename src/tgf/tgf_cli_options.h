@@ -104,6 +104,9 @@ inline const option_set& tgf_option_set() {
 			{ "treemr", "generator", false,
 				"add a matcher() member built on "
 				"idni::treemr::matcher_for", { { "gen" } } },
+			{ "builders", "generator", false,
+				"write a header with a make_ function for each rule",
+				{ { "gen" } } },
 			{ "decoder", "generator", std::string(), "decoder function",
 				{ { "gen", 'd' } } },
 			{ "encoder", "generator", std::string(), "encoder function",

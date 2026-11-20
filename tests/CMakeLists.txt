@@ -826,6 +826,33 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
+# A tree of the generated builders prints a text that parses to the same tree.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_tree_builders)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/tree_builders")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	set(_gen_hs "")
+	foreach(_fx IN ITEMS builders_expr builders_repeat builders_inline
+			builders_names)
+		set(_gen_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${_fx}.tgf")
+		set(_gen_h "${_gen_dir}/${_fx}_parser.generated.h")
+		set(_gen_b "${_gen_dir}/${_fx}_parser_builders.generated.h")
+		add_custom_command(
+			OUTPUT  "${_gen_h}" "${_gen_b}"
+			COMMAND $<TARGET_FILE:tgf> "${_gen_tgf}" gen --builders
+				--name ${_fx}_parser --output-dir "${_gen_dir}"
+			DEPENDS "${_gen_tgf}" tgf
+			VERBATIM)
+		list(APPEND _gen_hs "${_gen_h}" "${_gen_b}")
+	endforeach()
+	add_executable(${N} "${N}.cpp" ${_gen_hs})
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # A generated parser of a grammar with lookarounds gives the results of the
 # runtime grammar.
 if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)

@@ -2077,6 +2077,11 @@ public:
 	};
 
 	/// Result of the parse call.
+	/// The shape steps of a parse result, for a tree with no result, as a
+	/// built tree. A non null @p rep gets one measure scope for each step.
+	static tref shape(tref t, const shaping_options& opts,
+		const symbol_type& amb = {},
+		idni::diagnostics::report* rep = nullptr);
 	struct result {
 		using label = idni::parser_strings::label;
 		/// True if the parse was successful
@@ -2176,16 +2181,20 @@ public:
 		/// derive a bintree from the forest when the result was produced in
 		/// forest mode.
 		tref get_trimmed_bintree(tref ref) const;
-		tref get_trimmed_bintree(tref ref, const shaping_options& opts) const;
+		static tref get_trimmed_bintree(tref ref,
+			const shaping_options& opts);
 		tref inline_bintree_nodes(tref t) const;
 		tref inline_bintree_nodes(tref t, const shaping_options& opts) const;
+		static tref inline_bintree_nodes(tref t,
+			const shaping_options& opts, const lit<C, T>& amb);
 		tref inline_bintree_paths(tref t) const;
-		tref inline_bintree_paths(tref t, const shaping_options& opts) const;
+		static tref inline_bintree_paths(tref t,
+			const shaping_options& opts);
 		tref inline_bintree(tref t) const;
 		tref inline_bintree(tref t, const shaping_options& opts) const;
 		tref trim_bintree_child_terminals(tref ref) const;
-		tref trim_bintree_child_terminals(tref ref,
-			const shaping_options& opts) const;
+		static tref trim_bintree_child_terminals(tref ref,
+			const shaping_options& opts);
 		tref get_shaped_bintree();
 		tref get_shaped_bintree(const shaping_options& opts);
 		tref get_shaped_bintree(tref t);
