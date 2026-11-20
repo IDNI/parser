@@ -158,6 +158,7 @@ public:
 	std::string show(expr r, std::size_t max = SIZE_MAX) const;
 
 private:
+	bool nullable_memo(expr r, symbol prev, symbol next);
 	expr make(kind k, std::uint32_t set, std::vector<expr> args);
 	std::uint32_t intern_set(char_set s);
 	expr nary(kind k, std::vector<expr> xs);
