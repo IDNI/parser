@@ -17,15 +17,19 @@ Mingw-64: basic runtime for windows distributed under the terms of the mingw-64 
 --------------------------------------------------------------------------------------------------------------------------
 Unicode tables: src/utility/unicode/<version>/*.generated.h
 
-These headers hold tables of the character classes, the character properties
-and the Bidi_Class of the Unicode code points, for each supported Unicode
-version. The script tools/unicode/gen_charclasses.py generates them. It takes
-the data from the files of the Unicode Character Database of that version at
+These headers hold tables of the character classes, the character properties,
+the Bidi_Class, the Joining_Type and the IDNA mapping of the Unicode code points,
+for each supported Unicode version. The script tools/unicode/gen_charclasses.py
+generates them. It takes the data from the files of the Unicode Character
+Database of that version at
 https://www.unicode.org/Public/<version>/ucd/: UnicodeData.txt,
 DerivedCoreProperties.txt, PropList.txt, SpecialCasing.txt,
 extracted/DerivedNumericType.txt, extracted/DerivedBidiClass.txt,
-extracted/DerivedCombiningClass.txt, DerivedNormalizationProps.txt,
-NormalizationTest.txt and ReadMe.txt.
+extracted/DerivedCombiningClass.txt, extracted/DerivedJoiningType.txt,
+DerivedNormalizationProps.txt, NormalizationTest.txt and ReadMe.txt.
+The IDNA mapping comes from IdnaMappingTable.txt of UTS #46 of that version, at
+https://www.unicode.org/Public/<version>/idna/ for Unicode 17.0.0 and later,
+and at https://www.unicode.org/Public/idna/<version>/ for older versions.
 The headers hold values that the script derives from these files. They do not
 hold the files.
 
