@@ -8,6 +8,7 @@ else()
 	# tests/net. That copy takes the SOURCES of this library, so it compiles
 	# only line_server.cpp again and shares the other objects.
 	add_library(tauparser_net_common OBJECT
+		"${CMAKE_CURRENT_SOURCE_DIR}/fd_passing.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_client.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_support.cpp"
