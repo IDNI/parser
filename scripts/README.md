@@ -235,7 +235,8 @@ the shared recipe. A change to the shared recipe changes the id on every
 target. A change to a target script changes the id of that target only.
 
 The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
-`dep-parser-sdk` (the parser SDK and tgf) and `dep-parser-wasm`.
+`dep-boringssl`, `dep-parser-sdk` (the parser SDK and tgf) and
+`dep-parser-wasm`.
 
 ## Boost
 
@@ -253,6 +254,24 @@ The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
 - Outside the store, `TAU_BOOST_INCLUDE_DIR=<dir>` names the directory that
   holds `boost/`. With neither, configure falls back to a system Boost 1.86
   and fails with a fix when it finds none.
+
+## BoringSSL
+
+- `dep-boringssl` — produce the `boringssl` package in the dependency store.
+  The producer builds the BoringSSL tag `0.20261105.0`, commit
+  `3dc4b63808921e914a3fb1fa61869abc3938781b`, with CMake and Ninja. It builds
+  only the static `crypto` and `ssl` libraries, and on wasm32-emscripten only
+  `crypto`. `-DBORINGSSL_SOURCE=<checkout>` takes the commit from a local
+  checkout and does not download it.
+- The package holds `<prefix>/lib/libcrypto.a` and `<prefix>/lib/libssl.a`, or
+  `crypto.lib` and `ssl.lib` with MSVC. It also holds the headers in
+  `<prefix>/include/openssl/` and three license files: `LICENSE` and
+  `fiat/LICENSE` and `fiat/AUTHORS` in `<prefix>/share/licenses/boringssl/`.
+- Windows and wasm32-emscripten build with `-DOPENSSL_NO_ASM=1`, so no NASM is
+  necessary. The build needs no Perl and no Go.
+- The libraries hold no build path. GCC, Clang and emcc build with
+  `-ffile-prefix-map` and `-g0`. For cl and clang-cl, `dep_scrub_baked_paths`
+  masks the paths in the libraries.
 
 ## Emscripten
 

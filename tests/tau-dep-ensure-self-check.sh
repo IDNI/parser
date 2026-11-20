@@ -148,7 +148,7 @@ helper_build_hash_for() {
 
 collect_parser_helper_hashes() {
 	local dep recipe common hash
-	for dep in boost-headers ftxui unordered-dense parser-sdk parser-wasm; do
+	for dep in boost-headers ftxui unordered-dense boringssl parser-sdk parser-wasm; do
 		case "$dep" in
 			parser-wasm)
 				recipe="$PARSER_ROOT/scripts/dep/wasm32-emscripten/${dep}.sh"
@@ -292,6 +292,18 @@ for _mode in local fetch; do
 		cmp -s "$_src/${_f}" "${_out}/${_f}" \
 			|| fail "dep_fetch_commit (${_mode}) changed the bytes of ${_f}"
 	done
+done
+
+# dep_compiler_takes_msvc_options finds cl and clang-cl by the name. The
+# path has no random part, because dep_compiler_id reads the error text that
+# holds it.
+for _cxx in cl cl.exe clang-cl clang-cl.exe CLANG-CL.EXE; do
+	dep_compiler_takes_msvc_options "no-bin/${_cxx}" 2> /dev/null \
+		|| fail "dep_compiler_takes_msvc_options refused ${_cxx}"
+done
+for _cxx in clang clang++ g++ c++; do
+	dep_compiler_takes_msvc_options "no-bin/${_cxx}" 2> /dev/null \
+		&& fail "dep_compiler_takes_msvc_options took ${_cxx}"
 done
 
 BLOCK_SEMI="$(printf 'dep=demo\nnote=a;b')"

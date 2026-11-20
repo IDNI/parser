@@ -357,7 +357,7 @@ dep_build_producer() {
 	"$producer" "${staging}/prefix" "$@"
 }
 
-# ── source helpers ───────────────────────────────────────────────────────
+# ── source and compiler helpers ──────────────────────────────────────────
 
 # Fail unless the value ($3) of the variable $2 is a full commit id.
 dep_require_commit() {
@@ -400,6 +400,15 @@ dep_fetch_commit() {
 # of Git for Windows must not turn LF into CRLF and move a package id.
 dep_git_archive() {
 	git -C "$1" -c core.autocrlf=false -c core.eol=lf archive --format=tar "$2"
+}
+
+# cl and clang-cl take MSVC options and have no flag that maps a build path.
+dep_compiler_takes_msvc_options() {
+	[ "$(dep_compiler_id "$1")" = "MSVC" ] && return 0
+	case "$(basename "$1" | tr '[:upper:]' '[:lower:]')" in
+		clang-cl|clang-cl.exe) return 0 ;;
+	esac
+	return 1
 }
 
 # Mask baked build paths in installed files with equal-length @ placeholders.
