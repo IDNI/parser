@@ -13,7 +13,8 @@ These functions read decimal integer text. The caller gives the limits of the va
 ## check_decimal_text
 
 ```
-diagnostics::result<void> check_decimal_text(std::string_view text, bool sign);
+diagnostics::result<void> check_decimal_text(std::string_view text, bool sign,
+	decimal_form form = decimal_form::canonical);
 ```
 
 Checks the syntax of `text`. The text can have any length. A canonical text has the digits `0` to `9` and no leading zero. When `sign` is true, a `-` can come first. A `+`, a space and any other character are errors.
@@ -29,16 +30,23 @@ An error has the code `invalid_argument` and one of these rules from `parser_str
 
 The value of the rule in `label::rule` is the text of the constant, for example `"leading zero"`.
 
+### The XSD form
+
+`decimal_form::xsd` reads the lexical form of `xsd:integer` in XSD 1.1, section 3.4.13.1. The pattern is `[\-+]?[0-9]+`. One `+` or `-` can come first, also when `sign` is false. Leading zeros are permitted. `"+007"`, `"-0"` and `"-000"` are valid. A space and a second sign are errors, for example `" 1"` or `"+-1"`. The rules `leading_zero` and `negative_zero` do not apply to this form.
+
+The default form is `decimal_form::canonical`.
+
 
 ## parse_decimal
 
 ```
 template <std::integral T>
 	requires (!std::is_same_v<T, bool>)
-diagnostics::result<T> parse_decimal(std::string_view text, T lowest, T highest);
+diagnostics::result<T> parse_decimal(std::string_view text, T lowest, T highest,
+	decimal_form form = decimal_form::canonical);
 ```
 
-Reads the value of `text` as a `T` from `lowest` to `highest`. The text has the syntax of `check_decimal_text`. A signed `T` permits the sign. An unsigned `T` does not permit it.
+Reads the value of `text` as a `T` from `lowest` to `highest`. The text has the syntax of `check_decimal_text` in the form `form`. In the canonical form, a signed `T` permits the sign and an unsigned `T` does not permit it. In the XSD form, each `T` permits the sign. A `-` before zero digits gives the value 0. A `-` before a value above zero gives `below_lowest` for an unsigned `T`. Leading zeros do not count for the length, so `"000255"` reads as 255 for a `uint8_t`.
 
 | Error | Code | Rule |
 |---|---|---|
