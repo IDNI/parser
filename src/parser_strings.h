@@ -148,7 +148,8 @@ using id_t = idni::int_t;
 	X(rule,               "rule") \
 	X(component,          "component") \
 	X(chain,              "chain") \
-	X(files,              "files")
+	X(files,              "files") \
+	X(target,             "target")
 
 // Human-readable labels for idni::diagnostics::code values.
 // Sentence form: capital first word, trailing period.
@@ -307,6 +308,25 @@ struct messages {
 		"Unknown escape profile. Use tgf, json, c_like or csv";
 	static constexpr sv escape_not_in_profile =
 		"The escape profile does not allow this escape";
+	static constexpr sv api_form =
+		"An api directive is name. or name :shape, key=value, ... .";
+	static constexpr sv api_unknown_shape =
+		"Unknown api shape. Use map, list, string, number, bool_true, "
+		"bool_false, null or raw";
+	static constexpr sv api_unknown_option =
+		"The api shape does not take the option";
+	static constexpr sv api_option_twice =
+		"The api directive gives the option twice";
+	static constexpr sv api_missing_option =
+		"The api shape needs the option";
+	static constexpr sv api_bad_value =
+		"The api option does not take the value";
+	static constexpr sv api_unknown_profile =
+		"Unknown api decode profile. Use text or json";
+	static constexpr sv api_target_twice =
+		"A second api directive names the same target";
+	static constexpr sv api_unknown_target =
+		"The grammar has no rule of the api target";
 	// chart field limits
 	static constexpr sv input_too_long =
 		"Input is longer than the largest parse position";

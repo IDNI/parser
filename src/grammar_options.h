@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -81,6 +82,9 @@ inline const option_set& grammar_option_set() {
 			"name=guard" },
 		{ "variant", "grammar", std::string(),
 			"the selected profile of enabled productions" },
+		{ "api", "grammar", option_list{},
+			"the public API of the rules, each entry written as name, "
+			"or as name: shape key=value ..." },
 	} };
 	return v;
 }
@@ -89,6 +93,19 @@ inline const option_set& grammar_option_set() {
 constexpr std::array<std::string_view, 8> highlight_token_types = {
 	"keyword", "operator", "string", "comment",
 	"number", "type", "variable", "delimiter",
+};
+
+/// The `@api` override of one rule. An empty shape excludes the rule from
+/// the public API.
+struct api_override {
+	std::string shape = {};
+	std::map<std::string, std::string> options = {};
+	/// The line and the column of the directive. An entry of the option
+	/// api has none, and the place is no part of the override.
+	std::optional<std::pair<size_t, size_t>> place = {};
+	bool operator==(const api_override& o) const {
+		return shape == o.shape && options == o.options;
+	}
 };
 
 namespace detail {
@@ -183,6 +200,31 @@ struct variant_codec {
 	const variants_codec::profiles* variants;
 	option_value to_value(const std::string& name) const;
 	diagnostics::result<std::string> from_value(const option_value& v) const;
+};
+
+/// The first fault of an api override, and the option it names.
+struct api_problem {
+	std::string_view message;
+	std::string option;
+};
+
+/// Read @p shape and the `key=value` words of @p options into @p out.
+std::optional<api_problem> read_api_override(std::string_view shape,
+	const std::vector<std::string>& options, api_override& out);
+
+/// The entry `name`, or `name: shape key=value ...` in key order.
+std::string api_entry(const std::string& target, const api_override& o);
+
+/// The overrides by nonterminal id, as entries of api_entry(). A name the
+/// grammar lacks, a name that @p accepts refuses and a second entry of one
+/// target are errors.
+template <typename C, typename T>
+struct api_codec {
+	const nonterminals<C, T>* nts;
+	std::function<bool(size_t)> accepts = {};
+	using overrides = std::map<size_t, api_override>;
+	option_value to_value(const overrides& m) const;
+	diagnostics::result<overrides> from_value(const option_value& v) const;
 };
 
 } // namespace detail

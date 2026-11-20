@@ -1113,6 +1113,13 @@ idni::diagnostics::result<void> grammar<C, T>::bind_to(
 			options_repo_->set<option_list>("enabled-productions",
 				option_list(it->second.begin(), it->second.end()));
 		}));
+	r.merge(repo.bind("api", opt_.api, detail::api_codec<C, T>{ &nts,
+		[this](size_t nt) {
+			std::set<std::string> dynamic;
+			for (const auto& [name, values] : opt_.dynamic)
+				dynamic.insert(to_std_string(name));
+			return api_target(nt, dynamic);
+		} }));
 	return r;
 }
 template <typename C, typename T>
@@ -2694,6 +2701,20 @@ const idni::diagnostics::report& grammar<C, T>::negation_only_report(
 }
 template <typename C, typename T>
 const lit<C, T>& grammar<C, T>::start_literal() const { return start; }
+template <typename C, typename T>
+bool grammar<C, T>::api_target(size_t nt,
+	const std::set<std::string>& dynamic) const
+{
+	for (size_t p = 0; p < runtime_base_; ++p)
+		if (is_source(p) && !negation_prods_.contains(p)
+			&& G[p].first.nt() && G[p].first.n() == nt) return true;
+	return dynamic.contains(to_std_string(nts.get(nt)));
+}
+template <typename C, typename T>
+void grammar<C, T>::set_api_place(size_t nt, size_t line, size_t col) {
+	if (auto it = opt_.api.find(nt); it != opt_.api.end())
+		it->second.place = std::pair{ line, col };
+}
 template <typename C, typename T>
 bool grammar<C, T>::is_cc_fn(const size_t& p) const {
 	return nt_kinds(p) & cc_kind;
