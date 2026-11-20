@@ -345,6 +345,8 @@ def build_idna_entries(status, mapping):
 		indices[cp] = entry_of[key]
 	if len(entries) > 0xFFFF:
 		raise ValueError("the IDNA entries exceed a uint16_t index")
+	if len(data) > 0xFFFFFF:
+		raise ValueError("the IDNA mapping data exceeds a 24-bit offset")
 	return indices, entries, data
 
 
