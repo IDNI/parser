@@ -3,7 +3,7 @@
 # or use emscripten_toolchain module from ../cmake
 # This setting must be done before using project()
 
-cmake_minimum_required(VERSION 3.10 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 
 project(tauparserjs)
 

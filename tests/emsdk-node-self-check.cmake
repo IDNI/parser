@@ -5,7 +5,7 @@
 # cmake -P emsdk-node-self-check.cmake <module> <temp-dir> [<emscripten-dir>]
 # Exits zero on success. Any mismatch is a FATAL_ERROR.
 
-cmake_minimum_required(VERSION 3.10...3.31)
+cmake_minimum_required(VERSION 3.21...3.31)
 
 if(CMAKE_ARGC LESS 5)
 	message(FATAL_ERROR "usage: cmake -P emsdk-node-self-check.cmake "

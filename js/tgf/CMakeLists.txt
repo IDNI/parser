@@ -2,7 +2,7 @@
 # Requires Emscripten and FTXUI (pthreads).
 # Built when TAU_PARSER_BUILD_TGF=ON, the page when TAU_PARSER_BUILD_BROWSER_TESTS=ON.
 
-cmake_minimum_required(VERSION 3.10 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 project(tgf_wasm)
 
 # Source files live in the main src/ tree; paths are relative to the
