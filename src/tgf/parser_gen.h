@@ -14,34 +14,9 @@
 #include "parser.h"
 #include "grammar_inspector.h"
 #include "utility/escapes.h"
+#include "generator_names.h"
 
 namespace idni {
-
-/// True for a C++26 keyword or alternative token, which cannot name an
-/// enumerator.
-inline bool is_cpp_keyword(std::string_view s) {
-	// sorted, for the binary search
-	static constexpr std::array<std::string_view, 93> words = {
-		"alignas", "alignof", "and", "and_eq", "asm", "auto",
-		"bitand", "bitor", "bool", "break", "case", "catch", "char",
-		"char16_t", "char32_t", "char8_t", "class", "co_await",
-		"co_return", "co_yield", "compl", "concept", "const",
-		"const_cast", "consteval", "constexpr", "constinit",
-		"continue", "contract_assert", "decltype", "default",
-		"delete", "do", "double", "dynamic_cast", "else", "enum",
-		"explicit", "export", "extern", "false", "float", "for",
-		"friend", "goto", "if", "inline", "int", "long", "mutable",
-		"namespace", "new", "noexcept", "not", "not_eq", "nullptr",
-		"operator", "or", "or_eq", "private", "protected", "public",
-		"register", "reinterpret_cast", "requires", "return",
-		"short", "signed", "sizeof", "static", "static_assert",
-		"static_cast", "struct", "switch", "template", "this",
-		"thread_local", "throw", "true", "try", "typedef", "typeid",
-		"typename", "union", "unsigned", "using", "virtual", "void",
-		"volatile", "wchar_t", "while", "xor", "xor_eq"
-	};
-	return std::binary_search(words.begin(), words.end(), s);
-}
 
 // A generated source is pure ASCII: a compiler reads a source with no
 // charset option in its own code page, so a byte from 0x80 up breaks it.
@@ -139,27 +114,19 @@ struct builders_writer {
 	const std::string& ns;
 	gap why = gap::none;
 	size_t depth = 0;
-	/// The names of one function: the names of the header and the body,
-	/// and each name that take() gave
-	std::set<std::string> names = {};
+	generator_names names = {};
 
-	void reset_names() {
-		names = { "ch_", "support_", "tref", "trefs", "terminal_type",
+	std::set<std::string> reserved_names() const {
+		std::set<std::string> seed = {
+			"ch_", "support_", "tref", "trefs", "terminal_type",
 			"alt", "std", "shaped", "assert", "child", parser,
 			parser + "_builders", parser + "_data",
 			parser + "_nonterminals" };
 		for (size_t b = 0, e = 0; b <= ns.size(); b = e + 2) {
 			e = std::min(ns.find("::", b), ns.size());
-			if (e > b) names.insert(ns.substr(b, e - b));
+			if (e > b) seed.insert(ns.substr(b, e - b));
 		}
-	}
-	/// @p want, or @p want with a suffix, a name that no other has
-	std::string take(const std::string& want) {
-		std::string n = want;
-		for (size_t k = 0; names.contains(n) || is_cpp_keyword(n); ++k)
-			n = want + "_" + std::to_string(k);
-		names.insert(n);
-		return n;
+		return seed;
 	}
 
 	// the parser class also has members such as add and item
@@ -310,7 +277,7 @@ struct builders_writer {
 		}
 		case form::repeat: {
 			const std::string a = args[ai++];
-			const std::string x = take("x" + std::to_string(depth));
+			const std::string x = names.take("x" + std::to_string(depth));
 			body(e.alts, inner);
 			if (e.min) code += in + "if (" + a + (inner.empty() ? " == 0"
 				: ".empty()") + ") {\n" + fail_return(
@@ -380,9 +347,9 @@ struct builders_writer {
 			// two parameters of one symbol get their index
 			std::map<std::string, size_t> seen;
 			for (auto& p : u.ps) if (!p.name.empty()) ++seen[p.name];
-			reset_names();
+			names.reset(reserved_names());
 			for (size_t k = 0; k != u.ps.size(); ++k)
-				u.ps[k].name = take(u.ps[k].name.empty()
+				u.ps[k].name = names.take(u.ps[k].name.empty()
 					|| seen[u.ps[k].name] > 1
 					? (u.ps[k].name.empty() ? "p" : u.ps[k].name + "_")
 						+ std::to_string(k)
