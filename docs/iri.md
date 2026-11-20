@@ -467,6 +467,33 @@ The rule: `resolve(base, to_string(base.relativize(t).value()))` gives `resolve(
 
 `normalize()` and `relativize()` use the shared IRI parser, so the thread rule of `is_iri` applies.
 
+## Punycode
+
+`src/format/iri/punycode.h` gives the punycode of RFC 3492 for one label, without the ACE prefix `xn--`.
+It uses the parameters of RFC 3492 section 5: base 36, tmin 1, tmax 26, skew 38, damp 700,
+initial bias 72 and initial n 128.
+
+```
+diagnostics::result<std::string>    format::iri::punycode::encode(std::u32string_view label);
+diagnostics::result<std::u32string> format::iri::punycode::decode(std::string_view text);
+```
+
+- `encode` copies the basic code points with their case. Then it writes a `-` when the label has a basic code point.
+  It writes each digit as a lower case letter or a decimal digit.
+- `decode` reads a digit of either case.
+- An empty label gives an empty text, and an empty text gives an empty label.
+- `abc-1` gives `abc-1-`, and `ihqwcrb4cv8a8dqg056pqjye` gives the 9 code points of RFC 3492 sample B.
+- The two functions do not use the IRI parser, so many threads can call them at the same time.
+
+The arithmetic uses 32 bits. A step that does not fit in 32 bits is an error, as RFC 3492 section 6.4 says.
+
+| error | code |
+|---|---|
+| a value of the label that is not a Unicode scalar value (`encode`) | `invalid_argument`, with the label `index` |
+| a non-ASCII byte before the last `-`, a byte that is no digit, a number without its last digit (`decode`) | `invalid_argument`, with the label `offset` |
+| a decoded value that is not a Unicode scalar value, for example `999999a` (`decode`) | `invalid_argument`, with the label `offset` |
+| a value that does not fit in 32 bits, for example `99999999` (`decode`) | `out_of_range` |
+
 ## Names
 
 A TGF name cannot have a `-`, so the grammar uses the RFC names in snake case.
