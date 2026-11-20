@@ -564,7 +564,7 @@ set error-verbosity = detailed
 ```
 
 A load or a reload gives the other grammar options the directives of the new grammar and the command line values.
-The options `unproductive-error` and `derive-char-classes` have no grammar directive.
+The options `unproductive-error`, `describe-rules` and `derive-char-classes` have no grammar directive.
 A `set` of one of them holds for each later load and reload.
 
 ### add
@@ -624,6 +624,7 @@ A list option can be additionally updated by `add` and `del` commands.
 
 ```
   unproductive-error        make an unproductive nonterminal a grammar load error                         flag
+  describe-rules            keep a description of each rule of the TGF text in the grammar                flag
   auto-disambiguate         enables auto-disambiguation                                                   flag
   nodisambig-list           nonterminals whose ambiguity is kept                                          list
   trim-terminals            trim all terminals                                                            flag

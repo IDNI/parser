@@ -251,6 +251,7 @@ set(DOCTESTS
 	parser
 	treemr
 	tgf
+	rule_descriptions
 	tgf_cli
 	char_classes
 	tgf_json_api

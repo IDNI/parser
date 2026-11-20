@@ -6,6 +6,7 @@ set(TAU_PARSER_HEADERS
 	forest.h
 	forest.tmpl.h
 	grammar.tmpl.h
+	grammar_description.h
 	grammar_regular.tmpl.h
 	grammar_options.h
 	grammar_options.tmpl.h
