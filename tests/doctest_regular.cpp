@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 #include "utility/regular.h"
 
+#include <map>
 #include <memory>
 #include <random>
 #include <set>
@@ -94,6 +95,94 @@ void check_deriv_memo(code high) {
 TEST_CASE("derivatives equal fresh nullable calls across contexts and new nodes") {
 	check_deriv_memo<char>(0xe9);
 	check_deriv_memo<char32_t>(0x1f600);
+}
+
+// [a-c] and [d-f] fall into one lookahead group, so a test of one class
+// fills the other class
+template <typename C>
+expr grouped_looks(store<C>& rs, code high, bool back) {
+	const expr word = rs.seq({ rs.chars('d', 'f'), rs.star(rs.chars('a', 'c')),
+		rs.ahead(char_set::of('x').unite(char_set::at_edge())) });
+	vector<expr> xs{ rs.cat(rs.chars('a', 'c'), rs.ahead(char_set::of('x'))),
+		word, rs.chars('x', 'x'), rs.chars(high, high) };
+	if (back) xs.push_back(rs.seq({ rs.behind(char_set::of('a')),
+		rs.chars(high, high), rs.ahead(char_set::of(high)) }));
+	return rs.star(rs.alt(std::move(xs)));
+}
+
+template <typename C>
+void check_group_accepts(code high) {
+	store<C> rs;
+	const expr root = grouped_looks(rs, high, true);
+	auto& d = rs.automaton(root);
+	const vector<code> alphabet{ 'a', 'b', 'd', 'e', 'x', high, 'q' };
+	mt19937 rng(11);
+	for (int n = 0; n != 300; ++n) {
+		basic_string<C> in;
+		const size_t len = rng() % 7;
+		for (size_t i = 0; i != len; ++i)
+			in.push_back(static_cast<C>(alphabet[rng() % alphabet.size()]));
+		for (size_t start = 0; start <= in.size(); ++start) {
+			set<size_t> direct;
+			expr r = root;
+			symbol prev = start ? store<C>::to_code(in[start - 1]) : edge;
+			for (size_t e = start; ; ++e) {
+				const symbol next = e < in.size() ? store<C>::to_code(in[e]) : edge;
+				if (rs.nullable(r, prev, next)) direct.insert(e);
+				if (e == in.size()) break;
+				r = rs.deriv(r, prev, store<C>::to_code(in[e]));
+				prev = next;
+			}
+			set<size_t> ends;
+			d.ends(basic_string_view<C>(in), start,
+				[&](size_t e) { ends.insert(e); });
+			CAPTURE(n);
+			CAPTURE(start);
+			CHECK(ends == direct);
+		}
+	}
+}
+
+TEST_CASE("accept tests of a lookahead group equal direct nullable calls") {
+	check_group_accepts<char>(0xe9);
+	check_group_accepts<char32_t>(0x1f600);
+}
+
+TEST_CASE("a lookahead group keeps the steps of continuations") {
+	store<char> rs;
+	const expr root = grouped_looks(rs, 0xe9, false);
+	// the classes of continuations: one byte for each group of the sets
+	vector<uint32_t> sets, behind;
+	rs.sets_of(root, sets, behind);
+	std::map<vector<bool>, code> sig;
+	vector<code> reps;
+	for (code c = 0; c != 256; ++c) {
+		vector<bool> key;
+		for (auto id : sets) key.push_back(rs.set_of(id).contains(c));
+		if (sig.try_emplace(std::move(key), c).second) reps.push_back(c);
+	}
+	// each live state takes one step for each class, and one accept test
+	// for each class that does not step to the dead state
+	size_t expected = 0, transitions = 0;
+	std::set<expr> seen{ root };
+	vector<expr> todo{ root };
+	while (!todo.empty()) {
+		const expr r = todo.back();
+		todo.pop_back();
+		if (r == rs.empty_set()) continue;
+		for (code c : reps) {
+			const expr t = rs.deriv(r, edge, c);
+			++expected, ++transitions;
+			if (t == rs.empty_set()) continue;
+			++expected;
+			if (seen.insert(t).second) todo.push_back(t);
+		}
+	}
+	auto& d = rs.automaton(root);
+	size_t steps = 1 << 16;
+	REQUIRE(d.continuations(steps));
+	CHECK((1 << 16) - steps == expected);
+	CHECK(d.derivs() == transitions);
 }
 
 // An expression tree of the test, apart from the store, so that the naive
