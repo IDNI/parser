@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "utility/tree_options.h"
+#include "parser.h"
 
 struct is_capture_predicate {
 
@@ -396,6 +397,81 @@ TEST_SUITE("make_node") {
 		auto n1 = n('a', {n('b'), n('c'), n('d')});
 		auto n2 = n('a', {n('b'), n('c'), n('e')});
 		CHECK( n1 != n2 );
+	}
+}
+
+TEST_SUITE("tree_builder") {
+
+	using builder = tree_builder<chtree>;
+
+	TEST_CASE("tree_builder: a builder with one node converts to that node") {
+		tref a = n('a', {n('b')});
+		builder b(a);
+		CHECK( b.size() == 1 );
+		CHECK( tref(b) == a );
+	}
+
+	TEST_CASE("tree_builder: an empty builder wraps into a leaf node") {
+		builder b;
+		CHECK( b.empty() );
+		tref leaf = b | 'a';
+		CHECK( leaf == n('a') );
+	}
+
+	TEST_CASE("tree_builder: a wrap gives one node with the children in order") {
+		tref t = builder({ n('b'), n('c') }) | 'a';
+		CHECK( t == n('a', {n('b'), n('c')}) );
+		tref nested = builder({ n('b'), n('c') }) | 'x' | 'y';
+		CHECK( nested == n('y', {n('x', {n('b'), n('c')})}) );
+	}
+
+	TEST_CASE("tree_builder: the comma accumulates the children in order") {
+		builder acc = (builder(n('b')), builder({ n('c'), n('d') }),
+			builder(n('e')) | 'f');
+		CHECK( acc.size() == 4 );
+		tref t = acc | 'a';
+		CHECK( t == n('a', {n('b'), n('c'), n('d'), n('f', {n('e')})}) );
+		CHECK( tref((builder(), builder(n('b')))) == n('b') );
+	}
+
+#ifdef NDEBUG
+	TEST_CASE("tree_builder: a builder without exactly one node converts to "
+			"nullptr") {
+		CHECK( tref(builder()) == nullptr );
+		CHECK( tref(builder({ n('b'), n('c') })) == nullptr );
+	}
+#endif
+
+	TEST_CASE("tree_builder: a shared child keeps its value in each parent") {
+		tref s = n('s', {n('t')});
+		tref twice = (builder(s), builder(s)) | 'a';
+		CHECK( twice == n('a', {s, s}) );
+		CHECK( cmp(chtree::get(twice).first(), s) );
+		CHECK( cmp(chtree::get(twice).second(), s) );
+		tref l = builder(s) | 'l';
+		tref r = builder(s) | 'r';
+		tref both = builder({ l, r }) | 'p';
+		CHECK( both == n('p', {n('l', {s}), n('r', {s})}) );
+		CHECK( s == n('s', {n('t')}) );
+	}
+
+	TEST_CASE("tree_builder: a parser tree takes pnode values") {
+		using P = parser<char>;
+		nonterminals<char> nts;
+		auto nt = [&](const char* name) -> P::pnode {
+			return { lit<char>(nts.get(std::string(name)), &nts), { 0, 0 } };
+		};
+		auto t = [](char c) -> P::pnode { return { lit<char>(c), { 0, 0 } }; };
+		using pbuilder = tree_builder<P::tree>;
+		tref one = P::tree::get(t('1'));
+		tref two = P::tree::get(t('2'));
+		tref got = (pbuilder(one) | nt("int"), pbuilder(P::tree::get(t('+'))),
+			pbuilder(two) | nt("int")) | nt("add") | nt("expr");
+		tref expected = P::tree::get(nt("expr"), P::tree::get(nt("add"), trefs{
+			P::tree::get(nt("int"), one), P::tree::get(t('+')),
+			P::tree::get(nt("int"), two) }));
+		CHECK( got == expected );
+		CHECK( P::tree::get(got).get_terminals() == "1+2" );
 	}
 }
 
