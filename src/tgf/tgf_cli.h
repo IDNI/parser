@@ -185,6 +185,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// Declare parser_option_set() and give each parse option its default,
 	/// before the first parser of the evaluator binds.
 	void reset_parse_options();
+	/// Declare grammar_option_set() and give each option of the owner load
+	/// its default, before the first load of the evaluator.
+	void reset_load_options();
 	/// The option values that argv gave, written again after each load.
 	void set_argv_values(
 		std::vector<std::pair<std::string, option_value>> values);

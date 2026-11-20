@@ -315,6 +315,105 @@ TEST_SUITE("tgf cli: a load writes the command line again") {
 	}
 }
 
+TEST_SUITE("tgf cli: a load keeps the load rules") {
+
+	static string grammar_file(const string& name, const string& text) {
+		const auto path = std::filesystem::temp_directory_path() / name;
+		ofstream f(path);
+		f << text;
+		return path.string();
+	}
+
+	static string first_error(diagnostics::report report) {
+		auto index = report.first_error_index();
+		return index ? report.format_message(*index) : string();
+	}
+
+	static void repl(tgf_repl_evaluator& re, const string& command) {
+		std::ostringstream out;
+		std::streambuf* old = cout.rdbuf(out.rdbuf());
+		re.eval(command);
+		cout.rdbuf(old);
+	}
+
+	TEST_CASE("a REPL unproductive-error holds over a good load") {
+		const string good = grammar_file("tgf_cli_load_good.tgf",
+			"start => 'a'.\n");
+		const string bad = grammar_file("tgf_cli_load_unproductive.tgf",
+			"start => 'a' missing.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set unproductive-error true");
+		REQUIRE(re.load_file(good));
+		re.take_report();
+		CHECK_FALSE(re.load_file(bad));
+		CHECK(first_error(re.take_report()).find(
+			parser_strings::messages::unproductive_nonterminal)
+				!= string::npos);
+		std::filesystem::remove(good);
+		std::filesystem::remove(bad);
+	}
+
+	TEST_CASE("a reload keeps the REPL unproductive-error") {
+		const string path = grammar_file("tgf_cli_reload_rule.tgf",
+			"start => 'a'.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set unproductive-error true");
+		REQUIRE(re.load_file(path));
+		REQUIRE(re.reload(path));
+		re.take_report();
+		grammar_file("tgf_cli_reload_rule.tgf",
+			"start => 'a' missing.\n");
+		CHECK_FALSE(re.reload(path));
+		CHECK(first_error(re.take_report()).find(
+			parser_strings::messages::unproductive_nonterminal)
+				!= string::npos);
+		CHECK(idni::options().get<bool>("unproductive-error"));
+		std::filesystem::remove(path);
+	}
+
+	TEST_CASE("a directive option takes the value of the new grammar") {
+		const string path = grammar_file("tgf_cli_load_trim.tgf",
+			"@trim x.\nstart => 'a' x.\nx => 'b'.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set trim start");
+		REQUIRE(re.load_file(path));
+		CHECK(idni::options().get<option_list>("trim")
+			== option_list{ "x" });
+		std::filesystem::remove(path);
+	}
+
+	TEST_CASE("a REPL derive-char-classes holds over a reload") {
+		const string path = grammar_file("tgf_cli_reload_derive.tgf",
+			"start => 'a'.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		REQUIRE(re.load_file(path));
+		repl(re, "set derive-char-classes false");
+		REQUIRE(re.reload(path));
+		CHECK_FALSE(idni::options().get<bool>("derive-char-classes"));
+		CHECK_FALSE(re.g().opt().derive_char_classes);
+		std::filesystem::remove(path);
+	}
+
+	TEST_CASE("a new evaluator starts with the default load rules") {
+		options_repository mine;
+		options_scope scope(mine);
+		{
+			tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+			repl(re, "set unproductive-error true");
+		}
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		CHECK_FALSE(idni::options().get<bool>("unproductive-error"));
+	}
+}
+
 TEST_SUITE("tgf cli: reload data") {
 	TEST_CASE("reload data restores a source-backed grammar") {
 		options_repository mine;

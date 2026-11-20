@@ -387,6 +387,19 @@ static diagnostics::report apply_init(tgf_repl_evaluator& re,
 				parser_strings::messages::invalid_field_type);
 		else max_line = static_cast<size_t>(jt::get(m).get_number());
 	}
+	const tref o = init.find(tp::options);
+	const bool options_ok = o && jt::get(o).is_object();
+	auto apply_options = [&](bool load_rules) {
+		if (!options_ok) return;
+		for (const jt& kv : jt::get(o).children_trees()) {
+			auto spec = idni::options().find(kv.get_string());
+			if ((spec && spec->owner == "load") == load_rules)
+				apply_init_option(re, kv.get_string(),
+					kv.first(), r);
+		}
+	};
+	// the load rules act on the grammar load of the init line
+	apply_options(true);
 	// The grammar key is null with no grammar and absent for a built-in
 	// grammar, which the child already has and keeps.
 	if (tref g = init.find(tp::grammar); g && !jt::get(g).is_null()) {
@@ -416,16 +429,10 @@ static diagnostics::report apply_init(tgf_repl_evaluator& re,
 				parser_strings::messages::invalid_field_type);
 		} else apply_init_option(re, "start", s, r);
 	}
-	if (tref o = init.find(tp::options); o && !jt::get(o).is_null()) {
-		if (!jt::get(o).is_object()) {
-			r.error(diagnostics::code::invalid_argument,
-				parser_strings::messages::invalid_field_type);
-		} else {
-			for (const jt& kv : jt::get(o).children_trees())
-				apply_init_option(re, kv.get_string(),
-					kv.first(), r);
-		}
-	}
+	if (o && !jt::get(o).is_null() && !options_ok)
+		r.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::invalid_field_type);
+	apply_options(false);
 	return r;
 }
 

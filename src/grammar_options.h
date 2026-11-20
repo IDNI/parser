@@ -23,9 +23,11 @@ template <typename C, typename T> struct lit;
 template <typename T> struct char_class_fns;
 
 /// The options of a grammar. The directive names are the option names.
+/// No directive sets an option of the owner load, so a grammar load keeps
+/// the value of the user.
 inline const option_set& grammar_option_set() {
 	static const option_set v = { .options = {
-		{ "unproductive-error", "grammar", false,
+		{ "unproductive-error", "load", false,
 			"make an unproductive nonterminal a grammar load error" },
 		{ "auto-disambiguate", "grammar", true,
 			"enables auto-disambiguation" },
@@ -34,7 +36,7 @@ inline const option_set& grammar_option_set() {
 		{ "trim-terminals", "grammar", false, "trim all terminals" },
 		{ "inline-char-classes", "grammar", false,
 			"inline character classes" },
-		{ "derive-char-classes", "grammar", true,
+		{ "derive-char-classes", "load", true,
 			"scan rules that match one character as character classes" },
 		{ "trim", "grammar", option_list{},
 			"nonterminals to trim from the tree" },

@@ -223,8 +223,8 @@ inline const option_set& tgf_repl_option_set() {
 }
 
 /// The owners whose options a REPL and a session see.
-inline const std::array<std::string_view, 4> tgf_session_owners = {
-	"grammar", "parse", "repl", "ui" };
+inline const std::array<std::string_view, 5> tgf_session_owners = {
+	"grammar", "load", "parse", "repl", "ui" };
 
 /// The commands that read a grammar, so each grammar option shows on them.
 inline const std::vector<std::string_view>& tgf_grammar_commands() {

@@ -561,6 +561,10 @@ set inline chars, expr > block > expr
 set error-verbosity = detailed
 ```
 
+A load or a reload gives the other grammar options the directives of the new grammar and the command line values.
+The options `unproductive-error` and `derive-char-classes` have no grammar directive.
+A `set` of one of them holds for each later load and reload.
+
 ### add
 
 `add option value` adds a value into a list option.
