@@ -255,6 +255,10 @@ struct messages {
 		"Unknown directive argument";
 	static constexpr sv unknown_highlight_type =
 		"Unknown highlight type";
+	static constexpr sv highlight_variant_form =
+		"A highlight variant is variant : head rule, treemr pattern";
+	static constexpr sv unknown_highlight_variant_rule =
+		"The head rule of the highlight variant is not defined";
 	static constexpr sv dynamic_names_need_semicolon =
 		"Dynamic directive names must be separated by ';', not ','.";
 	static constexpr sv dynamic_empty_value =

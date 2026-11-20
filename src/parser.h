@@ -631,6 +631,9 @@ struct grammar {
 			highlights = {};
 		/// `@highlight auto`: enable name and content heuristics.
 		bool highlight_heuristics = false;
+		/// `@highlight variant`: the head rule and the treemr pattern that
+		/// give the variant of a text, both empty for none.
+		std::pair<std::string, std::string> highlight_variant = {};
 		/// `@variant`: the production guards of each profile.
 		std::map<std::string, std::set<std::string>> variants = {};
 		/// The selected profile, empty when no profile has the guards.
