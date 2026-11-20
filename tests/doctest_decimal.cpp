@@ -37,6 +37,12 @@ diagnostics::result<T> full(std::string_view text) {
 		std::numeric_limits<T>::max());
 }
 
+template <typename T>
+diagnostics::result<T> full_xsd(std::string_view text) {
+	return parse_decimal<T>(text, std::numeric_limits<T>::min(),
+		std::numeric_limits<T>::max(), decimal_form::xsd);
+}
+
 } // namespace
 
 TEST_SUITE("decimal") {
@@ -158,6 +164,87 @@ TEST_CASE("parse_decimal refuses a lowest value above the highest value") {
 	CHECK(r.report().first_error_code() == code::invalid_argument);
 	CHECK(r.report().first_error_message()
 		== parser_strings::messages::decimal_limits);
+}
+
+
+TEST_CASE("the xsd form reads a sign and leading zeros") {
+	CHECK(full_xsd<int>("+100000").value() == 100000);
+	CHECK(full_xsd<int>("007").value() == 7);
+	CHECK(full_xsd<int>("+007").value() == 7);
+	CHECK(full_xsd<int>("-007").value() == -7);
+	for (std::string_view t : { "-0", "+0", "-000" }) {
+		CAPTURE(t);
+		CHECK(full_xsd<int>(t).value() == 0);
+		CHECK(full_xsd<unsigned>(t).value() == 0u);
+	}
+	CHECK(full_xsd<unsigned>("+100000").value() == 100000u);
+	CHECK(full_xsd<unsigned>("007").value() == 7u);
+	CHECK(full_xsd<int8_t>("-128").value() == -128);
+	CHECK(full_xsd<int64_t>("-9223372036854775808").value()
+		== std::numeric_limits<int64_t>::min());
+	CHECK(full_xsd<uint64_t>("+18446744073709551615").value()
+		== std::numeric_limits<uint64_t>::max());
+	for (std::string_view t : { "+1", "007", "-0", "+0", "-000" }) {
+		CAPTURE(t);
+		CHECK(check_decimal_text(t, false, decimal_form::xsd)
+			.has_value());
+		CHECK(check_decimal_text(t, true, decimal_form::xsd)
+			.has_value());
+	}
+}
+
+TEST_CASE("the xsd form refuses a broken text and a value too far") {
+	const std::vector<std::pair<std::string_view, std::string_view>> rows =
+	{
+		{ "", rule::empty }, { "+", rule::empty }, { "-", rule::empty },
+		{ "+-1", rule::not_digit }, { "-+1", rule::not_digit },
+		{ "++1", rule::not_digit }, { " 1", rule::not_digit },
+		{ "1 ", rule::not_digit }, { "1.0", rule::not_digit },
+	};
+	for (const auto& [t, broken] : rows) {
+		CAPTURE(t);
+		check_error(full_xsd<int>(t), code::invalid_argument, broken, t);
+		check_error(full_xsd<unsigned>(t), code::invalid_argument,
+			broken, t);
+	}
+	check_error(full_xsd<unsigned>("-5"), code::out_of_range,
+		rule::below_lowest, "-5");
+	check_error(full_xsd<unsigned>("-005"), code::out_of_range,
+		rule::below_lowest, "-005");
+	check_error(full_xsd<int8_t>("+128"), code::out_of_range,
+		rule::above_highest, "+128");
+	check_error(full_xsd<int8_t>("-0129"), code::out_of_range,
+		rule::below_lowest, "-0129");
+	check_error(full_xsd<uint8_t>("0256"), code::out_of_range,
+		rule::above_highest, "0256");
+	check_error(parse_decimal<int>("+0", 1, 10, decimal_form::xsd),
+		code::out_of_range, rule::below_lowest, "+0");
+}
+
+TEST_CASE("the xsd form reads a long run of leading zeros as its value") {
+	const std::string zeros(100, '0');
+	CHECK(full_xsd<uint8_t>(zeros + "255").value() == 255);
+	CHECK(full_xsd<int8_t>("-" + zeros + "128").value() == -128);
+	CHECK(full_xsd<int>("+" + zeros).value() == 0);
+	check_error(full_xsd<uint8_t>(zeros + "256"), code::out_of_range,
+		rule::above_highest, zeros.substr(0, 32) + "...");
+}
+
+TEST_CASE("the canonical form still refuses the xsd text") {
+	const std::vector<std::pair<std::string_view, std::string_view>> rows =
+	{
+		{ "+100000", rule::not_digit }, { "007", rule::leading_zero },
+		{ "-0", rule::negative_zero }, { "+0", rule::not_digit },
+		{ "-000", rule::leading_zero },
+	};
+	for (const auto& [t, broken] : rows) {
+		CAPTURE(t);
+		check_error(full<int>(t), code::invalid_argument, broken, t);
+		check_error(parse_decimal<int>(t, -10, 10,
+			decimal_form::canonical), code::invalid_argument, broken, t);
+	}
+	check_error(full<unsigned>("-0"), code::invalid_argument,
+		rule::not_digit, "-0");
 }
 
 }
