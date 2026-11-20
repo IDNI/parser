@@ -992,8 +992,15 @@ inline std::vector<highlight_token> basic_syntax_highlighting<T>::collect(
 	if constexpr (!std::is_same_v<T, char>) offsets.emplace(src);
 	std::optional<std::string> head = head_variant(src, offsets);
 	if (head && !p_->get_grammar().opt().variants.contains(*head)) {
-		if (rep) rep->warning(ps::messages::unknown_variant,
+		diagnostics::report warnings;
+		warnings.warning(ps::messages::unknown_variant,
 			{ { ps::label::name, *head } });
+		// a print marks its nodes, so the copy goes to rep before it
+		if (rep) rep->append(warnings);
+		std::ostringstream ss;
+		// an editor panel shows no terminal colors
+		warnings.print(ss, term::colors(false));
+		text_diagnostics_ = ss.str();
 		head.reset();
 	}
 	// a grammar with no head rule keeps the variant that its host selects
@@ -1032,6 +1039,7 @@ inline diagnostics::result<std::vector<highlight_token>>
 	basic_syntax_highlighting<T>::byte_tokens(const std::string& src)
 {
 	diagnostics::result<std::vector<highlight_token>> r;
+	text_diagnostics_.clear();
 	if (!good_) return r.with_error(diagnostics::code::no_grammar);
 	if (src.empty()) return r.with_value(std::vector<highlight_token>{});
 	auto tokens = collect(src, &r.report());
@@ -1042,6 +1050,7 @@ template <typename T>
 inline std::vector<uint32_t> basic_syntax_highlighting<T>::get_tokens(
 	const std::string& src)
 {
+	text_diagnostics_.clear();
 	if (!good_ || src.empty()) return {};
 	const std::vector<highlight_token> tokens = collect(src, nullptr);
 
