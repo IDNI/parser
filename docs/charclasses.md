@@ -108,6 +108,7 @@ A value above U+10FFFF has no property.
 | `is_case_ignorable(cp)` | True for the property Case_Ignorable |
 | `is_xid_start(cp)` | True for the property XID_Start. U+005F and U+037A have no XID_Start |
 | `is_xid_continue(cp)` | True for the property XID_Continue, for example U+005F or U+00B7 |
+| `is_mark(cp)` | True for the General Category Mn, Mc or Me, for example U+0300 or U+0903 |
 | `to_lower(cp)` | The simple lowercase mapping, or `cp` |
 | `to_lower_full(cp, out)` | Appends the unconditional full lowercase mapping to `out`, else the simple one |
 | `to_lower_full(text, out)` | Appends the full lowercase mapping of each code point of `text` to `out`, with the Final_Sigma rule |
@@ -237,7 +238,7 @@ mapping reads the tables in
 `src/utility/unicode/<version>/idna_mapping.generated.h`.
 The script `tools/unicode/gen_charclasses.py` writes the headers from the
 Unicode Character Database into `src/utility/unicode/<version>/`.
-It also copies `NormalizationTest.txt` into
+It also copies `NormalizationTest.txt` and `IdnaTestV2.txt` into
 `tests/fixtures/unicode/<version>/`.
 When `LICENSE-UNICODE.txt` is missing there, the script downloads it.
 Do not edit the headers by hand.
@@ -254,9 +255,9 @@ The script downloads `UnicodeData.txt`, `DerivedCoreProperties.txt`,
 `extracted/DerivedJoiningType.txt`, `DerivedNormalizationProps.txt`,
 `NormalizationTest.txt` and `ReadMe.txt` of the selected version into
 `~/.cache/idni-ucd/<version>/`.
-It downloads `IdnaMappingTable.txt` of the same version into the subfolder `idna`.
-Unicode 17.0.0 and later keep this file in `Public/<version>/idna/`.
-Older versions keep it in `Public/idna/<version>/`.
+It downloads `IdnaMappingTable.txt` and `IdnaTestV2.txt` of the same version into the subfolder `idna`.
+Unicode 17.0.0 and later keep these files in `Public/<version>/idna/`.
+Older versions keep them in `Public/idna/<version>/`.
 The script stops with an error when a file is missing.
 It also stops when the version in one of these files is not the version that
 the script asks for.
@@ -271,7 +272,7 @@ Arguments:
 - `--cache-dir <dir>` keeps the downloaded files in a different folder.
 - `--ucd-dir <dir>` reads the files from a local folder and downloads none of them.
   The folder keeps the `Derived*.txt` files of the UCD folder `extracted` in its subfolder `extracted`.
-  It keeps `IdnaMappingTable.txt` in its subfolder `idna`.
+  It keeps `IdnaMappingTable.txt` and `IdnaTestV2.txt` in its subfolder `idna`.
 - `--output <file>` writes the header of the classes to a different file.
 - `--properties-output <file>` writes the header of the properties to a different file.
 - `--bidi-output <file>` writes the header of the Bidi_Class to a different file.

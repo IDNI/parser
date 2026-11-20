@@ -277,6 +277,15 @@ TEST_SUITE("unicode properties") {
 	// DerivedCoreProperties.txt of 16.0.0 and 17.0.0 has the lines
 	// "037A ; ID_Start", "4E00..A014 ; XID_Start" and
 	// "0300..036F ; XID_Continue".
+	TEST_CASE("is_mark") {
+		CHECK(is_mark(0x0300));  // Mn
+		CHECK(is_mark(0x0903));  // Mc
+		CHECK(is_mark(0x20DD));  // Me
+		CHECK_FALSE(is_mark(U'a'));
+		CHECK_FALSE(is_mark(0x200C));
+		CHECK_FALSE(is_mark(0x110000));
+	}
+
 	TEST_CASE("is_xid_start and is_xid_continue") {
 		struct xid_case { char32_t cp; bool start, cont; };
 		const xid_case cases[] = {

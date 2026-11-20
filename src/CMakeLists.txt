@@ -27,6 +27,7 @@ set(TAU_PARSER_HEADERS
 	format/iri/iri.h
 	format/iri/iri_ip.h
 	format/iri/punycode.h
+	format/iri/idna.h
 	format/iri/iri_parser.generated.h
 	format/xml/xml.h
 	format/xml/xml.tmpl.h

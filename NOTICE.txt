@@ -38,9 +38,10 @@ canonical decomposition and the composition pairs.
 Hangul syllables use the algorithm
 of the Unicode Standard, not a table.
 
-The NormalizationTest.txt of each version is shipped under
-tests/fixtures/unicode/<version>/ as plain text, with the Unicode License V3
-text (see that directory).
+The NormalizationTest.txt and the IdnaTestV2.txt of each version are shipped
+under tests/fixtures/unicode/<version>/ as plain text, with the Unicode License
+V3 text (see that directory). IdnaTestV2.txt comes from the same URL folder as
+IdnaMappingTable.txt.
 
 --------------------------------------------------------------------------------------------------------------------------
 Punycode: src/format/iri/punycode.h
