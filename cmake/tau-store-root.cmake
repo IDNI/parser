@@ -2,7 +2,7 @@
 # configure wrote no root file. PREFIX holds store/, and ENTRIES are the entry
 # folders <prefix>/store/<dep>/<input-id> that the tree links.
 
-cmake_minimum_required(VERSION 3.10...3.31)
+cmake_minimum_required(VERSION 3.22.1...3.31)
 
 foreach(_var PREFIX BUILD_DIR ENTRIES)
 	if(NOT DEFINED ${_var} OR "${${_var}}" STREQUAL "")
