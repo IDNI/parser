@@ -268,7 +268,7 @@ struct messages {
 	static constexpr sv unknown_highlight_type =
 		"Unknown highlight type";
 	static constexpr sv highlight_variant_form =
-		"A highlight variant is variant : head rule, treemr pattern";
+		"A highlight variant needs a head rule and a treemr pattern";
 	static constexpr sv unknown_highlight_variant_rule =
 		"The head rule of the highlight variant is not defined";
 	static constexpr sv dynamic_names_need_semicolon =
