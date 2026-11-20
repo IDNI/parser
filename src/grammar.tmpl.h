@@ -1014,6 +1014,8 @@ idni::diagnostics::result<void> grammar<C, T>::bind_to(
 	r.merge(repo.bind("highlight-auto", opt_.highlight_heuristics));
 	r.merge(repo.bind("highlight", opt_.highlights,
 		detail::highlights_codec{}));
+	r.merge(repo.bind("highlight-variant", opt_.highlight_variant,
+		detail::highlight_variant_codec{}));
 	r.merge(repo.bind("dynamic", opt_.dynamic, detail::dynamic_codec<C>{},
 		[this] { apply_dynamic_values(); }));
 	// variants binds first, so the codec of variant sees the profiles
