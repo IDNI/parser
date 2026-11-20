@@ -272,7 +272,7 @@ void tgf_repl_evaluator::bind_grammar_options() {
 	report.append(g().bind_options().report());
 }
 
-// A load resets only the owner grammar, so only its options lose a flag.
+// A load resets only the owner grammar, so the load rules keep each value.
 void tgf_repl_evaluator::write_argv_values() {
 	auto& opts = idni::options();
 	for (const auto& [name, v] : argv_values)
@@ -323,6 +323,13 @@ void tgf_repl_evaluator::reset_parse_options() {
 	// a load keeps the parse options, a new evaluator starts from the
 	// defaults
 	opts.reset("parse");
+}
+
+void tgf_repl_evaluator::reset_load_options() {
+	auto& opts = idni::options();
+	report.append(opts.declare(grammar_option_set()).report());
+	// a load keeps the load rules, a new evaluator starts from the defaults
+	opts.reset("load");
 }
 
 tref tgf_repl_evaluator::parsed(parser_type::result& res) {
@@ -1158,6 +1165,7 @@ tgf_repl_evaluator::tgf_repl_evaluator(std::string tgf_file, options opt)
 	: tgf_repl_evaluator_base(opt), tgf_filename(std::move(tgf_file))
 {
 	reset_parse_options();
+	reset_load_options();
 	load_file(tgf_filename);
 	bind_repl_options();
 }
@@ -1166,6 +1174,7 @@ tgf_repl_evaluator::tgf_repl_evaluator(options opt)
 	: tgf_repl_evaluator_base(opt)
 {
 	reset_parse_options();
+	reset_load_options();
 	owned_nts = make_unique<nonterminals_type>();
 	owned_g = make_unique<grammar_type>(*owned_nts);
 	owned_p = make_unique<parser_type>(*owned_g,
@@ -1198,6 +1207,7 @@ tgf_repl_evaluator::tgf_repl_evaluator(
 	  p_(&parser)
 {
 	reset_parse_options();
+	reset_load_options();
 	bind_grammar_options();
 	report.append(p().bind_options().report());
 	bind_repl_options();
@@ -1359,6 +1369,11 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 		if (re.has_fixed_grammar() || !lg.has_value())
 			rep.append(lg.report());
 		if (!lg.has_value()) return false;
+		// a load rule of the REPL or argv also acts on gen
+		std::vector<std::pair<std::string, option_value>> load_values;
+		for (const auto& o : grammar_option_set().options)
+			if (o.owner == "load") load_values.emplace_back(o.name,
+				idni::options().value(o.name));
 		options_repository own;
 		options_scope scope(own);
 		grammar<char, T> g = std::move(lg).value();
@@ -1366,6 +1381,8 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 			rep.warning(parser_strings::messages::empty_grammar);
 		rep.append(g.bind_options().report());
 		re.write_argv_values();
+		for (auto& [name, v] : load_values)
+			rep.append(own.set(name, std::move(v)).report());
 		rep.append(re.take_report());
 		if (!rep.has_error())
 			gr = generate_parser_cpp(re.filename(), g, tool.gen);
