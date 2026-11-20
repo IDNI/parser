@@ -189,6 +189,12 @@ if(NOT EXISTS "${_unicode_norm_fixture}")
 	message(FATAL_ERROR "The normalization fixture is missing.")
 endif()
 
+set(_unicode_idna_fixture
+	"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/unicode/${TAU_PARSER_UNICODE_VERSION}/IdnaTestV2.txt")
+if(NOT EXISTS "${_unicode_idna_fixture}")
+	message(FATAL_ERROR "The IDNA test fixture is missing.")
+endif()
+
 set(DOCTESTS
 	# A new test goes to the part with less build time: PART2 after its
 	# name, or no mark for part 1.
@@ -211,6 +217,7 @@ set(DOCTESTS
 	xml
 	iri
 	punycode
+	idna
 	measure
 	memory_map THREADS PART2
 	repl_history
@@ -358,7 +365,8 @@ foreach(X IN LISTS DOCTESTS)
 		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>
 	)
 	if(${N} STREQUAL "doctest_unicode_properties"
-			OR ${N} STREQUAL "doctest_unicode_normalization")
+			OR ${N} STREQUAL "doctest_unicode_normalization"
+			OR ${N} STREQUAL "doctest_idna")
 		target_compile_definitions(${N} PRIVATE
 			TAU_PARSER_TEST_UNICODE_VERSION="${TAU_PARSER_UNICODE_VERSION}")
 	endif()
@@ -387,6 +395,18 @@ foreach(X IN LISTS DOCTESTS)
 		endif()
 		target_compile_definitions(${N} PRIVATE
 			TAU_XML_RDF_MINI_FILE="${_xml_rdf_mini_test_file}")
+	endif()
+	if(${N} STREQUAL "doctest_idna")
+		set(_unicode_idna_test_file "${_unicode_idna_fixture}")
+		if(EMSCRIPTEN)
+			set(_unicode_idna_test_file "/IdnaTestV2.txt")
+			target_link_options(${N} PRIVATE
+				"SHELL:--embed-file \"${_unicode_idna_fixture}@${_unicode_idna_test_file}\"")
+			set_property(TARGET ${N} APPEND PROPERTY LINK_DEPENDS
+				"${_unicode_idna_fixture}")
+		endif()
+		target_compile_definitions(${N} PRIVATE
+			TAU_IDNA_TEST_FILE="${_unicode_idna_test_file}")
 	endif()
 	if((N STREQUAL "doctest_highlight"
 			OR N STREQUAL "doctest_char_classes"
