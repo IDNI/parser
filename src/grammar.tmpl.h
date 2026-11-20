@@ -591,7 +591,13 @@ char_class_fns<T> predefined_char_classes(
 		{ "unicode_upper",     { uc::isupper<T>,
 			cl::class_ranges_of<T, uc::isupper<T>, form::unicode_table> } },
 		{ "unicode_xdigit",    { uc::isxdigit<T>,
-			cl::class_ranges_of<T, uc::isxdigit<T>, form::unicode_table> } }
+			cl::class_ranges_of<T, uc::isxdigit<T>, form::unicode_table> } },
+		{ "unicode_xid_start", { uc::isxid_start<T>,
+			cl::class_ranges_of<T, uc::isxid_start<T>,
+				form::property_table> } },
+		{ "unicode_xid_continue", { uc::isxid_continue<T>,
+			cl::class_ranges_of<T, uc::isxid_continue<T>,
+				form::property_table> } }
 	};
 	r(nts.get(std::basic_string<C>{}), [](T) { return false; });
 	auto new_name = [&renames](const std::string& cc) {
