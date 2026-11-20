@@ -24,6 +24,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -2035,7 +2037,209 @@ static void send_and_end(tcp_client& c, const std::string& bytes) {
 	REQUIRE_FALSE(ec);
 }
 
+struct held_reply_state {
+	std::atomic<reply_sink*> sink{ nullptr };
+	std::atomic<int> acquired{ 0 }, closed{ 0 }, skipped{ 0 };
+	std::promise<void> first, second;
+};
+
+struct held_reply_handler : session_handler {
+	held_reply_handler(std::shared_ptr<held_reply_state> s, int m)
+		: state(std::move(s)), mode(m) {}
+	std::shared_ptr<held_reply_state> state;
+	int mode;
+	std::thread worker;
+	void on_text(std::string_view, reply_sink& out) override {
+		state->sink = &out;
+		if (mode == 4) out.close();
+		out.hold();
+		if (mode == 0 || mode == 4) out.hold();
+		state->acquired = 1;
+		if (mode == 1) return;
+		try {
+			if (mode == 3) throw std::runtime_error("thread start failed");
+			worker = std::thread([s = state, mode = mode] {
+				auto post_reply = [s](bool failed, std::string text) {
+					line_server_post([s, failed, text = std::move(text)] {
+						auto* sink = s->sink.load();
+						if (!sink) { ++s->skipped; return; }
+						try {
+							if (!failed) sink->write(text);
+						} catch (...) { sink->release(); throw; }
+						sink->release();
+					});
+				};
+				if (s->first.get_future().wait_for(std::chrono::seconds(5))
+						!= std::future_status::ready) return;
+				try {
+					if (mode == 2) throw std::runtime_error("computation failed");
+					post_reply(false, "first");
+				} catch (...) { post_reply(true, {}); return; }
+				if (s->second.get_future().wait_for(std::chrono::seconds(5))
+						== std::future_status::ready) post_reply(false, "second");
+			});
+		} catch (...) { out.release(); }
+	}
+	void on_close() override { state->sink = nullptr; ++state->closed; }
+	~held_reply_handler() override { if (worker.joinable()) worker.join(); }
+};
+
+static line_server_options held_options(std::shared_ptr<held_reply_state> state,
+		int mode = 0) {
+	auto o = tcp_options();
+	o.raw_lines = true;
+	o.eof_ends_line = true;
+	o.idle_timeout_seconds = 0;
+	o.make_handler = [state, mode](const line_session&) {
+		return std::make_unique<held_reply_handler>(state, mode);
+	};
+	return o;
+}
+
+struct held_close_state {
+	std::atomic<reply_sink*> sink{ nullptr };
+	std::atomic<int> requests{ 0 }, acquired{ 0 }, closed{ 0 }, resumed{ 0 };
+};
+
+struct held_close_handler : session_handler {
+	held_close_handler(std::shared_ptr<held_close_state> s, bool timeout)
+		: state(std::move(s)), eof_timeout(timeout) {}
+	std::shared_ptr<held_close_state> state;
+	bool eof_timeout;
+	void on_text(std::string_view, reply_sink& out) override {
+		++state->requests;
+		state->sink = &out;
+		out.hold();
+		if (eof_timeout) out.write(std::string(16 * 1024 * 1024, 'x'));
+		else {
+			out.pause_read(true);
+			out.write(std::string(256 * 1024, 'x'));
+			out.close();
+		}
+		state->acquired = 1;
+	}
+	void on_close() override { state->sink = nullptr; ++state->closed; }
+};
+
 TEST_SUITE("line server: the end of the input") {
+	TEST_CASE("reply holds: the write timeout closes a held EOF session") {
+		auto state = std::make_shared<held_close_state>();
+		auto o = tcp_options();
+		o.raw_lines = true;
+		o.eof_ends_line = true;
+		o.idle_timeout_seconds = 0;
+		o.write_timeout_seconds = 1;
+		o.make_handler = [state](const line_session&) {
+			return std::make_unique<held_close_handler>(state, true);
+		};
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.sock.set_option(ba::socket_base::receive_buffer_size(4096));
+		// Only EOF delivers this tail, so its held reply precedes the
+		// graceful close.
+		send_and_end(c, "a");
+		CHECK(wait_for(state->acquired, 1));
+		CHECK(wait_for(state->closed, 1));
+		CHECK(state->requests.load() == 1);
+		CHECK(state->sink.load() == nullptr);
+	}
+	TEST_CASE("reply holds: a resume after a close request reads no more input") {
+		for (bool extra_line : {false, true}) {
+			auto state = std::make_shared<held_close_state>();
+			auto o = tcp_options();
+			o.raw_lines = true;
+			o.idle_timeout_seconds = 0;
+			o.max_output_bytes = 1;
+			o.make_handler = [state](const line_session&) {
+				return std::make_unique<held_close_handler>(state, false);
+			};
+			server_thread s(o);
+			tcp_client c(loopback(s.tcp_port()));
+			c.send("first");
+			CHECK(wait_for(state->acquired, 1));
+			send_and_end(c, extra_line ? "second\n" : "");
+			CHECK(line_server_post([state] {
+				if (auto* sink = state->sink.load()) sink->pause_read(false);
+				state->resumed = 1;
+			}));
+			CHECK(wait_for(state->resumed, 1));
+			CHECK(c.read_line() == std::string(256 * 1024, 'x'));
+			// EOF alone makes an unwanted read force close despite the hold.
+			CHECK_FALSE(c.at_eof(100));
+			CHECK(state->requests.load() == 1);
+			CHECK(state->closed.load() == 0);
+			CHECK(line_server_post([state] {
+				if (auto* sink = state->sink.load()) sink->release();
+			}));
+			CHECK(read_to_close(c).empty());
+			CHECK(c.eof_seen);
+			CHECK(wait_for(state->closed, 1));
+			CHECK(state->requests.load() == 1);
+		}
+	}
+
+	TEST_CASE("reply holds: a worker answers after EOF with two releases") {
+		for (int mode : {0, 4}) {
+			auto state = std::make_shared<held_reply_state>();
+			server_thread s(held_options(state, mode));
+			tcp_client c(loopback(s.tcp_port()));
+			send_and_end(c, "a\n");
+			CHECK(wait_for(state->acquired, 1));
+			CHECK_FALSE(c.at_eof(100));
+			CHECK(c.in_buf.empty());
+			state->first.set_value();
+			CHECK(c.read_line() == "first");
+			CHECK_FALSE(c.at_eof(100));
+			state->second.set_value();
+			CHECK(read_to_close(c) == "second\n");
+			CHECK(c.eof_seen);
+			CHECK(wait_for(state->closed, 1));
+		}
+	}
+	TEST_CASE("reply holds: server stop forces an unreleased hold closed") {
+		auto state = std::make_shared<held_reply_state>();
+		server_thread s(held_options(state, 1));
+		tcp_client c(loopback(s.tcp_port()));
+		send_and_end(c, "a\n");
+		CHECK(wait_for(state->acquired, 1));
+		CHECK_FALSE(c.at_eof(100));
+		s.stop();
+		CHECK(state->closed.load() == 1);
+		CHECK(c.at_eof());
+		CHECK_FALSE(line_server_post([state] {
+			if (auto* sink = state->sink.load()) sink->release();
+		}));
+	}
+	TEST_CASE("reply holds: failed computation and thread start release") {
+		for (int mode : {2, 3}) {
+			auto state = std::make_shared<held_reply_state>();
+			server_thread s(held_options(state, mode));
+			tcp_client c(loopback(s.tcp_port()));
+			send_and_end(c, "a\n");
+			CHECK(wait_for(state->acquired, 1));
+			state->first.set_value();
+			CHECK(read_to_close(c).empty());
+			CHECK(c.eof_seen);
+			CHECK(wait_for(state->closed, 1));
+		}
+	}
+	TEST_CASE("reply holds: idle timeout forces close and a late release skips") {
+		auto state = std::make_shared<held_reply_state>();
+		auto o = held_options(state, 1);
+		o.idle_timeout_seconds = 1;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		send_and_end(c, "a\n");
+		CHECK(wait_for(state->acquired, 1));
+		CHECK(c.at_eof(5000));
+		CHECK(wait_for(state->closed, 1));
+		CHECK(line_server_post([state] {
+			if (auto* sink = state->sink.load()) sink->release();
+			else ++state->skipped;
+		}));
+		CHECK(wait_for(state->skipped, 1));
+	}
+
 	TEST_CASE("the default drops the rest with no newline") {
 		CHECK_FALSE(line_server_options{}.eof_ends_line);
 		std::atomic<int> json_lines{ 0 };
@@ -2043,6 +2247,7 @@ TEST_SUITE("line server: the end of the input") {
 		tcp_client c(loopback(s.tcp_port()));
 		send_and_end(c, "a\nrest");
 		CHECK(read_to_close(c) == "got:a\n");
+		CHECK(c.eof_seen);
 	}
 	TEST_CASE("eof_ends_line: the rest is one more line, then the close") {
 		std::atomic<int> json_lines{ 0 };
@@ -2052,6 +2257,7 @@ TEST_SUITE("line server: the end of the input") {
 		tcp_client c(loopback(s.tcp_port()));
 		send_and_end(c, "a\nrest");
 		CHECK(read_to_close(c) == "got:a\ngot:rest\n");
+		CHECK(c.eof_seen);
 	}
 	TEST_CASE("eof_ends_line: the answers of the last full line still go out") {
 		std::atomic<int> json_lines{ 0 };
@@ -2061,6 +2267,7 @@ TEST_SUITE("line server: the end of the input") {
 		tcp_client c(loopback(s.tcp_port()));
 		send_and_end(c, "a\n");
 		CHECK(read_to_close(c) == "got:a\n");
+		CHECK(c.eof_seen);
 	}
 	TEST_CASE("eof_ends_line in the JSON mode: the rest is parsed") {
 		auto o = tcp_options();

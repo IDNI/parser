@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -213,9 +214,12 @@ struct ws_upgrade;
 struct connection_sink : reply_sink {
 	explicit connection_sink(server_connection& conn) : c(conn) {}
 	server_connection& c;
+	size_t holds = 0;
 	void write(tref reply) override;
 	void write(std::string line) override;
 	void close() override;
+	void hold() override;
+	void release() override;
 	void pause_read(bool paused) override;
 	void log(tref event) override;
 };
@@ -279,6 +283,7 @@ struct server_connection : std::enable_shared_from_this<server_connection> {
 	void on_drain(error_code ec, size_t n);
 	void end_linger();
 	void close_after_flush();
+	void finish_graceful_close();
 	void arm_write_timer();
 	void update_read_state();
 	void log_write(tref v);
@@ -477,7 +482,7 @@ void server_connection::start() {
 }
 
 void server_connection::read_some() {
-	if (closed || read_paused || reading) return;
+	if (closed || close_when_drained || read_paused || reading) return;
 	reading = true;
 	auto self = shared_from_this();
 	std::visit([this, self](auto& s) {
@@ -713,10 +718,8 @@ void server_connection::write_next() {
 		if (ec) { self->close(); return; }
 		self->out_bytes -= self->out.front().size();
 		self->out.pop_front();
-		if (self->out.empty() && self->close_when_drained) {
-			self->close();
-			return;
-		}
+		self->finish_graceful_close();
+		if (self->closed) return;
 		self->update_read_state();
 		// The write made progress, so the deadline starts again.
 		self->arm_write_timer();
@@ -733,10 +736,16 @@ void server_connection::write_next() {
 void server_connection::close_after_flush() {
 	if (closed) return;
 	close_when_drained = true;
-	if (!out.empty()) return;
-	// on_close must not run while the handler still runs
+	finish_graceful_close();
+}
+
+void server_connection::finish_graceful_close() {
+	if (closed || !close_when_drained || !out.empty() || sink.holds) return;
+	// on_close must not run while the handler still runs.
 	if (in_handler)
-		ba::post(srv->io, [self = shared_from_this()] { self->close(); });
+		ba::post(srv->io, [self = shared_from_this()] {
+			self->finish_graceful_close();
+		});
 	else close();
 }
 
@@ -758,7 +767,7 @@ void server_connection::arm_write_timer() {
 
 // Read from a client only while its output has room.
 void server_connection::update_read_state() {
-	if (closed) return;
+	if (closed || close_when_drained) return;
 	if (out_bytes >= srv->opt.max_output_bytes || handler_paused) {
 		read_paused = true;
 		return;
@@ -885,6 +894,15 @@ void connection_sink::write(std::string line) {
 }
 
 void connection_sink::close() { c.close_after_flush(); }
+
+void connection_sink::hold() { ++holds; }
+
+void connection_sink::release() {
+	assert(holds != 0);
+	if (holds == 0) return;
+	--holds;
+	c.finish_graceful_close();
+}
 
 void connection_sink::pause_read(bool paused) {
 	c.handler_paused = paused;
