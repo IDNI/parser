@@ -38,6 +38,7 @@ EMSCRIPTEN_BINDINGS(syntax_highlighting) {
 		.constructor<const std::string&>()
 		.function("good",         &highlighter_type::good)
 		.function("diagnostics",  &highlighter_type::diagnostics)
+		.function("text_diagnostics", &highlighter_type::text_diagnostics)
 		.function("get_tokens",   &highlighter_type::get_tokens)
 		.function("nt_count",     &highlighter_type::nt_count)
 		.function("get_nt_name",  &highlighter_type::get_nt_name)

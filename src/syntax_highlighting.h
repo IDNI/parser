@@ -148,6 +148,11 @@ struct basic_syntax_highlighting
 
 	bool good() const { return good_; }
 	const std::string& diagnostics() const { return diagnostics_; }
+	/// The printed warnings of the last text of get_tokens() or
+	/// byte_tokens(), with no colors, or empty.
+	const std::string& text_diagnostics() const {
+		return text_diagnostics_;
+	}
 
 	/// Set the grammar option @p name from @p text, as `--<name> <text>`
 	/// of the tgf tool does, and build the parser again. A grammar of
@@ -193,6 +198,7 @@ private:
 	const nonterminals<char, T>* nts_ = nullptr;
 	classifier_type classifier_;
 	std::string diagnostics_;
+	std::string text_diagnostics_;
 	// the diagnostics of the grammar compile, before setup() adds its own
 	std::string grammar_diagnostics_;
 	bool good_ = false;

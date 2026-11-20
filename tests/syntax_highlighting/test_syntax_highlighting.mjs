@@ -194,6 +194,36 @@ console.log('\n--- set_option ---');
 	hl.delete();
 }
 
+// --- test: the head of a text selects the variant of the tokens ---
+console.log('\n--- highlight variant ---');
+{
+	const hl = new HL.syntax_highlighting(
+		'@use char class alpha, alnum, space, any.\n'
+		+ '@variants v1: g1; v2: g2.\n@variant v1.\n'
+		+ '@highlight keyword: word_a; string: word_b.\n'
+		+ '@highlight variant: head, directive > (key > "variant") % (value).\n'
+		+ 'start => _ [ directive _ ] item (_ item)* _.\n'
+		+ "head => _ [ directive ] [ rest ].\nrest => any+ & ~('@' any*).\n"
+		+ "directive => '@' key ' ' value '.'.\n"
+		+ 'key => "variant" | "other".\nvalue => alnum+.\n'
+		+ 'item[g1] => word_a.\nitem[g2] => word_b.\n'
+		+ 'word_a => alpha+.\nword_b => alpha+.\n_ => space*.\n');
+	check('the grammar compiles', hl.good());
+	check('abc is a keyword with no head', tokenWords(hl, 'abc') === 'abc:keyword');
+	check('no text diagnostics with no head', hl.text_diagnostics() === '');
+	check('@variant v2 makes abc a string',
+		tokenWords(hl, '@variant v2.\nabc').endsWith('abc:string'));
+	check('@variant v9 keeps abc a keyword',
+		tokenWords(hl, '@variant v9.\nabc').endsWith('abc:keyword'));
+	const why = hl.text_diagnostics();
+	check('@variant v9 gives a text diagnostic: ' + why.trim(),
+		why.includes('v9'));
+	check('the next text clears the text diagnostics',
+		tokenWords(hl, 'abc') === 'abc:keyword' && hl.text_diagnostics() === '');
+	check('the grammar diagnostics stay', !hl.diagnostics().includes('v9'));
+	hl.delete();
+}
+
 // --- test: the setting tgf.extraGrammars ---
 console.log('\n--- tgf.extraGrammars ---');
 const EXTRA_JS = EXT_ROOT + '/out/extra_grammars.js';

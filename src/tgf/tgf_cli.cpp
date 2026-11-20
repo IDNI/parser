@@ -1554,11 +1554,10 @@ static int highlight_command(tgf_repl_evaluator& re) {
 	auto tokens = hl.byte_tokens(text);
 	tgf_repl_evaluator_base::print_report(re.take_report(), false,
 		tgf_report_colors());
-	if (!tokens.has_value()) {
-		tgf_repl_evaluator_base::print_report(tokens.report(), false,
-			tgf_report_colors());
-		return 1;
-	}
+	// a warning about the text goes to stderr, and the tokens still go out
+	tgf_repl_evaluator_base::print_report(tokens.report(), false,
+		tgf_report_colors());
+	if (!tokens.has_value()) return 1;
 	if (opts.get<bool>("colors")) {
 		cout << colored_text(text, tokens.value(), term::colors(true));
 		return 0;
