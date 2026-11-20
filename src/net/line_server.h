@@ -29,8 +29,17 @@ struct reply_sink {
 	/// A reply that is JSON text already, sent as it is with no parse
 	/// and no print.
 	virtual void write(std::string line) = 0;
-	/// Ends the connection after the queued lines are written.
+	/// Ends the connection after the queued lines are written and each
+	/// hold is released.
 	virtual void close() = 0;
+	/// Io loop only. close() waits for the matching release, so a worker
+	/// reply still goes out. A lost connection ends at once, also with holds.
+	/// docs/line_server.md gives the rules.
+	virtual void hold() = 0;
+	/// Io loop only, and only until on_close returns. Each release needs a
+	/// matching hold. The sink is gone after on_close, so the handler drops
+	/// its sink pointer in on_close and skips each later release.
+	virtual void release() = 0;
 	/// True stops the read of new request lines, false starts it again.
 	/// A handler whose own queue is full uses it as back pressure.
 	virtual void pause_read(bool paused) = 0;
@@ -249,7 +258,7 @@ struct line_server_options {
 	oversize_policy when_too_long = oversize_policy::keep_open;
 	/// local_socket and tcp: at the end of the input, the rest with no
 	/// newline is one more line. The server then closes after the queued
-	/// answers. False drops the rest and closes at once.
+	/// answers and holds finish. False drops the rest and closes at once.
 	bool eof_ends_line = false;
 	/// Close a connection that makes no write progress. 0 turns it off.
 	size_t write_timeout_seconds = 30;
