@@ -67,6 +67,18 @@ inline bool is_case_ignorable(char32_t cp) {
 	return property_word(cp) & tables::UP_CASE_IGNORABLE;
 }
 
+/// True for the XID_Start property of DerivedCoreProperties.txt, such as
+/// U+0041. U+005F and U+037A have no XID_Start.
+inline bool is_xid_start(char32_t cp) {
+	return property_word(cp) & tables::UP_XID_START;
+}
+
+/// True for the XID_Continue property of DerivedCoreProperties.txt, such
+/// as U+0041, U+005F or U+00B7.
+inline bool is_xid_continue(char32_t cp) {
+	return property_word(cp) & tables::UP_XID_CONTINUE;
+}
+
 namespace detail {
 // @p table holds pairs of a code point and its mapping, sorted by code point.
 template <size_t N>

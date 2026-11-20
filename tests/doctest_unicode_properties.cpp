@@ -272,6 +272,31 @@ TEST_SUITE("unicode properties") {
 		CHECK_FALSE(is_case_ignorable(U' '));
 	}
 
+	// DerivedCoreProperties.txt of 16.0.0 and 17.0.0 has the lines
+	// "037A ; ID_Start", "4E00..A014 ; XID_Start" and
+	// "0300..036F ; XID_Continue".
+	TEST_CASE("is_xid_start and is_xid_continue") {
+		struct xid_case { char32_t cp; bool start, cont; };
+		const xid_case cases[] = {
+			{ U'A', true, true }, { U'z', true, true },
+			{ U'_', false, true }, { U'0', false, true },
+			{ 0x00B7, false, true }, { 0x037A, false, false },
+			{ 0x4E00, true, true }, { 0xA014, true, true },
+			{ 0x0300, false, true }, { 0x036F, false, true },
+			{ 0x02FF, false, false }, { U' ', false, false },
+			{ U'$', false, false }, { 0x110000, false, false },
+		};
+		for (const auto& c : cases) {
+			CAPTURE(static_cast<uint32_t>(c.cp));
+			CHECK(is_xid_start(c.cp) == c.start);
+			CHECK(is_xid_continue(c.cp) == c.cont);
+		}
+		const auto version = expected_unicode_version();
+		if (version == "17.0.0") CHECK(is_xid_start(0x10940));
+		else if (version == "16.0.0") CHECK_FALSE(is_xid_start(0x10940));
+		else FAIL_CHECK("unsupported TAU_PARSER_TEST_UNICODE_VERSION");
+	}
+
 	// The expected strings come from Python str.lower.
 	TEST_CASE("to_lower_full of a text has the final sigma") {
 		const std::pair<std::u32string, std::u32string> cases[] = {
