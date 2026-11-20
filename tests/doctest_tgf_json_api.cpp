@@ -238,6 +238,7 @@ TEST_SUITE("tgf json api: hello") {
 		CHECK(member(opts, "trim") != nullptr);
 		CHECK(member(opts, "inline") != nullptr);
 		CHECK(member(opts, "derive-char-classes") != nullptr);
+		CHECK(member(opts, "unproductive-error") != nullptr);
 		CHECK(member(opts, "error-verbosity") != nullptr);
 		CHECK(member(h, "report") != nullptr);
 		const jt* s = member(p, "state");
@@ -624,6 +625,16 @@ TEST_SUITE("tgf json api: gc") {
 }
 
 TEST_SUITE("tgf json api: options") {
+	TEST_CASE("get all holds the load rules") {
+		auto r = run_repl({ R"({"id":1,"cmd":"get"})" });
+		REQUIRE(r.responses.size() == 1);
+		auto opts = member(result_of(r.responses[0]), "options");
+		REQUIRE(opts != nullptr);
+		CHECK(member(opts, "unproductive-error") != nullptr);
+		CHECK(member(opts, "derive-char-classes") != nullptr);
+		CHECK(member(opts, "trim") != nullptr);
+	}
+
 	TEST_CASE("set and get a list option") {
 		auto r = run_repl({
 			R"({"id":1,"cmd":"set","option":"trim","value":["num","start"]})",
@@ -2410,6 +2421,27 @@ TEST_SUITE("tgf json api: a line of only whitespace") {
 			CHECK(got->get_number() == id);
 		}
 		CHECK(!std::getline(ls, line));   // no more output
+	}
+
+	TEST_CASE("an init unproductive-error acts on the first load") {
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(repl_options());
+		std::istringstream in(R"({"init":{"grammar":{"name":"g.tgf",)"
+			R"("source":"start => 'a' missing.\n"},)"
+			R"("options":{"unproductive-error":true}}})" "\n");
+		std::ostringstream out;
+		tgf_json_loop(re, in, out, tgf_json_max_line, true);
+		std::istringstream ls(out.str());
+		std::string line;
+		REQUIRE(static_cast<bool>(std::getline(ls, line)));   // hello
+		auto p = parse_line(line);
+		auto h = member(p, "hello");
+		REQUIRE(h != nullptr);
+		CHECK(report_contains_key(*h, "Unproductive nonterminal"));
+		REQUIRE(member(h, "grammar") != nullptr);
+		CHECK(member(h, "grammar")->is_null());
+		CHECK(idni::options().get<bool>("unproductive-error"));
 	}
 
 	TEST_CASE("an init line of only whitespace is a missing field") {

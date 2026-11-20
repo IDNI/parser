@@ -109,7 +109,7 @@ At start the server writes one `hello` line:
      "state":{"grammar":"g.tgf","start":"start","char_classes":[7]}}
 
 `options` holds the values of the session options: the options of the
-owners `grammar`, `parse`, `repl` and `ui`. An option of the tool, for
+owners `grammar`, `load`, `parse`, `repl` and `ui`. An option of the tool, for
 example `port` or `json`, is not in it, and a request that names one is
 an error. The `@` directives of the grammar file are grammar options, so
 `options` holds them too, see below. `report` holds the diagnostic
@@ -312,9 +312,10 @@ A null node is skipped. The schema is
   line reports.
 - `repl --json --init-stdin` reads one init line before the `hello`
   line. The line is `{"init":{"grammar":{"name":..,"source":..}|null,
-  "start":..,"options":{..}}}`. The loop applies the grammar from
-  `name` and `source`, then the start symbol and the option values, and
-  then writes its first `hello` with them. A bad init line puts its
+  "start":..,"options":{..}}}`. The loop applies the options of the
+  owner `load` first, then the grammar from `name` and `source`, then
+  the start symbol and the other option values. Then it writes its
+  first `hello` with them. A bad init line puts its
   errors in the `report` of that `hello`, and the child goes on with
   what it could apply. `grammar` is `null` with no grammar and absent
   for a built-in grammar, which the child keeps. This form exists for
