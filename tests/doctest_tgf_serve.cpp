@@ -24,6 +24,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <csignal>
+#endif
+
 // The dep script ships headers only, so Boost.System must stay header-only.
 #ifndef BOOST_ERROR_CODE_HEADER_ONLY
 #define BOOST_ERROR_CODE_HEADER_ONLY
@@ -1505,3 +1509,111 @@ TEST_SUITE("tgf: colors in a pipe") {
 		CHECK(colored.find('\x1b') != std::string::npos);
 	}
 }
+
+#ifdef __linux__
+// The text of the terminals of an AST node, in order. The child parses
+// the input that it gets, so its tree shows that input.
+static std::string ast_text(const jt& node) {
+	std::string out;
+	std::vector<const jt*> pending{ &node };
+	while (!pending.empty()) {
+		const jt& n = *pending.back();
+		pending.pop_back();
+		if (auto t = member(n, "text"); t && t->is_string())
+			out += t->get_string();
+		auto ch = member(n, "children");
+		if (!ch || !ch->is_array()) continue;
+		std::vector<const jt*> kids;
+		for (const jt& c : ch->children_trees()) kids.push_back(&c);
+		for (auto it = kids.rbegin(); it != kids.rend(); ++it)
+			pending.push_back(*it);
+	}
+	return out;
+}
+
+// The parse answer of the child to @p input, as the text of its tree.
+static std::string child_parse(serve_client& c, int id,
+	const std::string& input)
+{
+	c.send("{\"id\":" + std::to_string(id)
+		+ ",\"cmd\":\"parse\",\"input\":\"" + input + "\"}");
+	auto p = parse_line(c.read_line());
+	CHECK(member(p, "status")->get_string() == "ok");
+	auto tree = member(member(p, "result"), "tree");
+	return tree ? ast_text(*tree) : std::string();
+}
+
+static std::string file_text(const std::filesystem::path& p) {
+	std::ifstream in(p, std::ios::binary);
+	return std::string((std::istreambuf_iterator<char>(in)),
+		std::istreambuf_iterator<char>());
+}
+
+// The pids of the children of @p parent, from the stat files of /proc.
+static std::vector<pid_t> child_pids(pid_t parent) {
+	std::vector<pid_t> out;
+	for (const auto& e : std::filesystem::directory_iterator("/proc")) {
+		const std::string name = e.path().filename().string();
+		if (name.empty() || name.find_first_not_of("0123456789")
+				!= std::string::npos) continue;
+		std::ifstream in(e.path() / "stat");
+		std::string stat;
+		if (!std::getline(in, stat)) continue;
+		// The name of the command can hold spaces, so the read starts
+		// after its closing parenthesis.
+		const size_t close = stat.rfind(')');
+		if (close == std::string::npos) continue;
+		std::istringstream rest(stat.substr(close + 1));
+		char state = 0;
+		long ppid = 0;
+		if (rest >> state >> ppid && ppid == parent)
+			out.push_back(static_cast<pid_t>(std::stol(name)));
+	}
+	return out;
+}
+
+TEST_SUITE("tgf serve: clean spawner") {
+	TEST_CASE("a dead spawner keeps the running sessions and refuses new ones") {
+		std::string dir = tgf_serve_test::make_temp_dir(
+			"tgf_serve_spawner_");
+		{
+			serve_fixture f(16, 16777216, dir, false);
+			serve_client a(f.bound_port());
+			a.send(R"({"cmd":"new"})");
+			REQUIRE_FALSE(hello_session(parse_line(a.read_line())).empty());
+			CHECK(child_parse(a, 1, "12") == "12");
+			// The session children are children of the spawner, so the
+			// spawner is the only child of the server.
+			const auto children = child_pids(f.proc.pid());
+			REQUIRE(children.size() == 1);
+			REQUIRE(::kill(children[0], SIGKILL) == 0);
+			bool logged = false;
+			const auto deadline = std::chrono::steady_clock::now()
+				+ std::chrono::seconds(30);
+			while (!logged && std::chrono::steady_clock::now() < deadline) {
+				logged = file_text(dir + "/server.log").find(
+					"\"event\":\"spawner-exit\"") != std::string::npos;
+				if (!logged) std::this_thread::sleep_for(
+					std::chrono::milliseconds(20));
+			}
+			CHECK(logged);
+			CHECK(child_parse(a, 2, "12") == "12");
+			serve_client b(f.bound_port());
+			b.send(R"({"cmd":"new"})");
+			auto e = parse_line(b.read_line());
+			CHECK(member(e, "status")->get_string() == "error");
+			CHECK(report_contains_key(e, "Could not start a session"));
+			CHECK(b.at_eof());
+			// The stop gives exit code 1 and the error of the dead spawner.
+			CHECK(f.proc.terminate() == 1);
+			std::string out;
+			for (std::string l; f.proc.read_stdout_line(l, 5000); )
+				out += l + "\n";
+			CHECK(out.find(std::string(
+				idni::parser_strings::messages::spawner_exited))
+				!= std::string::npos);
+		}
+		std::filesystem::remove_all(dir);
+	}
+}
+#endif
