@@ -210,6 +210,7 @@ set(DOCTESTS
 	json PART2
 	xml
 	iri
+	punycode
 	measure
 	memory_map THREADS PART2
 	repl_history
