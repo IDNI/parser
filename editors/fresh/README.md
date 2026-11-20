@@ -35,6 +35,12 @@ The words after `--` come after `highlight`, before `-i <file>`:
 
 A word cannot hold a space, because the plugin splits the entry at each space.
 
+A grammar with the directive `@highlight variant` takes the variant of each file from the head of the file. The
+map entry then needs no other word. A treemr pattern holds spaces, so a map entry cannot give the option
+`--highlight-variant`. Put the directive into the grammar. The section "The variant of the head of a text" of
+`docs/tgf_tool.md` gives the rules. An unknown variant name gives the tokens of the default variant and a warning
+on stderr, with exit code 0. The plugin reads stderr only after a failed command, so it does not show the warning.
+
 An example for the TGF files and the JSON files:
 
 ```json
