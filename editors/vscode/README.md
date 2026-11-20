@@ -68,6 +68,13 @@ An example for Tau specifications, in `settings.json`:
 This entry gives the tokens of
 `tgf ~/src/tau-lang/parser/tau.tgf highlight -s spec_multiline --dynamic type_name=tau,type_name=sbf,type_name=bv`.
 
+A grammar with the directive `@highlight variant` takes the variant of each file from the head of the file. The
+entry then needs no other option. For a grammar with no such directive, the entry can set the option
+`highlight-variant`, for example `"options": { "highlight-variant": "<head rule>, <treemr pattern>" }`. The section
+"The variant of the head of a text" of `docs/tgf_tool.md` gives the rules. An unknown variant name gives the tokens
+of the default variant. The wasm module gives its warning through `text_diagnostics()`, but the extension does not
+show it.
+
 How it works:
 
 - The extension reads and compiles each grammar at activation. A change of the setting loads all extra grammars
