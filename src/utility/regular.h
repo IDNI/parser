@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -76,14 +77,6 @@ struct node {
 	bool look;               // holds a lookaround
 	bool back;               // holds a lookbehind
 	bool null;               // nullable, valid when it holds no lookaround
-};
-
-struct node_hash {
-	std::uint64_t operator()(const node& n) const;
-};
-
-struct node_eq {
-	bool operator()(const node& a, const node& b) const;
 };
 
 template <typename C> class dfa;
@@ -161,12 +154,41 @@ public:
 
 private:
 	bool nullable_memo(expr r, symbol prev, symbol next);
-	expr make(kind k, std::uint32_t set, std::vector<expr> args);
+	expr make(kind k, std::uint32_t set, std::span<const expr> args);
 	std::uint32_t intern_set(char_set s);
 	expr nary(kind k, std::vector<expr> xs);
 
+	// An entry of ids_ holds only the hash and the id of a node, so the store
+	// keeps one copy of each node, and a lookup by a probe copies no operands.
+	struct slot {
+		std::uint64_t hash;
+		expr id;
+	};
+	struct probe {
+		std::uint64_t hash;
+		kind k;
+		std::uint32_t set;
+		std::span<const expr> args;
+		const std::vector<node>& nodes;
+	};
+	struct slot_hash {
+		using is_transparent = void;
+		std::uint64_t operator()(const slot& x) const noexcept { return x.hash; }
+		std::uint64_t operator()(const probe& p) const noexcept { return p.hash; }
+	};
+	struct slot_equal {
+		using is_transparent = void;
+		bool operator()(const slot& a, const slot& b) const noexcept {
+			return a.id == b.id;
+		}
+		bool operator()(const probe& p, const slot& x) const noexcept;
+		bool operator()(const slot& x, const probe& p) const noexcept {
+			return (*this)(p, x);
+		}
+	};
+
 	std::vector<node> nodes_;
-	ankerl::unordered_dense::map<node, expr, node_hash, node_eq> ids_;
+	ankerl::unordered_dense::set<slot, slot_hash, slot_equal> ids_;
 	std::vector<char_set> sets_;
 	ankerl::unordered_dense::map<char_set, std::uint32_t, char_set_hash>
 		set_ids_;
