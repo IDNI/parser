@@ -60,7 +60,7 @@ grammar and a `load` command installs one.
 | `--enabled-productions LIST`, `-G LIST` | none | Comma-separated production guards each session enables. |
 | `--tls` | off | Serve TLS on both the TCP and WebSocket ports. It needs `--tls-cert` and `--tls-key`. |
 | `--tls-cert FILE` | none | PEM certificate chain of `--tls`. |
-| `--tls-key FILE` | none | PEM private key of `--tls-cert`. Limit: on POSIX each session child is a fork of the server, so it holds a copy of the private key. The child parses the grammar and the input of a client. |
+| `--tls-key FILE` | none | PEM private key of `--tls-cert`. |
 
 With `--tls` both listeners use TLS 1.2 or later and the same certificate and key. A client that does not end
 the TLS handshake within 30 seconds is closed, and the first-line timeout
@@ -293,7 +293,8 @@ does not exit within `--end-timeout` seconds gets `SIGTERM`. A child that is
 still alive after a second `--end-timeout` gets `SIGKILL`. On Windows the
 server calls `TerminateProcess` after the first timeout. An idle timeout or
 a lost pipe sends `SIGTERM` first and does not wait for the exit: the reap
-writes `child-exit` later.
+writes `child-exit` later. On POSIX the spawner sends each signal and reaps
+each child, and it tells the server the exit code.
 
 The idle timeout ends a session with no traffic. While a request waits for
 its answer, the timeout counts from the last child output, so a child that
@@ -309,9 +310,17 @@ so every session and every reload sees the bytes of the load, not a later
 change of the file. A file that cannot be read at start fails the server
 with a report error.
 
-On POSIX the server forks after the grammar load, so the child starts
-warm. The parent runs one thread and one Asio `io_context`; a fork in a
-process with more threads is not safe. On Windows the server starts the
+On POSIX the server forks one spawner process after the grammar load and
+before it opens a listener. At that time the server has one thread and
+holds no client byte, no socket and no TLS key. Each session child is a
+fork of the spawner, so the child starts warm with the grammar. The server
+makes the three pipes of a child and gives the child ends to the spawner
+over a Unix socket pair. The spawner ignores `SIGINT` and `SIGTERM`, and
+it stops when the server closes the socket pair. It then ends each child
+as the server ends a session. When the spawner dies, the server refuses
+each new session with `Could not start a session`, writes the event
+`spawner-exit` to `server.log` and puts an error into its report at the
+stop. The running sessions go on. On Windows the server starts the
 same program with `repl --json --session <id> --init-stdin` and three
 overlapped named pipes, then writes one init line with the grammar text,
 the start symbol, the option values and the line limit. The child applies
@@ -341,7 +350,8 @@ for a session event,
 `session`; the events are `new`, `attach`, `detach`, `quit`, `end-session`,
 `idle-timeout`, `line-too-long`, `dropped-buffer-lines` (with `count`) and
 `child-exit` (with `exit`). `first-line-timeout` (with `kind`) goes into
-`server.log` only, because the connection has no session yet. `stderr` carries the standard error of the
+`server.log` only, because the connection has no session yet. `spawner-exit`
+goes into `server.log` only, because the spawner serves all sessions. `stderr` carries the standard error of the
 child in `line`. The server never deletes a log. A failed log write goes in
 the report of the server once and never stops it.
 
@@ -352,6 +362,12 @@ A REPL on a socket runs code for any client, so the server listens on
 open a new session, and only the session id protects an attached session.
 The id is a secret of the server and of the client: the server logs it and
 the client prints it, so do not share them.
+
+On POSIX a session child is a fork of the spawner, not of the server. The
+spawner starts before the first listener, so it never holds a request, a
+socket or the TLS key. So a child holds no byte of a request of another
+session, also not in freed memory. A Windows child is a new process and
+gets only the init line.
 
 On Windows the session pipes need no check of the server user. The
 parent makes each pipe `\\.\pipe\tgf_<nonce>_<tag>` first, with a nonce

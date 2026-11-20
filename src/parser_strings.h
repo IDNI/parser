@@ -471,6 +471,10 @@ struct messages {
 		"The connection to the server is gone";
 	static constexpr sv session_memory_failed  =
 		"Could not set the session memory limit";
+	static constexpr sv spawner_exited         =
+		"The session spawner stopped, so a new session cannot start";
+	// the server log event of a dead spawner
+	static constexpr sv spawner_exit_event     = "spawner-exit";
 	// server start and log errors
 	static constexpr sv bad_address            =
 		"Invalid listen address";
