@@ -26,6 +26,7 @@ set(TAU_PARSER_HEADERS
 	format/json/json_parser.generated.h
 	format/iri/iri.h
 	format/iri/iri_ip.h
+	format/iri/punycode.h
 	format/iri/iri_parser.generated.h
 	format/xml/xml.h
 	format/xml/xml.tmpl.h
