@@ -899,6 +899,33 @@ TEST_SUITE("grammar options") {
 		CHECK(gr.value().opt().highlight_variant.first == "x");
 	}
 
+	TEST_CASE("a presplit load warns of an unknown head rule") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string_presplit(nts, string(
+			"@highlight variant: nope, (x).\n") + options_tgf);
+		REQUIRE(gr.has_value());
+		ostringstream printed;
+		gr.report().print(printed);
+		CHECK(printed.str().find(parser_strings::messages::
+			unknown_highlight_variant_rule) != string::npos);
+		CHECK(gr.value().opt().highlight_variant.first.empty());
+	}
+
+	TEST_CASE("the last valid @highlight variant line wins") {
+		nonterminals<char> nts;
+		auto gr = load(nts, "@highlight variant: x, (x).\n"
+			"@highlight variant: ws, (ws).\n"
+			"@highlight variant: x.\n");
+		REQUIRE(gr.has_value());
+		ostringstream printed;
+		gr.report().print(printed);
+		CHECK(printed.str().find(parser_strings::messages::
+			highlight_variant_form) != string::npos);
+		using head_pattern = pair<string, string>;
+		CHECK(gr.value().opt().highlight_variant
+			== head_pattern{ "ws", "(ws)" });
+	}
+
 	TEST_CASE("a @highlight variant with no pattern gives a warning") {
 		nonterminals<char> nts;
 		auto gr = load(nts, "@highlight variant: x.\n");

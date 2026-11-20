@@ -160,7 +160,8 @@ struct basic_syntax_highlighting
 
 	/// The tokens of @p src in bytes, in the order of the source. An input
 	/// that does not parse gives the tokens of its parsed part and the
-	/// fallback tokens. A highlighter with no grammar gives an error.
+	/// fallback tokens. A highlighter with no grammar gives an error. A
+	/// head variant that the grammar does not define gives a warning.
 	diagnostics::result<std::vector<highlight_token>> byte_tokens(
 		const std::string& src);
 
@@ -201,12 +202,32 @@ private:
 	// Shaping for highlighting: all trimming and all inlining are disabled.
 	shaping_options highlight_shaping_;
 
+	// the variant of a text with no head variant
+	std::string default_variant_;
+	// the start and the matcher of `highlight-variant`, when it is set
+	size_t head_start_ = SIZE_MAX;
+	std::optional<treemr::matcher<pnode_type<char, T>>> head_matcher_;
+
 	// The classifier and the shaping of the grammar of p_.
 	void setup(std::optional<bool> heuristics);
 
+	// The default variant and the head of `highlight-variant`, with a
+	// warning in diagnostics_ for a bad head rule or pattern.
+	void read_head();
+
+	// The text of the last capture of the first match in the head tree.
+	std::optional<std::string> head_variant(const std::string& src,
+		const std::optional<utf8_offsets>& offsets);
+
+	// Switch the grammar to the variant @p name, and set the classifier
+	// up again after a real switch.
+	void use_variant(const std::string& name);
+
 	// The one walk of both token forms: the runs of src in bytes, split
-	// at each line end and merged, in the order of the source.
-	std::vector<highlight_token> collect(const std::string& src);
+	// at each line end and merged, in the order of the source. A head
+	// variant that the grammar does not define is a warning in @p rep.
+	std::vector<highlight_token> collect(const std::string& src,
+		diagnostics::report* rep);
 
 	// A tree position counts terminals, a token counts bytes. Char
 	// terminals have no offsets, because they are the bytes.
