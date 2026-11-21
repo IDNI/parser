@@ -237,7 +237,8 @@ arr >> values > ^ value ',' value $ : "[ 1 , 2 ]".
 object >> object_pair > ^ str ':' value $ : "{ \"a\" : 1 }".
 
 # Whitespace never becomes part of the number or keyword it surrounds.
-~start >> number > ^ '1' $ : " 1 1".
+~@raw start >> number >> __ : " 1 ", "\t-1.5e3\n".
+~@raw start >> true_sym >> __ : " true ".
 
 ~start : "", " ", "\t", "tr ue", "1 2", "1 . 5".
 
