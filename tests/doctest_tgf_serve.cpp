@@ -1136,6 +1136,20 @@ TEST_SUITE("tgf serve: options") {
 }
 
 #ifdef TAU_TEST_HAS_TEST_CHILD
+// Read the server stdout into @p out up to the first line that @p stop
+// accepts. False when the server ends its stdout first.
+template <typename Stop>
+static bool read_stdout_until(serve_fixture& f, std::string& out,
+	const Stop& stop)
+{
+	std::string line;
+	while (f.proc.read_stdout_line(line, 30000)) {
+		out += line + "\n";
+		if (stop(jt::get(parse_line(line)))) return true;
+	}
+	return false;
+}
+
 TEST_SUITE("tgf serve: child limits") {
 	TEST_CASE("an extra command of the child answers before the tgf commands") {
 		serve_fixture f(16, 16777216, "", true, "", {},
@@ -1150,6 +1164,30 @@ TEST_SUITE("tgf serve: child limits") {
 		c.send(R"({"id":2,"cmd":"parse","input":"12"})");
 		CHECK(member(parse_line(c.read_line()), "status")->get_string()
 			== "ok");
+	}
+
+	TEST_CASE("a long stderr line logs its first bytes") {
+		serve_fixture f(16, 16777216, "", true, "",
+			{ "--max-stderr-line", "32", "--debug-sessions" },
+			tgf_serve_test::test_child_binary_path());
+		serve_client c(f.bound_port());
+		c.send(R"({"cmd":"new"})");
+		REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
+		c.send(R"({"id":1,"cmd":"stderr","bytes":100})");
+		CHECK(member(parse_line(c.read_line()), "status")->get_string()
+			== "ok");
+		std::vector<std::string> lines;
+		std::string out;
+		REQUIRE(read_stdout_until(f, out, [&lines](const jt& l) {
+			auto dir = member(l, "dir");
+			auto text = member(l, "line");
+			if (!dir || !dir->is_string() || dir->get_string() != "stderr"
+					|| !text || !text->is_string()) return false;
+			lines.emplace_back(text->get_string());
+			return lines.back() == "short";
+		}));
+		CHECK(lines == std::vector<std::string>{
+			std::string(32, 'x'), "short" });
 	}
 }
 #endif

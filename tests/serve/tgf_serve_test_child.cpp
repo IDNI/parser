@@ -3,7 +3,7 @@
 
 // A tgf serve for the tests with extra commands of the session child.
 // Usage: <grammar> serve [--json] [--no-log] [--debug-sessions] [--log-dir
-// DIR] [--port N] [--max-sessions N] [--max-line N]
+// DIR] [--port N] [--max-sessions N] [--max-line N] [--max-stderr-line N]
 
 #include "tgf/tgf_cli.h"
 #include "tgf/tgf_serve.h"
@@ -65,6 +65,8 @@ int main(int argc, char** argv) {
 			opt.max_sessions = std::stoul(argv[++i]);
 		else if (a == "--max-line" && has_value)
 			opt.max_line = std::stoul(argv[++i]);
+		else if (a == "--max-stderr-line" && has_value)
+			opt.max_stderr_line = std::stoul(argv[++i]);
 		else {
 			std::cerr << "unknown argument: " << a << "\n";
 			return 2;
