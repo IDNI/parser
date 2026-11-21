@@ -329,11 +329,16 @@ TEST_SUITE("tgf cli: a load keeps the load rules") {
 		return index ? report.format_message(*index) : string();
 	}
 
-	static void repl(tgf_repl_evaluator& re, const string& command) {
+	static string repl_text(tgf_repl_evaluator& re, const string& command) {
 		std::ostringstream out;
 		std::streambuf* old = cout.rdbuf(out.rdbuf());
 		re.eval(command);
 		cout.rdbuf(old);
+		return out.str();
+	}
+
+	static void repl(tgf_repl_evaluator& re, const string& command) {
+		repl_text(re, command);
 	}
 
 	TEST_CASE("a REPL unproductive-error holds over a good load") {
@@ -372,6 +377,37 @@ TEST_SUITE("tgf cli: a load keeps the load rules") {
 			parser_strings::messages::unproductive_nonterminal)
 				!= string::npos);
 		CHECK(idni::options().get<bool>("unproductive-error"));
+		std::filesystem::remove(path);
+	}
+
+	TEST_CASE("a failed load prints a load text") {
+		const string bad = grammar_file("tgf_cli_load_fail_text.tgf",
+			"start => 'a' missing.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set unproductive-error true");
+		// The REPL reads a backslash in a quoted argument as an escape.
+		const string arg = std::filesystem::path(bad).generic_string();
+		const string out = repl_text(re, "load \"" + arg + "\"");
+		CHECK(out.rfind("load failed: " + arg, 0) == 0);
+		CHECK(out.find("reload failed:") == string::npos);
+		std::filesystem::remove(bad);
+	}
+
+	TEST_CASE("a failed reload prints a reload text") {
+		const string path = grammar_file("tgf_cli_reload_fail_text.tgf",
+			"start => 'a'.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set unproductive-error true");
+		REQUIRE(re.load_file(path));
+		re.take_report();
+		grammar_file("tgf_cli_reload_fail_text.tgf",
+			"start => 'a' missing.\n");
+		const string out = repl_text(re, "reload");
+		CHECK(out.find("reload failed: " + path) != string::npos);
 		std::filesystem::remove(path);
 	}
 
