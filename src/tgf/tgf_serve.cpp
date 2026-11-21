@@ -1149,12 +1149,14 @@ void tgf_child::on_read(error_code ec, size_t n) {
 		// still be in the pipe. Drain and discard it so the child never
 		// blocks on a full pipe and the session leaves the table.
 		feed_lines(line, dropping, st->opt.max_answer,
-			read_buf.data(), n, [](std::string&) {}, [] {});
+			read_buf.data(), n, [](std::string&) {}, [](std::string&) {});
 	} else {
 		feed_lines(line, dropping, st->opt.max_answer,
 			read_buf.data(), n,
 			[this](std::string& l) { deliver(std::move(l)); },
-			[this] { st->shutdown_session(shared_from_this()); });
+			[this](std::string&) {
+				st->shutdown_session(shared_from_this());
+			});
 	}
 	// The answers are relayed and logged, so no JSON tref is left.
 	jt::gc_if_grown();
@@ -1170,10 +1172,12 @@ void tgf_child::start_stderr_read() {
 
 void tgf_child::on_stderr_read(error_code ec, size_t n) {
 	if (ec) return;
+	// A long line logs its first bytes and drops its tail.
+	auto log_line = [this](std::string& l) {
+		log_write(line_log::text("stderr", l));
+	};
 	feed_lines(err_line, err_dropping, st->opt.max_stderr_line,
-		err_buf.data(), n,
-		[this](std::string& l) { log_write(line_log::text("stderr", l)); },
-		[] {});
+		err_buf.data(), n, log_line, log_line);
 	if (!ended) start_stderr_read();
 }
 

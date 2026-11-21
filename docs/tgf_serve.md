@@ -51,7 +51,7 @@ grammar and a `load` command installs one.
 | `--max-pending N` | 16 | Refuse a new connection while N connections have sent no first line. |
 | `--max-open-requests N` | 64 | Stop the read of a client while N of its requests wait for an answer of the child. The read also stops while `--max-line` bytes wait for the child. |
 | `--max-answer N` | 16 MiB | Largest answer line of a child in bytes. A longer line ends the session. `connect` refuses a longer answer. |
-| `--max-stderr-line N` | 1 MiB | Largest stderr line of a child in bytes. The tail of a longer line is dropped. |
+| `--max-stderr-line N` | 1 MiB | Largest stderr line of a child in bytes. The log keeps the first N bytes of a longer line and drops its tail. |
 | `--detached-buffer N` | 16 MiB | Child answers in bytes that a session keeps while no client is attached. |
 | `--end-timeout N` | 5 | Stop a child that does not exit within N seconds after `end-session`, or after the server ends the session. |
 | `--log-dir DIR` | `~/.tau/tgf/logs` | Directory of the session logs and `server.log`. With no home folder, give `--log-dir` or `--no-log`. |

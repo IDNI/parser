@@ -5,7 +5,7 @@
 
 // Usage: <grammar> serve [--json] [--no-log] [--debug-sessions] [--log-dir
 // DIR] [--port N] [--max-sessions N] [--max-line N] [--max-open-requests N]
-// [--end-timeout N]
+// [--max-stderr-line N] [--end-timeout N]
 
 #include "tgf/tgf_cli.h"
 #include "tgf/tgf_serve.h"
@@ -90,6 +90,8 @@ int main(int argc, char** argv) {
 			opt.max_sessions = std::stoul(argv[++i]);
 		else if (a == "--max-line" && has_value)
 			opt.max_line = std::stoul(argv[++i]);
+		else if (a == "--max-stderr-line" && has_value)
+			opt.max_stderr_line = std::stoul(argv[++i]);
 		else if (a == "--max-open-requests" && has_value)
 			opt.max_open_requests = std::stoul(argv[++i]);
 		else if (a == "--end-timeout" && has_value)
