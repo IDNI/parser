@@ -298,10 +298,10 @@ struct stream_line_transport final : line_transport {
 		: ssl_ctx(std::move(ctx)), sock(make_stream<Socket>(io, ssl_ctx.get())),
 		  limits(l), buf(std::make_unique<line_streambuf>(buffer_max(l))) {}
 
-	// one byte more for the line end; 0 is no limit
+	// two bytes more for a CR LF end; 0 is no limit
 	static size_t buffer_max(const line_limits& l) {
 		return l.max_line == 0
-			? std::numeric_limits<size_t>::max() : l.max_line + 1;
+			? std::numeric_limits<size_t>::max() : l.max_line + 2;
 	}
 
 	void set_limits(const line_limits& l) override {
@@ -361,7 +361,10 @@ struct stream_line_transport final : line_transport {
 				[this] { cancel(); }, n);
 			const auto begin = ba::buffers_begin(buf->data());
 			// a line read before set_limits can be longer than the limit
-			if (!ec && limits.max_line != 0 && n - 1 > limits.max_line)
+			// a CR right before the LF does not count toward the limit
+			const bool crlf = !ec && n >= 2
+				&& *(begin + static_cast<std::ptrdiff_t>(n - 2)) == '\r';
+			if (!ec && limits.max_line != 0 && n - 1 - crlf > limits.max_line)
 				dropping = true;
 			if (!ec) {
 				if (!dropping) line.assign(begin, begin
@@ -382,6 +385,11 @@ struct stream_line_transport final : line_transport {
 					buf->size()));
 				buf->consume(buf->size());
 				drop_trailing_cr(line);
+				if (limits.max_line != 0
+						&& line.size() > limits.max_line) {
+					line.clear();
+					return read_status::too_long;
+				}
 				return read_status::ok;
 			}
 			close();

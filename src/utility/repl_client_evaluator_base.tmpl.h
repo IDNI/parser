@@ -344,7 +344,6 @@ int repl_client_evaluator_base<P, S, O, E>::run_json(std::istream& in, std::ostr
 	for (repl_client_line line; ; ) {
 		bool too_long = false;
 		if (!json_read_line(in, line, repl_json_max_line, too_long)) break;
-		if (!line.empty() && line.back() == '\r') line.pop_back();
 		if (!too_long && line.find_first_not_of(" \t\r") == repl_client_line::npos) continue;
 		diagnostics::result<void> sent;
 		htref id;

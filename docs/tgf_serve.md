@@ -45,7 +45,7 @@ grammar and a `load` command installs one.
 | `--max-sessions N` | 16 | Refuse a new session at this count. |
 | `--idle-timeout N` | 30 | End a session after N minutes with no traffic. 0 disables the timeout. |
 | `--session-memory N` | 0 | Address space limit of a session in MB. 0 means no limit. POSIX only. |
-| `--max-line N` | 16 MiB | Largest request line or WebSocket message in bytes. A longer TCP line is an error and its tail is dropped up to the next newline. A longer WebSocket message closes the connection. The session child reads with the same limit. |
+| `--max-line N` | 16 MiB | Largest request line or WebSocket message in bytes. A longer TCP line is an error and its tail is dropped up to the next newline. One CR right before the newline does not count toward the limit. A longer WebSocket message closes the connection. The session child reads with the same limit. |
 | `--write-timeout N` | 30 | Close a connection that makes no write progress on its queued output for N seconds. The deadline restarts on every completed write. 0 disables the deadline. |
 | `--first-line-timeout N` | 30 | Close a connection that sends no first line within N seconds. 0 disables the deadline. |
 | `--max-pending N` | 16 | Refuse a new connection while N connections have sent no first line. |

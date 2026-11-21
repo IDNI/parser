@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <utility>
 
+#include "utility/line_break.h"
+
 namespace idni {
 
 /// Split @p data into lines. A line over @p limit goes once to @p on_too_long
@@ -29,7 +31,10 @@ inline size_t feed_lines(String& line, bool& dropping, size_t limit,
 			if (stop()) return i + 1;
 			continue;
 		}
-		if (limit != 0 && line.size() >= limit) {
+		if (limit != 0 && !line_byte_fits(line.size(), limit, c)) {
+			// A CR at the limit with no LF after it is a lone CR, so
+			// on_too_long gets the first limit bytes.
+			if (line.size() > limit) line.pop_back();
 			dropping = true;
 			on_too_long(line);
 			line.clear();
