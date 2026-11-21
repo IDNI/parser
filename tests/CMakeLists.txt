@@ -501,6 +501,7 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	if(${N} STREQUAL "doctest_tgf_serve"
 			OR ${N} STREQUAL "doctest_tgf_connect")
+		add_dependencies(${N} tgf)
 		# The Windows fixture starts the real tgf; ctest passes its path
 		# through the environment so no backslash needs escaping.
 		set_tests_properties(${N} PROPERTIES
