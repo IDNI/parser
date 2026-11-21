@@ -490,8 +490,13 @@ target_include_directories(<target> SYSTEM PRIVATE "${DOCTEST_PREFIX}/include")
 
 - `dep-emsdk` — download and install emsdk into `<TAU_SHARED_PREFIX>/emsdk`,
   i.e. `~/.tau/emsdk` by default; relocate with `-DTAU_SHARED_PREFIX=<prefix>`
-  or the `TAU_SHARED_PREFIX` environment variable. Requires `unzip`. Skips the
-  download when `<dir>/upstream/emscripten/emcc` already exists.
+  or the `TAU_SHARED_PREFIX` environment variable. Requires `unzip`.
+  It installs one pinned Emscripten version, `EMSDK_VERSION` in
+  `scripts/dep-emsdk.sh`. It skips the download when that version is
+  installed. When another version is installed, it shows the two versions.
+  On a terminal, it asks before it installs the pinned version. With no
+  terminal, it stops with an error.
+  To update Emscripten, change `EMSDK_VERSION` to a tag of emsdk.
 - `dep-chrome` — install Chrome for Testing into `<TAU_SHARED_PREFIX>/chrome`
   through `@puppeteer/browsers`. The browser tests need it. Skips the install
   when the pinned `CHROME_TAG` build already exists.
