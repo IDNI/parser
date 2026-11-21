@@ -38,6 +38,8 @@ static json_parser& thread_instance();  // one object for each thread
   The FTXUI REPL evaluates on its own worker thread, so a program that parses on its main thread before the REPL
   turns `tree-lock` on. `tgf connect` does this before it opens its session.
   Run each eval of a session inside an `options_scope` of the repository of that session.
+- Each function of `format::iri` uses `iri_parser::thread_instance()`. Turn `tree-lock` on before a second
+  thread calls one.
 - Two threads that each print a report must not share one output stream without a lock of their own.
 
 `thread_use_ok()` (`src/utility/tree.h`) records the first thread that calls it. It gives true on that thread,

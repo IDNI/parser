@@ -30,6 +30,17 @@ std::string a = "1:2::8";
 iri_parser::instance().parse(a.data(), a.size(), po).found; // true
 ```
 
+## Threads
+
+Each function of `format::iri` parses with `iri_parser::thread_instance()`, the IRI parser of the calling thread.
+So many threads can call the functions at the same time.
+The parse trees of all threads go into one tree store.
+Thus turn `tree-lock` on before the second thread starts, see [Threads and the tree store](threads.md).
+A thread pays for its first call: the call makes the grammar of the parser of that thread.
+The parser of a thread ends when the thread ends.
+A `base_chain` object writes its resolve cache, so use each object on one thread only.
+A `value` object has no lock, so do not change one object on two threads at the same time.
+
 ## The rules
 
 - RFC 3986 takes the first alternative that matches.
@@ -61,8 +72,6 @@ diagnostics::result<std::array<uint8_t, 16>> format::iri::ipv6_bytes(std::string
 - A pre-order walk over the parse tree collects each `h16` and `dec_octet` in source order.
 - A dotted tail gives the last two 16-bit groups. A `::` gives the missing zero groups.
 - The bytes are in network order: each 16-bit group gives its high byte first.
-- The two functions use the shared IRI parser, so only one thread may call them at a time.
-  `format::json` reads with a parser object for each thread, see [Threads and the tree store](threads.md).
 - Each different address text adds nodes to the shared tree pool, and `iri_parser::tree::gc()` frees the nodes that no handle keeps.
 
 | text | bytes |
@@ -131,9 +140,6 @@ Thus `%D7%90` in a right-to-left segment breaks the `mixed` rule.
 A text that is no IRI is an error with the code `invalid_argument`, the message `not an IRI` and the text in the label `value`.
 Each failed rule is an error with the code `invalid_argument`.
 Its labels are `rule`, `component` (the grammar name, for example `isegment`) and `value` (the text of the component).
-
-The three functions use the shared IRI parser, so only one thread may call them at a time.
-The same rule applies to `format::json`.
 
 ## Read the parts of a URI and resolve a reference
 
@@ -248,7 +254,6 @@ format::iri::remove_dot_segments("/a/b/c/./../../g"); // "/a/g"
 format::iri::remove_dot_segments("mid/content=5/../6"); // "mid/6"
 ```
 
-`parse_uri` and `resolve` use the shared IRI parser, so only one thread may call them at a time.
 `uri_port` and `remove_dot_segments` use no parser.
 
 ## The base IRI of a reader
@@ -287,7 +292,6 @@ b.set("%zz");                   // an error: the base stays http://a/b/e/
 
 The class keeps the resolved IRI of each reference for the current base. The cache is on by default.
 `resolve()` is `const`, but it writes the cache. Thus use one object in one thread only.
-The class also uses the shared IRI parser, so the thread rule of `is_iri` applies.
 A read of RDF/XML repeats its references, for example `rdf:resource="#Pizza"`.
 On five OWL files the cache saves about 19 percent of the instructions of a read and its resolve loop.
 
@@ -376,9 +380,6 @@ The path rule of RFC 3986 section 3.3 and section 4.2:
 The setters check only the grammar. They do not check the bidi rules, the same as `is_iri`.
 To check the bidi rules of a value, call `bidi_ok(to_string(v))`.
 
-`parse()`, `parse_absolute()`, `value::resolve()` and the setters use the shared IRI parser.
-Thus only one thread may use them at a time, as for `is_iri`.
-
 ### Resolve against a value
 
 ```
@@ -464,8 +465,6 @@ The rule: `resolve(base, to_string(base.relativize(t).value()))` gives `resolve(
 | `http://a/b/c/` | `./` |
 | `http://a/b/c/g:x` | `./g:x` |
 | `https://a/b/c/g` | `https://a/b/c/g` |
-
-`normalize()` and `relativize()` use the shared IRI parser, so the thread rule of `is_iri` applies.
 
 ## Punycode
 
@@ -585,8 +584,6 @@ diagnostics::result<value> format::iri::to_iri(const value& v);
 - The last example of RFC 3987 section 3.2.1 keeps the label `xn--99zt52a`, because the RFC does not convert a punycode label.
   `to_iri` converts it with the profile of the section [IDNA processing](#idna-processing).
   So `http://xn--99zt52a.example.org/%e2%80%ae` gives the host U+7D0D U+8C46 and the path `%E2%80%AE`.
-
-Both functions use the shared IRI parser, so the thread rule of `is_iri` applies.
 
 ## Names
 
