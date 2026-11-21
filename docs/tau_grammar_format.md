@@ -320,8 +320,35 @@ repeat_group   => '{' _ alternation _ '}'.
 
 #### `@use`
 
-This directive loads rules from other grammars or predefined rule lists.
-Currently it takes comma separated list of predefined character class function names used after a keyword `char class` or `char classes`.
+This directive loads the rules of another grammar file, or predefined character classes.
+
+`@use "PATH".` loads the rules of the TGF file at `PATH` into the grammar.
+The grammar is the same as the joined text, with the text of the file at the place of the directive.
+```
+@use "lib/digits.tgf".
+start => digit+ | word.
+word  => 'a'..'z'+.
+```
+
+- A relative `PATH` starts at the folder of the file that holds the directive.
+- `PATH` is a string with the escapes of a directive argument. The `@escape` of the file does not change it.
+- The directive takes exactly one nonempty string. A list, an alias or another argument is an error.
+  Each `@use` that does not start with the word `char` is this form, so `@use file "PATH".` is an error too.
+- A rule head in two files joins the productions of both files as more alternatives.
+- A file that a chain of imports loads two times loads one time. Two paths of one file, also through a symbolic link, are the same file.
+- An import of a file that is in the active chain of imports is an error. The label `chain` gives each file with the place of its import.
+- A file that does not open is an error. It gives the resolved path in `path`, the written path in `name`, and the file, the line and the column of the directive in `from`, `line` and `col`.
+- An error in a used file gives that file in `path`, with the line and the column in that file.
+  The name is the path of the used file from the name of the file of its directive.
+  When this path gives another file, for example through a folder link and `..`, the name is the resolved path of the file that the load read.
+- A text load, for example `from_string`, reads no file. There, `@use "PATH"` gives the error `Imported source is missing`.
+
+The directives of a used file act on the joined grammar, except these:
+- `@escape` acts only in its own file.
+- `@start` and `@variant` act only in the main file.
+- The first `@variants` profile of a used file is not the default profile.
+
+`@use char class` and `@use char classes` take a comma separated list of predefined character class function names.
 It writes the grammar option `char-classes`, with one entry `class` or `class as name` for each class.
 
 Usable names are the same names usable in `predefined_character_classes()` (see [character class functions](char_class_fns.md) for more information).
@@ -577,7 +604,8 @@ A name that is not in the table is an error.
 The C++ API of the profiles is in [escapes](escapes.md).
 
 The whole file uses one profile, and the last `@escape` of the file wins. The place of `@escape` in the file does not change the result.
-A file that `@use` loads starts with the profile `tgf`. The `@escape` of one file does not change the profile of another file.
+A file that `@use "PATH"` loads starts with the profile `tgf`. The `@escape` of one file does not change the profile of another file.
+This is the same for the whole-file loaders and the presplit loaders.
 
 Usage:
 ```
