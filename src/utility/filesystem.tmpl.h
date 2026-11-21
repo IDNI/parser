@@ -806,7 +806,7 @@ inline result<bool> create_private_dirs_below(const path& start, const path& rel
 }
 
 inline result<bool> replace_below(const path& start, const path& relative,
-	std::string_view content)
+	[[maybe_unused]] std::string_view content)
 {
 	result<bool> r;
 	std::vector<path> parts;
