@@ -528,7 +528,8 @@ void tgf_repl_evaluator_base::render_text(const cmd_result& r,
 		if (!l) return;   // fixed grammar: only the warning
 		auto name = data | jtt::member(tp::grammar) | jtt::string;
 		if (l | jtt::boolean) os << "loaded: " << name << "\n";
-		else os << "reload failed: " << name << "\n";
+		else os << (nt == rp::load_cmd ? "load failed: "
+			: "reload failed: ") << name << "\n";
 		return;
 	}
 	auto label = [](const std::string& name) {
