@@ -17,6 +17,8 @@ interface TGFSyntaxHighlightingModule {
 interface TGFSyntaxHighlighting {
   good(): boolean;
   diagnostics(): string;
+  // the next get_tokens() replaces it, so read it right after the call
+  text_diagnostics(): string;
   get_tokens(source: string): { size(): number; get(i: number): number; delete(): void };
   get_nt_name(id: number): string;
   get_nt_type(id: number): string;
@@ -56,6 +58,7 @@ let extraDisposables: vscode.Disposable[] = [];
 const reloadDelayMs = 100;
 let statusBar: vscode.StatusBarItem;
 let output: vscode.OutputChannel;
+let textWarnings: vscode.DiagnosticCollection;
 
 // ---------------------------------------------------------------------------
 // Activation
@@ -65,6 +68,11 @@ export async function activate(context: vscode.ExtensionContext) {
   output = vscode.window.createOutputChannel("TGF");
   context.subscriptions.push(output);
   output.appendLine("=== activate ===");
+
+  textWarnings = vscode.languages.createDiagnosticCollection("tgf");
+  context.subscriptions.push(textWarnings,
+    vscode.workspace.onDidCloseTextDocument(
+      (doc) => textWarnings.delete(doc.uri)));
 
   statusBar = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left, 1000);
@@ -198,6 +206,7 @@ async function doActivate(context: vscode.ExtensionContext) {
       }
       const text = editor.document.getText();
       const raw = cached.hl.get_tokens(text);
+      showTextWarning(editor.document, cached.hl);
       const count = raw.size();
       output.show();
       output.appendLine(`=== all tokens (${count / 5}) ===`);
@@ -228,6 +237,7 @@ async function doActivate(context: vscode.ExtensionContext) {
       }
       const text = editor.document.getText();
       const raw = cached.hl.get_tokens(text);
+      showTextWarning(editor.document, cached.hl);
       const count = raw.size();
       // Find tokens covering the cursor.
       const pos = editor.selection.active;
@@ -411,6 +421,21 @@ function offsetForLineCol(text: string, line: number, col: number): number {
   return offset + col;
 }
 
+			// The warning covers the whole text, so it sits at the first line.
+function showTextWarning(
+  document: vscode.TextDocument, hl: TGFSyntaxHighlighting
+) {
+  const warning = hl.text_diagnostics().trim();
+  if (!warning) {
+    textWarnings.delete(document.uri);
+    return;
+  }
+  const d = new vscode.Diagnostic(document.lineAt(0).range, warning,
+    vscode.DiagnosticSeverity.Warning);
+  d.source = "tgf";
+  textWarnings.set(document.uri, [d]);
+}
+
 export function deactivate() {
   disposeExtraGrammars();
   const seen = new Set<CachedGrammar>();
@@ -480,6 +505,7 @@ class TGFTokenProvider implements vscode.DocumentSemanticTokensProvider {
       this.output.appendLine(
         `computeTokens: ${document.languageId} ${text.length} bytes`);
       const raw = this.cached.hl.get_tokens(text);
+      showTextWarning(document, this.cached.hl);
       const count = raw.size();
       this.output.appendLine(`  -> ${count / 5} tokens`);
 
