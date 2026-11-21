@@ -348,12 +348,12 @@ TEST_SUITE("repl json: answer readers") {
 }
 
 TEST_SUITE("repl json: line reader") {
-	TEST_CASE("lines, a kept CR and the end of input") {
+	TEST_CASE("lines, a CR LF end and the end of input") {
 		std::istringstream in("a\r\n\nlast");
 		std::string line;
 		bool too_long = true;
 		REQUIRE(json_read_line(in, line, 16, too_long));
-		CHECK(line == "a\r");
+		CHECK(line == "a");
 		CHECK_FALSE(too_long);
 		REQUIRE(json_read_line(in, line, 16, too_long));
 		CHECK(line.empty());
@@ -382,6 +382,52 @@ TEST_SUITE("repl json: line reader") {
 		REQUIRE(json_read_line(in, line, 2, too_long));
 		CHECK(too_long);
 		CHECK_FALSE(json_read_line(in, line, 2, too_long));
+	}
+
+	TEST_CASE("a CR LF line and an LF line give the same result at the limit") {
+		std::istringstream in("abcd\r\nabcd\nabcde\r\nabcde\nok\n");
+		std::string line;
+		bool too_long = true;
+		for (int i = 0; i != 2; ++i) {
+			REQUIRE(json_read_line(in, line, 4, too_long));
+			CHECK_FALSE(too_long);
+			CHECK(std::string_view(line) == "abcd");
+		}
+		for (int i = 0; i != 2; ++i) {
+			REQUIRE(json_read_line(in, line, 4, too_long));
+			CHECK(too_long);
+			CHECK(std::string_view(line) == "abcd");
+		}
+		REQUIRE(json_read_line(in, line, 4, too_long));
+		CHECK_FALSE(too_long);
+		CHECK(std::string_view(line) == "ok");
+	}
+
+	TEST_CASE("a lone CR is a byte of the line") {
+		std::istringstream in("ab\rc\nabc\r\r\nabcd\r\r\nabcd\rx\n");
+		std::string line;
+		bool too_long = true;
+		REQUIRE(json_read_line(in, line, 4, too_long));
+		CHECK_FALSE(too_long);
+		CHECK(line == "ab\rc");
+		REQUIRE(json_read_line(in, line, 4, too_long));
+		CHECK_FALSE(too_long);
+		CHECK(line == "abc\r");
+		for (int i = 0; i != 2; ++i) {
+			REQUIRE(json_read_line(in, line, 4, too_long));
+			CHECK(too_long);
+			CHECK(line == "abcd");
+		}
+	}
+
+	TEST_CASE("a CR at the limit and the end of input is too long") {
+		std::istringstream in("abcd\r");
+		std::string line;
+		bool too_long = false;
+		REQUIRE(json_read_line(in, line, 4, too_long));
+		CHECK(too_long);
+		CHECK(std::string_view(line) == "abcd");
+		CHECK_FALSE(json_read_line(in, line, 4, too_long));
 	}
 }
 

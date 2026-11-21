@@ -18,6 +18,14 @@ inline std::optional<std::size_t> line_break_offset(std::string_view line) {
 	return i;
 }
 
+/// True when byte @p c can join a line of @p size bytes under @p limit.
+/// One CR more can join a full line, because a CR LF end is no line byte.
+inline bool line_byte_fits(std::size_t size, std::size_t limit, char c)
+	noexcept
+{
+	return size < limit || (size == limit && c == '\r');
+}
+
 } // namespace idni
 
 #endif // __IDNI__PARSER__UTILITY__LINE_BREAK_H__

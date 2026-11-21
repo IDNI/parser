@@ -110,6 +110,7 @@ struct test_client : repl_client_evaluator_base<tgf_repl_parser,
 	std::vector<std::string> rendered;
 	std::vector<std::string> after;
 	std::string pending_tail;
+	std::vector<std::string> prepared;
 	htref hello() const { return this->hello_; }
 
 protected:
@@ -138,6 +139,7 @@ protected:
 		return base::request_of(statement);
 	}
 	dg::result<void> prepare_request(repl_client_line& line, htref&) override {
+		prepared.emplace_back(line);
 		if (prepare_error) return dg::error<void>(dg::code::invalid_argument, "request refused");
 		if (add_field && !line.empty() && line.back() == '}')
 			line.insert(line.size() - 1, R"(,"note":"s")");
@@ -739,6 +741,16 @@ TEST_CASE("client JSON removes CRLF and skips blank input with hello once") {
 	const auto lines = json_lines(out.str());
 	CHECK(lines.size() == 2);
 	CHECK(peer->closes == 0);
+}
+
+TEST_CASE("client JSON keeps a lone CR before a CRLF end") {
+	std::ostringstream out;
+	auto peer = std::make_shared<peer_state>();
+	test_client client(out, peer);
+	REQUIRE(client.open(connect_options{}));
+	std::istringstream in("abc\r\r\n");
+	CHECK(client.run_json(in, out) == 0);
+	CHECK(client.prepared == std::vector<std::string>{ "abc\r" });
 }
 
 TEST_CASE("client JSON oversized line gives one local error then continues") {

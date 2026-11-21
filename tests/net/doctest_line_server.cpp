@@ -288,6 +288,19 @@ TEST_SUITE("line reader") {
 		CHECK(got == std::vector<std::string>{ "ab", "<cdef>", "ij" });
 		CHECK(line == "k");
 	}
+
+	TEST_CASE("a CR LF line and an LF line give the same result at the "
+		"limit") {
+		std::string line;
+		bool dropping = false;
+		std::vector<std::string> got;
+		const char* data = "abcd\r\nabcd\nabcde\r\nabcde\nabcd\rx\n";
+		feed_lines(line, dropping, 4, data, std::strlen(data),
+			[&](std::string& l) { got.push_back(l); },
+			[&](std::string& l) { got.push_back("<" + l + ">"); });
+		CHECK(got == std::vector<std::string>{ "abcd\r", "abcd",
+			"<abcd>", "<abcd>", "<abcd>" });
+	}
 }
 
 TEST_SUITE("line server: tcp") {
