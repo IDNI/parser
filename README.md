@@ -92,8 +92,8 @@ Above program prints:
 
 - Forest traversal API with callbacks and extraction of trees and graphs to deal with transformations and with ambiguity.
 - `tgf` tool to test grammars in TGF file or to generate a C++ code representing a parser for a given TGF file.
-- [Syntax highlighting](docs/tgf_tool.md#highlight) of a text with the tokens that the `@highlight` directives of its grammar give (`src/syntax_highlighting.h`).
-- [treemr](src/format/treemr/README.md) - a tree matcher: a pattern language to match and replace nodes of a parse tree.
+- [Syntax highlighting](docs/syntax_highlighting.md) of a text with the tokens that the `@highlight` directives of its grammar give. The [`highlight` command](docs/tgf_tool.md#highlight) of the `tgf` tool prints these tokens.
+- [treemr](docs/treemr.md) - a tree matcher: a pattern language to match and replace nodes of a parse tree.
 - Editor extensions with the highlight of the grammar: [VS Code](editors/vscode/README.md), [Vim and Neovim](editors/vim/README.md) and [Fresh](editors/fresh/README.md).
 - Predefined or custom classes of characters defined by a function (`<cctype>`-like functions).
 - Optional [recoding](docs/recoders.md) of an input string into another type which can be used for lexing, reencoding or accessing binary data.
@@ -213,6 +213,8 @@ Click on the type name in the following list to see more detailed documentation 
 - [`forest`](docs/forest.md) - a result of parsing containing all the parsed trees. Provides means of traversal or extraction of trees or graphs.
 - [`forest::graph`](docs/forest_graph.md) - a graph extracted from a forest
 - [`forest::tree`](docs/forest_tree.md) - a tree extracted from a graph
+- [`syntax_highlighting`](docs/syntax_highlighting.md) - the highlight tokens of a text, with the token types of the `@highlight` directives of its grammar
+- [`treemr`](docs/treemr.md) - tree matcher: a pattern language to match, search and replace nodes of a parse tree
 - [`tgf`](docs/tgf.md) - Tau Grammar Format parser - reads a grammar in TGF format from a string or a file. An alternative way to describe a grammar instead of creating it programmatically.
 - [`measure`](docs/measure.md) - simple struct for measuring time
 - [`idni::fs`](docs/filesystem.md) - portable file layer, with `temp_file` for an RAII temporary file and `memory_map` for a memory-mapped file
@@ -236,6 +238,7 @@ There are several areas covered by functions provided by this library
 - [predefined character class functions](docs/charclasses.md) - cctype-like predefined character class functions
 - [recoders](docs/recoders.md) - decoder and encoder for UTF-8 in `char` <-> Unicode in `char32_t`
 - [UTF-8](docs/utf8.md) - UTF-8 and Unicode support
+- [escapes](docs/escapes.md) - decode and encode the escapes of a quoted text with the profile of a format
 - [`utf8_offsets`](docs/utf8_offsets.md) - the byte offset of each code point position of a UTF-8 text
 - [decimal](docs/decimal.md) - read decimal integer text with the limits of the caller
 - [wait](docs/wait.md) - wait for at least a time, in a native program and in the browser
