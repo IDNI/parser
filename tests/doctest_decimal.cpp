@@ -4,6 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -43,9 +44,49 @@ diagnostics::result<T> full_xsd(std::string_view text) {
 		std::numeric_limits<T>::max(), decimal_form::xsd);
 }
 
+using double_reader = double_text (*)(std::string_view, double&);
+
+// Each path of parse_double() gives @p want for @p text, and the value
+// @p value with its sign. The stream path compiles with each library.
+void check_double(std::string_view text, double_text want,
+	double value = 0)
+{
+	std::vector<std::pair<std::string, double_reader>> paths{
+		{ "stream", detail::parse_double_stream },
+		{ "parse_double", parse_double } };
+#ifdef IDNI_FROM_CHARS_DOUBLE
+	paths.emplace_back("from_chars", detail::parse_double_chars);
+#endif
+	for (const auto& [name, read] : paths) {
+		const std::string row = std::string(text) + " on " + name;
+		INFO(row);
+		double d = 1;
+		CHECK(read(text, d) == want);
+		if (want != double_text::value) continue;
+		CHECK(d == value);
+		CHECK(std::signbit(d) == std::signbit(value));
+	}
+}
+
 } // namespace
 
 TEST_SUITE("decimal") {
+
+TEST_CASE("parse_double gives one result on each path") {
+	check_double("12.5", double_text::value, 12.5);
+	check_double("-0", double_text::value, -0.0);
+	check_double("1e-310", double_text::value, 1e-310);
+	check_double("1e-400", double_text::value, 0);
+	check_double("1e400", double_text::too_large);
+	check_double("-1e400", double_text::too_large);
+	check_double("1x", double_text::no_number);
+	check_double("12.5 ", double_text::no_number);
+	check_double("", double_text::no_number);
+	check_double(" 1", double_text::no_number);
+	check_double("+1", double_text::no_number);
+	check_double("inf", double_text::no_number);
+	check_double("nan", double_text::no_number);
+}
 
 TEST_CASE("check_decimal_text accepts canonical text of any length") {
 	const std::string big = "1" + std::string(100, '0');

@@ -1,0 +1,8 @@
+# Two inlined rules that repeat inside each other. The node inline lifts
+# both into the root, so the root holds exactly one a, and the path
+# replaces each root with it.
+@inline p, q, start > a.
+start => p.
+p     => a | 'x' q.
+q     => a | 'y' p.
+a     => "aa".

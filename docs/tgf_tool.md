@@ -90,6 +90,7 @@ tgf <tgf file> [ repl ] [ <options> ]
 Options for `gen` command:
 ```
 tgf <tgf file> gen [ <options> ]
+        --ast                      write a header with a typed read view for each rule (default: false)
         --auto-disambiguate
                            -a      enables auto-disambiguation (default: true)
         --builders                 write a header with a make_ function for each rule (default: false)
@@ -151,6 +152,9 @@ Without `--utf8`, `gen` loads the grammar with `char` terminals.
 
 With `--builders`, `gen` also writes `NAME_builders.generated.h`, with a function `make_NAME()` for each rule.
 See [generated builders](tree_builders.md#generated-builders).
+
+With `--ast`, `gen` also writes `NAME_ast.generated.h`, with a typed read view for each rule.
+See [format AST views](format_ast.md).
 
 
 Options for `parse` command:
