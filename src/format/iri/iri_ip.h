@@ -19,13 +19,11 @@
 namespace idni::format::iri {
 
 /// The 4 bytes of the IPv4 address @p text, the rule ipv4address of
-/// RFC 3986. It uses the shared IRI parser, so only one thread may call it
-/// at a time. docs/iri.md gives the errors.
+/// RFC 3986. docs/iri.md gives the errors.
 diagnostics::result<std::array<uint8_t, 4>> ipv4_bytes(std::string_view text);
 
 /// The 16 bytes of the IPv6 address @p text, the rule ipv6address of
-/// RFC 3986, in network order. It uses the shared IRI parser, so only one
-/// thread may call it at a time. docs/iri.md gives the errors.
+/// RFC 3986, in network order. docs/iri.md gives the errors.
 diagnostics::result<std::array<uint8_t, 16>> ipv6_bytes(
 	std::string_view text);
 
@@ -62,7 +60,9 @@ inline bool ip_pieces(std::string_view text, size_t start,
 	std::vector<ip_piece>& out)
 {
 	using pnode = iri_parser::pnode;
-	auto& p = iri_parser::instance();
+	// a gc on another thread can free the nodes of the raw tree
+	bintree<pnode>::gc_pause pause;
+	auto& p = iri_parser::thread_instance();
 	iri_parser::parse_options po;
 	po.start = start;
 	auto r = p.parse(text.data(), text.size(), po);
