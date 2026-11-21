@@ -6,13 +6,15 @@
 namespace idni {
 
 // ---------------------------------------------------------------------------
-// Record a parser error in a diagnostics report
+// Record a parser error in a diagnostics report, with the file of the input
+// when @p path is not empty
 // ---------------------------------------------------------------------------
 template <typename C, typename T>
 inline void report_parse_error(idni::diagnostics::report& r,
 	const typename parser<C, T>::error& err,
 	typename parser<C, T>::error::info_lvl verbosity =
-		parser<C, T>::error::INFO_DETAILED)
+		parser<C, T>::error::INFO_DETAILED,
+	std::string_view path = {})
 {
 	using namespace idni::diagnostics;
 	using namespace idni::parser_strings;
@@ -21,11 +23,22 @@ inline void report_parse_error(idni::diagnostics::report& r,
 	if (err.ctxt.empty()) return;
 	auto msg = err.to_str(verbosity);
 	// input that the decoder could not decode also carries its byte
-	if (err.invalid_input) r.error(code::invalid_utf8, msg,
+	if (err.invalid_input && !path.empty()) r.error(code::invalid_utf8, msg,
+		{{label::loc,  err.loc},
+		 {label::path, path},
+		 {label::line, err.line},
+		 {label::col,  err.col},
+		 {label::byte, err.input_pos}});
+	else if (err.invalid_input) r.error(code::invalid_utf8, msg,
 		{{label::loc,  err.loc},
 		 {label::line, err.line},
 		 {label::col,  err.col},
 		 {label::byte, err.input_pos}});
+	else if (!path.empty()) r.error(code::parse_error, msg,
+		{{label::loc,  err.loc},
+		 {label::path, path},
+		 {label::line, err.line},
+		 {label::col,  err.col}});
 	else r.error(code::parse_error, msg,
 		{{label::loc,  err.loc},
 		 {label::line, err.line},

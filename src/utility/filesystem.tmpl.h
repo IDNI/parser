@@ -1410,6 +1410,31 @@ inline result<bool> create_private_dirs(const path& p) {
 	return r.with_value(true);
 }
 
+inline result<path> canonical(const path& p) {
+	using label = idni::parser_strings::label;
+	result<path> r;
+	std::error_code ec;
+	// a path with no existing part stays relative in weakly_canonical
+	auto a = std::filesystem::absolute(std::filesystem::path(p), ec);
+	std::filesystem::path c;
+	if (!ec) c = std::filesystem::weakly_canonical(a, ec);
+	if (ec) return r.with_error(diagnostics::code::io_error,
+		idni::parser_strings::messages::cannot_resolve_path,
+		{{label::path, to_utf8(p)},
+			{label::error_number, static_cast<int_t>(ec.value())}});
+	return r.with_value(c.native());
+}
+
+inline path lexically_normal(const path& p) {
+	return std::filesystem::path(p).lexically_normal().native();
+}
+
+inline path beside(const path& file, const path& name) {
+	const std::filesystem::path n(name);
+	if (file.empty() || n.is_absolute()) return name;
+	return (std::filesystem::path(file).parent_path() / n).native();
+}
+
 inline result<std::string> expand_home(std::string_view p) {
 	using label = idni::parser_strings::label;
 	result<std::string> r;

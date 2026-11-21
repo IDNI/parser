@@ -46,6 +46,9 @@ result<bool> replace(const path& p, std::string_view content);
 result<path> temp_dir();
 result<path> temp_filename(const std::string& prefix);
 result<std::string> expand_home(std::string_view p);
+result<path> canonical(const path& p);
+path lexically_normal(const path& p);
+path beside(const path& file, const path& name);
 ```
 
 `exists` answers a plain `bool`, not a `result<bool>`. A missing file is not an error, so the caller needs no error branch to ask the question.
@@ -59,6 +62,13 @@ result<std::string> expand_home(std::string_view p);
 `temp_filename` reserves a fresh, uniquely named temporary file and creates it. It does not only choose a name: once the call returns a value, the file exists on disk and is empty. It validates the prefix as UTF-8 first. On Windows, it keeps only the first three UTF-16 units of the prefix, and records a warning when it must cut the prefix. On POSIX, it rejects a prefix that holds a path separator or a NUL.
 
 `expand_home` replaces a leading `~` or `~/` of a UTF-8 path by the home folder: `HOME`, or `USERPROFILE` on Windows. A path without a leading `~` stays as it is. `~<user>` is an error with `code::invalid_argument` and the path in `label::path`. An unset or empty home variable is an error with `code::runtime_error` and the name of the variable in `label::name`.
+
+`canonical` gives the one name of a local file: an absolute path with no `.` part, no `..` part and no symbolic link.
+Two paths of one file give the same name. The part of the path that does not exist keeps its text, with its `.` and `..` parts resolved.
+A failure is an error with `code::io_error`.
+
+`lexically_normal` resolves the `.` and `..` parts by the text only. `beside` gives the path of a name from the folder of a file.
+An absolute name stays as it is. These two functions read no file.
 
 
 ## replace

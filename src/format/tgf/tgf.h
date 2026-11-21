@@ -5,9 +5,9 @@
 #define __IDNI__PARSER__TGF_H__
 #include <algorithm>
 #include <cstdio>
-#include <fstream>
+#include <deque>
+#include <map>
 #include <memory>
-#include <streambuf>
 #include <optional>
 #include <set>
 #include <string>
@@ -20,6 +20,7 @@
 #include "utility/devhelpers.h"
 #include "utility/diagnostics.h"
 #include "utility/escapes.h"
+#include "utility/filesystem.h"
 #include "utility/text_position.h"
 
 namespace idni {
@@ -46,6 +47,127 @@ struct tgf {
 		return po;
 	}
 
+	/// One loaded grammar text. Each span and each error of the build
+	/// refers to the unit of its text.
+	struct source_unit {
+		std::basic_string<C> owned;
+		std::basic_string_view<C> text;
+		/// the name of the text in an error, empty for a text of no file
+		std::string name;
+		/// the key of the text in its load, the same for two names of it
+		std::string identity;
+		std::vector<size_t> starts;
+	};
+
+	/// A resolver gives the identity and the text of a name. The entry
+	/// point of a load selects it, never a field of a request.
+	struct source_resolver {
+		virtual ~source_resolver() = default;
+		/// The identity of @p name, as the unit @p from names it. A null
+		/// @p from names the root of the load.
+		virtual idni::diagnostics::result<std::string> identity(
+			const std::string& name, const source_unit* from) const = 0;
+		virtual idni::diagnostics::result<std::basic_string<C>> read(
+			const std::string& identity) const = 0;
+	};
+
+	/// A resolver of local files, which reads only through the file layer.
+	struct file_resolver : source_resolver {
+		idni::diagnostics::result<std::string> identity(
+			const std::string& name, const source_unit* from) const
+			override
+		{
+			idni::diagnostics::result<std::string> r;
+			auto c = r.merge_take(fs::canonical(fs::beside(
+				from ? fs::to_path(from->identity) : fs::path{},
+				fs::to_path(name))));
+			if (!c) return r;
+			return r.with_value(fs::to_utf8(*c));
+		}
+		idni::diagnostics::result<std::basic_string<C>> read(
+			const std::string& identity) const override
+		{
+			idni::diagnostics::result<std::basic_string<C>> r;
+			auto text = r.merge_take(fs::read(fs::to_path(identity)));
+			if (!text) return r;
+			return r.with_value(
+				std::basic_string<C>(text->begin(), text->end()));
+		}
+	};
+
+	/// A resolver of the texts of a map, which reads no file.
+	struct map_resolver : source_resolver {
+		std::map<std::string, std::basic_string<C>> texts;
+		idni::diagnostics::result<std::string> identity(
+			const std::string& name, const source_unit* from) const
+			override
+		{
+			return idni::diagnostics::result<std::string>{}.with_value(
+				fs::to_utf8(fs::lexically_normal(fs::beside(
+					from ? fs::to_path(from->identity) : fs::path{},
+					fs::to_path(name)))));
+		}
+		idni::diagnostics::result<std::basic_string<C>> read(
+			const std::string& identity) const override
+		{
+			idni::diagnostics::result<std::basic_string<C>> r;
+			auto it = texts.find(identity);
+			if (it == texts.end()) return r.with_error(
+				code::not_found, messages::import_source_missing,
+				{{ label::path, identity }});
+			return r.with_value(it->second);
+		}
+	};
+
+	/// The units and the resolver of one root load. The units keep their
+	/// places, because the spans and the errors of the build point to them.
+	struct load_context {
+		std::unique_ptr<source_resolver> resolver;
+		std::deque<source_unit> units{};
+		/// A unit of a text that outlives the load.
+		const source_unit& add_view(std::basic_string_view<C> text,
+			std::string name, std::string identity)
+		{
+			auto& u = units.emplace_back();
+			u.text = text;
+			return finish(u, std::move(name), std::move(identity));
+		}
+		const source_unit& add(std::basic_string<C> text,
+			std::string name, std::string identity)
+		{
+			auto& u = units.emplace_back();
+			u.owned = std::move(text);
+			u.text = u.owned;
+			return finish(u, std::move(name), std::move(identity));
+		}
+		/// The root unit of the file @p name, or the error of its read.
+		const source_unit* add_root_file(const std::string& name,
+			idni::diagnostics::report& rep)
+		{
+			idni::diagnostics::result<void> r;
+			auto id = r.merge_take(resolver->identity(name, nullptr));
+			std::optional<std::basic_string<C>> text;
+			if (id) text = r.merge_take(resolver->read(*id));
+			if (!text) {
+				rep.reset(label::grammar_load);
+				rep.append(std::move(r).report());
+				return nullptr;
+			}
+			return &add(std::move(*text), name, std::move(*id));
+		}
+	private:
+		const source_unit& finish(source_unit& u, std::string name,
+			std::string identity)
+		{
+			u.name = std::move(name);
+			u.identity = std::move(identity);
+			const auto t = u.text;
+			u.starts = line_starts([t](size_t i) { return t[i]; },
+				t.size());
+			return u;
+		}
+	};
+
 	/// Parse TGF from a string, creating and owning the symbol table.
 	static result from_string(const std::basic_string<C>& s,
 				  bool measure = false)
@@ -68,50 +190,8 @@ struct tgf {
 				  const std::basic_string<C>& s,
 				  bool measure = false)
 	{
-		if (!nts_) nts_ = std::make_shared<nonterminals<C, T>>();
-		auto& p = tgf_parser::instance();
-		const auto po = load_parse_options({
-			.start = tgf_parser::start,
-			.measure_scopes = measure,
-			.measure_counters = measure
-		});
-
-		result R;
-		{
-			auto _ = R.open_if(measure, label::grammar_load);
-			std::optional<typename tgf_parser::result> pr;
-			tref n;
-			{
-				auto _p = R.open_if(measure, label::tgf_parse);
-				pr.emplace(p.parse(s.c_str(), s.size(), po));
-				if (!pr->found) {
-					if (!pr->report().empty())
-						R.append(std::move(pr->report()));
-					return R;
-				}
-				n = pr->get_shaped_tree2();
-				if (!pr->report().empty())
-					R.append(std::move(pr->report()));
-			}
-			{
-				auto _b = R.open_if(measure, label::tgf_build);
-				grammar_builder b(std::move(nts_));
-				// build() / predefined_char_classes() take a raw
-				// report*, so errors written there do NOT trigger
-				// the result<> value-drop invariant. Gate emplace
-				// on has_error() — this is the canonical pattern;
-				// see the comment on predefined_char_classes in
-				// src/grammar.tmpl.h.
-				b.build(trv(n), &R.report(), pr->get_terminals());
-				if (!R.report().has_error()) {
-					// a directive name the grammar lacks fails the load
-					auto gr = b.g();
-					if (!R.report().has_error())
-						R.emplace(std::move(gr));
-				}
-			}
-		}
-		return R;
+		load_context ctx{ std::make_unique<map_resolver>() };
+		return load(std::move(nts_), ctx.add_view(s, {}, {}), measure);
 	}
 	/// Parse TGF from a file, creating and owning the symbol table.
 	static result from_file(const std::string& filename,
@@ -135,18 +215,11 @@ struct tgf {
 				const std::string& filename,
 				bool measure = false)
 	{
-		std::ifstream ifs(filename);
-		if (!ifs) {
-			result R;
-			R.report().reset(label::grammar_load);
-			R.error(code::io_error, messages::cannot_open_file,
-				{{label::path, filename}});
-			return R;
-		}
-		return from_string(std::move(nts_),
-			std::string(std::istreambuf_iterator<C>(ifs),
-				std::istreambuf_iterator<C>()),
-			measure);
+		load_context ctx{ std::make_unique<file_resolver>() };
+		result R;
+		auto root = ctx.add_root_file(filename, R.report());
+		if (!root) return R;
+		return load(std::move(nts_), *root, measure);
 	}
 
 	/// Parse TGF from a string but split it to statements first
@@ -155,14 +228,91 @@ struct tgf {
 		const std::basic_string<C>& s,
 		tgf_parser::parse_options po = {})
 	{
+		load_context ctx{ std::make_unique<map_resolver>() };
+		return load_presplit(nts_, ctx.add_view(s, {}, {}), po);
+	}
+	/// Parse TGF from a file but split it to statements first
+	static result from_file_presplit(
+		nonterminals<C, T>& nts_,
+		const std::string& filename,
+		tgf_parser::parse_options po = {})
+	{
+		load_context ctx{ std::make_unique<file_resolver>() };
+		result R;
+		auto root = ctx.add_root_file(filename, R.report());
+		if (!root) return R;
+		return load_presplit(nts_, *root, po);
+	}
+
+private:
+	static result load(std::shared_ptr<nonterminals<C, T>> nts_,
+		const source_unit& unit, bool measure)
+	{
+		if (!nts_) nts_ = std::make_shared<nonterminals<C, T>>();
+		auto& p = tgf_parser::instance();
+		const auto po = load_parse_options({
+			.start = tgf_parser::start,
+			.measure_scopes = measure,
+			.measure_counters = measure,
+			// the error of a text of a file names its file below
+			.report_syntax_error = unit.name.empty()
+		});
+		const auto s = unit.text;
+
+		result R;
+		{
+			auto _ = R.open_if(measure, label::grammar_load);
+			std::optional<typename tgf_parser::result> pr;
+			tref n;
+			{
+				auto _p = R.open_if(measure, label::tgf_parse);
+				pr.emplace(p.parse(s.data(), s.size(), po));
+				if (!pr->found) {
+					if (!pr->report().empty())
+						R.append(std::move(pr->report()));
+					if (!unit.name.empty()) report_parse_error<
+						char, char32_t>(R.report(),
+						pr->parse_error, po.error_verbosity,
+						unit.name);
+					return R;
+				}
+				n = pr->get_shaped_tree2();
+				if (!pr->report().empty())
+					R.append(std::move(pr->report()));
+			}
+			{
+				auto _b = R.open_if(measure, label::tgf_build);
+				grammar_builder b(std::move(nts_));
+				b.unit_ = &unit;
+				// build() / predefined_char_classes() take a raw
+				// report*, so errors written there do NOT trigger
+				// the result<> value-drop invariant. Gate emplace
+				// on has_error() — this is the canonical pattern;
+				// see the comment on predefined_char_classes in
+				// src/grammar.tmpl.h.
+				b.build(trv(n), &R.report(), pr->get_terminals());
+				if (!R.report().has_error()) {
+					// a directive name the grammar lacks fails the load
+					auto gr = b.g();
+					if (!R.report().has_error())
+						R.emplace(std::move(gr));
+				}
+			}
+		}
+		return R;
+	}
+
+	static result load_presplit(nonterminals<C, T>& nts_,
+		const source_unit& unit, tgf_parser::parse_options po)
+	{
 		result R;
 		R.report().reset(label::grammar_load);
 		grammar_builder b(nts_);
-		auto c = s.c_str();
-		const std::vector<size_t> starts = line_starts(
-			[c](size_t i) { return c[i]; }, s.size());
+		b.unit_ = &unit;
+		auto c = unit.text.data();
+		const std::vector<size_t>& starts = unit.starts;
 		size_t last = 0;
-		auto l = s.size();
+		auto l = unit.text.size();
 		bool in_string = false;
 		bool in_comment = false;
 		bool in_char = false;
@@ -225,26 +375,7 @@ struct tgf {
 		if (!R.report().has_error()) R.emplace(std::move(gr));
 		return R;
 	}
-	/// Parse TGF from a file but split it to statements first
-	static result from_file_presplit(
-		nonterminals<C, T>& nts_,
-		const std::string& filename,
-		tgf_parser::parse_options po = {})
-	{
-		std::ifstream ifs(filename);
-		if (!ifs) {
-			result R;
-			R.report().reset(label::grammar_load);
-			R.error(code::io_error, messages::cannot_open_file,
-				{{label::path, filename}});
-			return R;
-		}
-		return from_string_presplit(nts_, std::string(
-				std::istreambuf_iterator<C>(ifs),
-				std::istreambuf_iterator<C>()), po);
-	}
 
-private:
 	struct grammar_builder {
 		using label    = idni::parser_strings::label;
 		using messages = idni::parser_strings::messages;
@@ -277,11 +408,16 @@ private:
 		idni::diagnostics::report* diag = nullptr;
 		// the code points of the parsed text, so a span indexes them
 		std::u32string source_;
+		/// the loaded text of the build, which outlives the builder
+		const source_unit* unit_ = nullptr;
 		// the line and the column of the parsed text in its file, from 0
 		size_t line_base_ = 0, col_base_ = 0;
 		// the char-classes entries of the ranges, which g() adds at once
 		std::vector<std::string> range_entries_;
-		struct negation_only_place { std::string name; size_t line, col; };
+		struct negation_only_place {
+			std::string name; size_t line, col;
+			const source_unit* unit;
+		};
 		std::vector<negation_only_place> negation_only_places_{};
 		/// The @escape profile of the terminals, by its name
 		std::string escape_name_ = "tgf";
@@ -400,15 +536,15 @@ private:
 				if (err.line == 1) err.col += col;
 				auto verbosity = po.error_verbosity;
 				auto msg = err.to_str(verbosity, line);
-				if (err.invalid_input) res.error(code::invalid_utf8, msg,
-					{{ label::loc,  err.loc },
-					 { label::line, line + err.line },
-					 { label::col,  err.col },
-					 { label::byte, at + err.input_pos }});
-				else res.error(code::parse_error, msg,
-					{{ label::loc,  err.loc },
-					 { label::line, line + err.line },
-					 { label::col,  err.col }});
+				diag = &res.report();
+				if (err.invalid_input) report_at(unit_, true,
+					code::invalid_utf8, msg, line + err.line, err.col,
+					{ label::loc, err.loc },
+					idni::diagnostics::attr_in{ label::byte,
+						at + err.input_pos });
+				else report_at(unit_, true, code::parse_error, msg,
+					line + err.line, err.col,
+					{ label::loc, err.loc });
 				return 1;
 			}
 			line_base_ = line, col_base_ = col;
@@ -481,15 +617,41 @@ private:
 			const std::string name_of_start = start.to_std_string();
 			const bool start_valid = !start.nt()
 				|| !gr.negation_only_errors(start).contains(start.n());
-			for (const auto& [name, line, col] : negation_only_places_)
+			for (const auto& [name, line, col, u] : negation_only_places_)
 				if (name == name_of_start && start_valid)
-					diag->warning(messages::negation_only, {
-					{ label::name, name },
-					{ label::line, line }, { label::col, col } });
-				else diag->error(code::invalid_argument,
-					messages::negation_only_below_start, {
-					{ label::name, name },
-					{ label::line, line }, { label::col, col } });
+					report_at(u, false, code::warning,
+						messages::negation_only, line, col,
+						{ label::name, name });
+				else report_at(u, true, code::invalid_argument,
+					messages::negation_only_below_start, line, col,
+					{ label::name, name });
+		}
+		/// Report @p msg at @p line and @p col of the unit @p u, with its
+		/// file when it has one, after @p first and before @p last.
+		void report_at(const source_unit* u, bool error, code c,
+			std::string_view msg, size_t line, size_t col,
+			idni::diagnostics::attr_in first,
+			std::optional<idni::diagnostics::attr_in> last = {})
+		{
+			if (!diag) return;
+			auto put = [&](std::initializer_list<
+				idni::diagnostics::attr_in> a)
+			{
+				if (error) diag->error(c, msg, a);
+				else diag->warning(msg, a);
+			};
+			const std::string_view path = u ? std::string_view(u->name)
+				: std::string_view{};
+			if (!path.empty() && last) put({ first,
+				{ label::path, path }, { label::line, line },
+				{ label::col, col }, *last });
+			else if (!path.empty()) put({ first,
+				{ label::path, path }, { label::line, line },
+				{ label::col, col } });
+			else if (last) put({ first, { label::line, line },
+				{ label::col, col }, *last });
+			else put({ first, { label::line, line },
+				{ label::col, col } });
 		}
 		/// Merge @p r into diag. True when it has no error.
 		bool keep(idni::diagnostics::result<void> r) {
@@ -1265,12 +1427,10 @@ private:
 				if (!diag) return nul;
 				const auto [line, col] = position(t);
 				const std::string v = span_text(t);
-				if (limit.empty()) diag->error(c, msg, {
-					{ label::value, v }, { label::line, line },
-					{ label::col, col } });
-				else diag->error(c, msg, {
-					{ label::value, v }, { label::line, line },
-					{ label::col, col }, { label::limit, limit } });
+				std::optional<idni::diagnostics::attr_in> lim;
+				if (!limit.empty()) lim.emplace(label::limit, limit);
+				report_at(unit_, true, c, msg, line, col,
+					{ label::value, v }, lim);
 				return nul;
 			};
 			if (ends.size() != 2) return nul;
@@ -1456,10 +1616,11 @@ private:
 			if (in_sequence && nt == tgf_parser::neg) {
 				if (diag) {
 					auto [line, col] = position(f);
-					diag->error(code::invalid_argument,
-						messages::negation_in_sequence, {
-						{ label::name, sym.to_lit().to_std_string() },
-						{ label::line, line }, { label::col, col } });
+					const std::string name =
+						sym.to_lit().to_std_string();
+					report_at(unit_, true, code::invalid_argument,
+						messages::negation_in_sequence, line, col,
+						{ label::name, name });
 				}
 				return trm;
 			}
@@ -1570,7 +1731,8 @@ private:
 			if (negations_only) {
 				auto [line, col] = position(t);
 				negation_only_places_.push_back({
-					sym.to_lit().to_std_string(), line, col });
+					sym.to_lit().to_std_string(), line, col,
+					unit_ });
 			}
 			return r;
 		}

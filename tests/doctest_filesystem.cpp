@@ -1043,6 +1043,64 @@ TEST_CASE("a prefix with a path separator is an invalid_argument") {
 }
 }
 
+TEST_SUITE("fs::canonical") {
+TEST_CASE("each name of one file gives one canonical path") {
+	temp_folder t("doctest_filesystem_canonical.tmp");
+	std::error_code ec;
+	REQUIRE(sfs::create_directory(t.dir / "sub", ec));
+	REQUIRE(fs::write(t.file("a.tgf"), "start => 'a'.\n").has_value());
+	auto direct = fs::canonical(t.file("a.tgf"));
+	REQUIRE(direct.has_value());
+	CHECK(sfs::path(direct.value()).is_absolute());
+	for (const char* name : { "./a.tgf", "sub/../a.tgf", "sub/./../a.tgf" }) {
+		CAPTURE(name);
+		auto other = fs::canonical(t.file(name));
+		REQUIRE(other.has_value());
+		CHECK(other.value() == direct.value());
+	}
+	auto relative = fs::canonical(
+		fs::to_path("doctest_filesystem_canonical.tmp/sub/../a.tgf"));
+	REQUIRE(relative.has_value());
+	CHECK(relative.value() == direct.value());
+#ifndef _WIN32
+	sfs::create_symlink(t.dir / "a.tgf", t.dir / "link.tgf", ec);
+	REQUIRE_FALSE(ec);
+	sfs::create_directory_symlink(t.dir / "sub", t.dir / "sublink", ec);
+	REQUIRE_FALSE(ec);
+	for (const char* name : { "link.tgf", "sublink/../a.tgf" }) {
+		CAPTURE(name);
+		auto alias = fs::canonical(t.file(name));
+		REQUIRE(alias.has_value());
+		CHECK(alias.value() == direct.value());
+	}
+#endif
+}
+
+TEST_CASE("a missing file keeps its name with no . or ..") {
+	temp_folder t("doctest_filesystem_canonical_missing.tmp");
+	auto a = fs::canonical(t.file("missing.tgf"));
+	auto b = fs::canonical(t.file("x/../missing.tgf"));
+	REQUIRE(a.has_value());
+	REQUIRE(b.has_value());
+	CHECK(a.value() == b.value());
+	CHECK(sfs::path(a.value()).is_absolute());
+	CHECK(sfs::path(a.value()).filename() == "missing.tgf");
+}
+
+TEST_CASE("beside and lexically_normal read only the text") {
+	const fs::path main = fs::to_path("a/b/main.tgf");
+	CHECK(fs::beside(main, fs::to_path("../lib.tgf"))
+		== (sfs::path("a/b") / "../lib.tgf").native());
+	CHECK(fs::lexically_normal(fs::beside(main, fs::to_path("../lib.tgf")))
+		== sfs::path("a/lib.tgf").make_preferred().native());
+	CHECK(fs::beside(fs::path{}, fs::to_path("x.tgf"))
+		== fs::to_path("x.tgf"));
+#ifndef _WIN32
+	CHECK(fs::beside(main, "/c/x.tgf") == "/c/x.tgf");
+#endif
+}
+}
+
 TEST_SUITE("fs::expand_home") {
 TEST_CASE("~ and ~/ take the home folder") {
 	auto home = fs::expand_home("~");

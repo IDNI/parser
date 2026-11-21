@@ -232,6 +232,8 @@ struct messages {
 	using sv = std::string_view;
 	static constexpr sv cannot_open_file            = "Cannot open file";
 	static constexpr sv cannot_write_file           = "Cannot write file";
+	static constexpr sv cannot_resolve_path         = "Cannot resolve the path";
+	static constexpr sv import_source_missing       = "Imported source is missing";
 	static constexpr sv home_of_user_unsupported    =
 		"Only ~ and ~/ name the home folder, not ~<user>";
 	static constexpr sv loading_grammars_unavailable =

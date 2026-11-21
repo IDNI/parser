@@ -2136,3 +2136,80 @@ TEST_SUITE("tgf: the load builds the shaped tree") {
 		CHECK(by_load < by_parse);
 	}
 }
+
+// ---------------------------------------------------------------------------
+// TEST SUITE: the file of a load error
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("tgf: the file of a load error") {
+
+	// The report of a load of the file `path` with the text `g_tgf`,
+	// which must fail, whole or presplit.
+	static diagnostics::report file_load_report(const string& path,
+		const string& g_tgf, bool presplit)
+	{
+		{
+			ofstream out(path, ios::binary);
+			out << g_tgf;
+		}
+		nonterminals<char> nts;
+		auto gr = presplit ? tgf<char>::from_file_presplit(nts, path)
+			: tgf<char>::from_file(nts, path);
+		std::filesystem::remove(path);
+		CHECK_FALSE(gr.has_value());
+		return gr.report();
+	}
+
+	TEST_CASE("a syntax error and a semantic error of a file give its name") {
+		using parser_strings::label;
+		struct file_case { string text; int64_t line; };
+		const std::vector<file_case> cases{
+			{ "start => x.\nx => 'a' |.\n", 2 },
+			{ "start => x.\nx => 'z'..'a'.\n", 2 },
+			{ "start => x.\nx => ~'a'.\n", 2 } };
+		const string path = (std::filesystem::temp_directory_path()
+			/ "tgf_file_of_error.tgf").string();
+		for (const auto& [text, line] : cases) {
+			CAPTURE(text);
+			nonterminals<char> nts;
+			auto by_string = tgf<char>::from_string(nts, text);
+			REQUIRE_FALSE(by_string.has_value());
+			const auto& sr = by_string.report();
+			CHECK(sr.error_attr(label::line) == line);
+			const auto col = sr.error_attr(label::col);
+			REQUIRE(col.has_value());
+			CHECK_FALSE(sr.error_text_attr(label::path).has_value());
+			for (bool presplit : { false, true }) {
+				CAPTURE(presplit);
+				auto r = file_load_report(path, text, presplit);
+				CHECK(r.error_text_attr(label::path) == path);
+				CHECK(r.error_attr(label::line) == line);
+				CHECK(r.error_attr(label::col) == col);
+				ostringstream printed;
+				r.print(printed);
+				CHECK(printed.str().find("path=" + path)
+					!= string::npos);
+			}
+		}
+	}
+
+	TEST_CASE("a missing file is an io_error with its path") {
+		const string path = (std::filesystem::temp_directory_path()
+			/ "tgf_missing_file.tgf").string();
+		std::filesystem::remove(path);
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = presplit
+				? tgf<char>::from_file_presplit(nts, path)
+				: tgf<char>::from_file(nts, path);
+			REQUIRE_FALSE(gr.has_value());
+			CHECK(gr.report().first_error_code()
+				== diagnostics::code::io_error);
+			auto p = gr.report().error_text_attr(
+				parser_strings::label::path);
+			REQUIRE(p.has_value());
+			CHECK(p->ends_with("tgf_missing_file.tgf"));
+		}
+	}
+}

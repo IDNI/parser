@@ -22,6 +22,11 @@ static idni::diagnostics::result<grammar<C, T>>
 from_file(const std::string& filename)
 ```
 
+`from_file` reads the file through the file layer, `fs::read`.
+A load error of a file grammar names the file in the label `path`.
+A syntax error and an error at a place in the text also give `line` and `col`.
+A file that does not open gives an `io_error` with its absolute path in `path`.
+
 Both functions create the nonterminal symbol table. The grammar owns it.
 `grammar::nts_ptr()` returns the owning handle. A saved copy of the handle
 keeps the table alive after the grammar is gone.
