@@ -977,11 +977,17 @@ static tref serve_init_line(const tgf_repl_evaluator& re,
 	trefs init;
 	// A built-in grammar is compiled into the child, so its key is absent
 	// and the child keeps it; null means the child starts with none.
-	if (re.has_grammar() && !re.has_fixed_grammar())
-		init.push_back(jt::build_pair(tp::grammar, jt::build_object({
-			jt::build_pair(tp::name, jt::build_string(re.filename())),
+	if (re.has_grammar() && !re.has_fixed_grammar()) {
+		trefs g{ jt::build_pair(tp::name, jt::build_string(re.filename())),
 			jt::build_pair(tp::source,
-				jt::build_string(re.grammar_text())) })));
+				jt::build_string(re.grammar_text())) };
+		trefs used;
+		for (const auto& [name, text] : re.grammar_sources())
+			used.push_back(jt::build_pair(name, jt::build_string(text)));
+		if (!used.empty()) g.push_back(jt::build_pair(tp::sources,
+			jt::build_object(used)));
+		init.push_back(jt::build_pair(tp::grammar, jt::build_object(g)));
+	}
 	else if (!re.has_grammar())
 		init.push_back(jt::build_pair(tp::grammar, jt::_null()));
 	init.push_back(jt::build_pair(tp::start, re.start_symbol().empty()

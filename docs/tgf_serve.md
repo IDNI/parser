@@ -333,8 +333,10 @@ each new session with `Could not start a session`, writes the event
 stop. The running sessions go on. On Windows the server starts the
 same program with `repl --json --session <id> --init-stdin` and three
 overlapped named pipes, then writes one init line with the grammar text,
-the start symbol, the option values and the line limit. The child applies
-the init line
+the texts of its used files in `sources`, the start symbol, the option
+values and the line limit. So a child loads a grammar with `@use "PATH"`
+from these texts and reads no file. A POSIX child gets the texts from the
+fork. The child applies the init line
 and only then writes its first `hello`, so a client sees the grammar and
 the options of the server at once. A built-in grammar is compiled into
 the child, so the init line carries no grammar and the child keeps it;

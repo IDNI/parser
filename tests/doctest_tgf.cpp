@@ -2512,7 +2512,110 @@ TEST_SUITE("tgf: @use \"PATH\"") {
 				== sfs::weakly_canonical(f.dir / "e" / "y.tgf").string());
 		}
 	}
+
+	TEST_CASE("two used files with one logical name are an error") {
+		// l is a link to e/real, so l/../y.tgf is e/y.tgf, and both
+		// e/y.tgf and y.tgf take the logical name y.tgf
+		grammar_files f("tgf_use_logical_name", {
+			{ "main.tgf", "@use \"l/x.tgf\".\n@use \"y.tgf\".\n"
+				"start => x y.\n" },
+			{ "e/real/x.tgf", "@use \"../y.tgf\".\nx => 'x'.\n" },
+			{ "e/y.tgf", "y => 'e'.\n" },
+			{ "y.tgf", "y => 'y'.\n" } });
+		std::error_code ec;
+		sfs::create_directory_symlink(f.dir / "e" / "real", f.dir / "l", ec);
+		REQUIRE_FALSE(ec);
+		// the link leads to another file than the name, so only the first
+		// file has its canonical name
+		const string files =
+			sfs::weakly_canonical(f.dir / "e" / "y.tgf").string() + ", "
+			+ f.name("y.tgf");
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			REQUIRE_FALSE(gr.has_value());
+			const auto& r = gr.report();
+			CHECK(r.first_error_message() == parser_strings::messages
+				::file_import_name_taken);
+			CHECK(r.error_text_attr(label::name) == "y.tgf");
+			CHECK(r.error_text_attr(label::files) == files);
+			CHECK(r.error_attr(label::line) == 2);
+		}
+	}
 #endif
+
+	TEST_CASE("a file load gives the texts of a string load of one grammar") {
+		const string main_tgf = "@use \"lib/digits.tgf\".\n"
+			"start => digit+ | word.\nword => 'a'..'z'+.\n";
+		const string lib_tgf = "@use \"../common.tgf\".\n"
+			"digit => '0'..'9'.\n";
+		grammar_files f("tgf_use_loaded", { { "main.tgf", main_tgf },
+			{ "lib/digits.tgf", lib_tgf },
+			{ "common.tgf", "word => '_'.\n" } });
+		nonterminals<char> fnts, snts;
+		tgf<char>::source_bundle loaded;
+		auto fr = tgf<char>::from_file(fnts, f.path("main.tgf"), false,
+			&loaded);
+		REQUIRE(fr.has_value());
+		grammar<char> fg = std::move(fr).value();
+		CHECK(loaded.main == main_tgf);
+		CHECK(loaded.used == tgf<char>::source_map{
+			{ sfs::path("lib/digits.tgf").lexically_normal().string(),
+				lib_tgf },
+			{ "common.tgf", "word => '_'.\n" } });
+		auto sr = tgf<char>::from_string(snts, loaded.main, loaded.used);
+		REQUIRE(sr.has_value());
+		grammar<char> sg = std::move(sr).value();
+		CHECK(sg.size() == fg.size());
+		for (const string in : { "123", "abc", "_", "a1", "", "_a" }) {
+			CAPTURE(in);
+			CHECK(accepts(sg, in) == accepts(fg, in));
+		}
+		CHECK(accepts(sg, "_"));
+	}
+
+	TEST_CASE("a string load with a source bundle parses as its joined text") {
+		const string main_tgf = "@use \"lib/digits.tgf\".\n"
+			"start => digit+ | word.\nword => 'a'..'z'+.\n";
+		const tgf<char>::source_map sources{
+			{ "lib/digits.tgf",
+				"@use \"../common.tgf\".\ndigit => '0'..'9'.\n" },
+			{ "common.tgf", "word => '_'.\n" } };
+		const string joined = "word => '_'.\ndigit => '0'..'9'.\n"
+			"start => digit+ | word.\nword => 'a'..'z'+.\n";
+		nonterminals<char> jnts, nts;
+		auto jr = tgf<char>::from_string(jnts, joined);
+		REQUIRE(jr.has_value());
+		grammar<char> jg = std::move(jr).value();
+		auto gr = tgf<char>::from_string(nts, main_tgf, sources);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		for (const string in : { "123", "abc", "_", "a1", "", "_a" }) {
+			CAPTURE(in);
+			CHECK(accepts(g, in) == accepts(jg, in));
+		}
+		CHECK(accepts(g, "_"));
+	}
+
+	TEST_CASE("a source bundle with no text for a used file gives its name") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			string("@use \"lib/a.tgf\".\nstart => a.\n"),
+			tgf<char>::source_map{ { "lib/a.tgf",
+				"\n@use \"b.tgf\".\na => 'a'.\n" } });
+		REQUIRE_FALSE(gr.has_value());
+		const auto& r = gr.report();
+		CHECK(r.first_error_code() == diagnostics::code::not_found);
+		CHECK(r.first_error_message() == parser_strings::messages
+			::import_source_missing);
+		CHECK(r.error_text_attr(label::path)
+			== sfs::path("lib/b.tgf").lexically_normal().string());
+		CHECK(r.error_text_attr(label::name) == "b.tgf");
+		CHECK(r.error_text_attr(label::from)
+			== sfs::path("lib/a.tgf").lexically_normal().string());
+		CHECK(r.error_attr(label::line) == 2);
+	}
 
 	TEST_CASE("a text load has no used file") {
 		const string src = "@use \"x.tgf\".\nstart => 'a'.\n";

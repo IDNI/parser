@@ -170,6 +170,22 @@ static std::string load_source_request(int id, const std::string& name,
 }
 
 
+// A load request with the texts of the used files in sources.
+static std::string load_bundle_request(int id, const std::string& name,
+	const std::string& source,
+	const std::vector<std::pair<std::string, std::string>>& sources)
+{
+	bintree<json::node>::gc_pause pause;
+	trefs used;
+	for (const auto& [n, text] : sources)
+		used.push_back(jt::build_pair(n, jt::build_string(text)));
+	return jt::get(jt::build_object({
+		jt::build_pair("id", jt::build_number(static_cast<double>(id))),
+		jt::build_pair("cmd", jt::build_string("load")),
+		jt::build_pair("name", jt::build_string(name)),
+		jt::build_pair("source", jt::build_string(source)),
+		jt::build_pair("sources", jt::build_object(used)) })).to_str();
+}
 
 static std::string read_file(const std::string& path) {
 	auto text = fs::read(fs::to_path(path));
@@ -2255,6 +2271,119 @@ TEST_SUITE("tgf json api: hello request") {
 }
 
 TEST_SUITE("tgf json api: load from source") {
+	static const std::string bundle_main =
+		"@use \"lib/d.tgf\".\nstart => d+ | w.\n";
+	static const std::vector<std::pair<std::string, std::string>>
+		bundle_sources{
+			{ "lib/d.tgf", "@use \"../w.tgf\".\nd => '0'..'9'.\n" },
+			{ "w.tgf", "w => 'a'..'z'+.\n" } };
+
+	// The name label of the first error of the report of @p resp.
+	static std::string error_name(const htref& resp) {
+		auto rep = json::report_of(jt::get(resp).find("report"));
+		auto n = rep.error_text_attr(parser_strings::label::name);
+		return n ? std::string(*n) : std::string();
+	}
+
+	TEST_CASE("a load with sources gives the joined grammar") {
+		auto r = run_repl_no_grammar({
+			load_bundle_request(1, "g.tgf", bundle_main, bundle_sources),
+			R"({"id":2,"cmd":"parse","input":"123"})",
+			R"({"id":3,"cmd":"parse","input":"abc"})",
+			R"({"id":4,"cmd":"reload"})",
+			R"({"id":5,"cmd":"parse","input":"7"})" });
+		REQUIRE(r.responses.size() == 5);
+		for (const auto& resp : r.responses)
+			CHECK(member(resp, "status")->get_string() == "ok");
+		auto loaded = [&](size_t i) {
+			const jt* l = member(result_of(r.responses[i]), "loaded");
+			return l && l->get_bool();
+		};
+		CHECK(loaded(0));
+		CHECK(loaded(3));
+		CHECK(member(result_of(r.responses[4]), "tree") != nullptr);
+	}
+
+	TEST_CASE("a used file with no member in sources is an error with its name") {
+		auto r = run_repl_no_grammar({
+			load_bundle_request(1, "g.tgf", bundle_main,
+				{ bundle_sources[0] }) });
+		REQUIRE(r.responses.size() == 1);
+		CHECK(member(r.responses[0], "status")->get_string() == "error");
+		CHECK(report_contains_key(r.responses[0],
+			std::string(parser_strings::messages::import_source_missing)));
+		CHECK(error_name(r.responses[0]) == "../w.tgf");
+	}
+
+	TEST_CASE("a load never reads a file at the name of a member") {
+		// the file exists where a file load would find it, so only a
+		// load that reads it gives a grammar
+		const std::string sentinel = "tgf_bundle_sentinel.tgf";
+		const auto at = std::filesystem::current_path() / sentinel;
+		{
+			std::ofstream os(at, std::ios::binary);
+			os << "s => 's'.\n";
+		}
+		auto r = run_repl_no_grammar({
+			load_bundle_request(1, "g.tgf",
+				"@use \"lib.tgf\".\nstart => s.\n",
+				{ { "lib.tgf", "@use \"" + sentinel + "\".\n" } }) });
+		std::error_code ec;
+		std::filesystem::remove(at, ec);
+		REQUIRE(r.responses.size() == 1);
+		CHECK(member(r.responses[0], "status")->get_string() == "error");
+		CHECK(error_name(r.responses[0]) == sentinel);
+	}
+
+	TEST_CASE("a bad member of sources is refused") {
+		const std::string text = "start => 'a'.\n";
+		auto r = run_repl_no_grammar({
+			R"({"id":1,"cmd":"load","name":"g.tgf","source":"start => 'a'.\n","sources":{"x.tgf":1}})",
+			load_bundle_request(2, "g.tgf", text, { { "", text } }),
+			load_bundle_request(3, "g.tgf", text, { { "/x.tgf", text } }),
+			load_bundle_request(4, "g.tgf", text,
+				{ { std::string("a\0b", 3), text } }),
+			R"({"id":5,"cmd":"load","name":"g.tgf","source":"start => 'a'.\n","sources":[]})" });
+		REQUIRE(r.responses.size() == 5);
+		for (const auto& resp : r.responses)
+			CHECK(member(resp, "status")->get_string() == "error");
+		CHECK(report_contains_key(r.responses[1], std::string(
+			parser_strings::messages::invalid_source_name)));
+		CHECK(report_contains_key(r.responses[3], std::string(
+			parser_strings::messages::invalid_source_name)));
+	}
+
+	TEST_CASE("a session restore keeps the sources") {
+		tgf_repl_evaluator re(repl_options());
+		bintree<json::node>::gc_pause pause;
+		trefs used;
+		for (const auto& [n, text] : bundle_sources)
+			used.push_back(jt::build_pair(n, jt::build_string(text)));
+		const std::string init = jt::get(jt::build_object({
+			jt::build_pair("init", jt::build_object({
+				jt::build_pair("grammar", jt::build_object({
+					jt::build_pair("name", jt::build_string("g.tgf")),
+					jt::build_pair("source", jt::build_string(bundle_main)),
+					jt::build_pair("sources", jt::build_object(used))
+				})) })) })).to_str();
+		std::istringstream in(init + "\n"
+			R"({"id":1,"cmd":"parse","input":"abc"})" "\n"
+			R"({"id":2,"cmd":"reload"})" "\n");
+		std::ostringstream out;
+		tgf_json_loop(re, in, out, tgf_json_max_line, true);
+		std::istringstream ls(out.str());
+		std::string line;
+		REQUIRE(static_cast<bool>(std::getline(ls, line)));   // hello
+		auto h = member(parse_line(line), "hello");
+		REQUIRE(h != nullptr);
+		REQUIRE(member(h, "grammar") != nullptr);
+		CHECK(member(h, "grammar")->is_string());
+		for (int i = 0; i != 2; ++i) {
+			REQUIRE(static_cast<bool>(std::getline(ls, line)));
+			CHECK(member(parse_line(line), "status")->get_string() == "ok");
+		}
+	}
+
 	TEST_CASE("structured load source adopts and reload reloads the text") {
 		const std::string text = read_file(grammar_path());
 		auto r = run_repl({

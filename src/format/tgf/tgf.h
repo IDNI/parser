@@ -56,7 +56,18 @@ struct tgf {
 		std::string name;
 		/// the key of the text in its load, the same for two names of it
 		std::string identity;
+		/// the name of the text in a source bundle: the path from the
+		/// folder of the main text, which has an empty name
+		std::string logical;
 		std::vector<size_t> starts;
+	};
+
+	/// The texts of the used files by their logical names
+	using source_map = std::map<std::string, std::basic_string<C>>;
+	/// The main text of a load and the texts of its used files
+	struct source_bundle {
+		std::basic_string<C> main;
+		source_map used;
 	};
 
 	/// A resolver gives the identity and the text of a name. The entry
@@ -178,7 +189,17 @@ struct tgf {
 				source_error(rep, r.report(), name);
 				return nullptr;
 			}
-			return &add(std::move(*text), name, std::move(*id));
+			add(std::move(*text), name, std::move(*id));
+			units.back().logical.clear();
+			return &units.back();
+		}
+		/// The texts of this load, for a source bundle
+		source_bundle bundle() const {
+			source_bundle b;
+			for (size_t i = 0; i != units.size(); ++i)
+				if (i == 0) b.main = units[i].owned;
+				else b.used.emplace(units[i].logical, units[i].owned);
+			return b;
 		}
 	private:
 		const source_unit& finish(source_unit& u, std::string name,
@@ -186,6 +207,7 @@ struct tgf {
 		{
 			u.name = std::move(name);
 			u.identity = std::move(identity);
+			u.logical = u.identity;
 			const auto t = u.text;
 			u.starts = line_starts([t](size_t i) { return t[i]; },
 				t.size());
@@ -193,6 +215,23 @@ struct tgf {
 		}
 	};
 
+	/// Parse TGF from the main text @p s and from the texts of its used
+	/// files by their logical names, the paths from the folder of @p s. The
+	/// load reads no file, and a used file with no text is an error.
+	static result from_string(nonterminals<C, T>& nts_,
+				  const std::basic_string<C>& s,
+				  source_map sources, bool measure = false)
+	{
+		auto resolver = std::make_unique<map_resolver>();
+		// a key takes the form of an identity of the resolver
+		for (auto& [name, text] : sources)
+			resolver->texts.emplace(fs::to_utf8(fs::lexically_normal(
+				fs::to_path(name))), std::move(text));
+		load_context ctx{ std::move(resolver) };
+		return load(std::shared_ptr<nonterminals<C, T>>(
+				std::shared_ptr<void>(), &nts_), ctx,
+			ctx.add_view(s, {}, {}), measure);
+	}
 	/// Parse TGF from a string, creating and owning the symbol table.
 	static result from_string(const std::basic_string<C>& s,
 				  bool measure = false)
@@ -229,23 +268,27 @@ struct tgf {
 	/// Parse TGF from a file with a caller-provided symbol table.
 	static result from_file(nonterminals<C, T>& nts_,
 				const std::string& filename,
-				bool measure = false)
+				bool measure = false, source_bundle* loaded = nullptr)
 	{
 		return from_file(
 			std::shared_ptr<nonterminals<C, T>>(
-				std::shared_ptr<void>(), &nts_), filename, measure);
+				std::shared_ptr<void>(), &nts_), filename, measure,
+			loaded);
 	}
 	/// Parse TGF from a file with a shared symbol table. A null @p nts_
-	/// makes the grammar create and own one.
+	/// makes the grammar create and own one. @p loaded gets the texts that
+	/// the load read, so a later load from them reads no file.
 	static result from_file(std::shared_ptr<nonterminals<C, T>> nts_,
 				const std::string& filename,
-				bool measure = false)
+				bool measure = false, source_bundle* loaded = nullptr)
 	{
 		load_context ctx{ std::make_unique<file_resolver>() };
 		result R;
 		auto root = ctx.add_root_file(filename, R.report());
 		if (!root) return R;
-		return load(std::move(nts_), ctx, *root, measure);
+		auto r = load(std::move(nts_), ctx, *root, measure);
+		if (loaded) *loaded = ctx.bundle();
+		return r;
 	}
 
 	/// Parse TGF from a string but split it to statements first
@@ -868,7 +911,22 @@ private:
 			auto named = ctx_->resolver->identity(name, nullptr);
 			if (!named.has_value() || named.value() != identity)
 				name = identity;
-			return &ctx_->add(std::move(text).value(), name, identity);
+			std::string logical = fs::to_utf8(fs::lexically_normal(
+				fs::beside(fs::to_path(unit_->logical),
+					fs::to_path(path))));
+			// a source bundle keys each text by its logical name
+			for (const auto& u : ctx_->units)
+				if (u.logical == logical && &u != &ctx_->units.front()) {
+					report_at(unit_, true, code::invalid_argument,
+						messages::file_import_name_taken, line, col,
+						{ label::name, logical },
+						idni::diagnostics::attr_in{ label::files,
+							u.name + ", " + name });
+					return nullptr;
+				}
+			ctx_->add(std::move(text).value(), name, identity);
+			ctx_->units.back().logical = std::move(logical);
+			return &ctx_->units.back();
 		}
 		/// The files of the chain with the place of each import, and the
 		/// file @p identity that closes the cycle at @p line and @p col.

@@ -239,6 +239,44 @@ def run_serve(tgf, validator):
     return ok
 
 
+def check_bundle_requests(tgf, fixture, validator, fixture_source):
+    """A load with a source bundle validates and loads. The schema and the
+    server refuse a member that is no string and a bad logical name."""
+    source = '@use "lib/extra.tgf".\n' + fixture_source
+    good = {"id": 1, "cmd": "load", "name": "g.tgf", "source": source,
+        "sources": {"lib/extra.tgf": "extra => 'x'.\n"}}
+    bad = [
+        ("sources member not a string", {"lib.tgf": 1}),
+        ("sources empty name", {"": "x => 'x'.\n"}),
+        ("sources absolute name", {"/etc/lib.tgf": "x => 'x'.\n"}),
+        ("sources drive name", {"C:lib.tgf": "x => 'x'.\n"}),
+        ("sources NUL in name", {"a\u0000b.tgf": "x => 'x'.\n"}),
+    ]
+    ok = True
+    requests = [("load sources", good, True)]
+    for i, (label, sources) in enumerate(bad):
+        request = {"id": 2 + i, "cmd": "load", "name": "g.tgf",
+            "source": fixture_source, "sources": sources}
+        if validator.is_valid(request):
+            print("api schema check: the schema accepts " + label)
+            ok = False
+        requests.append((label, request, False))
+    repl_ok, responses = run_repl(tgf, fixture, validator, requests)
+    ok &= repl_ok
+    if repl_ok:
+        first = json.loads(responses[0])
+        if first.get("status") != "ok" or \
+                not first.get("result", {}).get("loaded"):
+            print("api schema check: a load with sources does not load")
+            print("  " + responses[0][:400])
+            ok = False
+        for (label, _), line in zip(bad, responses[1:]):
+            if json.loads(line).get("status") != "error":
+                print("api schema check: the server accepts " + label)
+                ok = False
+    return ok
+
+
 def run_api(tgf, fixture, api_path, report_path, ast_path):
     mods = require_jsonschema()
     if mods is None:
@@ -372,6 +410,7 @@ def run_api(tgf, fixture, api_path, report_path, ast_path):
             f.write('start : "12", "1", ~"x".\nstart : "x".\n')
         ok &= run_oneshot(tgf, validator,
             [fixture, "test", "--json", test_path], "test")
+        ok &= check_bundle_requests(tgf, fixture, validator, fixture_source)
         ok &= check_report_sample(jsonschema, report_path)
         ok &= check_serve_event_samples(validator)
         ok &= run_serve(tgf, validator)
