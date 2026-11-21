@@ -1,0 +1,3 @@
+# A literal-only optional that its kept terminal tells apart.
+@use char classes digit.
+start => '-'? digit+.

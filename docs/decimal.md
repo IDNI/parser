@@ -7,7 +7,7 @@
 namespace idni;
 ```
 
-These functions read decimal integer text. The caller gives the limits of the value. Every call returns a `diagnostics::result<T>`. An error names the broken rule in `label::rule` and the text in `label::value`. A text longer than 32 characters is cut at 32 characters, followed by `...`.
+`check_decimal_text` and `parse_decimal` read decimal integer text. The caller gives the limits of the value. Each call of these two functions returns a `diagnostics::result<T>`. An error names the broken rule in `label::rule` and the text in `label::value`. A text longer than 32 characters is cut at 32 characters, followed by `...`.
 
 
 ## check_decimal_text
@@ -66,3 +66,28 @@ if (!port) return r;
 The JSON tree uses the same rules. `format::json::tree::build_integer` refuses a text that `check_decimal_text(text, true)` refuses, with its own message.
 
 The option codec does not use these functions. A numeric option accepts a leading zero, for example `007`.
+
+
+## parse_double
+
+```
+enum class double_text { no_number, too_large, value };
+double_text parse_double(std::string_view s, double& d);
+```
+
+Reads the whole text `s` as a double into `d`. The locale has no effect.
+
+| Text | Result | `d` |
+|---|---|---|
+| a number, for example `"12.5"` or `"-0"` | `value` | the nearest double, `-0` keeps its sign |
+| a number below 1 in magnitude and below the smallest double, for example `"1e-400"` | `value` | 0 |
+| a number above the largest double in magnitude, for example `"1e400"` or `"-1e400"` | `too_large` | not defined |
+| no decimal number, for example a text with a rest, an empty text, a leading space, `"+1"`, `"inf"` or `"nan"` | `no_number` | not defined |
+
+`parse_double` returns a `double_text`, not a `diagnostics::result<T>`. It reads only a text that `split_decimal` accepts.
+With a library that has `std::from_chars` for a double, `parse_double` uses `detail::parse_double_chars`. Else it uses `detail::parse_double_stream`, a stream with the classic locale. The macro `IDNI_FROM_CHARS_DOUBLE` tells which path is on.
+`detail::parse_double_stream` exists also with a library that has `std::from_chars`. The tests compare both paths.
+The test macro `IDNI_NO_FROM_CHARS_DOUBLE` turns the `from_chars` path off. The test `doctest_decimal_stream` uses it, so `parse_double` runs the stream path there.
+`format::json::parse_number` and the generated AST views use `parse_double`.
+
+`split_decimal` gives the parts of a decimal number text: the sign, the integral digits, the fraction digits and the exponent. `number_below_one` is true for a text that is not 0 and below 1 in magnitude. Both read the digits only, so a text of any length gives an answer.

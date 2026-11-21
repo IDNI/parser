@@ -1,0 +1,33 @@
+# The @api overrides of the AST views: each shape on a small value grammar.
+@use char classes digit, alpha, xdigit.
+@trim ws.
+@api ws.
+@api obj :map, key=str, value=value, duplicates=last.
+@api arr :list, element=value.
+@api bag :list, element=value.
+@api str :string, decode=json.
+@api sq :string, decode=text.
+@api num :number, type=double.
+@api odd :number, type=double.
+@api yes :bool_true.
+@api no :bool_false.
+@api nil :null.
+@api pair :raw.
+start  => ws value ws.
+value  => obj | arr | bag | str | sq | num | odd | yes | no | nil.
+obj    => '{' ws [pair (ws ',' ws pair)* ws] '}'.
+pair   => str ws ':' ws value.
+arr    => '[' ws [items ws] ']'.
+items  => value (ws ',' ws value)*.
+bag    => '(' (value ';')* ')'.
+str    => '"' body '"'.
+body   => (alpha | digit | ' ' | esc)*.
+esc    => '\\' ('n' | '"' | '\\' | 'u' xdigit xdigit xdigit xdigit).
+sq     => '\'' sbody '\''.
+sbody  => (alpha | digit)*.
+num    => ['-'] digit+ ['.' digit+] ['e' digit+].
+yes    => "true".
+no     => "false".
+nil    => "null".
+odd    => '#' digit+.
+ws     => (' ' | '\n')*.

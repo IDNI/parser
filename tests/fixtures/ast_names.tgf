@@ -1,0 +1,11 @@
+# Rule names that clash with C++ keywords, the members of a view, a view
+# type and the namespace names of the test.
+start  => item.
+item   => class ref size size tref names a a_view.
+class  => 'c'.
+ref    => 'r'.
+size   => 's'.
+tref   => 't'.
+names  => 'n'.
+a      => 'a'.
+a_view => 'v'.

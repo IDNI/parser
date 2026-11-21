@@ -255,6 +255,35 @@ struct messages {
 	static constexpr sv builders_need_rule_descriptions =
 		"The builders need the rule descriptions of a TGF load with the "
 		"option describe-rules";
+	static constexpr sv ast_need_rule_descriptions =
+		"The AST views need the rule descriptions of a TGF load with the "
+		"option describe-rules";
+	static constexpr sv ast_unrecoverable_field =
+		"The shaped tree does not keep the bounds of the field, so the "
+		"view has no accessor for it";
+	static constexpr sv ast_lost_inline =
+		"The rule inlines a rule with no description or itself, so its "
+		"view has no accessor";
+	static constexpr sv ast_conditional_path =
+		"A path inline matches only in some trees, so the view has no "
+		"accessor";
+	static constexpr sv ast_lost_string_body =
+		"The shaping removes the body of the string, so the view has no "
+		"accessor";
+	static constexpr sv ast_unrecoverable_literal =
+		"The shaped tree does not tell the literal optional or repeat "
+		"apart, so the view has no accessor for it";
+	static constexpr sv ast_wrong_kind =
+		"The node has another kind than the view";
+	static constexpr sv ast_guard_layouts =
+		"The guarded alternatives of the rule give another layout for "
+		"one guard, so the view has no accessor";
+	static constexpr sv ast_ambiguity_node =
+		"The node is an ambiguity node, which has no view";
+	static constexpr sv ast_not_a_number =
+		"The text of the node is no number";
+	static constexpr sv ast_number_range =
+		"The number of the node is out of the range of the type";
 	static constexpr sv builders_skip_alternative =
 		"The builders make no function for an alternative with a "
 		"negation or a conjunction";
@@ -327,6 +356,21 @@ struct messages {
 		"A second api directive names the same target";
 	static constexpr sv api_unknown_target =
 		"The grammar has no rule of the api target";
+	static constexpr sv api_shape_mismatch =
+		"The rule does not have the form of the api shape";
+	static constexpr sv api_no_node =
+		"The shaping removes the node of the api target";
+	static constexpr sv api_text_removed =
+		"The shaping removes text that the api shape needs";
+	static constexpr sv api_no_field =
+		"The api option names no field of the rule";
+	static constexpr sv api_not_unique =
+		"The api option names a field with more than one place";
+	static constexpr sv api_bad_role =
+		"The api field cannot take its role. A key and a value occur "
+		"exactly once, and a key has a text";
+	static constexpr sv api_excluded_needed =
+		"A view reads the rule that the api directive excludes";
 	// chart field limits
 	static constexpr sv input_too_long =
 		"Input is longer than the largest parse position";
@@ -422,6 +466,8 @@ struct messages {
 		"A JSON number is NaN or an infinity";
 	static constexpr sv json_integer_text       =
 		"The text is no canonical decimal integer";
+	static constexpr sv json_invalid_number     =
+		"The text is no JSON number in the range of a double";
 	static constexpr sv xml_mismatched_tag        =
 		"The end tag name does not match the start tag";
 	static constexpr sv xml_duplicate_attribute   =

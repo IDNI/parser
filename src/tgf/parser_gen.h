@@ -15,6 +15,7 @@
 #include "grammar_inspector.h"
 #include "utility/escapes.h"
 #include "generator_names.h"
+#include "ast_gen.h"
 
 namespace idni {
 
@@ -94,6 +95,9 @@ struct parser_gen_options {
 	// true writes NAME_builders.generated.h with a make_ function for each
 	// rule, from the rule descriptions of the grammar
 	bool builders                                = false;
+	// true writes NAME_ast.generated.h with a typed read view for each
+	// rule, from the rule descriptions of the grammar
+	bool ast                                     = false;
 };
 
 /// The text of the builder header of a grammar with rule descriptions.
@@ -482,6 +486,9 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	if (opt.builders && !g.descriptions())
 		return r.with_error(idni::diagnostics::code::invalid_argument,
 			messages::builders_need_rule_descriptions);
+	if (opt.ast && !g.descriptions())
+		return r.with_error(idni::diagnostics::code::invalid_argument,
+			messages::ast_need_rule_descriptions);
 	auto file_error = [&r](std::string_view msg, const std::string& path)
 		-> idni::diagnostics::result<std::vector<std::string>>
 	{
@@ -524,8 +531,6 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	}
 
 	const std::string header = opt.output_dir + opt.output;
-	std::ofstream os(header);
-	if (!os) return file_error(messages::cannot_open_file, header);
 
 	// convert name to upper case and append __PARSER_GEN_H__ as a guard at the begining
 	std::string guard = opt.name;
@@ -770,7 +775,8 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			<< opt.encoder << ";\n";
 		return os.str();
 	};
-	auto gen_prods = [&g, &gi, &ts]() {
+	bool uses_ts = false;
+	auto gen_prods = [&g, &gi, &ts, &uses_ts]() {
 		std::stringstream os;
 		// Runtime class matches and DFA leaves are not source alternatives.
 		std::set<size_t> cc_prods = gi.cc_char_prod_ids();
@@ -808,7 +814,10 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 					else first_l = false;
 					if (l.nt()) os << "NT(" << l.n() << ")";
 					else if (l.is_null()) os << "nul";
-					else os << "T(" << terminal(l) << ")";
+					else {
+						os << "T(" << terminal(l) << ")";
+						uses_ts = true;
+					}
 				}
 				os << ')' << (*fn ? ")" : "");
 			}
@@ -821,6 +830,15 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		return os.str();
 	};
 	const auto ps = gen_prods();
+	// a fault of an @api override fails the generation before a file opens
+	std::string ast_text;
+	if (opt.ast) {
+		ast_text = ast_header(g, gi, opt.name, opt.ns, opt.output,
+			enum_names, tgf_filename_stripped, guard, r.report());
+		if (r.has_error()) return r;
+	}
+	std::ofstream os(header);
+	if (!os) return file_error(messages::cannot_open_file, header);
 	os <<	"// This file is generated from a file " <<
 					ascii_comment(tgf_filename_stripped) << " by\n"
 		"//       https://github.com/IDNI/parser/src/tgf\n"
@@ -925,8 +943,9 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		"	static idni::prods<char_type, terminal_type> p = [] {\n"
 		"	idni::prods<char_type, terminal_type>\n"
 		"		p, nul(idni::lit<char_type, terminal_type>{});\n"
-		// one accessor call each, not one per literal
-		"	const auto& ts = terminals();\n"
+		// one accessor call each, not one per literal. A grammar with no
+		// terminal literal reads no terminal.
+		+ std::string(uses_ts ? "	const auto& ts = terminals();\n" : "") +
 		"	auto& ns = nts();\n"
 		"	#define  T(x) (idni::prods<char_type, terminal_type>{ ts[x] })\n"
 		"	#define NT(x) (idni::prods<char_type, terminal_type>{ ns(x) })\n"
@@ -1038,6 +1057,16 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		if (!bs) return file_error(messages::cannot_write_file, path);
 		files.push_back(path);
 	}
+	if (opt.ast) {
+		const std::string path = opt.output_dir + opt.name
+			+ "_ast.generated.h";
+		std::ofstream as(path);
+		if (!as) return file_error(messages::cannot_open_file, path);
+		as << ast_text;
+		as.close();
+		if (!as) return file_error(messages::cannot_write_file, path);
+		files.push_back(path);
+	}
 	if (opt.header_only) return r.with_value(std::move(files));
 
 	// companion translation unit holding the grammar table, compiled once
@@ -1121,7 +1150,7 @@ generate_parser_cpp_from_string(
 {
 	nonterminals<C, T> nts;
 	auto gr = [&] {
-		describe_rules_scope describe(opt.builders);
+		describe_rules_scope describe(opt.builders || opt.ast);
 		return tgf<C, T>::from_string(nts, grammar_tgf, std::move(sources),
 			measure);
 	}();
@@ -1154,7 +1183,7 @@ generate_parser_cpp_from_file(
 {
 	nonterminals<C, T> nts;
 	auto gr = [&] {
-		describe_rules_scope describe(opt.builders);
+		describe_rules_scope describe(opt.builders || opt.ast);
 		return tgf<C, T>::from_file(nts, tgf_filename, measure);
 	}();
 	idni::diagnostics::result<std::vector<std::string>> r;
