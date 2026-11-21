@@ -35,10 +35,13 @@ let config = {
 	map: [".tgf=" + tgf + " {parser}/src/format/tgf/tgf.tgf",
 		".json=" + tgf + " {parser}/src/format/json/json.tgf",
 		".bad=/no/such/binary",
-		".val=" + tgf + " {parser}/src/format/json/json.tgf -- -s value"],
+		".val=" + tgf + " {parser}/src/format/json/json.tgf -- -s value",
+		".hv=" + tgf + " {parser}/tests/editors/head_variant.tgf"],
 	delay_ms: 50,
 };
 let hold_next = null;
+// A promise of a message: the next process fails with it, and runs nothing.
+let fail_next = null;
 let api = null;
 
 const editor = {
@@ -67,6 +70,9 @@ const editor = {
 		const input = fs.readFileSync(args[args.length - 1], "utf8");
 		const hold = hold_next;
 		hold_next = null;
+		const fail = fail_next;
+		fail_next = null;
+		if (fail) return fail.then((msg) => { throw new Error(msg); });
 		return new Promise((resolve, reject) => {
 			const child = spawn(cmd, args);
 			let stdout = "", stderr = "";
@@ -171,6 +177,53 @@ fire("after_insert", 3);
 await settle();
 const bad = status.filter((s) => s.includes("/no/such/binary"));
 check(bad.length === 1, "one message after two runs: " + bad.length);
+
+console.log("an unknown head variant gives a warning and the default tokens");
+const warning = "tgf_highlight: The grammar defines no such variant (name=v9)";
+buffers.set(6, { path: "/x/f.hv", text: "@variant v1.\nabc\n" });
+fire("after_file_open", 6);
+await settle();
+const known = overlays.get(6) ?? [];
+check(known.length > 0, "the tokens of v1 arrive");
+check(!status.some((s) => s.includes("no such variant")),
+	"a known variant shows no warning");
+buffers.set(7, { path: "/x/g.hv", text: "@variant v9.\nabc\n" });
+fire("after_file_open", 7);
+await settle();
+check(status.includes(warning), "the warning is a status message");
+check(JSON.stringify(overlays.get(7) ?? []) === JSON.stringify(known),
+	"the tokens are the tokens of the default variant");
+
+console.log("an old run of a closed buffer shows nothing in the reopened buffer");
+let release_old;
+hold_next = new Promise((r) => { release_old = r; });
+buffers.set(8, { path: "/x/h.hv", text: "@variant v8.\nabc\n" });
+fire("after_file_open", 8);
+await wait(300);
+fire("buffer_closed", 8);
+buffers.set(8, { path: "/x/h.hv", text: "@variant v1.\nabc\n" });
+fire("after_file_open", 8);
+await settle();
+release_old();
+await settle();
+check((overlays.get(8) ?? []).length > 0, "the reopened buffer gets its tokens");
+check(!status.some((s) => s.includes("(name=v8)")),
+	"the warning of the old run does not show");
+
+console.log("an old failed run of a closed buffer shows nothing in the reopened buffer");
+let reject_old;
+fail_next = new Promise((r) => { reject_old = r; });
+buffers.set(9, { path: "/x/i.hv", text: "@variant v1.\nabc\n" });
+fire("after_file_open", 9);
+await wait(100);
+fire("buffer_closed", 9);
+fire("after_file_open", 9);
+await settle();
+reject_old("OLD_RUN_REJECTION");
+await settle();
+check((overlays.get(9) ?? []).length > 0, "the reopened buffer gets its tokens");
+check(!status.some((s) => s.includes("OLD_RUN_REJECTION")),
+	"the failure of the old run does not show");
 
 console.log("a file with no map entry runs nothing");
 const count = spawned.length;
