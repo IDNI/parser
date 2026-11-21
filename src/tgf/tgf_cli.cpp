@@ -157,6 +157,11 @@ std::string tgf_repl_evaluator::grammar_text() const {
 	return grammar_source;
 }
 
+const tgf_repl_evaluator::source_map&
+tgf_repl_evaluator::grammar_sources() const noexcept {
+	return used_sources;
+}
+
 void tgf_repl_evaluator::make_grammar_source_backed() {
 	// A built-in grammar cannot reload; a grammar that already came from
 	// text needs no change.
@@ -214,28 +219,31 @@ void tgf_repl_evaluator::begin_server_session(const std::string& id) {
 }
 
 bool tgf_repl_evaluator::load_file(const std::string& filename) {
-	auto text = fs::read(fs::to_path(filename));
-	if (!text.has_value()) {
-		report.append(text.report());
-		return false;
-	}
-	return adopt_grammar(filename, std::move(text).value(), false);
+	return adopt_grammar(filename, {}, {}, false);
 }
 
 bool tgf_repl_evaluator::load_source(const std::string& name,
-	const std::string& text)
+	const std::string& text, source_map sources)
 {
-	return adopt_grammar(name, text, true);
+	return adopt_grammar(name, text, std::move(sources), true);
 }
 
-// The text stays, so a session and a source-backed reload use the bytes of
-// this load. A file-backed reload reads the file again.
+// The texts stay, so a session and a source-backed reload use the bytes of
+// this load. A file-backed reload reads the files again.
 bool tgf_repl_evaluator::adopt_grammar(const std::string& name,
-	std::string text, bool from_source)
+	std::string text, source_map sources, bool from_source)
 {
+	using loader = tgf<char_type, terminal_type>;
 	auto next_nts = make_unique<nonterminals_type>();
-	auto gr = tgf<char_type, terminal_type>::from_string(*next_nts, text,
-		idni::options().get<bool>("measure"));
+	const bool measure = idni::options().get<bool>("measure");
+	typename loader::source_bundle read;
+	auto gr = from_source
+		? loader::from_string(*next_nts, text, sources, measure)
+		: loader::from_file(*next_nts, name, measure, &read);
+	if (!from_source) {
+		text = std::move(read.main);
+		sources = std::move(read.used);
+	}
 	if (!gr.has_value()) {
 		report.append(std::move(gr).report());
 		return false;
@@ -255,6 +263,7 @@ bool tgf_repl_evaluator::adopt_grammar(const std::string& name,
 	write_argv_values();
 	tgf_filename        = name;
 	grammar_source      = std::move(text);
+	used_sources        = std::move(sources);
 	grammar_from_source = from_source;
 	grammar_loaded      = true;
 	// the first load comes before argv, so run_tool reports its cycles
@@ -632,10 +641,10 @@ tref tgf_repl_evaluator::load_file_data(const std::string& filename) {
 }
 
 tref tgf_repl_evaluator::load_source_data(const std::string& name,
-	const std::string& text)
+	const std::string& text, source_map sources)
 {
 	if (!loads_allowed()) return load_answer(false, name);
-	return load_answer(load_source(name, text), name);
+	return load_answer(load_source(name, text, std::move(sources)), name);
 }
 
 tref tgf_repl_evaluator::reload_data(const std::string& filename) {
@@ -644,7 +653,8 @@ tref tgf_repl_evaluator::reload_data(const std::string& filename) {
 	// stored text and ignores @p filename.
 	if (grammar_from_source) {
 		const std::string name = tgf_filename;
-		return load_answer(load_source(name, grammar_source), name);
+		return load_answer(load_source(name, grammar_source,
+			used_sources), name);
 	}
 	if (!paths_allowed()) return jt::build_object({});
 	return load_file_data(filename);

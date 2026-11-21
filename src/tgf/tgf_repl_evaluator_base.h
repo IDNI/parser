@@ -27,6 +27,7 @@ struct tgf_protocol : repl_json_keys {
 	static constexpr const char* file = "file";
 	static constexpr const char* name = "name";
 	static constexpr const char* source = "source";
+	static constexpr const char* sources = "sources";
 	static constexpr const char* option = "option";
 	static constexpr const char* options = "options";
 	static constexpr const char* text = "text";
