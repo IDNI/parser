@@ -637,6 +637,26 @@ TEST_SUITE("line transport: tcp") {
 		CHECK(link.read_line(line) == read_status::ok);
 		CHECK(line == "12345678");
 	}
+	TEST_CASE("a CR LF line and an LF line give the same result at the limit") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->start([](tcp::socket& s) {
+			peer_write(s, "12345678\r\n12345678\n"
+				"123456789\r\n123456789\nok\n");
+		});
+		auto t = line_connect(tcp_target(p->acceptor.local_endpoint().port()),
+			{ .max_line = 8 });
+		REQUIRE(t.has_value());
+		auto& link = *t.value();
+		std::string line;
+		CHECK(link.read_line(line) == read_status::ok);
+		CHECK(line == "12345678");
+		CHECK(link.read_line(line) == read_status::ok);
+		CHECK(line == "12345678");
+		CHECK(link.read_line(line) == read_status::too_long);
+		CHECK(link.read_line(line) == read_status::too_long);
+		CHECK(link.read_line(line) == read_status::ok);
+		CHECK(line == "ok");
+	}
 	TEST_CASE("a closed peer gives closed") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		p->start([](tcp::socket& s) {

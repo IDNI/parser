@@ -137,7 +137,7 @@ The client refuses a line on its side, and the link stays open:
 
 - `prepare_request()` gives an error.
 - `send_line()` finds a CR, an LF or a NUL in the line. It sends nothing.
-- In the JSON loop, an input line is longer than `repl_json_max_line`.
+- In the JSON loop, an input line is longer than `repl_json_max_line`. One CR right before the newline does not count.
 
 For a REPL statement, a refusal gives a result with the status `error`. Without `stop_on_error`, the next statement runs. The JSON loop writes one error line and reads the next input line:
 
@@ -145,7 +145,7 @@ For a REPL statement, a refusal gives a result with the status `error`. Without 
 {"id":null,"status":"error","state":{...},"report":{...}}
 ```
 
-`run_json()` first writes the hello line, one time for each `open()`. The JSON loop removes one CR at the end of an input line. It skips a line that holds only spaces, tabs and CRs. An answer that is no JSON object gives an error line with the id from `prepare_request()`, and the link stays open.
+`run_json()` first writes the hello line, one time for each `open()`. The JSON loop removes one CR right before the newline of an input line. A lone CR stays in the line. It skips a line that holds only spaces, tabs and CRs. An answer that is no JSON object gives an error line with the id from `prepare_request()`, and the link stays open.
 
 ## The close
 
