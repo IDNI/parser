@@ -39,7 +39,8 @@ A grammar with the directive `@highlight variant` takes the variant of each file
 map entry then needs no other word. A treemr pattern holds spaces, so a map entry cannot give the option
 `--highlight-variant`. Put the directive into the grammar. The section "The variant of the head of a text" of
 `docs/tgf_tool.md` gives the rules. An unknown variant name gives the tokens of the default variant and a warning
-on stderr, with exit code 0. The plugin reads stderr only after a failed command, so it does not show the warning.
+on stderr, with exit code 0. The plugin shows the first line of that warning as a status message when the warning
+of the buffer changes.
 
 An example for the TGF files and the JSON files:
 

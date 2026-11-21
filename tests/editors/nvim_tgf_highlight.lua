@@ -49,6 +49,8 @@ vim.g.tgf_highlight_map = {
 	bad = { '/no/such/binary' },
 	val = { args_wrapper, '{parser}/src/format/json/json.tgf', '--',
 		'-s', 'value' },
+	hv = { tgf, '{parser}/tests/editors/head_variant.tgf' },
+	hvs = { wrapper, '{parser}/tests/editors/head_variant.tgf' },
 }
 vim.opt.runtimepath:prepend(root .. '/editors/vim')
 vim.cmd('runtime plugin/tgf_highlight.vim')
@@ -191,6 +193,41 @@ for line in vim.gsplit(messages(), '\n', { plain = true }) do
 	end
 end
 check(count == 1, 'one message after two runs: ' .. count)
+
+say('an unknown head variant gives a warning and the default tokens')
+local warning = 'tgf_highlight: The grammar defines no such variant (name=v9)'
+local known_file = dir .. '/f.hv'
+vim.fn.writefile({ '@variant v1.', 'abc' }, known_file)
+local known_buf = edit(known_file)
+check(wait_for(function() return #marks(known_buf) > 0 end),
+	'the tokens of v1 arrive')
+check(not messages():find('no such variant', 1, true),
+	'a known variant shows no warning')
+local unknown_file = dir .. '/g.hv'
+vim.fn.writefile({ '@variant v9.', 'abc' }, unknown_file)
+local unknown_buf = edit(unknown_file)
+check(wait_for(function()
+	return messages():find(warning, 1, true) ~= nil
+end), 'the warning is a message')
+check(wait_for(function()
+	return vim.deep_equal(marks(unknown_buf), marks(known_buf))
+end), 'the tokens are the tokens of the default variant')
+
+say('an old run of an unloaded buffer shows nothing in the reloaded buffer')
+local reload_file = dir .. '/h.hvs'
+vim.fn.writefile({ '@variant v8.', 'abc' }, reload_file)
+vim.fn.writefile({}, dir .. '/slow')
+local reload_buf = edit(reload_file)
+sleep(300)
+-- the old run ends here, and its result waits for the loop after the reload
+vim.uv.sleep(1500)
+vim.cmd('bunload! ' .. reload_buf)
+vim.fn.writefile({ '@variant v1.', 'abc' }, reload_file)
+reload_buf = edit(reload_file)
+settle()
+check(#marks(reload_buf) > 0, 'the reloaded buffer gets its tokens')
+check(not messages():find('(name=v8)', 1, true),
+	'the warning of the old run does not show')
 
 say('a file with no map entry runs nothing')
 before = runs()
