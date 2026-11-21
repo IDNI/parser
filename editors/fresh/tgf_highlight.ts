@@ -73,15 +73,27 @@ function command_for(path: string): Command | null {
 }
 
 // The newest change of each buffer. A run that ends after a newer change
-// paints nothing.
+// paints nothing. One counter for all buffers, so a reopened buffer id never
+// takes the number of a run from before its close.
 const generation = new Map<number, number>();
+let last_generation = 0;
 const warned = new Set<number>();
 const tokens_of = new Map<number, Token[]>();
+const text_warning = new Map<number, string>();
 
 function warn_once(buffer_id: number, msg: string): void {
 	if (warned.has(buffer_id)) return;
 	warned.add(buffer_id);
 	editor.setStatus("tgf_highlight: " + msg);
+}
+
+// Shows the first line of stderr only when it changes, so a run per key does
+// not repeat it.
+function warn_text(buffer_id: number, stderr: string): void {
+	const line = stderr.split("\n").find((l) => l.trim()) ?? "";
+	if (line && line !== text_warning.get(buffer_id))
+		editor.setStatus("tgf_highlight: " + line);
+	text_warning.set(buffer_id, line);
 }
 
 function parse_tokens(stdout: string): Token[] {
@@ -128,7 +140,8 @@ async function run(buffer_id: number, mine: number): Promise<void> {
 		result = await editor.spawnProcess(cmd.program,
 			[...cmd.args, "highlight", ...cmd.after, "-i", input]);
 	} catch (e) {
-		warn_once(buffer_id, "cannot run " + cmd.program + ": " + String(e));
+		if (generation.get(buffer_id) === mine)
+			warn_once(buffer_id, "cannot run " + cmd.program + ": " + String(e));
 		return;
 	} finally {
 		editor.removePath(input);
@@ -140,12 +153,13 @@ async function run(buffer_id: number, mine: number): Promise<void> {
 			+ result.exit_code + (why ? ": " + why : ""));
 		return;
 	}
+	warn_text(buffer_id, result.stderr);
 	paint(buffer_id, parse_tokens(result.stdout));
 }
 
 // Waits @p wait_ms, so a fast typist starts one process and not one per key.
 async function schedule(buffer_id: number, wait_ms: number): Promise<void> {
-	const mine = (generation.get(buffer_id) ?? 0) + 1;
+	const mine = ++last_generation;
 	generation.set(buffer_id, mine);
 	try {
 		if (wait_ms > 0) await editor.delay(wait_ms);
@@ -153,7 +167,7 @@ async function schedule(buffer_id: number, wait_ms: number): Promise<void> {
 		await run(buffer_id, mine);
 	} catch (e) {
 		// an unhandled rejection stops every plugin, so it ends here
-		warn_once(buffer_id, String(e));
+		if (generation.get(buffer_id) === mine) warn_once(buffer_id, String(e));
 	}
 }
 
@@ -172,6 +186,7 @@ registerHandler("tgf_highlight_closed", function (ev: { buffer_id: number }) {
 	generation.delete(ev.buffer_id);
 	warned.delete(ev.buffer_id);
 	tokens_of.delete(ev.buffer_id);
+	text_warning.delete(ev.buffer_id);
 });
 registerHandler("tgf_highlight_refresh", function () {
 	const id = editor.getActiveBufferId();

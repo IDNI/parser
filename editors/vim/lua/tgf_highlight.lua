@@ -28,14 +28,15 @@ local function define_links()
 	end
 end
 
--- The state of each buffer: the newest change, its timer, its process, and
--- whether a message was shown.
+-- The state of each buffer: the newest change, its timer, its process,
+-- whether a message was shown, and the last warning about the text.
 local state = {}
 
 local function get(buf)
 	local st = state[buf]
 	if not st then
-		st = { gen = 0, timer = nil, proc = nil, warned = false }
+		st = { gen = 0, timer = nil, proc = nil, warned = false,
+			text_warning = nil }
 		state[buf] = st
 	end
 	return st
@@ -46,6 +47,17 @@ local function warn_once(buf, msg)
 	if st.warned then return end
 	st.warned = true
 	vim.notify('tgf_highlight: ' .. msg, vim.log.levels.WARN)
+end
+
+-- Shows the first line of stderr only when it changes, so a run per key does
+-- not repeat it.
+local function warn_text(buf, stderr)
+	local st = get(buf)
+	local line = (stderr or ''):match('[^\n]*%S[^\n]*')
+	if line and line ~= st.text_warning then
+		vim.notify('tgf_highlight: ' .. line, vim.log.levels.WARN)
+	end
+	st.text_warning = line
 end
 
 -- The command of the map entry for the extension of buf, or nil. The words
@@ -110,15 +122,16 @@ local function run(buf, gen)
 	local ok, proc = pcall(vim.system, cmd, { stdin = text, text = true },
 		function(res)
 			vim.schedule(function()
-				local cur = state[buf]
-				if not cur or cur.gen ~= gen then return end
-				cur.proc = nil
+				-- an unload drops st, and a reload starts a new state at gen 1
+				if state[buf] ~= st or st.gen ~= gen then return end
+				st.proc = nil
 				if res.code ~= 0 then
 					local why = (res.stderr or ''):match('[^\n]*%S[^\n]*') or ''
 					warn_once(buf, 'the command exited with ' .. res.code
 						.. (why ~= '' and (': ' .. why) or ''))
 					return
 				end
+				warn_text(buf, res.stderr)
 				paint(buf, res.stdout or '')
 			end)
 		end)
