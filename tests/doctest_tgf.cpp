@@ -2210,6 +2210,326 @@ TEST_SUITE("tgf: the file of a load error") {
 				parser_strings::label::path);
 			REQUIRE(p.has_value());
 			CHECK(p->ends_with("tgf_missing_file.tgf"));
+			CHECK(gr.report().error_text_attr(
+				parser_strings::label::name) == path);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TEST SUITE: @use "PATH"
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("tgf: @use \"PATH\"") {
+
+	using parser_strings::label;
+	namespace sfs = std::filesystem;
+
+	// The files of one test in a new folder of their own, removed at the
+	// end. The cycle and the symlink cases need a folder that a test writes.
+	struct grammar_files {
+		sfs::path dir;
+		grammar_files(const string& name,
+			const std::vector<pair<string, string>>& files)
+		{
+			std::error_code ec;
+			auto folder = idni::fs::temp_folder(name);
+			REQUIRE(folder.has_value());
+			dir = sfs::path(folder.value());
+			for (const auto& [file, text] : files) {
+				const sfs::path p = dir / file;
+				sfs::create_directories(p.parent_path(), ec);
+				ofstream(p, ios::binary) << text;
+			}
+		}
+		~grammar_files() { std::error_code ec; sfs::remove_all(dir, ec); }
+		string path(const string& file) const { return (dir / file).string(); }
+		// the name of a used file in an error
+		string name(const string& file) const {
+			return (dir / file).lexically_normal().string();
+		}
+	};
+
+	static diagnostics::result<grammar<char>> load_file(
+		nonterminals<char>& nts, const string& path, bool presplit)
+	{
+		return presplit ? tgf<char>::from_file_presplit(nts, path)
+			: tgf<char>::from_file(nts, path);
+	}
+
+	static bool accepts(grammar<char>& g, const string& input) {
+		parser<char> p(g);
+		return p.parse(input.c_str(), input.size()).found;
+	}
+
+	TEST_CASE("a grammar of two files parses as its joined text") {
+		const string main_tgf = "@use \"lib/digits.tgf\".\n"
+			"start => digit+ | word.\nword => 'a'..'z'+.\n";
+		const string lib_tgf = "digit => '0'..'9'.\nword => '_'.\n";
+		const string joined = lib_tgf
+			+ "start => digit+ | word.\nword => 'a'..'z'+.\n";
+		grammar_files f("tgf_use_two_files", {
+			{ "main.tgf", main_tgf }, { "lib/digits.tgf", lib_tgf } });
+		nonterminals<char> jnts;
+		auto jr = tgf<char>::from_string(jnts, joined);
+		REQUIRE(jr.has_value());
+		grammar<char> jg = std::move(jr).value();
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			for (const string in : { "123", "abc", "_", "a1", "", "_a" }) {
+				CAPTURE(in);
+				CHECK(accepts(g, in) == accepts(jg, in));
+			}
+			// a head in both files joins its alternatives
+			CHECK(accepts(g, "_"));
+			CHECK(accepts(g, "abc"));
+		}
+	}
+
+	TEST_CASE("a nested relative path, a diamond and a symlink load once") {
+		std::vector<pair<string, string>> files{
+			{ "main.tgf", "@use \"a/a.tgf\".\n@use \"b.tgf\".\n"
+				"start => x y z.\n" },
+			{ "a/a.tgf", "@use \"../c.tgf\".\nx => 'x'.\n" },
+#ifndef _WIN32
+			{ "b.tgf", "@use \"a/../c.tgf\".\n"
+				"@use \"c_link.tgf\".\ny => 'y'.\n" },
+#else
+			{ "b.tgf", "@use \"a/../c.tgf\".\ny => 'y'.\n" },
+#endif
+			{ "c.tgf", "z => 'z'.\n" } };
+		grammar_files f("tgf_use_diamond", files);
+#ifndef _WIN32
+		std::error_code ec;
+		sfs::create_symlink(f.dir / "c.tgf", f.dir / "c_link.tgf", ec);
+		REQUIRE_FALSE(ec);
+#endif
+		nonterminals<char> jnts;
+		auto jr = tgf<char>::from_string(jnts, string(
+			"z => 'z'.\nx => 'x'.\ny => 'y'.\nstart => x y z.\n"));
+		REQUIRE(jr.has_value());
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			CHECK(g.size() == jr.value().size());
+			CHECK(accepts(g, "xyz"));
+			CHECK_FALSE(accepts(g, "xy"));
+		}
+	}
+
+	TEST_CASE("a direct and an indirect cycle give the chain") {
+		grammar_files f("tgf_use_cycle", {
+			{ "self.tgf", "@use \"self.tgf\".\nstart => 'a'.\n" },
+			{ "main.tgf", "@use \"a.tgf\".\nstart => 'a'.\n" },
+			{ "a.tgf", "\n@use \"b.tgf\".\n" },
+			{ "b.tgf", "@use \"main.tgf\".\n" } });
+		const string self = f.path("self.tgf"), main = f.path("main.tgf");
+		struct cycle { string root, chain, file; };
+		const std::vector<cycle> cases{
+			{ self, self + ":1:1 > " + self, self },
+			{ main, main + ":1:1 > " + f.name("a.tgf") + ":2:1 > "
+				+ f.name("b.tgf") + ":1:1 > " + main,
+				f.name("b.tgf") } };
+		for (const auto& [root, chain, file] : cases)
+		for (bool presplit : { false, true }) {
+			CAPTURE(root);
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, root, presplit);
+			REQUIRE_FALSE(gr.has_value());
+			const auto& r = gr.report();
+			CHECK(r.first_error_message()
+				== parser_strings::messages::file_import_cycle);
+			CHECK(r.error_text_attr(label::chain) == chain);
+			CHECK(r.error_text_attr(label::path) == file);
+			CHECK(r.error_attr(label::line) == 1);
+			CHECK(r.error_attr(label::col) == 1);
+		}
+	}
+
+	TEST_CASE("a missing used file gives both paths and the directive") {
+		grammar_files f("tgf_use_missing", {
+			{ "main.tgf", "start => 'a'.\n@use \"nope.tgf\".\n" } });
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			REQUIRE_FALSE(gr.has_value());
+			const auto& r = gr.report();
+			CHECK(r.first_error_code() == diagnostics::code::io_error);
+			auto resolved = r.error_text_attr(label::path);
+			REQUIRE(resolved.has_value());
+			CHECK(resolved->ends_with("nope.tgf"));
+			CHECK(r.error_text_attr(label::name) == "nope.tgf");
+			CHECK(r.error_text_attr(label::from) == f.path("main.tgf"));
+			CHECK(r.error_attr(label::line) == 2);
+			CHECK(r.error_attr(label::col) == 1);
+		}
+	}
+
+	TEST_CASE("a bad @use \"PATH\" directive is an error at its place") {
+		for (const string bad : { "@use.", "@use \"\".",
+			"@use \"a.tgf\", \"b.tgf\".", "@use x as y.",
+			"@use file \"a.tgf\"." })
+		{
+			grammar_files f("tgf_use_bad", {
+				{ "main.tgf", "start => 'a'.\n" + bad + "\n" },
+				{ "a.tgf", "a => 'a'.\n" } });
+			for (bool presplit : { false, true }) {
+				CAPTURE(bad);
+				CAPTURE(presplit);
+				nonterminals<char> nts;
+				auto gr = load_file(nts, f.path("main.tgf"), presplit);
+				REQUIRE_FALSE(gr.has_value());
+				const auto& r = gr.report();
+				CHECK(r.first_error_message() == parser_strings
+					::messages::invalid_file_import);
+				CHECK(r.error_text_attr(label::path)
+					== f.path("main.tgf"));
+				CHECK(r.error_attr(label::line) == 2);
+				CHECK(r.error_attr(label::col) == 1);
+			}
+		}
+		// the same file loads with the right form
+		grammar_files f("tgf_use_good", {
+			{ "main.tgf", "start => a.\n@use \"a.tgf\".\n" },
+			{ "a.tgf", "a => 'a'.\n" } });
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			CHECK(gr.has_value());
+		}
+	}
+
+	TEST_CASE("an error in a used file gives its file and its place") {
+		for (const string lib : { "x => 'a'.\ny => 'a' |.\n",
+			"x => 'a'.\ny => 'z'..'a'.\n" })
+		{
+			CAPTURE(lib);
+			nonterminals<char> snts;
+			auto alone = tgf<char>::from_string(snts, lib);
+			REQUIRE_FALSE(alone.has_value());
+			const auto col = alone.report().error_attr(label::col);
+			REQUIRE(col.has_value());
+			grammar_files f("tgf_use_error", {
+				{ "main.tgf", "@use \"lib.tgf\".\nstart => x.\n" },
+				{ "lib.tgf", lib } });
+			for (bool presplit : { false, true }) {
+				CAPTURE(presplit);
+				nonterminals<char> nts;
+				auto gr = load_file(nts, f.path("main.tgf"), presplit);
+				REQUIRE_FALSE(gr.has_value());
+				const auto& r = gr.report();
+				CHECK(r.error_text_attr(label::path)
+					== f.name("lib.tgf"));
+				CHECK(r.error_attr(label::line) == 2);
+				CHECK(r.error_attr(label::col) == col);
+			}
+		}
+	}
+
+	TEST_CASE("a used file keeps its own @escape profile") {
+		// the pair is an error under tgf, and \x41 is one under json
+		grammar_files f("tgf_use_escape", {
+			{ "main.tgf", "@use \"lib.tgf\".\n"
+				"start => \"\\x41\" smile.\n" },
+			{ "lib.tgf", "@escape json.\n"
+				"smile => \"\\uD83D\\uDE00\".\n" } });
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			CHECK(accepts(g, "A\xF0\x9F\x98\x80"));
+		}
+	}
+
+	TEST_CASE("@start, @variant and the first profile of a used file do not act") {
+		grammar_files f("tgf_use_root_only", {
+			{ "main.tgf", "@use \"lib.tgf\".\n"
+				"@variants va: a; vb: b.\n"
+				"start[a] => 'a' | l.\nstart[b] => 'b'.\n" },
+			{ "lib.tgf", "@start other.\n@variants vl: b.\n"
+				"@variant vl.\nother => 'o'.\nl => 'l'.\n" } });
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			options_repository repo;
+			options_scope scope(repo);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			REQUIRE(g.bind_options().has_value());
+			CHECK(text_of(repo, "variant") == "va");
+			CHECK(text_of(repo, "start") == "start");
+			CHECK(accepts(g, "a"));
+			CHECK(accepts(g, "l"));
+			CHECK_FALSE(accepts(g, "b"));
+			CHECK_FALSE(accepts(g, "o"));
+		}
+	}
+
+	TEST_CASE("a used file with a syntax error loads one time") {
+		grammar_files f("tgf_use_bad_twice", {
+			{ "main.tgf", "@use \"a.tgf\".\n@use \"a.tgf\".\n"
+				"start => 'a'.\n" },
+			{ "a.tgf", "x => 'a' |.\n" } });
+		nonterminals<char> nts;
+		auto gr = load_file(nts, f.path("main.tgf"), false);
+		REQUIRE_FALSE(gr.has_value());
+		size_t syntax_errors = 0;
+		for (const auto& n : gr.report().nodes())
+			if (n.tag == diagnostics::code::parse_error) ++syntax_errors;
+		CHECK(syntax_errors == 1);
+	}
+
+#ifndef _WIN32
+	TEST_CASE("an error names the file that the load read") {
+		// l is a link to e/real, so l/../y.tgf is e/y.tgf, not y.tgf
+		grammar_files f("tgf_use_link_name", {
+			{ "main.tgf", "@use \"l/x.tgf\".\nstart => x.\n" },
+			{ "e/real/x.tgf", "@use \"../y.tgf\".\nx => 'x'.\n" },
+			{ "e/y.tgf", "y => 'a' |.\n" },
+			{ "y.tgf", "y => 'y'.\n" } });
+		std::error_code ec;
+		sfs::create_directory_symlink(f.dir / "e" / "real", f.dir / "l", ec);
+		REQUIRE_FALSE(ec);
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			REQUIRE_FALSE(gr.has_value());
+			CHECK(gr.report().error_text_attr(label::path)
+				== sfs::weakly_canonical(f.dir / "e" / "y.tgf").string());
+		}
+	}
+#endif
+
+	TEST_CASE("a text load has no used file") {
+		const string src = "@use \"x.tgf\".\nstart => 'a'.\n";
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = presplit ? tgf<char>::from_string_presplit(nts, src)
+				: tgf<char>::from_string(nts, src);
+			REQUIRE_FALSE(gr.has_value());
+			const auto& r = gr.report();
+			CHECK(r.first_error_code() == diagnostics::code::not_found);
+			CHECK(r.first_error_message() == parser_strings::messages
+				::import_source_missing);
+			CHECK(r.error_text_attr(label::name) == "x.tgf");
+			CHECK(r.error_attr(label::line) == 1);
+			CHECK(r.error_attr(label::col) == 1);
+			CHECK_FALSE(r.error_text_attr(label::from).has_value());
 		}
 	}
 }

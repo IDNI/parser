@@ -25,7 +25,12 @@ from_file(const std::string& filename)
 `from_file` reads the file through the file layer, `fs::read`.
 A load error of a file grammar names the file in the label `path`.
 A syntax error and an error at a place in the text also give `line` and `col`.
-A file that does not open gives an `io_error` with its absolute path in `path`.
+A file that does not open gives an `io_error` with its absolute path in `path` and the given name in `name`.
+
+`@use "PATH".` loads another grammar file, see [@use](tau_grammar_format.md#use).
+A file loader reads each used file through the file layer.
+A string loader reads no file, so its `@use "PATH"` gives the error `Imported source is missing`.
+Each error of a used file names that file in `path`.
 
 Both functions create the nonterminal symbol table. The grammar owns it.
 `grammar::nts_ptr()` returns the owning handle. A saved copy of the handle

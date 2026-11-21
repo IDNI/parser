@@ -119,6 +119,31 @@ struct tgf {
 		}
 	};
 
+	/// The error of @p why for a source that does not resolve or read, with
+	/// its name as @p written. A directive adds its file and its place.
+	static void source_error(idni::diagnostics::report& rep,
+		const idni::diagnostics::report& why, std::string_view written,
+		std::string_view from = {},
+		std::optional<std::pair<size_t, size_t>> at = {})
+	{
+		using idni::diagnostics::attr_in;
+		std::vector<attr_in> a;
+		if (auto resolved = why.error_text_attr(label::path))
+			a.emplace_back(label::path, *resolved);
+		a.emplace_back(label::name, written);
+		if (!from.empty()) a.emplace_back(label::from, from);
+		if (at) {
+			a.emplace_back(label::line, at->first);
+			a.emplace_back(label::col, at->second);
+		}
+		if (auto e = why.error_attr(label::error_number))
+			a.emplace_back(label::error_number, *e);
+		// a node with a list of labels, which an error call cannot take
+		rep.push_node(why.first_error_code(),
+			rep.intern_dynamic(why.first_error_message()), 0, a);
+		rep.pop_node();
+	}
+
 	/// The units and the resolver of one root load. The units keep their
 	/// places, because the spans and the errors of the build point to them.
 	struct load_context {
@@ -150,7 +175,7 @@ struct tgf {
 			if (id) text = r.merge_take(resolver->read(*id));
 			if (!text) {
 				rep.reset(label::grammar_load);
-				rep.append(std::move(r).report());
+				source_error(rep, r.report(), name);
 				return nullptr;
 			}
 			return &add(std::move(*text), name, std::move(*id));
@@ -191,7 +216,8 @@ struct tgf {
 				  bool measure = false)
 	{
 		load_context ctx{ std::make_unique<map_resolver>() };
-		return load(std::move(nts_), ctx.add_view(s, {}, {}), measure);
+		return load(std::move(nts_), ctx, ctx.add_view(s, {}, {}),
+			measure);
 	}
 	/// Parse TGF from a file, creating and owning the symbol table.
 	static result from_file(const std::string& filename,
@@ -219,7 +245,7 @@ struct tgf {
 		result R;
 		auto root = ctx.add_root_file(filename, R.report());
 		if (!root) return R;
-		return load(std::move(nts_), *root, measure);
+		return load(std::move(nts_), ctx, *root, measure);
 	}
 
 	/// Parse TGF from a string but split it to statements first
@@ -229,7 +255,7 @@ struct tgf {
 		tgf_parser::parse_options po = {})
 	{
 		load_context ctx{ std::make_unique<map_resolver>() };
-		return load_presplit(nts_, ctx.add_view(s, {}, {}), po);
+		return load_presplit(nts_, ctx, ctx.add_view(s, {}, {}), po);
 	}
 	/// Parse TGF from a file but split it to statements first
 	static result from_file_presplit(
@@ -241,12 +267,12 @@ struct tgf {
 		result R;
 		auto root = ctx.add_root_file(filename, R.report());
 		if (!root) return R;
-		return load_presplit(nts_, *root, po);
+		return load_presplit(nts_, ctx, *root, po);
 	}
 
 private:
 	static result load(std::shared_ptr<nonterminals<C, T>> nts_,
-		const source_unit& unit, bool measure)
+		load_context& ctx, const source_unit& unit, bool measure)
 	{
 		if (!nts_) nts_ = std::make_shared<nonterminals<C, T>>();
 		auto& p = tgf_parser::instance();
@@ -283,7 +309,8 @@ private:
 			{
 				auto _b = R.open_if(measure, label::tgf_build);
 				grammar_builder b(std::move(nts_));
-				b.unit_ = &unit;
+				b.ctx_ = &ctx;
+				b.unit_ = b.root_unit_ = &unit;
 				// build() / predefined_char_classes() take a raw
 				// report*, so errors written there do NOT trigger
 				// the result<> value-drop invariant. Gate emplace
@@ -303,74 +330,19 @@ private:
 	}
 
 	static result load_presplit(nonterminals<C, T>& nts_,
-		const source_unit& unit, tgf_parser::parse_options po)
+		load_context& ctx, const source_unit& unit,
+		tgf_parser::parse_options po)
 	{
 		result R;
 		R.report().reset(label::grammar_load);
 		grammar_builder b(nts_);
-		b.unit_ = &unit;
-		auto c = unit.text.data();
-		const std::vector<size_t>& starts = unit.starts;
-		size_t last = 0;
-		auto l = unit.text.size();
-		bool in_string = false;
-		bool in_comment = false;
-		bool in_char = false;
-		bool in_escape = false;
-		bool had_parse_error = false;
-		struct statement { const char* text; size_t size, line, col, offset; };
-		std::vector<statement> statements;
-
-		auto escape = [&in_escape](char c) {
-			bool ret = in_escape;
-			if (in_escape) in_escape = false;
-			if (ret) return ret;
-			return in_escape = (c == '\\');
-		};
-		for (size_t i = 0; i != l; ++i) {
-			if (in_comment) {
-				if (c[i] == '\n') in_comment = false;
-			}
-			else if (in_string) {
-				if (escape(c[i])) continue;
-				if (c[i] == '"') in_string = false;
-			}
-			else if (in_char) {
-				if (escape(c[i])) continue;
-				if (c[i] == '\'') in_char = false;
-			}
-			else if (c[i] == '\'') in_char = true;
-			else if (c[i] == '"') in_string = true;
-			else if (c[i] == '#') in_comment = true;
-			// the dots of a range never end a statement
-			else if (c[i] == '.' && i + 1 != l && c[i + 1] == '.') ++i;
-			else if (c[i] == '.') {
-				const char* nc = c + last;
-				size_t nl = i - last + 1;
-				const text_position at = position_in(starts, last);
-				// a statement can start inside a line, after another one
-				size_t col_start = 0;
-				for (size_t j = at.line_start; j != last; ++j)
-					if ((c[j] & 0xC0) != 0x80) ++col_start;
-				last = i + 1;
-				statements.push_back({ nc, nl, at.line - 1, col_start,
-					static_cast<size_t>(nc - c) });
-			}
-		}
-		// the whole file has one escape profile, also before its @escape
-		for (const auto& st : statements)
-			if (std::string_view(st.text, st.size).find("escape")
-				!= std::string_view::npos)
-					b.prescan_escape(st.text, st.size, R, po);
-		b.escape_prescanned_ = true;
-		for (const auto& st : statements) {
-			int ret = b.parse(st.text, st.size, st.line, R, po, st.col,
-				st.offset);
-			if (ret == 1) { had_parse_error = true; break; }
-		}
+		b.ctx_ = &ctx;
+		b.root_unit_ = &unit;
+		b.presplit_ = true;
+		const bool parsed = b.build_presplit(unit, R, po);
 		// a statement with a semantic error, a bad range for example,
 		// fails the load as a parse error does
-		if (had_parse_error || R.report().has_error()) return R;
+		if (!parsed || R.report().has_error()) return R;
 		auto gr = b.g();
 		if (!R.report().has_error()) R.emplace(std::move(gr));
 		return R;
@@ -407,9 +379,36 @@ private:
 		char_class_fns<T> cc;
 		idni::diagnostics::report* diag = nullptr;
 		// the code points of the parsed text, so a span indexes them
-		std::u32string source_;
+		std::u32string_view source_;
 		/// the loaded text of the build, which outlives the builder
 		const source_unit* unit_ = nullptr;
+		/// only the @start, @variant and default profile of the root act
+		const source_unit* root_unit_ = nullptr;
+		load_context* ctx_ = nullptr;
+		/// a presplit load builds each statement alone, so a used file
+		/// loads at its directive
+		bool presplit_ = false;
+		bool stop_ = false;
+		idni::diagnostics::result<grammar<C, T>>* res_ = nullptr;
+		tgf_parser::parse_options po_{};
+		/// each file of the chain of imports and the place of its import
+		struct link { const source_unit* unit; size_t line = 0, col = 0; };
+		std::vector<link> chain_{};
+		/// the identities of the files that loaded to their end
+		std::set<std::string> done_{};
+		struct escape_state {
+			std::string name;
+			idni::escapes::profile string_profile, char_profile;
+		};
+		/// one parsed text: a used file keeps its tree and its code points
+		struct part {
+			const source_unit* unit;
+			trv tree;
+			std::u32string points;
+			escape_state escape;
+			htref keep{};
+		};
+		struct piece { size_t part; trv statement; };
 		// the line and the column of the parsed text in its file, from 0
 		size_t line_base_ = 0, col_base_ = 0;
 		// the char-classes entries of the ranges, which g() adds at once
@@ -435,13 +434,35 @@ private:
 			idni::diagnostics::report* rep = nullptr,
 			std::u32string source_text = {}) {
 			diag = rep;
-			source_ = std::move(source_text);
+			// the parts end with this call, so their code points do too
+			struct restore {
+				std::u32string_view& v, old;
+				~restore() { v = old; }
+			} keep_source{ source_, source_ };
+			std::deque<part> parts;
+			parts.push_back({ unit_, t, std::move(source_text),
+				escape(), {} });
+			std::vector<piece> pieces;
+			if (ctx_ && !presplit_) {
+				chain_ = { { unit_ } };
+				expand(parts, 0, pieces);
+				if (diag && diag->has_error()) return;
+			} else for (const auto& st : (t || tgf_parser::statement)())
+				pieces.push_back({ 0, st });
 			// each directive writes its option into own_ at once, and the
 			// bind in g() pushes the values into the grammar
 			keep(own_.declare(grammar_option_set()));
-			auto statements  = t || tgf_parser::statement;
-			auto directive_nodes = statements || tgf_parser::directive;
-			for (const auto& d : directive_nodes()) collect_cc_names(d);
+			auto each_directive = [&](auto&& f) {
+				for (const auto& pc : pieces)
+				for (const auto& d : (pc.statement
+					|| tgf_parser::directive)())
+				{
+					activate(parts[pc.part]);
+					f(d);
+					parts[pc.part].escape = escape();
+				}
+			};
+			each_directive([this](const trv& d) { collect_cc_names(d); });
 			collect_cc_renames();
 			cc = predefined_char_classes<C, T>(cc_names, cc_renames,
 				nts, diag);
@@ -454,13 +475,19 @@ private:
 				else cc_entries.push_back(cc_name);
 			if (!cc_entries.empty())
 				edit_list("char-classes", cc_entries);
-			for (const auto& d : directive_nodes()) directive(d);
+			each_directive([this](const trv& d) { directive(d); });
 			// the first profile is the default when no @variant selects one
 			if (!first_variant.empty()
 				&& own_.get<std::string>("variant").empty())
 					set_option("variant", first_variant);
-			auto productions = statements || tgf_parser::production;
-			for (const auto& pr : productions()) production(pr);
+			for (const auto& pc : pieces)
+			for (const auto& pr : (pc.statement
+				|| tgf_parser::production)())
+			{
+				activate(parts[pc.part]);
+				production(pr);
+			}
+			activate(parts[0]);
 			if (!diag) return;
 			std::set<size_t> defined, referenced;
 			for (const auto& p : ps) {
@@ -565,13 +592,14 @@ private:
 			auto r = tgf_parser::instance().parse(s, l, po);
 			if (!r.found) return;
 			diag = &res.report();
-			source_ = r.get_terminals();
+			const std::u32string points = r.get_terminals();
+			source_ = points;
 			trv t(r.get_shaped_tree2());
 			auto directives = (t || tgf_parser::statement)
 				|| tgf_parser::directive;
 			for (const auto& d : directives())
 				if (dir_name(d) == "escape") escape_dir(d);
-			source_.clear();
+			source_ = {};
 		}
 		grammar<C, T> g() {
 			// a presplit load of no statement never runs build()
@@ -653,6 +681,214 @@ private:
 			else put({ first, { label::line, line },
 				{ label::col, col } });
 		}
+		escape_state escape() const {
+			return { escape_name_, string_profile_, char_profile_ };
+		}
+		void set_escape(const escape_state& e) {
+			escape_name_ = e.name;
+			string_profile_ = e.string_profile;
+			char_profile_ = e.char_profile;
+		}
+		/// The text, the file and the escape profile of @p p act.
+		void activate(const part& p) {
+			unit_ = p.unit;
+			source_ = p.points;
+			set_escape(p.escape);
+		}
+		bool is_root() const { return unit_ == root_unit_; }
+		/// Add the statements of part @p at to @p out, and each used file
+		/// at the place of its directive, depth first.
+		void expand(std::deque<part>& parts, size_t at,
+			std::vector<piece>& out)
+		{
+			const trv tree = parts[at].tree;
+			for (const auto& st : (tree || tgf_parser::statement)()) {
+				out.push_back({ at, st });
+				for (const auto& d : (st || tgf_parser::directive)()) {
+					activate(parts[at]);
+					if (!is_file_use(d)) continue;
+					auto path = file_use_path(d);
+					if (!path) continue;
+					auto [line, col] = position(d);
+					const source_unit* u = open_import(*path, d);
+					if (!u) continue;
+					auto po = load_parse_options({
+						.start = tgf_parser::start,
+						.report_syntax_error = false });
+					auto r = tgf_parser::instance().parse(
+						u->text.data(), u->text.size(), po);
+					if (!r.report().empty() && diag)
+						diag->append(std::move(r.report()));
+					if (!r.found) {
+						if (diag) report_parse_error<char, char32_t>(
+							*diag, r.parse_error,
+							po.error_verbosity, u->name);
+						done_.insert(u->identity);
+						continue;
+					}
+					const tref n = r.get_shaped_tree2();
+					parts.push_back({ u, trv(n), r.get_terminals(),
+						{ "tgf", idni::escapes::tgf_string,
+							idni::escapes::tgf_char },
+						tree::geth(n) });
+					chain_.back().line = line;
+					chain_.back().col = col;
+					chain_.push_back({ u });
+					expand(parts, parts.size() - 1, out);
+					chain_.pop_back();
+					done_.insert(u->identity);
+				}
+			}
+		}
+		/// Split @p unit into statements and build each one with the escape
+		/// profile of the unit. False after a syntax error.
+		bool build_presplit(const source_unit& unit,
+			idni::diagnostics::result<grammar<C, T>>& R,
+			tgf_parser::parse_options po)
+		{
+			res_ = &R, po_ = po, unit_ = &unit;
+			if (chain_.empty()) chain_ = { { &unit } };
+			set_escape({ "tgf", idni::escapes::tgf_string,
+				idni::escapes::tgf_char });
+			auto c = unit.text.data();
+			size_t last = 0;
+			auto l = unit.text.size();
+			bool in_string = false;
+			bool in_comment = false;
+			bool in_char = false;
+			bool in_escape = false;
+			struct statement {
+				const char* text; size_t size, line, col, offset;
+			};
+			std::vector<statement> statements;
+
+			auto escape = [&in_escape](char c) {
+				bool ret = in_escape;
+				if (in_escape) in_escape = false;
+				if (ret) return ret;
+				return in_escape = (c == '\\');
+			};
+			for (size_t i = 0; i != l; ++i) {
+				if (in_comment) {
+					if (c[i] == '\n') in_comment = false;
+				}
+				else if (in_string) {
+					if (escape(c[i])) continue;
+					if (c[i] == '"') in_string = false;
+				}
+				else if (in_char) {
+					if (escape(c[i])) continue;
+					if (c[i] == '\'') in_char = false;
+				}
+				else if (c[i] == '\'') in_char = true;
+				else if (c[i] == '"') in_string = true;
+				else if (c[i] == '#') in_comment = true;
+				// the dots of a range never end a statement
+				else if (c[i] == '.' && i + 1 != l && c[i + 1] == '.')
+					++i;
+				else if (c[i] == '.') {
+					const char* nc = c + last;
+					size_t nl = i - last + 1;
+					const text_position at =
+						position_in(unit.starts, last);
+					// a statement can start inside a line, after
+					// another one
+					size_t col_start = 0;
+					for (size_t j = at.line_start; j != last; ++j)
+						if ((c[j] & 0xC0) != 0x80) ++col_start;
+					last = i + 1;
+					statements.push_back({ nc, nl, at.line - 1,
+						col_start, static_cast<size_t>(nc - c) });
+				}
+			}
+			// the whole file has one escape profile, also before its @escape
+			for (const auto& st : statements)
+				if (std::string_view(st.text, st.size).find("escape")
+					!= std::string_view::npos)
+						prescan_escape(st.text, st.size, R, po);
+			escape_prescanned_ = true;
+			for (const auto& st : statements)
+				if (parse(st.text, st.size, st.line, R, po, st.col,
+					st.offset) == 1 || stop_) return !(stop_ = true);
+			return true;
+		}
+		/// Load the used file @p path of a presplit load at its directive
+		/// @p d, and restore the state of the file of the directive.
+		void import_presplit(const std::string& path, const trv& d) {
+			auto [line, col] = position(d);
+			const source_unit* u = open_import(path, d);
+			if (!u) return;
+			const auto saved_unit = unit_;
+			const auto saved_source = source_;
+			const auto saved_escape = escape();
+			const size_t saved_line = line_base_, saved_col = col_base_;
+			chain_.back().line = line;
+			chain_.back().col = col;
+			chain_.push_back({ u });
+			build_presplit(*u, *res_, po_);
+			chain_.pop_back();
+			if (!stop_) done_.insert(u->identity);
+			unit_ = saved_unit, source_ = saved_source;
+			set_escape(saved_escape);
+			line_base_ = saved_line, col_base_ = saved_col;
+		}
+		/// The unit of the used file @p path of the directive @p d, or null
+		/// after an error, or for a file that this load already holds.
+		const source_unit* open_import(const std::string& path,
+			const trv& d)
+		{
+			if (!diag) return nullptr;
+			auto [line, col] = position(d);
+			const std::string from = unit_ ? unit_->name : std::string{};
+			auto failed = [&](const idni::diagnostics::report& why) {
+				source_error(*diag, why, path, from,
+					std::pair<size_t, size_t>{ line, col });
+				return nullptr;
+			};
+			auto id = ctx_->resolver->identity(path, unit_);
+			if (!id.has_value()) return failed(id.report());
+			const std::string& identity = id.value();
+			for (const auto& l : chain_)
+				if (l.unit && l.unit->identity == identity) {
+					report_at(unit_, true, code::invalid_argument,
+						messages::file_import_cycle, line, col,
+						{ label::name, path },
+						idni::diagnostics::attr_in{
+							label::chain, chain_text(line, col,
+								identity) });
+					return nullptr;
+				}
+			if (done_.count(identity)) return nullptr;
+			auto text = ctx_->resolver->read(identity);
+			if (!text.has_value()) return failed(text.report());
+			std::string name = fs::to_utf8(fs::lexically_normal(
+				fs::beside(fs::to_path(from), fs::to_path(path))));
+			// through a folder link and "..", the name can give another
+			// file, so an error then names the file that the load read
+			auto named = ctx_->resolver->identity(name, nullptr);
+			if (!named.has_value() || named.value() != identity)
+				name = identity;
+			return &ctx_->add(std::move(text).value(), name, identity);
+		}
+		/// The files of the chain with the place of each import, and the
+		/// file @p identity that closes the cycle at @p line and @p col.
+		std::string chain_text(size_t line, size_t col,
+			const std::string& identity)
+		{
+			auto name = [](const source_unit* u) {
+				return u->name.empty() ? u->identity : u->name;
+			};
+			std::string r, closing = identity;
+			for (size_t i = 0; i != chain_.size(); ++i) {
+				const auto& l = chain_[i];
+				if (l.unit->identity == identity) closing = name(l.unit);
+				const bool last = i + 1 == chain_.size();
+				r += name(l.unit) + ":"
+					+ std::to_string(last ? line : l.line) + ":"
+					+ std::to_string(last ? col : l.col) + " > ";
+			}
+			return r + closing;
+		}
 		/// Merge @p r into diag. True when it has no error.
 		bool keep(idni::diagnostics::result<void> r) {
 			const bool ok = !r.has_error();
@@ -714,7 +950,8 @@ private:
 		if (!t.has_value() || source_.empty()) return {};
 		auto& sp = t.value_tree().value.second;
 		return sp[0] < sp[1]
-			? to_string(source_.substr(sp[0], sp[1] - sp[0]))
+			? to_string(std::u32string(
+				source_.substr(sp[0], sp[1] - sp[0])))
 			: std::string{};
 	}
 
@@ -807,7 +1044,8 @@ private:
 		if (name.empty() || name.size() <= 1) return;
 
 		if      (name == "use")        use_dir(t);
-		else if (name == "start")      start_dir(t);
+		// a used file gives no start and selects no variant
+		else if (name == "start")      { if (is_root()) start_dir(t); }
 		else if (name == "trim")       trim_dir(t);
 		else if (name == "inline")     inline_dir(t);
 		else if (name == "disable")    disable_dir(t);
@@ -816,7 +1054,7 @@ private:
 		else if (name == "highlight")  highlight_dir(t);
 		else if (name == "dynamic")    dynamic_dir(t);
 		else if (name == "variants")   variants_dir(t);
-		else if (name == "variant")    variant_dir(t);
+		else if (name == "variant")    { if (is_root()) variant_dir(t); }
 		else if (name == "regular")    regular_dir(t);
 		else if (name == "escape") {
 			if (!escape_prescanned_) escape_dir(t);
@@ -868,7 +1106,7 @@ private:
 			std::vector<std::string> entries;
 			for (const auto& g : guards) entries.push_back(head + g);
 			edit_list("variants", entries);
-			if (first_variant.empty()) first_variant = name;
+			if (first_variant.empty() && is_root()) first_variant = name;
 		}
 	}
 
@@ -913,8 +1151,57 @@ private:
 		char_profile_.delim = '\'';
 	}
 
-	void use_dir(const trv& /*t*/) {
-		// the pre-pass collects the classes and writes char-classes
+	// the pre-pass collects the classes, and a whole-file load expands each
+	// used file before the build
+	void use_dir(const trv& t) {
+		if (!presplit_ || !is_file_use(t)) return;
+		if (auto path = file_use_path(t)) import_presplit(*path, t);
+	}
+
+	// each @use other than @use char class loads a file, so a bad form gets
+	// the error of the file form. "@use char." parses its word as an argument.
+	bool is_file_use(const trv& t) {
+		if (dir_name(t) != "use") return false;
+		auto words = dynamic_cmd_words(t);
+		if (!words.empty()) return words.front() != "char";
+		for (auto& p : (t || tgf_parser::dir_pair)())
+		for (auto& lst : (p || tgf_parser::dir_list)())
+		for (auto& a : (lst || tgf_parser::dir_arg)()) {
+			const trv v = a | trv::only_child;
+			return (v | trv::nonterminal) == tgf_parser::terminal_string
+				|| dir_arg_text(v) != "char";
+		}
+		return true;
+	}
+
+	// @use "PATH". takes one nonempty string, decoded as a directive string,
+	// not with the @escape of the file
+	std::optional<std::string> file_use_path(const trv& t) {
+		std::vector<trv> args;
+		size_t pairs = 0, lists = 0;
+		for (auto& p : (t || tgf_parser::dir_pair)()) {
+			++pairs;
+			for (auto& lst : (p || tgf_parser::dir_list)()) {
+				++lists;
+				for (auto& a : (lst || tgf_parser::dir_arg)())
+					args.push_back(a);
+			}
+		}
+		const bool one = dynamic_cmd_words(t).empty()
+			&& pairs == 1 && lists == 1 && args.size() == 1
+			&& (args[0] | trv::only_child | trv::nonterminal)
+				== tgf_parser::terminal_string;
+		std::string path;
+		if (one) path = idni::to_std_string(dynamic_value(args[0]));
+		if (path.empty()) {
+			auto [line, col] = position(t);
+			const std::string v = span_text(t);
+			report_at(unit_, true, code::invalid_argument,
+				messages::invalid_file_import, line, col,
+				{ label::value, v });
+			return std::nullopt;
+		}
+		return path;
 	}
 
 	void start_dir(const trv& t) {
