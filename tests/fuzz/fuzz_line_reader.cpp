@@ -18,6 +18,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 	idni::feed_lines(line, dropping, limit,
 		reinterpret_cast<const char*>(data), size,
 		[&](std::string& l) { ++lines; (void)l; },
-		[&] { ++long_lines; });
+		[&](std::string& l) { ++long_lines; (void)l; });
 	return 0;
 }
