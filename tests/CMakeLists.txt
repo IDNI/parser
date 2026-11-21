@@ -153,7 +153,6 @@ endif()
 if(TAU_PARSER_IS_GNU_OR_CLANG)
 	target_compile_options(doctest INTERFACE -Wno-float-equal)
 endif()
-add_compile_definitions(DOCTEST_CONFIG_ASSERTION_PARAMETERS_BY_VALUE)
 
 # The doctest implementation and the main of quiet_doctest.h compile one time.
 # A static library gives them only to a program that has no own main.
