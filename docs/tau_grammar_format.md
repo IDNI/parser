@@ -404,6 +404,25 @@ Usage:
 ```
 
 
+#### `@enable`
+
+Enable directive enables a guarded production or a grammar option.
+
+A production with a guard has the guard name in brackets after its head, for example `item[g1] => word.`. The parser uses this production only when its guard is enabled.
+`@enable x` adds the guard `x` to the grammar option `enabled-productions`. `@enable disambiguation` writes the grammar option `auto-disambiguate`.
+It accepts a comma separated list. The keyword `productions` before the list has no effect, so `@enable productions x.` is equal to `@enable x.`.
+
+A grammar with `@variants` takes its guards from the selected profile. Then the `@enable` lines do not change the guards. See [`@variants` and `@variant`](#variants-and-variant).
+
+Usage:
+```
+@enable g1.
+start    => item.
+item[g1] => 'a'.
+item[g2] => 'b'.
+```
+
+
 #### `@ambiguous`
 
 Accepts a comma separated list of symbols which are not disambiguated according to production rule order of grammar appearance.
@@ -555,6 +574,7 @@ With no `@escape`, the profile is `tgf`.
 The quote of a string terminal is `\"`, and the quote of a character terminal is `\'`.
 An escape that the profile does not allow is an error, and the load gives no grammar.
 A name that is not in the table is an error.
+The C++ API of the profiles is in [escapes](escapes.md).
 
 The whole file uses one profile, and the last `@escape` of the file wins. The place of `@escape` in the file does not change the result.
 A file that `@use` loads starts with the profile `tgf`. The `@escape` of one file does not change the profile of another file.
@@ -564,4 +584,87 @@ Usage:
 @escape json.
 line_end => "\r\n" | '\n'.
 smile    => "\uD83D\uDE00".
+```
+
+
+#### `@highlight`
+
+Highlight directive gives the token types of the syntax highlighting. See [`syntax_highlighting`](syntax_highlighting.md) and the `highlight` command of the [`tgf` tool](tgf_tool.md#highlight).
+
+`@highlight <type>: <arg>, <arg>; <type>: <arg> .` gives each argument the token type before it. `;` separates the pairs.
+It writes the grammar option `highlight`, with one entry `type: arg` for each argument.
+
+The type is one of `keyword`, `operator`, `string`, `comment`, `number`, `type`, `variable` or `delimiter`. Another type gives a warning, and the pair has no effect.
+
+An argument can be one of these forms:
+- a nonterminal name. The name can hold the wildcard `*`, for example `*_kw`. A name with no `*` that the grammar does not define is an unproductive nonterminal.
+- a treemr pattern, for example `production > ("=>")`. A pattern with a capture gives the type to the nodes of the capture. A pattern with no capture gives the type to the match root. See [treemr](treemr.md).
+- a tree path such as `a > b`, which is also a treemr pattern.
+
+A treemr pattern of `@highlight` gets the type before a nonterminal name does.
+A pattern cannot hold a comma outside a quoted literal, because `pat_char` of `src/format/tgf/tgf.tgf` excludes `','`.
+
+`@highlight auto.` turns on the name and content heuristics of the highlighter. It writes the grammar option `highlight-auto`.
+
+`@highlight variant: <head rule>, <treemr pattern>.` gives the variant of a text from the head of the text. It writes the grammar option `highlight-variant`. The last valid line wins. A line without a head rule or without a pattern gives a warning. A head rule that the grammar does not define gives a warning. The part "The variant of the head of a text" of the [`highlight` command](tgf_tool.md#the-variant-of-the-head-of-a-text) gives the rules.
+
+Usage:
+```
+@use char class alpha, space.
+@highlight
+	keyword  : *_kw;
+	variable : name;
+	operator : assign > ('=');
+	delimiter: stmt > (';').
+start  => _ (stmt _)*.
+stmt   => let_kw __ assign _ ';'.
+assign => name _ '=' _ name.
+let_kw => "let".
+name   => alpha+.
+_      => space*.
+__     => space+.
+```
+
+With this grammar, `tgf <file> highlight -e 'let a = b;'` prints:
+```
+{"start":0,"end":3,"line":0,"col":0,"type":"keyword"}
+{"start":4,"end":5,"line":0,"col":4,"type":"variable"}
+{"start":6,"end":7,"line":0,"col":6,"type":"operator"}
+{"start":8,"end":9,"line":0,"col":8,"type":"variable"}
+{"start":9,"end":10,"line":0,"col":9,"type":"delimiter"}
+```
+
+
+#### `@regular`
+
+Regular directive controls the regular rules of the grammar. A rule is regular when a regular expression can describe it. The parser can scan a regular rule with the DFA of its regular expression, in place of an Earley parse of the rule.
+
+The directive has three forms:
+- `@regular a, b.` requires that the rules `a` and `b` are regular. It writes the grammar option `regular`. A rule that is not regular gives the load error `A nonterminal of @regular is not regular`, with the reason. A rule that the start symbol does not reach is not regular.
+- `@regular except a, b.` keeps the DFA scan away from the rules `a` and `b`. The parser parses them with Earley. It writes the grammar option `regular-except`.
+- `@regular off.` turns off the DFA scan for the whole grammar. It writes the grammar option `regular-scan`. The default of this option is on.
+
+The DFA scan does not change the parse tree. A lookahead with a regular rule uses the DFA also when the scan is off. See [a lookahead with a regular rule](#a-lookahead-with-a-regular-rule).
+
+Usage:
+```
+@use char class alpha, alnum, digit, space.
+@regular number, ident.
+@regular except comment.
+start   => _ (item _)*.
+item    => number | ident | comment.
+number  => digit+.
+ident   => alpha alnum*.
+comment => '#' alnum*.
+_       => space*.
+```
+
+A rule with a self-embedding is not regular. This grammar gives a load error:
+```
+@regular p.
+start => p.
+p     => '(' p ')' | 'x'.
+```
+```
+A nonterminal of @regular is not regular (name=p value=self-embedding: p in the middle of a rule of p)
 ```
