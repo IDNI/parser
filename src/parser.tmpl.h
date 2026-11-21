@@ -2477,6 +2477,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 			window_entered_ = true;
 			po.first_sets = po.regular_scan = false;
 			regular_scan_.clear(), pack_chart_ = false;
+			// The report reads each item of the window, so the GC stops
+			// here and its data of the prefix go.
+			po.enable_gc = need_fromS = false;
+			fromS.clear(), live_items.clear(), live_count.clear(),
+				gcready.clear(), dead_rules.clear();
 		}
 		// a replay past the read position reads the input as a first run
 		const bool read_pos = !error_replay || n == in_->tpos();
@@ -2763,12 +2768,15 @@ parser<C, T>::result parser<C, T>::_parse() {
 			const auto saved = po;
 			po.measure_counters = po.measure_scopes
 				= po.measure_each_pos = false;
+			// The GC frees no completed item, so in a negation grammar
+			// its own data cost more than it frees in the prefix.
 			if (gc_hides) po.enable_gc = false;
 			MC(count_replay_ = saved.measure_counters;)
 			error_replay = true;
-			// The GC leaves the reach and the scan spans of the first
-			// run as they are, so a replay with the GC off has its window.
-			error_window_ = po.enable_gc ? 0 : error_window_of(
+			// The GC frees only items that cannot advance, so it keeps
+			// the reach and the scan spans of the first run, and the
+			// window entry turns it off.
+			error_window_ = error_window_of(
 				lr0_skip ? lr0_reach_ : chart_reach_);
 			window_entered_ = window_missed_ = false;
 			if (error_window_) run_earley();
@@ -2777,6 +2785,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 				|| negation_before_window()) {
 				error_window_ = 0;
 				po.regular_scan = po.first_sets = false;
+				po.enable_gc = saved.enable_gc && !any_neg;
 				run_earley();
 			}
 			err = get_stopped_error();
