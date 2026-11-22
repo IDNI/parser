@@ -217,6 +217,7 @@ Click on a type name in this list to see the detailed documentation of its API:
 - [`treemr`](docs/treemr.md) - tree matcher: a pattern language to match, search and replace nodes of a parse tree
 - [`tree_builder`](docs/tree_builders.md) - builds an interned tree from the bottom up, with node values
 - [format AST views](docs/format_ast.md) - typed read views of a shaped tree, generated with `tgf gen --ast`
+- [`tree_printer`](docs/tree_printer.md) - writes a shaped tree as a text of its grammar
 - [`tgf`](docs/tgf.md) - Tau Grammar Format parser - reads a grammar in TGF format from a string or a file. An alternative way to describe a grammar instead of creating it programmatically.
 - [`measure`](docs/measure.md) - simple struct for measuring time
 - [`idni::fs`](docs/filesystem.md) - portable file layer, with `temp_file` for an RAII temporary file and `memory_map` for a memory-mapped file

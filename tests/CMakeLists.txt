@@ -252,6 +252,7 @@ set(DOCTESTS
 	treemr
 	tgf
 	rule_descriptions
+	tree_printer THREADS
 	tgf_api_directive
 	tgf_cli
 	char_classes
@@ -445,7 +446,8 @@ foreach(X IN LISTS DOCTESTS)
 			OR N STREQUAL "doctest_tgf_cli"
 			OR N STREQUAL "doctest_xml"
 			OR N STREQUAL "doctest_regular_scan"
-			OR N STREQUAL "doctest_lr0_states") AND NOT EMSCRIPTEN)
+			OR N STREQUAL "doctest_lr0_states"
+			OR N STREQUAL "doctest_tree_printer") AND NOT EMSCRIPTEN)
 		target_compile_definitions(${N} PRIVATE
 			PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 	endif()

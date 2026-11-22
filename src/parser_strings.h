@@ -261,6 +261,28 @@ struct messages {
 	static constexpr sv projection_need_rule_descriptions =
 		"The shaping projection needs the rule descriptions of a TGF load "
 		"with the option describe-rules";
+	static constexpr sv printer_no_tree = "The printer got no tree";
+	static constexpr sv printer_lost_choice =
+		"The shaped tree does not tell apart two forms of the removed text, "
+		"so the printer writes the first form. Give each alternative a "
+		"label to keep the form";
+	static constexpr sv printer_no_description =
+		"The rule has no description, and the shaping can remove text "
+		"below it, so the printer writes only the kept children";
+	static constexpr sv printer_removed_data =
+		"The shaping removes the text of a class or of a conjunction, so "
+		"the printer cannot write it";
+	static constexpr sv printer_lost_inline =
+		"The rule inlines a rule with no description or itself, so the "
+		"printer has no form for it";
+	static constexpr sv printer_no_match =
+		"The children of the node match no form of its rule";
+	static constexpr sv printer_ambiguity_node =
+		"The tree holds an ambiguity node, so the printer cannot choose "
+		"one text";
+	static constexpr sv printer_guard_class =
+		"The guards of the printer change a derived class that the printer "
+		"tests. Give the grammar the same guards";
 	static constexpr sv ast_unrecoverable_field =
 		"The shaped tree does not keep the bounds of the field, so the "
 		"view has no accessor for it";
