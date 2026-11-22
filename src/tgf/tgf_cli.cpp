@@ -162,6 +162,11 @@ tgf_repl_evaluator::grammar_sources() const noexcept {
 	return used_sources;
 }
 
+const tgf_repl_evaluator::identity_map&
+tgf_repl_evaluator::grammar_identities() const noexcept {
+	return source_identities;
+}
+
 void tgf_repl_evaluator::make_grammar_source_backed() {
 	// A built-in grammar cannot reload; a grammar that already came from
 	// text needs no change.
@@ -264,6 +269,8 @@ bool tgf_repl_evaluator::adopt_grammar(const std::string& name,
 	tgf_filename        = name;
 	grammar_source      = std::move(text);
 	used_sources        = std::move(sources);
+	source_identities   = from_source ? identity_map{}
+		: std::move(read.identities);
 	grammar_from_source = from_source;
 	grammar_loaded      = true;
 	// the first load comes before argv, so run_tool reports its cycles
@@ -1209,11 +1216,23 @@ tgf_repl_evaluator::tgf_repl_evaluator(
 	std::string display_name,
 	std::string grammar_source,
 	options opt)
+	: tgf_repl_evaluator(parser, std::move(display_name),
+		std::move(grammar_source), source_map{}, opt)
+{
+}
+
+tgf_repl_evaluator::tgf_repl_evaluator(
+	parser_type& parser,
+	std::string display_name,
+	std::string grammar_source,
+	source_map sources,
+	options opt)
 	: tgf_repl_evaluator_base(opt),
 	  fixed_grammar(true),
 	  grammar_loaded(true),
 	  tgf_filename(std::move(display_name)),
 	  grammar_source(std::move(grammar_source)),
+	  used_sources(std::move(sources)),
 	  p_(&parser)
 {
 	reset_parse_options();
@@ -1292,6 +1311,9 @@ static int run_tests(tgf_repl_evaluator& re, const vector<string>& files,
 // to the options of one run of the tool.
 struct tgf_tool {
 	parser_gen_options gen;
+	/// The depfile and the source data file of gen, empty without one.
+	string depfile;
+	string source_data;
 	/// The grammar file of the command line, empty without one.
 	string grammar_file;
 #ifdef TAU_PARSER_BUILD_SERVE
@@ -1322,6 +1344,8 @@ tgf_tool::tgf_tool() {
 	bind("name", gen.name);
 	bind("output-dir", gen.output_dir);
 	bind("output", gen.output);
+	bind("depfile", depfile);
+	bind("source-data", source_data);
 	bind("namespace", gen.ns);
 	bind("header-only", gen.header_only);
 	bind("treemr", gen.treemr);
@@ -1353,6 +1377,109 @@ tgf_tool::tgf_tool() {
 
 tgf_tool::~tgf_tool() {
 	for (const auto& name : bound) idni::options().unbind(name);
+}
+
+// A compiler needs to accept only 65536 characters in one literal. A cut at
+// a line end, or else before the lead byte of a UTF-8 sequence, keeps each
+// part valid UTF-8.
+static vector<string_view> literal_parts(string_view text) {
+	constexpr size_t part_max = 60000;
+	vector<string_view> parts;
+	while (!text.empty()) {
+		size_t cut = text.size();
+		if (cut > part_max) {
+			cut = text.substr(0, part_max).rfind('\n');
+			if (cut != string_view::npos) ++cut;
+			else for (cut = part_max; cut > 1
+				&& (static_cast<unsigned char>(text[cut]) & 0xC0)
+					== 0x80; --cut) {}
+		}
+		parts.push_back(text.substr(0, cut));
+		text.remove_prefix(cut);
+	}
+	// an array needs one element
+	if (parts.empty()) parts.emplace_back();
+	return parts;
+}
+
+static string raw_literal(string_view part) {
+	string delim = "TGF_GRAMMAR";
+	for (size_t n = 1; part.find(")" + delim + "\"") != string_view::npos;
+		++n) delim = "TGF_GRAMMAR_" + std::to_string(n);
+	return "R\"" + delim + "(" + string(part) + ")" + delim + "\"";
+}
+
+// Each entry is one part of a text: an empty name for the main text, else
+// the logical name of a used file.
+static string source_data(const tgf_repl_evaluator& re) {
+	ostringstream os;
+	auto add = [&os](const string& name, string_view text) {
+		for (auto part : literal_parts(text))
+			os << "{ \"" << escapes::encode(name, escapes::c_like)
+				<< "\", " << raw_literal(part) << " },\n";
+	};
+	add({}, re.source());
+	for (const auto& [name, text] : re.grammar_sources()) add(name, text);
+	return os.str();
+}
+
+// A path in Make syntax, which Ninja reads too. Make reads a run of
+// backslashes as escapes only before a space or a '#'.
+static string depfile_path(const fs::path& p) {
+	string s = fs::to_utf8(fs::lexically_normal(p)), out;
+#ifdef _WIN32
+	ranges::replace(s, '\\', '/');
+#endif
+	size_t backslashes = 0;
+	for (char c : s) {
+		if (c == ' ' || c == '#') out.append(backslashes + 1, '\\');
+		else if (c == '$') out += '$';
+		backslashes = c == '\\' ? backslashes + 1 : 0;
+		out += c;
+	}
+	return out;
+}
+
+// The rule of the first file of gen on the files that the load read. A
+// load from text read no file, so its used files stand beside the main file.
+static string depfile_text(const tgf_repl_evaluator& re,
+	const string& target)
+{
+	auto absolute = [](const string& file) {
+		return fs::canonical(fs::to_path(file)).value_or(
+			fs::to_path(file));
+	};
+	const auto& ids = re.grammar_identities();
+	auto file = [&ids](const string& name) -> optional<fs::path> {
+		auto it = ids.find(name);
+		if (it == ids.end()) return nullopt;
+		return fs::to_path(it->second);
+	};
+	const fs::path main = file({}).value_or(absolute(re.filename()));
+	string text = depfile_path(absolute(target)) + ": "
+		+ depfile_path(main);
+	for (const auto& name : re.grammar_sources() | views::keys)
+		text += " " + depfile_path(file(name).value_or(
+			fs::beside(main, fs::to_path(name))));
+	return text + "\n";
+}
+
+// The source data and the depfile of gen, after the parser files.
+static bool write_gen_extras(const tgf_tool& tool,
+	const tgf_repl_evaluator& re, const vector<string>& files,
+	diagnostics::report& rep)
+{
+	auto write = [&rep](const string& file, const string& text) {
+		auto w = fs::write(fs::to_path(file), text);
+		rep.append(w.report());
+		return w.has_value();
+	};
+	if (!tool.source_data.empty()
+		&& !write(tool.source_data, source_data(re))) return false;
+	if (!tool.depfile.empty() && !files.empty()
+		&& !write(tool.depfile, depfile_text(re, files.front())))
+			return false;
+	return true;
 }
 
 static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
@@ -1404,6 +1531,8 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	if (!(tool.gen.utf8 ? generate.template operator()<char32_t>()
 		: generate.template operator()<char>())) return fail(rep);
 	rep.append(gr.report());
+	const bool ok = gr.has_value()
+		&& write_gen_extras(tool, re, gr.value(), rep);
 	if (json) {
 		trefs files;
 		if (gr.has_value())
@@ -1411,8 +1540,7 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 				files.push_back(jt::build_string(f));
 		tref data = jt::build_object({
 			jt::build_pair("files", jt::build_array(files)) });
-		cmd_status st = gr.has_value()
-			? cmd_status::ok : cmd_status::error;
+		cmd_status st = ok ? cmd_status::ok : cmd_status::error;
 		format::json::write_line(json_result_response(st,
 			tgf_command_spec(tgf_command::gen).name, data,
 			state_value(re), rep), cout);
@@ -1420,7 +1548,7 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	}
 	tgf_repl_evaluator_base::print_report(rep, false,
 		tgf_report_colors());
-	return gr.has_value() ? 0 : 1;
+	return ok ? 0 : 1;
 }
 
 // Print the derived character class report of the loaded grammar, one line
@@ -1878,7 +2006,8 @@ static int run_tool(int argc, char** argv, const args_config& cfg,
 int tgf_specialized_run(int argc, char** argv,
 	tgf_repl_evaluator::parser_type& parser,
 	const char* display_name,
-	const char* grammar_source_c)
+	const char* grammar_source_c,
+	tgf_repl_evaluator::source_map used_sources)
 {
 	const string grammar_source = grammar_source_c ? grammar_source_c : "";
 	const string tgf_label = display_name ? display_name : "<compiled>";
@@ -1896,7 +2025,8 @@ int tgf_specialized_run(int argc, char** argv,
 	cfg.help_header = tgf_label;
 	cfg.description = "Tau Grammar Format (TGF) specialized grammar tool";
 
-	tgf_repl_evaluator re(parser, tgf_label, grammar_source);
+	tgf_repl_evaluator re(parser, tgf_label, grammar_source,
+		std::move(used_sources), tgf_repl_evaluator::options{});
 	return run_tool(argc, argv, cfg, tool, re, false);
 }
 

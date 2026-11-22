@@ -95,6 +95,7 @@ tgf <tgf file> gen [ <options> ]
         --char-classes             character classes, an entry is a class, class as name or range as name
         --char-type        -C      input character type (e.g. char, char32_t) (default: char)
         --decoder          -d      decoder function
+        --depfile                  write the grammar files as a depfile of the parser
         --derive-char-classes
                                    scan rules that match one character as character classes (default: true)
         --dont-trim-terminals-of
@@ -123,6 +124,7 @@ tgf <tgf file> gen [ <options> ]
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
         --negation-prefix          test a negation with a free tail once for each start (default: true)
         --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
+        --source-data              write the grammar texts as C++ data for a specialized binary
         --start            -s      starting literal (default: start)
         --terminal-type    -T      terminal character type (e.g. char, char32_t) (default: char)
         --treemr                   add a matcher() member built on idni::treemr::matcher_for (default: false)

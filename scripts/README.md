@@ -765,9 +765,10 @@ The configure writes `TAU_PARSER_SPECIALIZE` and the library kind into the
 cache of the build directory. A `./dev preset` run configures fresh and
 clears both. A build with `--keep-cache` keeps them.
 
-Editing the `.tgf` file triggers a CMake reconfigure on the next build (via
-`CMAKE_CONFIGURE_DEPENDS`), which keeps the embedded grammar text in sync with
-the regenerated parser.
+The `gen` run also writes the texts of the grammar and of its used files
+(`--source-data`), and the binary embeds them. Its depfile (`--depfile`) names
+each used file, so a change of the `.tgf` file or of a used file runs `gen`
+again on the next build, with no reconfigure.
 
 Re-running `./dev specialize bar.tgf` replaces the active CMake target;
 previously built `*_grammar` executables remain in the build tree until
