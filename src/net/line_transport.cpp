@@ -292,6 +292,9 @@ struct stream_line_transport final : line_transport {
 	line_limits limits;
 	// a streambuf cannot move, so a new limit makes a new one
 	std::unique_ptr<line_streambuf> buf;
+	// After a read of the close, Asio waits for a new epoll event, and none
+	// comes. The close of a stream is final, so the next read needs no wait.
+	bool peer_ended = false;
 
 	explicit stream_line_transport(const line_limits& l,
 			std::unique_ptr<ssl::context> ctx = nullptr)
@@ -349,6 +352,10 @@ struct stream_line_transport final : line_transport {
 		line.clear();
 		if (!beast::get_lowest_layer(sock).is_open() || !buf)
 			return read_status::closed;
+		if (peer_ended && buf->size() == 0) {
+			close();
+			return read_status::closed;
+		}
 		// The tail of a line over the limit is dropped up to its line
 		// end, so the next line still reads.
 		bool dropping = false;
@@ -381,6 +388,7 @@ struct stream_line_transport final : line_transport {
 			}
 			// the last line of a closed peer can lack its line end
 			if (ec == ba::error::eof && !dropping && buf->size() > 0) {
+				peer_ended = true;
 				line.assign(begin, begin + static_cast<std::ptrdiff_t>(
 					buf->size()));
 				buf->consume(buf->size());
