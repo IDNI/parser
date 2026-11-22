@@ -27,11 +27,15 @@ static tref ok_answer(tref q, const char* cmd) {
 }
 
 // A long stderr line and a short one, for the stderr limit of the server.
+// With "crlf" the lines end with CR LF, as on Windows.
 static tref stderr_lines(tref q) {
 	tref n = jt::get(q).find("bytes");
 	if (!n || !jt::get(n).is_number()) return nullptr;
+	tref crlf = jt::get(q).find("crlf");
+	const std::string end = crlf && jt::get(crlf).is_bool()
+		&& jt::get(crlf).get_bool() ? "\r\n" : "\n";
 	std::string text(static_cast<size_t>(jt::get(n).get_number()), 'x');
-	text += "\nshort\n";
+	text += end + "short" + end;
 	for (size_t at = 0; at != text.size(); ) {
 		const ssize_t w = ::write(STDERR_FILENO, text.data() + at,
 			text.size() - at);

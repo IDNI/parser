@@ -1539,8 +1539,12 @@ void tgf_child::on_stderr_read(error_code ec, size_t n) {
 	auto log_line = [this](std::string& l) {
 		log_write(line_log::text("stderr", l));
 	};
+	// A Windows child ends its lines with CR LF.
 	feed_lines(err_line, err_dropping, st->opt.max_stderr_line,
-		err_buf.data(), n, log_line, log_line);
+		err_buf.data(), n, [&log_line](std::string& l) {
+			if (!l.empty() && l.back() == '\r') l.pop_back();
+			log_line(l);
+		}, log_line);
 	if (!ended) start_stderr_read();
 }
 
