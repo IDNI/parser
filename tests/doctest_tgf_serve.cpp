@@ -1195,6 +1195,29 @@ TEST_SUITE("tgf serve: child limits") {
 			std::string(32, 'x'), "short" });
 	}
 
+	TEST_CASE("a CR LF stderr line logs with no CR") {
+		serve_fixture f(16, 16777216, "", true, "",
+			{ "--debug-sessions" },
+			tgf_serve_test::test_child_binary_path());
+		serve_client c(f.bound_port());
+		c.send(R"({"cmd":"new"})");
+		REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
+		c.send(R"({"id":1,"cmd":"stderr","bytes":4,"crlf":true})");
+		CHECK(member(parse_line(c.read_line()), "status")->get_string()
+			== "ok");
+		std::vector<std::string> lines;
+		std::string out;
+		REQUIRE(read_stdout_until(f, out, [&lines](const jt& l) {
+			auto dir = member(l, "dir");
+			auto text = member(l, "line");
+			if (!dir || !dir->is_string() || dir->get_string() != "stderr"
+					|| !text || !text->is_string()) return false;
+			lines.emplace_back(text->get_string());
+			return lines.back().rfind("short", 0) == 0;
+		}));
+		CHECK(lines == std::vector<std::string>{ "xxxx", "short" });
+	}
+
 	TEST_CASE("a child that stops its read stops the read of the client") {
 		using clock = std::chrono::steady_clock;
 		// Only the queued bytes can stop the read, not the request count.
