@@ -93,6 +93,16 @@ Windows changes a `\\.\` path before it opens it. It changes `/` to `\`, it reso
 trailing dots of a name. So a name with other characters can open another pipe or a path outside of the pipes.
 `is_local_pipe_name()` in `net/line_transport.h` gives the rule.
 
+## The end of a stream
+
+After Asio reads the close of the peer, the next read waits for a new epoll event, and no event comes. The close of
+a stream is final. So after `read_line()` reads the close, the next read gives `closed` with no read of the
+connection.
+
+- A last line with no line end gives `ok` and that line after the close of the peer. The next read gives `closed`.
+- After the close of the peer, each read gives the next line in the buffer. When no line is left, it gives `closed`.
+- These rules apply with each `timeout_seconds`, also with 0.
+
 ## The errors
 
 | Message constant | Code | When |

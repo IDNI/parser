@@ -139,6 +139,96 @@ static void peer_write(Socket& sock, std::string_view text) {
 	ba::write(sock, ba::buffer(text.data(), text.size()), ec);
 }
 
+using line_reads = std::vector<std::pair<read_status, std::string>>;
+
+static line_reads read_lines(line_transport& link, size_t count) {
+	line_reads reads;
+	for (size_t i = 0; i != count; ++i) {
+		std::string line;
+		const read_status status = link.read_line(line);
+		reads.emplace_back(status, line);
+	}
+	return reads;
+}
+
+// The peer runs @p send and reads nothing before the reads end. Its wait is
+// longer than the bound of the reads, so only the release wakes a read that
+// waits.
+template <typename Peer, typename Send>
+static line_reads reads_after_send(Peer& p, const connect_target& target,
+	const line_limits& limits, Send send, size_t count)
+{
+	using namespace std::chrono_literals;
+	std::promise<void> sent, released;
+	auto sent_wait = sent.get_future();
+	auto released_wait = released.get_future();
+	p.start([&sent, &released_wait, send](auto& s) mutable {
+		send(s);
+		sent.set_value();
+		released_wait.wait_for(8s);
+	});
+	line_test::wait_on_exit<Peer> peer_end{ p };
+	auto t = line_connect(target, limits);
+	REQUIRE(t.has_value());
+	auto& link = *t.value();
+	REQUIRE(sent_wait.wait_for(5s) == std::future_status::ready);
+	std::this_thread::sleep_for(20ms);
+	// Asio takes the epoll event of the close in the first send and handles
+	// it in the second send, so no event is left for a later read.
+	CHECK(link.send_line("ping").has_value());
+	CHECK(link.send_line("ping").has_value());
+	auto reads = std::async(std::launch::async, [&link, count] {
+		return read_lines(link, count);
+	});
+	CHECK_MESSAGE(reads.wait_for(3s) == std::future_status::ready,
+		"a read waits after the close of the peer");
+	released.set_value();
+	return reads.get();
+}
+
+// The peer sends @p text and closes its send side.
+template <typename Peer>
+static line_reads reads_after_close(Peer& p, const connect_target& target,
+	std::string_view text, size_t timeout_seconds, size_t count)
+{
+	return reads_after_send(p, target, { .timeout_seconds = timeout_seconds },
+		[text](auto& s) {
+			peer_write(s, text);
+			error_code ec;
+			s.shutdown(ba::socket_base::shutdown_send, ec);
+		},
+		count);
+}
+
+// Both timeouts. With 0, a read that waits never ends.
+template <typename Reads>
+static void check_reads_after_close(Reads reads, std::string_view text,
+	const line_reads& expected)
+{
+	for (const size_t timeout : { size_t{ 0 }, size_t{ 20 } }) {
+		CAPTURE(timeout);
+		CHECK(reads(text, timeout, expected.size()) == expected);
+	}
+}
+
+static constexpr std::string_view last_line = "last";
+
+static line_reads last_line_reads() {
+	return { { read_status::ok, "last" }, { read_status::closed, "" } };
+}
+
+// The first read takes both lines in one short read.
+static constexpr std::string_view two_lines = "first\nlast\n";
+
+static line_reads two_lines_reads() {
+	return { { read_status::ok, "first" }, { read_status::ok, "last" },
+		{ read_status::closed, "" } };
+}
+
+// The same reads as two_lines: the first read takes both lines, and the
+// read of the last line reads the close.
+static constexpr std::string_view line_and_last_line = "first\nlast";
+
 // The one expected failure of each case is the check of the peer itself.
 TEST_SUITE("line transport: test peer time limit") {
 	using namespace std::chrono_literals;
@@ -329,6 +419,29 @@ struct tls_memory_peer {
 		peer_write(sock, take_sealed());
 	}
 };
+
+// The TLS peer sends @p text and its close notification, then closes its
+// send side.
+static line_reads tls_reads_after_close(std::string_view text,
+	size_t timeout_seconds, size_t count)
+{
+	auto context = tls_server_context();
+	std::unique_ptr<tcp_peer> p(make_tcp_peer());
+	auto target = tcp_target(p->acceptor.local_endpoint().port());
+	target.secure = true;
+	auto limits = tls_client_limits();
+	limits.timeout_seconds = timeout_seconds;
+	return reads_after_send(*p, target, limits,
+		[&context, text](tcp::socket& s) {
+			tls_memory_peer tls(context, s);
+			if (!tls.handshake()) return;
+			peer_write(s, tls.seal(text));
+			tls.shutdown();
+			error_code ec;
+			s.shutdown(ba::socket_base::shutdown_send, ec);
+		},
+		count);
+}
 
 // The peer holds the second half of one TLS record until peer_closed returns.
 template <typename Read>
@@ -670,6 +783,30 @@ TEST_SUITE("line transport: tcp") {
 		CHECK(t.value()->read_line(line) == read_status::closed);
 		check_connection_lost(t.value()->send_line("late"));
 	}
+	static line_reads tcp_reads_after_close(std::string_view text,
+		size_t timeout_seconds, size_t count)
+	{
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		return reads_after_close(*p,
+			tcp_target(p->acceptor.local_endpoint().port()), text,
+			timeout_seconds, count);
+	}
+	TEST_CASE("a last line with no line end, then closed") {
+		check_reads_after_close(tcp_reads_after_close, last_line,
+			last_line_reads());
+	}
+	TEST_CASE("a read after a short read gives closed") {
+		check_reads_after_close(tcp_reads_after_close, two_lines,
+			two_lines_reads());
+	}
+	TEST_CASE("a line and a last line with no line end, then closed") {
+		check_reads_after_close(tcp_reads_after_close, line_and_last_line,
+			two_lines_reads());
+	}
+	TEST_CASE("TLS: a last line with no line end, then closed") {
+		check_reads_after_close(tls_reads_after_close, last_line,
+			last_line_reads());
+	}
 	TEST_CASE("a read past the timeout gives timeout") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
 		p->start([](tcp::socket& s) { peer_read_all(s); });
@@ -808,6 +945,32 @@ TEST_SUITE("line transport: local socket") {
 			CHECK(t.value()->read_line(line) == read_status::timeout);
 		}
 		std::filesystem::remove(path);
+	}
+	static line_reads local_reads_after_close(std::string_view text,
+		size_t timeout_seconds, size_t count)
+	{
+		const std::string path = socket_path();
+		std::filesystem::remove(path);
+		line_reads reads;
+		{
+			one_peer<local::acceptor> p{ local::endpoint(path) };
+			reads = reads_after_close(p, local_target(path), text,
+				timeout_seconds, count);
+		}
+		std::filesystem::remove(path);
+		return reads;
+	}
+	TEST_CASE("a last line with no line end, then closed") {
+		check_reads_after_close(local_reads_after_close, last_line,
+			last_line_reads());
+	}
+	TEST_CASE("a read after a short read gives closed") {
+		check_reads_after_close(local_reads_after_close, two_lines,
+			two_lines_reads());
+	}
+	TEST_CASE("a line and a last line with no line end, then closed") {
+		check_reads_after_close(local_reads_after_close, line_and_last_line,
+			two_lines_reads());
 	}
 	TEST_CASE("a path over the system limit names the path") {
 		const std::string path = "/tmp/" + std::string(200, 'x');
