@@ -1211,6 +1211,12 @@ if(TAU_TEST_BASH)
 	add_test(NAME dep_scrub_baked_paths
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/dep-scrub-baked-paths-self-check.sh")
+	# It builds two fixture libraries into a scratch store.
+	add_test(NAME dep_cmake_package
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/dep-cmake-package-self-check.sh")
+	set_tests_properties(dep_cmake_package PROPERTIES
+		SKIP_REGULAR_EXPRESSION "dep-cmake-package self-check: skipped")
 endif()
 
 if(TAU_PARSER_BUILD_NET)

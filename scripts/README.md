@@ -276,6 +276,58 @@ The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
 On wasm32-emscripten, the net library of the SDK is the browser WebSocket
 client. A local socket target or a TCP target gives `unsupported_operation`.
 
+### A CMake library package: `dep_cmake_package`
+
+`dep_cmake_package` in `dep-build` builds a static CMake library package from
+one pinned commit. The shared recipe sets the variables below. Its last line
+is `dep_cmake_package "$@"`.
+
+| Variable | Required | Value |
+|---|---|---|
+| `DEP_CMAKE_DEP` | yes | The script name, for example `c-ares`. The messages start with `dep-<name>`. |
+| `DEP_CMAKE_STORE_NAME` | no | The store name. The default is `DEP_CMAKE_DEP` with `_` for each `-`. |
+| `DEP_CMAKE_OPTION` | yes | The prefix of the options `-D<prefix>_REPO`, `-D<prefix>_COMMIT` and `-D<prefix>_SOURCE`. |
+| `DEP_CMAKE_REPO` | yes | The default repository. |
+| `DEP_CMAKE_COMMIT` | yes | The default commit, 40 lowercase hex characters. |
+| `DEP_CMAKE_LANGS` | yes | `c`, `cxx` or `c cxx`. Each language needs its compiler, `-DTAU_DEP_CC` or `-DTAU_DEP_CXX`. |
+| `DEP_CMAKE_ARGS` | no | An array of the CMake arguments of the project. |
+| `DEP_CMAKE_LICENSES` | yes | An array of license files, relative to the source tree. |
+| `DEP_CMAKE_CHECK` | yes | An array of files that the install must make, relative to the prefix. |
+| `DEP_CMAKE_FIELDS` | no | An array of more `key=value` identity fields, for example the hash of a patch file. |
+| `DEP_CMAKE_DEPS` | no | An array of the producer scripts of dependency packages. |
+| `DEP_CMAKE_PATCH_HOOK` | no | A function that changes the source tree before the configure. |
+| `DEP_CMAKE_POST_INSTALL_HOOK` | no | A function that does one more step after the install. |
+
+The function does these steps:
+
+1. It gets the commit with `dep_fetch_commit`, from `-D<prefix>_SOURCE` when it
+   is given, else from the repository.
+2. It calls `<patch hook> <source>`.
+3. It configures with `-G Ninja`, `Release`, PIC on, IPO off, `BUILD_SHARED_LIBS`
+   off, and the folders `lib` and `include`. It builds with `dep_jobs` and
+   installs.
+4. It calls `<post-install hook> <prefix> <source> <build>`.
+5. It checks the files of `DEP_CMAKE_CHECK`.
+6. It removes `lib/pkgconfig`, `share/doc` and `share/man`.
+7. It copies each license file to `share/licenses/<dep>/`.
+8. For cl and clang-cl, it masks the build paths in `lib/` with
+   `dep_scrub_baked_paths`.
+
+A hook that returns an error stops the build, and the store gets no entry.
+The function sets `DEP_CMAKE_CMAKE` (the path of cmake) and `DEP_CMAKE_TARGET`
+(the store target). A hook can read them. A recipe must not set them.
+The recipe hash covers the hook code. Put the hash of a patch file outside the
+recipe into `DEP_CMAKE_FIELDS`.
+
+`dep_resolve_package` runs each script of `DEP_CMAKE_DEPS` with the same
+compilers, flags, target, toolchain file and jobs. Each prefix goes into
+`CMAKE_PREFIX_PATH`. The identity records `<store name>_package_id` of each
+dependency and their names in `deps`. On a target that needs a toolchain file,
+`DEP_CMAKE_DEPS` stops the recipe with exit code 2 before any fetch or build.
+
+The identity records the default repository in `repo`. The given repository or
+source goes into `provenance.source`, so a mirror does not change the id.
+
 ### Producer claim of `dep_ensure`
 
 `dep_ensure` in `devrc` builds a missing store entry. Two runs must not build
