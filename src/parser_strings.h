@@ -258,6 +258,9 @@ struct messages {
 	static constexpr sv ast_need_rule_descriptions =
 		"The AST views need the rule descriptions of a TGF load with the "
 		"option describe-rules";
+	static constexpr sv projection_need_rule_descriptions =
+		"The shaping projection needs the rule descriptions of a TGF load "
+		"with the option describe-rules";
 	static constexpr sv ast_unrecoverable_field =
 		"The shaped tree does not keep the bounds of the field, so the "
 		"view has no accessor for it";

@@ -22,6 +22,7 @@ set(TAU_PARSER_HEADERS
 	parser_term_color_macros.h
 	recoders.h
 	recoders.impl.h
+	shaping_projection.h
 	tgf/generator_names.h
 	tgf/ast_gen.h
 	format/tgf/tgf.h

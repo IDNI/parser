@@ -1,0 +1,7 @@
+# A trim below the derivation of a derived class of the text.
+@use char class alpha.
+@trim v.
+start => q.
+q => '"' u* '"'.
+u => v.
+v => alpha.
