@@ -875,6 +875,31 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
+# A generated parser of a grammar and its used file holds the rules of both
+# files. The run in the fixture folder keeps the fixture path out of the header.
+# With --utf8 the header writes the emoji as one code point, in valid UTF-8.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_use_file_gen)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/use_file_gen")
+	set(_gen_src "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/use_file_gen")
+	set(_gen_h "${_gen_dir}/use_file_gen_parser.generated.h")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	add_custom_command(
+		OUTPUT  "${_gen_h}"
+		COMMAND $<TARGET_FILE:tgf> main.tgf gen --utf8
+			--name use_file_gen_parser --output-dir "${_gen_dir}"
+		WORKING_DIRECTORY "${_gen_src}"
+		DEPENDS "${_gen_src}/main.tgf" "${_gen_src}/lib/escapes.tgf" tgf
+		VERBATIM)
+	add_executable(${N} "${N}.cpp" "${_gen_h}")
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	target_compile_definitions(${N} PRIVATE GEN_HEADER="${_gen_h}")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # A specialized binary embeds its grammar text. Here the text is longer than
 # one string literal may be, so the build must still give no warning.
 if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)

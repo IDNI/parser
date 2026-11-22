@@ -38,7 +38,12 @@ The load reads no file. A used file with no text in the map gives `Imported sour
 `tgf_sources<C>` in `format/tgf/tgf_sources.h` holds `collect_file`, `source_bundle` and the walk of the used files. It has its own object in the library, so a program that calls `tgf_sources<char>::collect_file` links no grammar loader.
 Each error of a used file names that file in `path`.
 
-Both functions create the nonterminal symbol table. The grammar owns it.
+`generate_parser_cpp_from_file(filename, opt)` of `src/tgf/parser_gen.h` generates a parser from a grammar file and its used files.
+`generate_parser_cpp_from_string(filename, text, sources, opt)` generates a parser from a main text and a source bundle. It reads no file.
+`tgf <tgf file> gen` generates the parser from the texts of the grammar load. It does not read a used file again.
+The generated header holds the rules of each used file, so the generated parser reads no grammar file.
+
+`from_string` and `from_file` create the nonterminal symbol table. The grammar owns it.
 `grammar::nts_ptr()` returns the owning handle. A saved copy of the handle
 keeps the table alive after the grammar is gone.
 
