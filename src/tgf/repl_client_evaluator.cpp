@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "format/tgf/tgf_sources.h"
 #include "parser_strings.h"
 #include "utility/filesystem.h"
 
@@ -22,32 +23,54 @@ static tref command_value(size_t nt) {
 }
 
 // load and parse file carry the file text, not a path: the server never
-// reads a path a client gives. False with the read error in @p rep.
+// reads a path a client gives. A load also carries its used files. False
+// with the read error in @p rep.
 static bool inline_file(tref& req, diagnostics::report& rep) {
 	const std::string* name = string_member(req, tp::cmd);
 	const size_t nt = name ? tgf_repl_evaluator_base::command_of(*name) : 0;
 	if (nt != rp::load_cmd && nt != rp::parse_file_cmd) return true;
 	const std::string* path = string_member(req, tp::file);
 	if (!path) return true;
-	auto text = fs::read(fs::to_path(*path));
-	if (!text.has_value()) {
-		rep.append(text.report());
-		return false;
+	const bool load = nt == rp::load_cmd;
+	tgf_sources<char>::source_bundle texts;
+	if (load) {
+		// not tgf<char>, whose object holds the grammar loader
+		auto collected = tgf_sources<char>::collect_file(*path);
+		if (!collected.has_value()) {
+			rep.append(collected.report());
+			return false;
+		}
+		texts = std::move(collected).value();
+	} else {
+		auto text = fs::read(fs::to_path(*path));
+		if (!text.has_value()) {
+			rep.append(text.report());
+			return false;
+		}
+		texts.main = std::move(text).value();
 	}
 	trefs r2;
 	if (tref id = jt::get(req).find(tp::id); id)
 		r2.push_back(jt::build_pair(tp::id, id));
-	if (nt == rp::load_cmd) {
+	if (load) {
 		r2.push_back(jt::build_pair(tp::cmd,
 			command_value(rp::load_cmd)));
 		r2.push_back(jt::build_pair(tp::name, jt::build_string(*path)));
 		r2.push_back(jt::build_pair(tp::source,
-			jt::build_string(text.value())));
+			jt::build_string(texts.main)));
+		if (!texts.used.empty()) {
+			trefs files;
+			for (const auto& [used, text] : texts.used)
+				files.push_back(jt::build_pair(used,
+					jt::build_string(text)));
+			r2.push_back(jt::build_pair(tp::sources,
+				jt::build_object(files)));
+		}
 	} else {
 		r2.push_back(jt::build_pair(tp::cmd,
 			command_value(rp::parse_cmd)));
 		r2.push_back(jt::build_pair(tp::input,
-			jt::build_string(text.value())));
+			jt::build_string(texts.main)));
 	}
 	req = jt::build_object(r2);
 	return true;

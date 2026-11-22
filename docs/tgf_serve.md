@@ -215,16 +215,21 @@ With `--json`, the client reads one JSON request per line on stdin and
 writes each answer of the server as one line on stdout, the protocol of
 `tgf repl --json`. It writes the `hello` line first, then the answer of
 the grammar load, if any. It shows no prompt and no colors. A `load` or a
-`parse_file` request with `file` reads the file on the client. The loop
+`parse_file` request with `file` reads the file on the client. A `load`
+also reads each file that an `@use "PATH"` of the grammar names. The loop
 stops at the end of stdin or after a `quit` answer.
 
 The client parses each REPL line itself. `load "f"` and `parse file "f"`
 read the file on the client and send its text; the server never reads a
-path a client gives. `quit` ends the client and leaves the session alive.
+path a client gives. `load` reads the used files with the rules of a local
+load and sends their texts in `sources`, by their logical names. A grammar
+with no used file sends no `sources`. `quit` ends the client and leaves the session alive.
 
 The client refuses some lines itself and sends nothing: a JSON line longer
 than the line limit, a line with a CR, an LF or a NUL inside, and a `load`
-or `parse_file` request whose file it cannot read. With `--json` the
+or `parse_file` request whose file it cannot read, and a `load` request
+whose used files do not load: a syntax error, a cycle, a missing file or two
+files with one logical name. With `--json` the
 client writes one error line with the `id` of the request, or `null` when
 it cannot read the id. Then it reads the next line. In the REPL, the
 statement fails and the next statement runs. The link stays open.
