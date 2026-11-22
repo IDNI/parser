@@ -42,6 +42,9 @@ Each error of a used file names that file in `path`.
 `generate_parser_cpp_from_string(filename, text, sources, opt)` generates a parser from a main text and a source bundle. It reads no file.
 `tgf <tgf file> gen` generates the parser from the texts of the grammar load. It does not read a used file again.
 The generated header holds the rules of each used file, so the generated parser reads no grammar file.
+`gen --depfile FILE` writes a depfile in Make syntax: the first generated file depends on the main file and on each used file. The depfile names the files that the load read, also through a folder link. A build tool such as Ninja then runs `gen` again when a used file changes. With CMake 3.28.3 and Ninja, a `#` or a `$` in the path of a used file makes `gen` run in each build, with the same result. `add_tgf_specialization_for` has the same limit. CMake 4.4.2 does not have it.
+`from_file(nts, filename, measure, &loaded)` also gives in `loaded.identities` the file of each text by its logical name. The main text has an empty name.
+`gen --source-data FILE` writes the texts of the main file and of each used file as C++ data. A specialized binary embeds this data, so its `gen` gets the used texts and reads no file.
 
 `from_string` and `from_file` create the nonterminal symbol table. The grammar owns it.
 `grammar::nts_ptr()` returns the owning handle. A saved copy of the handle

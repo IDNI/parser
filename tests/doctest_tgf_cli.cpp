@@ -675,6 +675,60 @@ TEST_SUITE("tgf cli: grammar options") {
 		REQUIRE(from_source.has_value());
 		CHECK(f.read(gopt.output_dir + gopt.output) == expected);
 	}
+
+#ifndef _WIN32
+	// A link needs a privilege on Windows, and a backslash is no file name
+	// character there.
+	TEST_CASE("gen --depfile names the files that the load read") {
+		namespace fs = std::filesystem;
+		const auto dir = fs::temp_directory_path() / "tgf_cli_depfile_link";
+		fs::remove_all(dir);
+		fs::create_directories(dir / "main");
+		fs::create_directories(dir / "other" / "lib");
+		fs::create_directories(dir / "out");
+		fs::create_directory_symlink(dir / "other" / "lib",
+			dir / "main" / "lib");
+		ofstream(dir / "main" / "m.tgf", ios::binary)
+			<< "@use \"lib/x.tgf\".\nstart => x.\n";
+		ofstream(dir / "other" / "lib" / "x.tgf", ios::binary)
+			<< "@use \"../y.tgf\".\nx => y.\n";
+		ofstream(dir / "other" / "y.tgf", ios::binary) << "y => \"q\".\n";
+		auto run = capture_tgf_run({ "tgf", (dir / "main" / "m.tgf").string(),
+			"gen", "-O", (dir / "out").string(), "-n", "m_parser",
+			"--depfile", (dir / "m.d").string() });
+		CAPTURE(run.out);
+		REQUIRE(run.code == 0);
+		const string d = used_file_grammar::read(dir / "m.d");
+		CAPTURE(d);
+		CHECK(d.find(" " + fs::canonical(dir / "other" / "y.tgf").string()
+			+ "\n") != string::npos);
+		CHECK(d.find(" " + fs::canonical(dir / "other" / "lib" / "x.tgf")
+			.string() + " ") != string::npos);
+		CHECK(d.find("main/y.tgf") == string::npos);
+		fs::remove_all(dir);
+	}
+
+	TEST_CASE("gen --depfile escapes a path as Make reads it") {
+		namespace fs = std::filesystem;
+		const auto base = fs::temp_directory_path() / "tgf_cli_depfile_esc";
+		fs::remove_all(base);
+		// a backslash stays as it is, except in a run before a space
+		const auto dir = base / R"(dep a#b$c\d\ e)";
+		fs::create_directories(dir);
+		fs::create_directories(base / "out");
+		ofstream(dir / "m.tgf", ios::binary) << "start => \"q\".\n";
+		auto run = capture_tgf_run({ "tgf", (dir / "m.tgf").string(),
+			"gen", "-O", (base / "out").string(), "-n", "m_parser",
+			"--depfile", (base / "m.d").string() });
+		CAPTURE(run.out);
+		REQUIRE(run.code == 0);
+		const string d = used_file_grammar::read(base / "m.d");
+		CAPTURE(d);
+		CHECK(d.find(fs::canonical(base).string()
+			+ R"(/dep\ a\#b$$c\d\\\ e/m.tgf)") != string::npos);
+		fs::remove_all(base);
+	}
+#endif
 }
 
 TEST_SUITE("tgf cli: derived character classes") {

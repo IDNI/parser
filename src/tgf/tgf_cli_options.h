@@ -89,6 +89,12 @@ inline const option_set& tgf_option_set() {
 				{ { "gen", 'O' } } },
 			{ "output", "generator", std::string(),
 				"output file for the parser", { { "gen", 'o' } } },
+			{ "depfile", "generator", std::string(),
+				"write the grammar files as a depfile of the parser",
+				{ { "gen" } } },
+			{ "source-data", "generator", std::string(),
+				"write the grammar texts as C++ data for a "
+				"specialized binary", { { "gen" } } },
 			{ "namespace", "generator", std::string(),
 				"namespace for the generated parser",
 				{ { "gen", 'N' } } },
