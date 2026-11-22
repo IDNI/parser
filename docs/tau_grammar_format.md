@@ -342,6 +342,7 @@ word  => 'a'..'z'+.
   The name is the path of the used file from the name of the file of its directive.
   When this path gives another file, for example through a folder link and `..`, the name is the resolved path of the file that the load read.
 - A text load, for example `from_string`, reads no file. There, `@use "PATH"` gives the error `Imported source is missing`.
+- A parser that `tgf gen` generates holds the rules of each used file. The generated parser reads no grammar file.
 
 The directives of a used file act on the joined grammar, except these:
 - `@escape` acts only in its own file.

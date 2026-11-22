@@ -606,6 +606,75 @@ TEST_SUITE("tgf cli: grammar options") {
 		CHECK_FALSE(fs::exists(header));
 		fs::remove(path);
 	}
+
+	// A main file and its used file with another escape profile, in a
+	// folder of their own.
+	struct used_file_grammar {
+		const std::filesystem::path dir;
+		const string main = "@use \"lib/l.tgf\".\n"
+			"start => \"\\x41\" smile.\n";
+		const string lib = "@escape json.\nsmile => \"\\uD83D\\uDE00\".\n";
+		explicit used_file_grammar(const string& name)
+			: dir(std::filesystem::temp_directory_path() / name)
+		{
+			std::filesystem::remove_all(dir);
+			std::filesystem::create_directories(dir / "lib");
+			ofstream(dir / "main.tgf", ios::binary) << main;
+			ofstream(dir / "lib" / "l.tgf", ios::binary) << lib;
+		}
+		~used_file_grammar() {
+			std::error_code ec;
+			std::filesystem::remove_all(dir, ec);
+		}
+		string main_path() const { return (dir / "main.tgf").string(); }
+		static string read(const std::filesystem::path& p) {
+			ifstream in(p, ios::binary);
+			REQUIRE(in.is_open());
+			ostringstream ss;
+			ss << in.rdbuf();
+			return ss.str();
+		}
+	};
+
+	TEST_CASE("gen writes the rules of a used file") {
+		used_file_grammar f("tgf_cli_gen_use");
+		auto run = capture_tgf_run({ "tgf", f.main_path(), "gen",
+			"-O", f.dir.string() + "/", "-o", "use.generated.h",
+			"-n", "tgf_cli_gen_use_parser" });
+		CAPTURE(run.out);
+		CHECK(run.code == 0);
+		const string h = f.read(f.dir / "use.generated.h");
+		CHECK(h.find("\"smile\"") != string::npos);
+	}
+
+	TEST_CASE("gen of a source load equals gen of the files") {
+		used_file_grammar f("tgf_cli_gen_use_source");
+		parser_gen_options gopt;
+		gopt.output = "use.generated.h";
+		gopt.name = "tgf_cli_gen_use_parser";
+		gopt.output_dir = (f.dir / "from_file").string() + "/";
+		std::filesystem::create_directories(gopt.output_dir);
+		auto from_file = generate_parser_cpp_from_file<char>(
+			f.main_path(), gopt);
+		REQUIRE(from_file.has_value());
+		const string expected = f.read(gopt.output_dir + gopt.output);
+		// the source load and the generation read no file
+		std::filesystem::remove(f.dir / "main.tgf");
+		std::filesystem::remove_all(f.dir / "lib");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		REQUIRE(re.load_source(f.main_path(), f.main,
+			{ { "lib/l.tgf", f.lib } }));
+		gopt.output_dir = (f.dir / "from_source").string() + "/";
+		std::filesystem::create_directories(gopt.output_dir);
+		auto from_source = generate_parser_cpp_from_string<char>(
+			f.main_path(), re.grammar_text(), re.grammar_sources(), gopt);
+		const string why(from_source.report().first_error_message());
+		CAPTURE(why);
+		REQUIRE(from_source.has_value());
+		CHECK(f.read(gopt.output_dir + gopt.output) == expected);
+	}
 }
 
 TEST_SUITE("tgf cli: derived character classes") {

@@ -1375,7 +1375,9 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	// parser: a --utf8 parser reads code points, so a range keeps them
 	auto generate = [&]<typename T>() {
 		nonterminals<char, T> nts;
-		auto lg = tgf<char, T>::from_string(nts, re.source());
+		// the texts of the load, so gen reads no file
+		auto lg = tgf<char, T>::from_string(nts, re.source(),
+			re.grammar_sources());
 		// a loaded file reports the same diagnostics the second time
 		if (re.has_fixed_grammar() || !lg.has_value())
 			rep.append(lg.report());
