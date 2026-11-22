@@ -2575,6 +2575,44 @@ TEST_SUITE("tgf: @use \"PATH\"") {
 		CHECK(accepts(sg, "_"));
 	}
 
+	TEST_CASE("collect_file gives the texts and the errors of a file load") {
+		grammar_files f("tgf_use_collect", {
+			{ "main.tgf", "@use \"lib/d.tgf\".\nstart => d.\n" },
+			{ "lib/d.tgf", "@use \"../c.tgf\".\nd => c.\n" },
+			{ "c.tgf", "c => 'c'.\n" },
+			{ "cycle.tgf", "\n@use \"cycle.tgf\".\nstart => 'a'.\n" },
+			{ "missing.tgf", "@use \"none.tgf\".\nstart => 'a'.\n" },
+			{ "bad.tgf", "@use \"lib/bad.tgf\".\nstart => 'a'.\n" },
+			{ "lib/bad.tgf", "x => => .\n" } });
+		nonterminals<char> nts;
+		tgf<char>::source_bundle loaded;
+		REQUIRE(tgf<char>::from_file(nts, f.path("main.tgf"), false,
+			&loaded).has_value());
+		auto c = tgf<char>::collect_file(f.path("main.tgf"));
+		REQUIRE(c.has_value());
+		CHECK(c.value().main == loaded.main);
+		CHECK(c.value().used == loaded.used);
+		CHECK(c.value().used.size() == 2);
+		for (const string file : { "cycle.tgf", "missing.tgf", "bad.tgf",
+			"none.tgf" })
+		{
+			CAPTURE(file);
+			nonterminals<char> fnts;
+			auto fr = tgf<char>::from_file(fnts, f.path(file));
+			auto cr = tgf<char>::collect_file(f.path(file));
+			REQUIRE_FALSE(fr.has_value());
+			REQUIRE_FALSE(cr.has_value());
+			const auto& a = fr.report();
+			const auto& b = cr.report();
+			CHECK(b.first_error_code() == a.first_error_code());
+			CHECK(b.first_error_message() == a.first_error_message());
+			CHECK(b.error_text_attr(label::path)
+				== a.error_text_attr(label::path));
+			CHECK(b.error_attr(label::line) == a.error_attr(label::line));
+			CHECK(b.error_attr(label::col) == a.error_attr(label::col));
+		}
+	}
+
 	TEST_CASE("a string load with a source bundle parses as its joined text") {
 		const string main_tgf = "@use \"lib/digits.tgf\".\n"
 			"start => digit+ | word.\nword => 'a'..'z'+.\n";
@@ -2615,6 +2653,92 @@ TEST_SUITE("tgf: @use \"PATH\"") {
 		CHECK(r.error_text_attr(label::from)
 			== sfs::path("lib/a.tgf").lexically_normal().string());
 		CHECK(r.error_attr(label::line) == 2);
+	}
+
+	// The first error of @p r is a decoder error at @p line and @p col of
+	// @p path, with the loc @p loc of the decoder.
+	static void check_escape_error(const diagnostics::report& r,
+		const string& path, int64_t line, int64_t col, int64_t loc = 0)
+	{
+		CHECK(r.first_error_message().find("not a valid Unicode scalar")
+			!= string::npos);
+		CHECK(r.error_text_attr(label::path) == path);
+		CHECK(r.error_attr(label::line) == line);
+		CHECK(r.error_attr(label::col) == col);
+		CHECK(r.error_attr(label::loc) == loc);
+	}
+
+	TEST_CASE("a bad escape in a used file names the file and its place") {
+		grammar_files f("tgf_use_bad_escape", {
+			{ "main.tgf", "@use \"lib/e.tgf\".\nstart => e.\n" },
+			{ "lib/e.tgf", "# a comment.\ne => 'a' \"x\\uD800\".\n" } });
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			REQUIRE_FALSE(gr.has_value());
+			check_escape_error(gr.report(), f.name("lib/e.tgf"), 2, 12);
+			nonterminals<char, char32_t> nts32;
+			auto gr32 = presplit
+				? tgf<char, char32_t>::from_file_presplit(nts32,
+					f.path("main.tgf"))
+				: tgf<char, char32_t>::from_file(nts32,
+					f.path("main.tgf"));
+			REQUIRE_FALSE(gr32.has_value());
+			check_escape_error(gr32.report(), f.name("lib/e.tgf"), 2, 12);
+		}
+	}
+
+	TEST_CASE("a bad escape in a directive argument of a used file names its place") {
+		grammar_files f("tgf_use_bad_dir_escape", {
+			{ "main.tgf", "@use \"lib/d.tgf\".\nstart => 'a'.\n" },
+			{ "lib/d.tgf", "\n@use \"single\\uD800.tgf\".\n" } });
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_file(nts, f.path("main.tgf"));
+		REQUIRE_FALSE(gr.has_value());
+		check_escape_error(gr.report(), f.name("lib/d.tgf"), 2, 13);
+		auto c = tgf<char>::collect_file(f.path("main.tgf"));
+		REQUIRE_FALSE(c.has_value());
+		check_escape_error(c.report(), f.name("lib/d.tgf"), 2, 13);
+	}
+
+	TEST_CASE("a bad escape in the main text names its line") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			string("# a comment.\nstart => 'a' \"\\uD800\".\n"));
+		REQUIRE_FALSE(gr.has_value());
+		const auto& r = gr.report();
+		CHECK(r.first_error_message().find("not a valid Unicode scalar")
+			!= string::npos);
+		CHECK_FALSE(r.error_text_attr(label::path).has_value());
+		CHECK(r.error_attr(label::line) == 2);
+		CHECK(r.error_attr(label::col) == 15);
+		CHECK(r.error_attr(label::loc) == 0);
+	}
+
+	TEST_CASE("a bad escape after other text names the place of the escape") {
+		struct place { string src, msg; int64_t col, loc; };
+		const string scalar = "not a valid Unicode scalar";
+		const string refused(parser_strings::messages::escape_not_in_profile);
+		for (const auto& [src, msg, col, loc] : std::vector<place>{
+			{ "a => \"x\\n\\uD800\".\n", scalar, 8, 2 },
+			{ "b => '\\uD800'.\n", scalar, 7, 0 },
+			{ "@use \"ab\\t\\uD800.tgf\".\n", scalar, 11, 0 },
+			{ "@escape csv.\nc => \"ab\\n\".\n", refused, 9, 0 } })
+		{
+			CAPTURE(src);
+			const int64_t line = src.starts_with("@escape") ? 2 : 1;
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, src);
+			nonterminals<char, char32_t> nts32;
+			auto gr32 = tgf<char, char32_t>::from_string(nts32, src);
+			for (const auto* r : { &gr.report(), &gr32.report() }) {
+				CHECK(r->first_error_message().find(msg) != string::npos);
+				CHECK(r->error_attr(label::line) == line);
+				CHECK(r->error_attr(label::col) == col);
+				CHECK(r->error_attr(label::loc) == loc);
+			}
+		}
 	}
 
 	TEST_CASE("a text load has no used file") {
