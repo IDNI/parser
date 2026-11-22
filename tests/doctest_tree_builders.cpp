@@ -13,6 +13,7 @@
 #include "builders_repeat_parser_builders.generated.h"
 #include "builders_inline_parser_builders.generated.h"
 #include "builders_names_parser_builders.generated.h"
+#include "tree_spans.h"
 
 #include <filesystem>
 #include <fstream>
@@ -29,20 +30,6 @@ namespace ib = builders_inline_parser_builders;
 namespace nb = builders_names_parser_builders;
 
 namespace {
-
-// A built node has no position in a text.
-template <typename P>
-tref zero_spans(tref t) {
-	using tree = typename P::tree;
-	using pnode = typename P::pnode;
-	auto zero = [](tref n) {
-		const auto& v = tree::get(n);
-		trefs ch;
-		for (tref c : v.children()) ch.push_back(c);
-		return tree::get(pnode(v.value.first, { 0, 0 }), ch);
-	};
-	return post_order<pnode>(t).apply_unique(zero);
-}
 
 template <typename P>
 string dump(tref t) {

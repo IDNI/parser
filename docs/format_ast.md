@@ -45,6 +45,7 @@ if (start.has_value()) {
 ## accessors
 
 The generator projects each rule through the shaping of the grammar: the trim, the inline of nodes and paths, and the trim of terminals.
+The class `shaping_projection<C, T>` in `shaping_projection.h` does this projection. The [tree printer](tree_printer.md) uses the same class.
 The trim of terminals runs after the inline steps. So for `@trim all terminals` and `@trim children terminals`, the node that holds a terminal after the inline steps counts.
 A trimmed child is absent. An inlined child gives its own children in its place.
 A path inline `a > b` gives the node `b` in the place of `a`, when each tree of `a` has a child `b`.
