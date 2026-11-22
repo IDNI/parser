@@ -22,6 +22,7 @@ set(TAU_PARSER_HEADERS
 	recoders.h
 	recoders.impl.h
 	format/tgf/tgf.h
+	format/tgf/tgf_sources.h
 	format/tgf/tgf_parser.generated.h
 	format/json/json.h
 	format/json/json.tmpl.h
@@ -141,6 +142,7 @@ set(TAU_PARSER_HEADERS
 set(TAU_PARSER_SOURCES
 	parser.cpp
 	format/tgf/tgf.cpp
+	format/tgf/tgf_sources.cpp
 	utility/options.cpp
 	format/tgf/tgf_parser.generated.cpp
 	format/json/json_parser.generated.cpp
