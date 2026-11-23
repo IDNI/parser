@@ -997,6 +997,68 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
+# The printer headers of tgf gen --printer print the trees of the generated
+# parsers. Each printer header compiles alone, in header-only and companion
+# modes.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_tree_printer_gen)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/tree_printer_gen")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	set(_fmt "${PROJECT_SOURCE_DIR}/src/format")
+	set(_derived_path
+		"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_derived_path.tgf")
+	set(_names "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_names.tgf")
+	# a comma separates the options, because a semicolon splits the list.
+	# Only the case of two threads uses threads_pg_parser.
+	set(_printer_runs
+		"json_pg_parser|${_fmt}/json/json.tgf|--utf8"
+		"csv_pg_parser|${_fmt}/csv/csv.tgf|--utf8"
+		"iri_pg_parser|${_fmt}/iri/iri.tgf|--utf8"
+		"csv_pgc_parser|${_fmt}/csv/csv.tgf|--utf8,--header-only,false"
+		"derived_path_pg_parser|${_derived_path}|"
+		"threads_pg_parser|${_derived_path}|"
+		"names_pg_parser|${_names}|--namespace,names")
+	set(_gen_srcs "")
+	foreach(_run IN LISTS _printer_runs)
+		string(REPLACE "|" ";" _parts "${_run}")
+		string(REPLACE "," ";" _parts "${_parts}")
+		list(GET _parts 0 _name)
+		list(GET _parts 1 _tgf)
+		list(SUBLIST _parts 2 -1 _opts)
+		set(_outs "${_gen_dir}/${_name}.generated.h"
+			"${_gen_dir}/${_name}_printer.generated.h")
+		set(_cpp "")
+		if("--header-only" IN_LIST _opts)
+			set(_cpp "${_gen_dir}/${_name}.generated.cpp")
+			# a header-only build resolves productions() inline instead
+			if(NOT TAU_PARSER_BUILD_HEADER_ONLY)
+				list(APPEND _gen_srcs "${_cpp}")
+				set_source_files_properties("${_cpp}" PROPERTIES
+					COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+			endif()
+		endif()
+		add_custom_command(
+			OUTPUT  ${_outs} ${_cpp}
+			COMMAND $<TARGET_FILE:tgf> "${_tgf}" gen --printer ${_opts}
+				--name ${_name} --output-dir "${_gen_dir}"
+			DEPENDS "${_tgf}" tgf
+			VERBATIM)
+		# a unit that includes only the printer header
+		set(_alone "${_gen_dir}/alone_${_name}.cpp")
+		file(CONFIGURE OUTPUT "${_alone}"
+			CONTENT "#include \"${_name}_printer.generated.h\"\n")
+		list(APPEND _gen_srcs ${_outs} "${_alone}")
+	endforeach()
+	add_executable(${N} "${N}.cpp" ${_gen_srcs})
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	target_compile_definitions(${N} PRIVATE
+		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # A generated parser of a grammar with lookarounds gives the results of the
 # runtime grammar.
 if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)

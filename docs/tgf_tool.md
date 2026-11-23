@@ -121,6 +121,7 @@ tgf <tgf file> gen [ <options> ]
         --nodisambig-list  -A      nonterminals whose ambiguity is kept
         --output           -o      output file for the parser
         --output-dir       -O      output directory
+        --printer                  write a header with a printer of the shaped trees (default: false)
         --regular                  nonterminals that must be regular
         --regular-except           regular nonterminals that the DFA scan skips
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
@@ -155,6 +156,9 @@ See [generated builders](tree_builders.md#generated-builders).
 
 With `--ast`, `gen` also writes `NAME_ast.generated.h`, with a typed read view for each rule.
 See [format AST views](format_ast.md).
+
+With `--printer`, `gen` also writes `NAME_printer.generated.h`, with the rule descriptions of the grammar and a printer of its shaped trees.
+See [generated printer](tree_printer.md#generated-printer).
 
 
 Options for `parse` command:

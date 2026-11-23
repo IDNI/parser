@@ -831,25 +831,9 @@ struct ast_writer {
 	std::string nt(size_t id) const {
 		return parser + "_nonterminals::" + enum_names[id];
 	}
-	/// The base of a generated name. C++ reserves a name with `__` or
-	/// with a leading `_`.
+	/// The base of a generated name
 	std::string word(size_t id) const {
-		const std::string& n = enum_names[id];
-		if (n.starts_with('_') || n.find("__") != std::string::npos)
-			return "rule_" + std::to_string(id);
-		return n;
-	}
-	static std::string fold(std::string s) {
-		for (size_t i; (i = s.find("__")) != std::string::npos;)
-			s.erase(i, 1);
-		return s;
-	}
-	/// A free name for @p want with no `__`, also after a suffix
-	static std::string take(generator_names& names, const std::string& want)
-	{
-		std::string n = names.take(fold(want));
-		while (n.find("__") != std::string::npos) n = names.take(fold(n));
-		return n;
+		return rule_word(enum_names[id], id);
 	}
 	std::string type(size_t view) const {
 		if (shape_.is_class(view)) return "std::string";
@@ -908,10 +892,10 @@ struct ast_writer {
 			const std::string n = word(c.view);
 			const std::string child = "support_::nth(t_, " + nt(c.id)
 				+ ", 0)";
-			member("bool", take(names, "is_" + n) + "()",
+			member("bool", names.take_plain("is_" + n) + "()",
 				"\treturn " + child + " != nullptr;\n");
 			member("::idni::diagnostics::result<" + type(c.view) + ">",
-				take(names, "as_" + n) + "()",
+				names.take_plain("as_" + n) + "()",
 				"\treturn support_::checked<" + type(c.view) + ">(" + child
 					+ ", " + nt(c.id) + ");\n");
 		}
@@ -921,17 +905,17 @@ struct ast_writer {
 				+ ", 0)";
 			switch (fp.h) {
 			case how::one:
-				member(t, take(names, n) + "()",
+				member(t, names.take_plain(n) + "()",
 					"\treturn " + read(fp.f, first) + ";\n");
 				break;
 			case how::maybe:
-				member("std::optional<" + t + ">", take(names, n) + "()",
+				member("std::optional<" + t + ">", names.take_plain(n) + "()",
 					"\tconst tref c = " + first + ";\n"
 					"\tif (!c) return std::nullopt;\n"
 					"\treturn " + read(fp.f, "c") + ";\n");
 				break;
 			case how::all:
-				member("std::vector<" + t + ">", take(names, n) + "()",
+				member("std::vector<" + t + ">", names.take_plain(n) + "()",
 					"\tstd::vector<" + t + "> r;\n"
 					"\tfor (const tref c : support_::all(t_, " + nt(fp.f.id)
 						+ "))\n"
@@ -940,7 +924,7 @@ struct ast_writer {
 				break;
 			case how::nth:
 				for (size_t i = 0; i != fp.n; ++i)
-					member(t, take(names, n + "_" + std::to_string(i))
+					member(t, names.take_plain(n + "_" + std::to_string(i))
 						+ "()", "\treturn " + read(fp.f, "support_::nth(t_, "
 						+ nt(fp.f.id) + ", " + std::to_string(i) + ")")
 						+ ";\n");
@@ -956,7 +940,7 @@ struct ast_writer {
 				parts += (i ? ", " : "")
 					+ read(q, "c[" + std::to_string(i) + "]");
 			}
-			const std::string name = take(names, "alt_"
+			const std::string name = names.take_plain("alt_"
 				+ std::to_string(b.n)) + "()";
 			const std::string head = "\tstd::vector<tref> c;\n"
 				"\tconst bool on = support_::branch(t_, { " + ids
@@ -989,13 +973,13 @@ struct ast_writer {
 			const std::string head = "\tconst auto c = support_::among(t_, { "
 				+ ids + " });\n";
 			if (tp.repeat) member("std::vector<" + tup + ">",
-				take(names, n) + "()", head
+				names.take_plain(n) + "()", head
 				+ "\tstd::vector<" + tup + "> r;\n"
 				"\tfor (std::size_t i = 0; i + " + m + " <= c.size(); i += "
 					+ m + ")\n"
 				"\t\tr.emplace_back(" + parts + ");\n"
 				"\treturn r;\n");
-			else member("std::optional<" + tup + ">", take(names, n) + "()",
+			else member("std::optional<" + tup + ">", names.take_plain(n) + "()",
 				head + "\tif (c.size() < " + m + ") return std::nullopt;\n"
 				"\treturn " + tup + "(" + parts + ");\n");
 		}
@@ -1004,9 +988,9 @@ struct ast_writer {
 				"static_cast<support_::terminal_type>("
 				+ std::to_string(lp.code)
 				+ "))";
-			if (lp.repeat) member("std::size_t", take(names, lp.name) + "()",
+			if (lp.repeat) member("std::size_t", names.take_plain(lp.name) + "()",
 				"\treturn " + count + ";\n");
-			else member("bool", take(names, lp.name) + "()",
+			else member("bool", names.take_plain(lp.name) + "()",
 				"\treturn " + count + " != 0;\n");
 		}
 		const std::string base = p.via ? "support_::nth(t_, " + nt(p.via)
@@ -1127,7 +1111,7 @@ struct ast_writer {
 		names.reset(reserved());
 		for (const auto& [id, d] : descs) {
 			proj_[id] = shape_.path_end(id, on_).value_or(id);
-			if (!excluded(id)) types_[id] = take(names, word(id) + "_view");
+			if (!excluded(id)) types_[id] = names.take_plain(word(id) + "_view");
 		}
 		std::map<size_t, view_plan> chosen;
 		for (const auto& [id, d] : descs) {
