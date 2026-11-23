@@ -1,0 +1,4 @@
+# Each terminal is a control byte or U+007F, which a generated header
+# must write as an escape.
+start => ctl+.
+ctl   => '\x01' | '\x1b' | '\x7f' | "\x02\x1f".
