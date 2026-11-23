@@ -116,6 +116,8 @@ A label is a rule of its own, with its own description.
 An optional, a repeat, a lookahead or a negation of a group takes the alternatives of the group as its body.
 An alternative with a conjunction keeps the elements of its first conjunct that is not a negation.
 The helper rules of the load, for example `__E_start_0`, have no description.
+The options `--builders`, `--ast` and `--printer` of `tgf gen` set `describe-rules` for their load.
+`--printer` writes the descriptions into the generated header as C++ data.
 
 ```cpp
 idni::options_repository repo;

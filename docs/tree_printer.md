@@ -101,6 +101,34 @@ A derived class with no description has no such form. The printer then tests its
 The grammar derives its classes only for its own guards.
 So `make()` refuses a guard set that changes such a class, with `printer_guard_class`.
 
+## generated printer
+
+`tgf gen --printer` writes `NAME_printer.generated.h` in the namespace `NAME_printer`.
+The header includes only the parser header and `tree_printer.h`.
+
+```cpp
+descriptions_type make_descriptions();
+const idni::diagnostics::result<printer_type>& printer();
+idni::diagnostics::result<std::string> print(tref t);
+```
+
+| Function | Value |
+|---|---|
+| `make_descriptions()` | the rule descriptions of the grammar as C++ data. They are equal to the descriptions of a TGF load with `describe-rules` |
+| `printer()` | one printer for the program, with its own grammar and the guards of the grammar. The first call makes it, also when two threads call it |
+| `print(t)` | the text of the shaped tree `t` from `printer()`, or the report of `printer()` when it has an error |
+
+A grammar with no rule descriptions, for example a grammar in C++ code, gives the error `printer_need_rule_descriptions`, and the generator writes no file.
+
+For other guards, give the descriptions to a new printer:
+
+```cpp
+auto g = json_parser_data::make_grammar();
+g->set_variant("nonfinite");
+const auto descs = json_parser_printer::make_descriptions();
+auto pr = json_parser_printer::printer_type::make(*g, &descs);
+```
+
 ## limits
 
 - A default text can join two kept nodes. The round trip then holds only when the grammar separates them.
