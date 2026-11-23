@@ -14,13 +14,67 @@ include("${CMAKE_CURRENT_LIST_DIR}/tau-deps.cmake")
 option(TAU_PARSER_DEPS_FROM_STORE
 	"Resolve FTXUI, unordered_dense, Boost headers, and the TLS package from the dependency store" OFF)
 
+# Sets <out_id> to the store id of <path> when it has the form of a store
+# prefix of <dep>, else to "". An entry of this store can be gone after an
+# eviction, so only an entry of another store needs its manifest.
+function(_parser_deps_store_path_id path dep out_id)
+	set(_id "")
+	if(path MATCHES "/${dep}/([0-9a-f]+)/prefix$")
+		set(_candidate "${CMAKE_MATCH_1}")
+		string(LENGTH "${_candidate}" _length)
+		if(_length EQUAL 64)
+			get_filename_component(_entry "${path}" DIRECTORY)
+			tau_store_prefix(_own "${TAU_SHARED_PREFIX_RESOLVED}" "${dep}"
+				"${_candidate}")
+			if(path STREQUAL _own OR EXISTS "${_entry}/manifest.json")
+				set(_id "${_candidate}")
+			endif()
+		endif()
+	endif()
+	set(${out_id} "${_id}" PARENT_SCOPE)
+endfunction()
+
+# Sets <out_id> to the store id of the value of <cache_var> when the store gave
+# that value, else to "". With no record, the form of the path decides.
+function(_parser_deps_store_prefix_id cache_var dep out_id)
+	set(_record "_TAU_PARSER_STORE_${cache_var}")
+	set(_value "${${cache_var}}")
+	set(_id "")
+	if(_value AND DEFINED CACHE{${_record}})
+		if(_value STREQUAL "$CACHE{${_record}}")
+			get_filename_component(_id "${_value}" DIRECTORY)
+			get_filename_component(_id "${_id}" NAME)
+		endif()
+	elseif(_value)
+		_parser_deps_store_path_id("${_value}" "${dep}" _id)
+	endif()
+	set(${out_id} "${_id}" PARENT_SCOPE)
+endfunction()
+
+# A cached store prefix of an older recipe holds an older package, for example
+# one with no security patch, so its id is checked at each configure. The
+# record tells a store prefix from a prefix of the user, which stays.
 function(_parser_deps_cache_prefix dep producer cache_var)
-	if(${cache_var})
+	set(_record "_TAU_PARSER_STORE_${cache_var}")
+	set(_old "${${cache_var}}")
+	_parser_deps_store_prefix_id(${cache_var} "${dep}" _old_id)
+	if(_old AND _old_id STREQUAL "")
 		return()
 	endif()
 	tau_deps_producer_script(_script "${PROJECT_SOURCE_DIR}" "${producer}")
+	if(_old)
+		tau_deps_store_id("${dep}" "${_script}" _new_id ${ARGN})
+		if(_new_id STREQUAL _old_id AND IS_DIRECTORY "${_old}")
+			set(${_record} "${_old}" CACHE INTERNAL "")
+			return()
+		endif()
+		message(STATUS "${dep}: cached store id ${_old_id}, recipe store id "
+			"${_new_id}: the store prefix is resolved again")
+	endif()
 	tau_deps_ensure_prefix("${dep}" "${_script}" _prefix ${ARGN})
 	set(${cache_var} "${_prefix}" CACHE PATH "" FORCE)
+	set(${_record} "${_prefix}" CACHE INTERNAL "")
+	tau_deps_drop_stale_dirs("${_prefix}" "^${dep}_DIR$")
 endfunction()
 
 # file(READ_SYMLINK) of a Windows junction gives an NT path such as \??\C:\x.

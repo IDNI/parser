@@ -276,6 +276,46 @@ The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
 On wasm32-emscripten, the net library of the SDK is the browser WebSocket
 client. A local socket target or a TCP target gives `unsupported_operation`.
 
+### The modes of a producer
+
+`-DTAU_DEP_MODE=<mode>` selects the mode of a producer script:
+
+| Mode | What it does |
+|---|---|
+| `producer` | The default. It takes the package from the local store, else from the remote store of `TAU_STORE_REMOTE`, else it builds the package. |
+| `consumer` | It takes the package from the local store only. A miss is an error. |
+| `id` | It prints `<dep> [<target>]: store id: <id>` and the prefix of the entry that the id names. It does no lookup and no build, needs no network and writes nothing to the store. |
+
+Another mode stops the recipe with exit code 2 and
+`<tag>: -DTAU_DEP_MODE must be producer, consumer or id, got '<mode>'`.
+`dep_require_mode` in `devrc` makes this check for each recipe.
+
+A recipe calls
+`dep_ensure <out-var> <mode> <dep> <field-block> <producer> [args...]` of
+`devrc`. `<field-block>` holds one `key=value` field on each line, and the id
+is a hash of these fields, except each field that starts with `provenance.`.
+`dep_ensure` calls the shell function `<producer>` as
+`<producer> <staging-prefix> [args...]`, and the function fills the staging
+prefix.
+
+- A hit checks each file of the entry against its manifest, and it never calls
+  the producer.
+- In the mode `producer`, a miss builds into a new staging entry beside the
+  entry. Then `dep_ensure` writes the manifest of the full tree and publishes
+  the entry in one step.
+- A partial or corrupt entry, or a file with a wrong digest, is an error.
+  `dep_ensure` never builds such an entry again.
+
+A configure keeps the prefix of each store package in its cache, for example
+`TAU_PARSER_BOOST_HEADERS_PREFIX`, and records that the store gave it. At each
+configure, the mode `id` computes the store id of the recipe again. When the
+id is not the id of the cached prefix, or the prefix folder is gone, the
+configure resolves the package again and prints both ids. So a configure with
+`--keep-cache` takes the package of a changed recipe, for example a recipe with
+a new patch. A prefix that you give with `-D` stays, and the configure does not
+run its recipe. A path into the store with no record is checked as a store
+prefix, also when its entry is gone.
+
 ### A CMake library package: `dep_cmake_package`
 
 `dep_cmake_package` in `dep-build` builds a static CMake library package from

@@ -605,13 +605,7 @@ _dep_cmake_package_setup() {
 	DEP_CMAKE_TARGET="${DEP_TARGET:-$(dep_host_target)}"
 	dep_require_target_host "$tag" "$DEP_CMAKE_TARGET"
 	_DEP_CMAKE_MODE="$(dep_var TAU_DEP_MODE producer)"
-	case "$_DEP_CMAKE_MODE" in
-		producer|consumer) ;;
-		*)
-			echo "${tag}: -DTAU_DEP_MODE must be producer or consumer, got '${_DEP_CMAKE_MODE}'" >&2
-			return 2
-			;;
-	esac
+	dep_require_mode "$tag" "$_DEP_CMAKE_MODE" || return 2
 	# A dependency script reads the store from the environment.
 	shared="$(dep_var TAU_SHARED_PREFIX "")"
 	if [ -n "$shared" ]; then
