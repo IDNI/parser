@@ -672,17 +672,26 @@ A list option can be additionally updated by `add` and `del` commands.
   dynamic                   default values for a @dynamic nonterminal, each entry written as name=value   list
   variants                  profiles of enabled productions, each entry written as name=guard             list
   variant                   the selected profile of enabled productions                                   text
+  api                       the public API of the rules, each entry written as name, or as name: shape key=value ...   list
 ```
 
 ### parse options
 
 ```
+  first-sets                skip predictions with a first-character set that cannot match                 flag
+  regular-end-filter        advance past a scanned end only when the next character fits                  flag
+  regular-longest-end       give only the longest end of a scan that the grammar proves                   flag
+  lr0-states                recognize with LR(0) states and build the tree from them                      flag
+  lr0-check                 with lr0-states, also run the item engine and compare                         flag
+  regular-span-direct       build the tree of a scanned span from its rules with their DFA                flag
+  regular-span-direct-check with regular-span-direct, also parse each span and compare                    flag
+  recognize-only            give only whether the input parses, with no tree and no error                 flag
+  find-error                look for the error of a rejected input                                        flag
+  stop-at-dead              stop a failed parse at the first position where no item is alive, so a stream keeps the rest of its input. For a stream or a decoded input, input length then gives the read position   flag
   build-shaping             apply the trim of the grammar shaping during the tree build                   flag
   gc                        enable garbage collection                                                     flag
   gc-lag                    garbage collection lag                                                        number
   max-length                maximum input length (0 = unlimited)                                          number
-  recognize-only            give only whether the input parses, with no tree and no error                 flag
-  find-error                look for the error of a rejected input                                        flag
   measure                   measure parse time and counters, turns every measure flag on                  flag
   measure-each-pos          measure parse time at each position                                           flag
   measure-forest            measure forest building time                                                  flag
@@ -692,8 +701,6 @@ A list option can be additionally updated by `add` and `del` commands.
   debug                     print debug diagnostics                                                       flag
   error-verbosity           parse error verbosity: basic, detailed, root-cause                            text
   tree-path                 parse tree path: bintree or forest                                            text
-  regular-end-filter        advance past a scanned end only when the next character fits                  flag
-  regular-longest-end       give only the longest end of a scan that the grammar proves                   flag
 ```
 
 With `measure-counters` on, the report also gives the scopes `conjunction attempts by head`, `conjunction failures by head` and `lr0 fallback items by head`.
