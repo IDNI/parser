@@ -211,6 +211,27 @@ function(tau_deps_ensure_prefix dep script out_prefix)
 	set(${out_prefix} "${_prefix}" PARENT_SCOPE)
 endfunction()
 
+# Sets <out_id> to the store id that <script> gives for this configure. The
+# mode id computes it with no lookup, no build, no network and no store write.
+function(tau_deps_store_id dep script out_id)
+	tau_deps_producer_command(_cmd "${script}")
+	execute_process(
+		COMMAND ${_cmd} ${ARGN} -DTAU_DEP_MODE=id
+		RESULT_VARIABLE _rc
+		OUTPUT_VARIABLE _out
+		ERROR_VARIABLE _err)
+	if(NOT _rc EQUAL 0 OR NOT _out MATCHES "package prefix: ([^\n]*)")
+		message(FATAL_ERROR "cannot compute the store id of the ${dep} "
+			"package:\n${_err}${_out}")
+	endif()
+	string(STRIP "${CMAKE_MATCH_1}" _prefix)
+	get_filename_component(_entry "${_prefix}" DIRECTORY)
+	get_filename_component(_id "${_entry}" NAME)
+	set(${out_id} "${_id}" PARENT_SCOPE)
+endfunction()
+
+# find_package takes a cached <pkg>_DIR first, and a kept cache names an
+# older package.
 function(tau_deps_drop_stale_dirs prefix regex)
 	get_cmake_property(_vars CACHE_VARIABLES)
 	foreach(_var IN LISTS _vars)
