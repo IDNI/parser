@@ -16,6 +16,30 @@
 #include "cpp_keywords_parser.generated.h"
 #include "range_parser.generated.h"
 #include "non_ascii_parser.generated.h"
+#include "ranges_only_parser.generated.h"
+#include "range32_parser.generated.h"
+
+namespace char_text { using letter = char; }
+
+namespace bit_text {
+
+using bit = bool;
+
+/// One bit for each character: '1' is true.
+inline std::vector<bool> decode(idni::parser<char, bool>::input& in) {
+	if (in.eof()) return {};
+	const bool bit = in.cur() == '1';
+	in.next();
+	return { bit };
+}
+
+} // namespace bit_text
+
+#include "bits_ones_parser.generated.h"
+#include "bits_frame_parser.generated.h"
+#include "bits_alias_parser.generated.h"
+#include "terminal_alias_parser.generated.h"
+#include "char_alias_parser.generated.h"
 
 using namespace std;
 using namespace idni;
@@ -241,6 +265,70 @@ TEST_SUITE("parser_gen: code point ranges") {
 		for (const string in : { "`", "{", "\xC3\x9F", "\xC3\xA6",
 			"\xF0\x9F\x97\xBF", "\xF0\x9F\x98\x90", "#0G" })
 		{
+			CAPTURE(in);
+			CHECK_FALSE(parses(in));
+		}
+	}
+}
+
+TEST_SUITE("parser_gen: terminal types") {
+
+	TEST_CASE_TEMPLATE("the parser of a grammar with ranges only parses", P,
+		ranges_only_parser, terminal_alias_parser, char_alias_parser)
+	{
+		auto& p = P::instance();
+		auto parses = [&p](const string& in) {
+			return p.parse(in.data(), in.size()).found;
+		};
+		for (const string in : { "a", "aZ", "Zz" }) {
+			CAPTURE(in);
+			CHECK(parses(in));
+		}
+		for (const string in : { "", "a1", "_" }) {
+			CAPTURE(in);
+			CHECK_FALSE(parses(in));
+		}
+	}
+
+	TEST_CASE("a parser of --terminal-type char32_t reads code points") {
+		auto& p = range32_parser::instance();
+		auto parses = [&p](const string& in) {
+			return p.parse(in.data(), in.size()).found;
+		};
+		for (const string in : { "a", "\xC3\xA0", "\xF0\x9F\x98\x80" }) {
+			CAPTURE(in);
+			CHECK(parses(in));
+		}
+		CHECK_FALSE(parses("\xC3\xA6"));
+	}
+
+	TEST_CASE("a parser of --terminal-type bool reads bits") {
+		auto& p = bits_ones_parser::instance();
+		auto parses = [&p](const string& in) {
+			return p.parse(in.data(), in.size()).found;
+		};
+		for (const string in : { "1", "111" }) {
+			CAPTURE(in);
+			CHECK(parses(in));
+		}
+		for (const string in : { "", "0", "101" }) {
+			CAPTURE(in);
+			CHECK_FALSE(parses(in));
+		}
+	}
+
+	TEST_CASE_TEMPLATE("a parser of --terminal-type bool tells 0 from 1", P,
+		bits_frame_parser, bits_alias_parser)
+	{
+		auto& p = P::instance();
+		auto parses = [&p](const string& in) {
+			return p.parse(in.data(), in.size()).found;
+		};
+		for (const string in : { "101", "1001" }) {
+			CAPTURE(in);
+			CHECK(parses(in));
+		}
+		for (const string in : { "", "11", "111", "10" }) {
 			CAPTURE(in);
 			CHECK_FALSE(parses(in));
 		}

@@ -78,7 +78,7 @@ utf8_4    => '\xF0' '\x90'..'\xBF' utf8_tail utf8_tail
 utf8_char => utf8_1 | utf8_2 | utf8_3 | utf8_4.
 ```
 In a grammar with `char32_t` terminals, `'\x80'` is the code point U+0080.
-The `tgf` tool uses `char32_t` terminals in `parse` and `repl`, and in `gen` with `--utf8`. `gen` with no `--utf8` makes a parser with `char` terminals.
+The `tgf` tool uses `char32_t` terminals in `parse` and `repl`, and in `gen` with `--terminal-type char32_t` or `--utf8`. By default, `gen` makes a parser with `char` terminals.
 
 These are errors, and the load gives no grammar. Each error names the range in the label `value`, and its line and its column.
 - The first end is above the second end.

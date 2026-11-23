@@ -74,14 +74,15 @@ inline const option_set& tgf_option_set() {
 				"tgf serve", { { "repl" } }, false },
 
 			{ "char-type", "generator", std::string("char"),
-				"input character type (e.g. char, char32_t)",
+				"input character type: char or an alias of char",
 				{ { "gen", 'C' } } },
 			{ "terminal-type", "generator", std::string("char"),
-				"terminal character type (e.g. char, char32_t)",
+				"terminal character type: char, char32_t, bool or an alias",
 				{ { "gen", 'T' } } },
 			{ "utf8", "generator", false,
 				"shorthand: --char-type char --terminal-type char32_t "
-				"with utf8 recoders", { { "gen", 'U' } } },
+				"with utf8 recoders, wins over the two options",
+				{ { "gen", 'U' } } },
 			{ "name", "generator", std::string(),
 				"name of the generated parser struct",
 				{ { "gen", 'n' } } },

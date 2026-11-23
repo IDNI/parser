@@ -10,6 +10,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <tuple>
@@ -1485,6 +1486,25 @@ static bool write_gen_extras(const tgf_tool& tool,
 	return true;
 }
 
+/// True when @p type names a standard type with which no parse compiles.
+/// Only the C++ compiler knows an alias, so each other name is usable.
+static bool is_unusable_gen_type(const string& type,
+	const std::set<std::string_view>& usable)
+{
+	static const std::set<std::string_view> standard{
+		"bool", "char", "char16_t", "char32_t", "char8_t", "const",
+		"double", "float", "int", "long", "short", "signed", "unsigned",
+		"void", "volatile", "wchar_t", "std::byte", "std::int8_t",
+		"std::int16_t", "std::int32_t", "std::int64_t", "std::uint8_t",
+		"std::uint16_t", "std::uint32_t", "std::uint64_t" };
+	std::istringstream is(type);
+	vector<string> words;
+	for (string word; is >> word; ) words.push_back(word);
+	if (words.size() == 1 && usable.contains(words.front())) return false;
+	return std::ranges::all_of(words, [](const string& word) {
+		return standard.contains(word); });
+}
+
 static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	bintree<format::json::node>::gc_pause pause;
 	const bool json = idni::options().get<bool>("json");
@@ -1502,7 +1522,7 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	diagnostics::report rep = re.take_report();
 	diagnostics::result<vector<string>> gr;
 	// gen loads the source again with the terminals of the generated
-	// parser: a --utf8 parser reads code points, so a range keeps them
+	// parser: a char32_t parser reads code points, so a range keeps them
 	auto generate = [&]<typename T>() {
 		nonterminals<char, T> nts;
 		// the texts of the load, so gen reads no file
@@ -1535,7 +1555,31 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 			gr = generate_parser_cpp(re.filename(), g, tool.gen);
 		return true;
 	};
-	if (!(tool.gen.utf8 ? generate.template operator()<char32_t>()
+	// --utf8 sets both types of the generated parser
+	auto trim_type = [](string& s) {
+		const auto a = s.find_first_not_of(' ');
+		if (a == string::npos) { s.clear(); return; }
+		s = s.substr(a, s.find_last_not_of(' ') - a + 1);
+	};
+	if (!tool.gen.utf8) trim_type(tool.gen.terminal_type),
+		trim_type(tool.gen.char_type);
+	const string tt = tool.gen.utf8 ? "char32_t" : tool.gen.terminal_type;
+	const string ct = tool.gen.utf8 ? "char" : tool.gen.char_type;
+	const bool wide = tt == "char32_t";
+	bool usable = true;
+	auto refuse = [&](std::string_view message, const string& type) {
+		rep.error(diagnostics::code::invalid_argument, message,
+			{ { parser_strings::label::value, type } });
+		usable = false;
+	};
+	// the header writes its names and values as strings of char
+	if (is_unusable_gen_type(ct, { "char" }))
+		refuse(parser_strings::messages::gen_char_type_unusable, ct);
+	if (is_unusable_gen_type(tt, { "char", "char32_t", "bool" }))
+		refuse(parser_strings::messages::gen_terminal_type_unusable, tt);
+	if (!usable) return fail(rep);
+	// a bit grammar writes its bits as the bytes 0 and 1, so it loads as char
+	if (!(wide ? generate.template operator()<char32_t>()
 		: generate.template operator()<char>())) return fail(rep);
 	rep.append(gr.report());
 	const bool ok = gr.has_value()

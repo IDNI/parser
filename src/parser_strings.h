@@ -344,6 +344,12 @@ struct messages {
 	static constexpr sv builders_skip_dynamic =
 		"The builders make no function for a @dynamic rule";
 	static constexpr sv empty_grammar = "The grammar has no production";
+	static constexpr sv gen_terminal_type_unusable =
+		"A parse with this terminal type does not compile. "
+		"Use char, char32_t, bool or an alias";
+	static constexpr sv gen_char_type_unusable =
+		"A parse with this char type does not compile. "
+		"Use char or an alias of char";
 	static constexpr sv highlight_option_needs_own_grammar =
 		"Only a highlighter that compiles its own grammar sets an option";
 	// character class load errors

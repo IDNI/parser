@@ -1,0 +1,4 @@
+# Ranges only: no production reads a plain terminal.
+
+start  => letter+.
+letter => 'a'..'z' | 'A'..'Z'.
