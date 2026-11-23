@@ -36,7 +36,7 @@ inline std::vector<terminal_type>& terminals() {
 	static std::vector<terminal_type> v{
 	U'\0', U' ', U'\t', U'\r', U'\n', U't', U'r', U'u', U'e', 
 	U'f', U'a', U'l', U's', U'n', U'N', U'I', U'i', U'y', U'-', 
-	U'0', U'.', U'E', U'+', U'"', U'\\', U'', U'/', U'b', U'[', 
+	U'0', U'.', U'E', U'+', U'"', U'\\', U'\x7F', U'/', U'b', U'[', 
 	U']', U',', U'{', U'}', U':', 
 };
 	return v;

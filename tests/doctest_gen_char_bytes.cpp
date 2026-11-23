@@ -1,9 +1,9 @@
 // To view the license please visit
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
-// The generated headers of a byte grammar with a UTF-8 terminal hold no byte
-// from 0x80 up, so they compile with -Werror. The generated parser gives the
-// results of the grammar text.
+// A generated header writes each byte from 0x80 up, each control byte and
+// U+007F as an escape, so it compiles with -Werror. The generated parser
+// gives the results of the grammar text.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
@@ -16,6 +16,8 @@
 #include "use_file_char_parser_builders.generated.h"
 #include "use_file_char_parser_ast.generated.h"
 #include "use_file_char_parser_printer.generated.h"
+#include "control_char_parser.generated.h"
+#include "control_u8_parser.generated.h"
 
 using namespace std;
 using namespace idni;
@@ -101,4 +103,36 @@ TEST_CASE("the generated headers of a byte grammar hold no byte from 0x80") {
 		+ "/use_file_char_parser.generated.h");
 	CHECK(h.find("'\\xF0', ") != string::npos);
 	CHECK(h.find("'\\xF0' '\\x9F' '\\x98' '\\x80'.") != string::npos);
+}
+
+TEST_CASE("a generated header holds no raw control byte and no raw 0x7F") {
+	for (const string name : { "control_char_parser", "control_u8_parser" })
+	{
+		const string path = string(GEN_DIR) + "/" + name + ".generated.h";
+		const string h = read_file(path);
+		REQUIRE_MESSAGE(!h.empty(), path);
+		size_t raw = 0;
+		for (const char c : h) {
+			const auto b = (unsigned char)c;
+			if ((b < 0x20 && b != '\t' && b != '\n') || b == 0x7F)
+				++raw;
+		}
+		CHECK_MESSAGE(raw == 0, path);
+	}
+	const string h8 = read_file(string(GEN_DIR)
+		+ "/control_u8_parser.generated.h");
+	CHECK(h8.find("U'\\0', U'\\x1', U'\\x1B', U'\\x7F', ") != string::npos);
+	const string h = read_file(string(GEN_DIR)
+		+ "/control_char_parser.generated.h");
+	CHECK(h.find("'\\0', '\\x1', '\\x1B', '\\x7F', ") != string::npos);
+}
+
+TEST_CASE("a generated parser takes the control bytes") {
+	const string in = "\x01\x1b\x7f\x02\x1f";
+	CHECK(parse_from(control_char_parser::instance(), "start", in).found);
+	CHECK_FALSE(parse_from(control_char_parser::instance(), "start",
+		"\x02").found);
+	auto& u8 = control_u8_parser::instance();
+	CHECK(u8.parse(in.data(), in.size()).found);
+	CHECK_FALSE(u8.parse("\x1f", 1).found);
 }

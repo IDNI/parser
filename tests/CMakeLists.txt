@@ -1153,6 +1153,22 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 		WORKING_DIRECTORY "${_gen_src}"
 		DEPENDS "${_gen_src}/main.tgf" "${_gen_src}/lib/escapes.tgf" tgf
 		VERBATIM)
+	# the control bytes in a byte grammar and in a code point grammar
+	set(_ctl_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/gen_control_bytes.tgf")
+	foreach(_ctl_name IN ITEMS control_char_parser control_u8_parser)
+		set(_ctl_opts "")
+		if(_ctl_name STREQUAL "control_u8_parser")
+			set(_ctl_opts --utf8)
+		endif()
+		set(_ctl_h "${_gen_dir}/${_ctl_name}.generated.h")
+		add_custom_command(
+			OUTPUT  "${_ctl_h}"
+			COMMAND $<TARGET_FILE:tgf> "${_ctl_tgf}" gen ${_ctl_opts}
+				--name ${_ctl_name} --output-dir "${_gen_dir}"
+			DEPENDS "${_ctl_tgf}" tgf
+			VERBATIM)
+		list(APPEND _outs "${_ctl_h}")
+	endforeach()
 	add_executable(${N} "${N}.cpp" ${_outs})
 	tauparser_setup(${N} PRIVATE "")
 	if(TAU_PARSER_IS_GNU_OR_CLANG)

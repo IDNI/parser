@@ -66,7 +66,7 @@ std::string cpp_char_constant(T ch, const std::string& U) {
 	case '\\': body = "\\\\"; break;
 	case '\'': body = "\\'";  break;
 	default:
-		if (cp < 0x20 || cp >= 0x80) {
+		if (cp < 0x20 || cp >= 0x7F) {
 			char tmp[16];
 			std::snprintf(tmp, sizeof tmp, "\\x%X",
 				static_cast<unsigned>(cp));
@@ -1018,7 +1018,8 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			enum_names, tgf_filename_stripped, guard, r.report());
 		if (r.has_error()) return r;
 	}
-	std::ofstream os(header);
+	// a generated file has the same LF line ends on each system
+	std::ofstream os(header, std::ios::binary);
 	if (!os) return file_error(messages::cannot_open_file, header);
 	os <<	"// This file is generated from a file " <<
 					ascii_comment(tgf_filename_stripped) << " by\n"
@@ -1230,7 +1231,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	if (opt.builders) {
 		const std::string path = opt.output_dir + opt.name
 			+ "_builders.generated.h";
-		std::ofstream bs(path);
+		std::ofstream bs(path, std::ios::binary);
 		if (!bs) return file_error(messages::cannot_open_file, path);
 		bs << builders_header(g, gi, opt, enum_names, U,
 			tgf_filename_stripped, guard, r.report());
@@ -1241,7 +1242,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	if (opt.ast) {
 		const std::string path = opt.output_dir + opt.name
 			+ "_ast.generated.h";
-		std::ofstream as(path);
+		std::ofstream as(path, std::ios::binary);
 		if (!as) return file_error(messages::cannot_open_file, path);
 		as << ast_text;
 		as.close();
@@ -1251,7 +1252,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	if (opt.printer) {
 		const std::string path = opt.output_dir + opt.name
 			+ "_printer.generated.h";
-		std::ofstream ps(path);
+		std::ofstream ps(path, std::ios::binary);
 		if (!ps) return file_error(messages::cannot_open_file, path);
 		ps << printer_header(g, opt, enum_names, U,
 			tgf_filename_stripped, guard);
@@ -1264,7 +1265,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	// companion translation unit holding the grammar table, compiled once
 	const std::string cpp_name = opt.name + ".generated.cpp";
 	const std::string source = opt.output_dir + cpp_name;
-	std::ofstream cs(source);
+	std::ofstream cs(source, std::ios::binary);
 	if (!cs) return file_error(messages::cannot_open_file, source);
 	cs <<	"// This file is generated from a file " <<
 					ascii_comment(tgf_filename_stripped) << " by\n"
