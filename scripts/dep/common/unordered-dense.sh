@@ -121,13 +121,7 @@ dep_require_file_target unordered-dense
 dep_require_target_host dep-unordered-dense "${DEP_TARGET:-$(dep_host_target)}"
 
 mode="$(dep_var TAU_DEP_MODE producer)"
-case "$mode" in
-	producer|consumer) ;;
-	*)
-		echo "dep-unordered-dense: -DTAU_DEP_MODE must be producer or consumer, got '${mode}'" >&2
-		exit 2
-		;;
-esac
+dep_require_mode dep-unordered-dense "$mode" || exit 2
 
 UNORDERED_DENSE_REPO="$(dep_var UNORDERED_DENSE_REPO "$UNORDERED_DENSE_DEFAULT_REPO")"
 UNORDERED_DENSE_COMMIT="$(dep_var UNORDERED_DENSE_COMMIT "$UNORDERED_DENSE_DEFAULT_COMMIT")"

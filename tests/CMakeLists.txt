@@ -1179,6 +1179,14 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/parser-licenses-self-check.sh"
 			"${CMAKE_COMMAND}" "${CMAKE_GENERATOR}")
+	# A cached store prefix follows the store id of its recipe, with a stub
+	# recipe and a build-local store.
+	add_test(NAME store_prefix_identity
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/store-prefix-identity"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/store-prefix-identity-self-check.cmake")
 	# Transport round-trip and its failure paths: export, import, verify, a
 	# forced mode loss, a truncated archive, a content corruption, and a missing
 	# expected entry.

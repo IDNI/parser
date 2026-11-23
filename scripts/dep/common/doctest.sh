@@ -89,13 +89,7 @@ dep_require_file_target doctest
 dep_require_target_host dep-doctest "${DEP_TARGET:-$(dep_host_target)}"
 
 mode="$(dep_var TAU_DEP_MODE producer)"
-case "$mode" in
-	producer|consumer) ;;
-	*)
-		echo "dep-doctest: -DTAU_DEP_MODE must be producer or consumer, got '${mode}'" >&2
-		exit 2
-		;;
-esac
+dep_require_mode dep-doctest "$mode" || exit 2
 
 DOCTEST_URL="$(dep_var DOCTEST_URL "$DOCTEST_URL_DEFAULT")"
 DOCTEST_SHA256="$(dep_var DOCTEST_SHA256 "$DOCTEST_SHA256_DEFAULT")"
