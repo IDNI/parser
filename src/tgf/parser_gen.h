@@ -14,6 +14,7 @@
 #include "parser.h"
 #include "grammar_inspector.h"
 #include "utility/escapes.h"
+#include "utility/filesystem.h"
 #include "generator_names.h"
 #include "ast_gen.h"
 
@@ -685,12 +686,12 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		return p;
 	};
 	auto strip_path = [](const std::string& p) {
-		auto pos = p.rfind('/');
-		return (pos == std::string::npos) ? p : p.substr(pos + 1);
+		return fs::to_utf8(
+			std::filesystem::path(fs::to_path(p)).filename().native());
 	};
 	auto strip_filename = [](const std::string& p) {
-		auto pos = p.rfind('/');
-		return (pos == std::string::npos) ? "" : p.substr(0, pos);
+		return fs::to_utf8(
+			std::filesystem::path(fs::to_path(p)).parent_path().native());
 	};
 	auto strip_ext = [](const std::string& p) {
 		auto pos = p.rfind('.');
@@ -701,8 +702,10 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	std::string basename = strip_ext(strip_path(tgf_filename_stripped));
 	if (opt.name.size() == 0) opt.name = basename + "_parser";
 	if (opt.output_dir.size() == 0) opt.output_dir = strip_filename(tgf_filename);
-	if (opt.output_dir.size() && opt.output_dir.back() != '/')
-		opt.output_dir += '/';
+	// "C:" of Windows has no file name: it is the current folder of that
+	// drive, and a separator after it would make it the root
+	std::filesystem::path output_folder(fs::to_path(opt.output_dir));
+	if (output_folder.has_filename()) output_folder /= "";
 	if (opt.output.size() == 0) opt.output = opt.name + ".generated.h";
 	if (opt.utf8) {
 		opt.char_type = "char";
@@ -711,7 +714,17 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		if (opt.encoder.empty()) opt.encoder = "idni::u32_to_utf8_conv";
 	}
 
-	const std::string header = opt.output_dir + opt.output;
+	const auto output_path = [&output_folder](const std::string& p) {
+		return fs::to_utf8(fs::beside(output_folder.native(),
+			fs::to_path(p)));
+	};
+	// a std::string name would be read in the system code page on Windows,
+	// and the binary mode gives the same LF line ends on each system
+	const auto open_output = [](const std::string& p) {
+		return std::ofstream(std::filesystem::path(fs::to_path(p)),
+			std::ios::binary);
+	};
+	const std::string header = output_path(opt.output);
 
 	// convert name to upper case and append __PARSER_GEN_H__ as a guard at the begining
 	std::string guard = opt.name;
@@ -1018,8 +1031,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			enum_names, tgf_filename_stripped, guard, r.report());
 		if (r.has_error()) return r;
 	}
-	// a generated file has the same LF line ends on each system
-	std::ofstream os(header, std::ios::binary);
+	std::ofstream os = open_output(header);
 	if (!os) return file_error(messages::cannot_open_file, header);
 	os <<	"// This file is generated from a file " <<
 					ascii_comment(tgf_filename_stripped) << " by\n"
@@ -1229,9 +1241,9 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 
 	std::vector<std::string> files{ header };
 	if (opt.builders) {
-		const std::string path = opt.output_dir + opt.name
-			+ "_builders.generated.h";
-		std::ofstream bs(path, std::ios::binary);
+		const std::string path = output_path(opt.name
+			+ "_builders.generated.h");
+		std::ofstream bs = open_output(path);
 		if (!bs) return file_error(messages::cannot_open_file, path);
 		bs << builders_header(g, gi, opt, enum_names, U,
 			tgf_filename_stripped, guard, r.report());
@@ -1240,9 +1252,9 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		files.push_back(path);
 	}
 	if (opt.ast) {
-		const std::string path = opt.output_dir + opt.name
-			+ "_ast.generated.h";
-		std::ofstream as(path, std::ios::binary);
+		const std::string path = output_path(opt.name
+			+ "_ast.generated.h");
+		std::ofstream as = open_output(path);
 		if (!as) return file_error(messages::cannot_open_file, path);
 		as << ast_text;
 		as.close();
@@ -1250,9 +1262,9 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		files.push_back(path);
 	}
 	if (opt.printer) {
-		const std::string path = opt.output_dir + opt.name
-			+ "_printer.generated.h";
-		std::ofstream ps(path, std::ios::binary);
+		const std::string path = output_path(opt.name
+			+ "_printer.generated.h");
+		std::ofstream ps = open_output(path);
 		if (!ps) return file_error(messages::cannot_open_file, path);
 		ps << printer_header(g, opt, enum_names, U,
 			tgf_filename_stripped, guard);
@@ -1264,8 +1276,8 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 
 	// companion translation unit holding the grammar table, compiled once
 	const std::string cpp_name = opt.name + ".generated.cpp";
-	const std::string source = opt.output_dir + cpp_name;
-	std::ofstream cs(source, std::ios::binary);
+	const std::string source = output_path(cpp_name);
+	std::ofstream cs = open_output(source);
 	if (!cs) return file_error(messages::cannot_open_file, source);
 	cs <<	"// This file is generated from a file " <<
 					ascii_comment(tgf_filename_stripped) << " by\n"
