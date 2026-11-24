@@ -375,6 +375,13 @@ diagnostics::result<typename dynamic_codec<C>::values>
 		auto& vals = out[from_str<C>(name)];
 		// `name=` declares the name and gives it no value
 		if (eq + 1 == entry.size()) continue;
+		if (utf8 && !is_valid_utf8(std::string_view(entry).substr(eq + 1)))
+		{
+			r.report().error(diagnostics::code::invalid_argument,
+				parser_strings::messages::dynamic_invalid_utf8,
+				{{ parser_strings::label::name, name }});
+			continue;
+		}
 		auto val = from_str<C>(entry.substr(eq + 1));
 		if (std::find(vals.begin(), vals.end(), val) == vals.end())
 			vals.push_back(std::move(val));
