@@ -22,6 +22,7 @@
 #include "quiet_doctest.h"
 #include "debug_skip.h"
 #include "parser.h"
+#include "recoders.h"
 
 using namespace std;
 using namespace idni;
@@ -1313,5 +1314,271 @@ TEST_SUITE("dynamic grow: derive_all skips retired productions") {
 			if (l == type_name_l && sp[0] == 0 && sp[1] == 1)
 				found = true;
 		CHECK_FALSE(found);
+	}
+}
+
+namespace {
+	// The input of a grammar with C = char and T = char32_t holds one
+	// terminal for each code point, so a dynamic value must decode too.
+	struct utf8_fixture {
+		using G = grammar<char, char32_t>;
+		nonterminals<char, char32_t> nts;
+		prods<char, char32_t> ps, start, def, chars, alpha;
+		char_class_fns<char32_t> cc;
+		G g;
+		lit<char, char32_t> type_name_l;
+		parser<char, char32_t>::options popt;
+
+		utf8_fixture(G::options gopt = {},
+			diagnostics::report* diag = nullptr) :
+			start(nts("start")), def(nts("def")), chars(nts("chars")),
+			alpha(nts("alpha")),
+			cc(predefined_char_classes<char, char32_t>({ "alpha" },
+				nts)),
+			g(nts, build_ps(), start, cc, std::move(gopt), diag),
+			popt(default_parser_options<char, char32_t>())
+		{
+			type_name_l = g.nt("type_name");
+			popt.dynamic_grow_nts = { { g.nt("def").n(),
+				g.nt("chars").n() } };
+		}
+
+		prods<char, char32_t> build_ps() {
+			ps(start, def);
+			ps(def, prods<char, char32_t>(string("t ")) + chars
+				+ U'=' + U'X');
+			ps(chars, alpha);
+			ps(chars, chars + alpha);
+			return ps;
+		}
+
+		parser<char, char32_t>::result probe(parser<char, char32_t>& p,
+			const string& text, dynamic_context<char>* ctx = nullptr)
+		{
+			parser<char, char32_t>::parse_options o;
+			o.start = type_name_l.n();
+			o.dynamic_ctx = ctx;
+			return p.parse(text.c_str(), text.size(), o);
+		}
+		bool probes_ok(parser<char, char32_t>& p, const string& text,
+			dynamic_context<char>* ctx = nullptr)
+		{
+			return probe(p, text, ctx).found;
+		}
+		size_t type_name_prods() {
+			return g.prod_ids_of_literal(type_name_l).size();
+		}
+	};
+
+	void check_invalid_utf8(const diagnostics::report& rep) {
+		REQUIRE(rep.has_error());
+		CHECK(rep.first_error_code() == diagnostics::code::invalid_argument);
+		CHECK(rep.first_error_message()
+			== parser_strings::messages::dynamic_invalid_utf8);
+	}
+
+	const vector<string> utf8_values = {
+		"Point",              // ASCII
+		"\xC3\xA9",           // U+00E9, 2 bytes
+		"\xE2\x82\xAC",       // U+20AC, 3 bytes
+		"\xF3\xB0\x9C\x80",   // U+F0700, 4 bytes
+		"x\xC3\xA9\xE2\x82\xAC\xF3\xB0\x9C\x80" // mixed
+	};
+	const vector<string> invalid_utf8_values = {
+		"\xC3",               // truncated lead
+		"\xC3\x28",           // bad continuation
+		"\xFF",               // never a lead
+		"\xED\xA0\x80",       // surrogate U+D800
+		"\xE0\x80\xAF",       // overlong form of U+002F
+		"\xF4\x90\x80\x80"    // above U+10FFFF
+	};
+}
+
+TEST_SUITE("dynamic grow: a char32_t grammar decodes a UTF-8 value") {
+
+	TEST_CASE("a pending value parses its text") {
+		utf8_fixture f;
+		parser<char, char32_t> p(f.g, f.popt);
+		for (const auto& v : utf8_values) {
+			CAPTURE(v);
+			REQUIRE(f.g.add_dynamic_production_from(f.type_name_l, v)
+				.has_value());
+			CHECK(f.probes_ok(p, v));
+		}
+	}
+
+	TEST_CASE("a committed value parses its text") {
+		utf8_fixture f;
+		parser<char, char32_t> p(f.g, f.popt);
+		dynamic_context<char> ctx;
+		for (const auto& v : utf8_values)
+			ctx.values[f.type_name_l.n()].insert(v);
+		for (const auto& v : utf8_values) {
+			CAPTURE(v);
+			auto r = f.probe(p, v, &ctx);
+			CHECK(r.found);
+			CHECK_FALSE(r.has_error());
+		}
+	}
+
+	TEST_CASE("a pending value that is not valid UTF-8 adds no "
+		"production")
+	{
+		utf8_fixture f;
+		const size_t size = f.g.size();
+		for (const auto& v : invalid_utf8_values) {
+			CAPTURE(v);
+			diagnostics::report rep;
+			CHECK_FALSE(f.g.add_dynamic_production_from(f.type_name_l,
+				v, &rep).has_value());
+			CHECK(f.g.size() == size);
+			check_invalid_utf8(rep);
+		}
+		CHECK_FALSE(f.g.has_pending_dynamic());
+	}
+
+	TEST_CASE("a committed value that is not valid UTF-8 adds no "
+		"production, and the parse reports it")
+	{
+		utf8_fixture f;
+		parser<char, char32_t> p(f.g, f.popt);
+		const size_t size = f.g.size();
+		dynamic_context<char> ctx;
+		for (const auto& v : invalid_utf8_values)
+			ctx.values[f.type_name_l.n()].insert(v);
+		for (const auto& v : invalid_utf8_values) {
+			CAPTURE(v);
+			auto r = f.probe(p, v, &ctx);
+			CHECK_FALSE(r.found);
+			check_invalid_utf8(r.report());
+		}
+		CHECK(f.g.size() == size);
+	}
+
+	TEST_CASE("an invalid committed value does not make the parse of a "
+		"valid one fail")
+	{
+		utf8_fixture f;
+		parser<char, char32_t> p(f.g, f.popt);
+		dynamic_context<char> ctx;
+		ctx.values[f.type_name_l.n()] = { "\xC3\xA9", "\xC3" };
+		auto r = f.probe(p, "\xC3\xA9", &ctx);
+		CHECK(r.found);
+		check_invalid_utf8(r.report());
+		CHECK(f.type_name_prods() == 1);
+	}
+
+	TEST_CASE("a host value of add_dynamic parses its text") {
+		utf8_fixture f;
+		REQUIRE(f.g.add_dynamic("type_name", utf8_values).has_value());
+		parser<char, char32_t> p(f.g, f.popt);
+		for (const auto& v : utf8_values) {
+			CAPTURE(v);
+			CHECK(f.probes_ok(p, v));
+		}
+	}
+
+	TEST_CASE("a host value of the option dynamic of the constructor "
+		"parses its text")
+	{
+		utf8_fixture::G::options gopt;
+		gopt.dynamic = { { "type_name", utf8_values } };
+		diagnostics::report rep;
+		utf8_fixture f(gopt, &rep);
+		CHECK_FALSE(rep.has_error());
+		parser<char, char32_t> p(f.g, f.popt);
+		for (const auto& v : utf8_values) {
+			CAPTURE(v);
+			CHECK(f.probes_ok(p, v));
+		}
+	}
+
+	TEST_CASE("a host value of a set of the option dynamic parses its "
+		"text")
+	{
+		options_repository repo;
+		options_scope scope(repo);
+		utf8_fixture f;
+		REQUIRE(f.g.bind_options().has_value());
+		option_list entries;
+		for (const auto& v : utf8_values)
+			entries.push_back("type_name=" + v);
+		REQUIRE(repo.set("dynamic", option_value{ entries }).has_value());
+		parser<char, char32_t> p(f.g, f.popt);
+		for (const auto& v : utf8_values) {
+			CAPTURE(v);
+			CHECK(f.probes_ok(p, v));
+		}
+	}
+
+	TEST_CASE("add_dynamic with a value that is not valid UTF-8 gives "
+		"the error and adds no production")
+	{
+		utf8_fixture f;
+		const size_t size = f.g.size();
+		for (const auto& v : invalid_utf8_values) {
+			CAPTURE(v);
+			auto r = f.g.add_dynamic("type_name", { "Point", v });
+			CHECK_FALSE(r.has_value());
+			check_invalid_utf8(r.report());
+			CHECK(f.g.size() == size);
+		}
+		CHECK_FALSE(f.g.opt().dynamic.contains("type_name"));
+	}
+
+	TEST_CASE("the constructor erases a value of the option dynamic that "
+		"is not valid UTF-8, with the error")
+	{
+		utf8_fixture::G::options gopt;
+		vector<string> values = invalid_utf8_values;
+		values.push_back("Point");
+		gopt.dynamic = { { "type_name", values } };
+		diagnostics::report rep;
+		utf8_fixture f(gopt, &rep);
+		check_invalid_utf8(rep);
+		CHECK(f.g.opt().dynamic.at("type_name")
+			== vector<string>{ "Point" });
+		CHECK(f.type_name_prods() == 1);
+		parser<char, char32_t> p(f.g, f.popt);
+		CHECK(f.probes_ok(p, "Point"));
+	}
+
+	TEST_CASE("a set of the option dynamic with a value that is not "
+		"valid UTF-8 gives the error and changes nothing")
+	{
+		options_repository repo;
+		options_scope scope(repo);
+		utf8_fixture f;
+		REQUIRE(f.g.bind_options().has_value());
+		const size_t size = f.g.size();
+		for (const auto& v : invalid_utf8_values) {
+			CAPTURE(v);
+			auto r = repo.set("dynamic", option_value{
+				option_list{ "type_name=Point", "type_name=" + v } });
+			CHECK_FALSE(r.has_value());
+			check_invalid_utf8(r.report());
+			CHECK(f.g.size() == size);
+		}
+		CHECK_FALSE(f.g.opt().dynamic.contains("type_name"));
+	}
+
+	TEST_CASE("a set_text of the option dynamic with a value that is not "
+		"valid UTF-8 gives the error and changes nothing")
+	{
+		options_repository repo;
+		options_scope scope(repo);
+		utf8_fixture f;
+		REQUIRE(f.g.bind_options().has_value());
+		const size_t size = f.g.size();
+		for (const auto& v : invalid_utf8_values) {
+			CAPTURE(v);
+			auto r = repo.set_text("dynamic",
+				"type_name=Point, type_name=" + v);
+			CHECK_FALSE(r.has_value());
+			check_invalid_utf8(r.report());
+			CHECK(f.g.size() == size);
+			CHECK(f.type_name_prods() == 0);
+		}
+		CHECK_FALSE(f.g.opt().dynamic.contains("type_name"));
 	}
 }

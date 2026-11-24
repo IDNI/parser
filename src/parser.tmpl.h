@@ -2394,7 +2394,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// hook added outside dynamic_grow_nts firing still gets decided.
 	dynamic_context<C>* dyn_ctx = po.dynamic_ctx ? po.dynamic_ctx
 		: &internal_dynamic_ctx;
-	if (!o.dynamic_grow_nts.empty()) g.sync_dynamic_context(*dyn_ctx);
+	if (!o.dynamic_grow_nts.empty())
+		if (auto s = g.sync_dynamic_context(*dyn_ctx); s.has_error())
+			report_.append(std::move(s).report());
 
 	lit<C, T> start_lit;
 	bool too_long = false, error_replay = false;
