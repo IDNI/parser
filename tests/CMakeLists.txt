@@ -594,7 +594,7 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 	target_include_directories(repl_ftxui_async_fixture PRIVATE
 		"${PROJECT_SOURCE_DIR}/src")
 	target_link_libraries(repl_ftxui_async_fixture PRIVATE
-		ftxui::component Threads::Threads)
+		ftxui::component Threads::Threads ${CMAKE_DL_LIBS})
 	# assert on, so the thread check of the REPL worker fails in each build
 	target_compile_options(repl_ftxui_async_fixture PRIVATE -UNDEBUG)
 	# A Windows host pipes through PowerShell, which writes the mark itself.

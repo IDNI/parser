@@ -38,7 +38,10 @@
 #include <ftxui/component/loop.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/string.hpp>
+#include <ftxui/screen/terminal.hpp>
 
+#include "characters.h"
 #include "options.h"
 #include "repl_ftxui.h"
 #include "term.h"
@@ -381,17 +384,130 @@ static inline void pad_scroll_rows(size_t newlines, size_t moveup) {
 	if (moveup > 0) std::cout << "\033[" << moveup << "A";
 }
 
-// Character count of s with ANSI SGR sequences (as ansi_to_element parses) excluded.
-static inline size_t visible_width(const std::string& s) {
-	size_t n = 0;
-	for (size_t i = 0; i < s.size();) {
-		if (s[i] == '\033' && i + 1 < s.size() && s[i + 1] == '[') {
-			i += 2;
-			while (i < s.size() && s[i] != 'm') ++i;
-			if (i < s.size()) ++i;
-		} else ++n, ++i;
+// One character of a prompt with its combining characters, or one ANSI SGR
+// sequence, which takes no column. FTXUI and a terminal decode invalid UTF-8
+// in different ways, so each such byte becomes U+FFFD.
+struct prompt_cell {
+	std::string text;
+	size_t width;
+
+	bool is_sgr() const { return text[0] == '\033'; }
+	bool is_slash() const { return text == "/" || text == "\\"; }
+};
+
+static inline std::vector<prompt_cell> prompt_cells(const std::string& s) {
+	std::vector<prompt_cell> cells;
+	for (size_t i = 0, end; i < s.size(); i = end) {
+		end = i + 1;
+		if (s[i] == '\033' && end < s.size() && s[end] == '[') {
+			end = std::min(s.find('m', end), s.size() - 1) + 1;
+			cells.push_back({ s.substr(i, end - i), 0 });
+			continue;
+		}
+		char32_t ch;
+		const size_t size = peek_codepoint(
+			reinterpret_cast<const utf8char*>(s.data()) + i,
+			s.size() - i, ch);
+		std::string text = "\xEF\xBF\xBD";
+		if (size != SIZE_MAX) text = s.substr(i, size), end = i + size;
+		const size_t width = static_cast<size_t>(ftxui::string_width(text));
+		if (width == 0 && !cells.empty() && cells.back().width)
+			cells.back().text += text;
+		else cells.push_back({ std::move(text), width });
 	}
-	return n;
+	return cells;
+}
+
+static inline size_t cells_width(const std::vector<prompt_cell>& cells,
+	size_t from, size_t to)
+{
+	size_t width = 0;
+	for (size_t i = from; i < to; ++i) width += cells[i].width;
+	return width;
+}
+
+static inline size_t visible_width(const std::string& s) {
+	const auto cells = prompt_cells(s);
+	return cells_width(cells, 0, cells.size());
+}
+
+static constexpr std::string_view prompt_cut_mark = "...";
+
+// Puts the mark in the place of the cells [from, to). The SGR sequences stay,
+// so the rest keeps its colors.
+static inline std::string cut_cells(const std::vector<prompt_cell>& cells,
+	size_t from, size_t to, std::string_view mark)
+{
+	std::string s;
+	for (size_t i = 0; i < cells.size(); ++i) {
+		if (i == from) s += mark;
+		if (i < from || i >= to || cells[i].is_sgr()) s += cells[i].text;
+	}
+	return s;
+}
+
+// Cuts folders out of the quoted path, so its width gets closer to @p max.
+// The file name goes last, because it tells more than its folders.
+static inline std::string shorten_quoted_path(const std::string& prompt,
+	size_t max)
+{
+	const auto cells = prompt_cells(prompt);
+	const auto is_quote = [](const prompt_cell& c) { return c.text == "\""; };
+	const auto open = std::find_if(cells.begin(), cells.end(), is_quote);
+	if (open == cells.end()) return prompt;
+	const size_t from = static_cast<size_t>(open - cells.begin()) + 1;
+	size_t end = cells.size();
+	while (!is_quote(cells[end - 1])) --end;
+	if (--end <= from) return prompt;
+	const size_t mark = prompt_cut_mark.size();
+	const size_t path = cells_width(cells, from, end);
+	const size_t rest = cells_width(cells, 0, cells.size()) - path;
+	const size_t room = std::max(max > rest ? max - rest : 0, mark);
+	if (path <= room) return prompt;
+	size_t tail = end;
+	while (tail > from && !cells[tail - 1].is_slash()) --tail;
+	if (tail > from) --tail;
+	size_t width = cells_width(cells, tail, end);
+	// a cut file name shows no folder, also when a wide character leaves room
+	const bool whole_name = width + mark <= room;
+	while (width + mark > room) width -= cells[tail++].width;
+	size_t head = from;
+	for (size_t i = from; whole_name && i < tail; ++i) {
+		width += cells[i].width;
+		if (width + mark > room) break;
+		if (cells[i].is_slash()) head = i + 1;
+	}
+	return cut_cells(cells, head, tail, prompt_cut_mark);
+}
+
+// The columns of the last word and the spaces behind it.
+static inline size_t last_word_width(const std::vector<prompt_cell>& cells) {
+	size_t width = 0;
+	bool in_word = false;
+	for (size_t i = cells.size(); i > 0; --i) {
+		const prompt_cell& c = cells[i - 1];
+		if (c.text == " " && in_word) break;
+		if (c.text != " " && c.width) in_word = true;
+		width += c.width;
+	}
+	return width;
+}
+
+// Fits a prompt into max columns. The end of a prompt asks for the input, so
+// the quoted path gets shorter first, and then the start goes.
+static inline std::string fit_prompt(const std::string& prompt, size_t max) {
+	const auto whole = prompt_cells(prompt);
+	std::string s = cut_cells(whole, 0, 0, "");
+	if (cells_width(whole, 0, whole.size()) <= max) return s;
+	s = shorten_quoted_path(s, max);
+	const auto cells = prompt_cells(s);
+	size_t width = cells_width(cells, 0, cells.size());
+	if (width <= max) return s;
+	const std::string_view mark = last_word_width(cells)
+		+ prompt_cut_mark.size() <= max ? prompt_cut_mark : "";
+	size_t tail = 0;
+	while (width + mark.size() > max) width -= cells[tail++].width;
+	return cut_cells(cells, 0, tail, mark);
 }
 
 // --- repl_ftxui ------------------------------------------------------------
@@ -401,7 +517,8 @@ repl_ftxui<evaluator_t>::repl_ftxui(evaluator_t& re, std::string prompt,
                                     const repl_history_policy& history)
         : re_(re),
           eval_widget_(re, [this](const std::function<void()>& fn) {
-		restore_io(fn); }),
+		restore_io(fn); }, [this](const std::function<void()>& fn) {
+		print_above_frame(fn); }, [this] { return frame_fits(); }),
           prompt_(std::move(prompt)),
           history_(history) {
 	link_front(re_, this, [this](auto& e) { e.r_ftx = this; });
@@ -550,12 +667,22 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 	// then the continuation prompt. While an evaluation runs, the spinner row
 	// replaces the prompt row.
 	Component line = Renderer(input, [this, input] {
+		const Dimensions size = Terminal::Size();
+		frame_columns_ = size.dimx, frame_lines_ = size.dimy;
+		// the event comes after the output of this frame
+		if (keys_wait_frame_) screen_->PostEvent(Event::Custom);
+		frame_rows_ = 1, frame_cursor_row_ = 0;
 		if (eval_widget_.active()) return eval_widget_.render();
 		Elements rows;
 		size_t h = count_newlines(input_text_.data(),
 			input_text_.size()) + 1;
+		frame_rows_ = h;
+		frame_cursor_row_ = count_newlines(input_text_.data(),
+			std::min(static_cast<size_t>(cursor_pos_),
+				input_text_.size()));
+		const size_t max = gutter_max();
 		for (size_t i = 0; i != h; ++i)
-			rows.push_back(ansi_to_element(gutter(i)));
+			rows.push_back(ansi_to_element(gutter(i, max)));
 		Element editor = input_text_.empty()
 			? (text(" ") | focusCursorBarBlinking)
 			: input->Render();
@@ -572,28 +699,20 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 		return input_text_.find('\n', cp) == std::string::npos;
 	};
 
-	// Prints the prompt and submitted line into terminal history before the
-	// spinner frame covers them. Keys and Enter in one batch get no draw in
-	// between, so the current line is reprinted from the buffer.
+	// Prints the prompt and the submitted rows into terminal history before
+	// the spinner frame covers them. Keys and Enter in one batch get no draw
+	// in between, so each row is printed from the buffer, with one limit.
 	auto commit_input_rows = [this] {
-		restore_io([this] {
-			size_t cp = std::min(static_cast<size_t>(cursor_pos_),
-				input_text_.size());
-			size_t cy = count_newlines(input_text_.data(), cp);
-			size_t h = count_newlines(input_text_.data(),
-				input_text_.size()) + 1;
-			size_t line_start = cy == 0 ? 0
-				: input_text_.rfind('\n', cp > 0 ? cp - 1 : 0) + 1;
-			size_t line_end = input_text_.find('\n', cp);
-			if (line_end == std::string::npos) line_end = input_text_.size();
-			std::cout << "\r\033[K" << gutter(cy);
-			std::cout << input_text_.substr(line_start,
-				line_end - line_start);
-			size_t down = h - 1 - cy;
-			if (down > 0) std::cout << "\033[" << down << "B";
-			std::cout << '\n';
-			pad_scroll_rows(h - 1, down);
-			std::cout.flush();
+		print_above_frame([this] {
+			const size_t max = gutter_max();
+			for (size_t row = 0, pos = 0, end; pos <= input_text_.size();
+				++row, pos = end + 1)
+			{
+				end = std::min(input_text_.find('\n', pos),
+					input_text_.size());
+				std::cout << gutter(row, max)
+					<< input_text_.substr(pos, end - pos) << '\n';
+			}
 		});
 	};
 
@@ -619,7 +738,10 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 			wipe_key(k);
 		}
 	};
+	auto size_changed = [this] { return !frame_fits(); };
 	drop_keys_ = false;
+	keys_wait_frame_ = false;
+	frame_columns_ = frame_lines_ = 0;
 	root = CatchEvent(line, [&](Event e) {
 		const bool typed = e != Event::Custom && !e.is_mouse()
 			&& !e.is_cursor_position() && !e.is_cursor_shape();
@@ -638,6 +760,21 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 				typed_keys_.push_back(e);
 				wipe_key(e);
 			}
+			return true;
+		}
+		if (e == Event::Custom && keys_wait_frame_) {
+			if (!size_changed()) {
+				keys_wait_frame_ = false;
+				replay_typed_keys();
+			}
+			return true;
+		}
+		// Enter prints the rows of the input where the last frame stands, so
+		// a key after a resize waits for the frame of the new size.
+		if (typed && (keys_wait_frame_ || size_changed())) {
+			keys_wait_frame_ = true;
+			typed_keys_.push_back(e);
+			wipe_key(e);
 			return true;
 		}
 		// Single-key hook: let the evaluator claim a keypress (e.g. a
@@ -761,8 +898,11 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 
 template <typename evaluator_t>
 repl_eval_widget<evaluator_t>::repl_eval_widget(evaluator_t& evaluator,
-	restore_fn restore)
-	: evaluator_(evaluator), restore_(std::move(restore)) {}
+	restore_fn restore, restore_fn print_above_frame,
+	std::function<bool()> frame_fits)
+	: evaluator_(evaluator), restore_(std::move(restore)),
+	  print_above_frame_(std::move(print_above_frame)),
+	  frame_fits_(std::move(frame_fits)) {}
 
 template <typename evaluator_t>
 repl_eval_widget<evaluator_t>::~repl_eval_widget() {
@@ -903,6 +1043,9 @@ void repl_eval_widget<evaluator_t>::handle_custom_event() {
 
 template <typename evaluator_t>
 void repl_eval_widget<evaluator_t>::finish() {
+	// The output waits for a frame of the new size, as a key does. The
+	// ticker still runs, so its next event comes after that frame.
+	if (frame_fits_ && !frame_fits_()) return;
 	ticker_running_.store(false, std::memory_order_relaxed);
 	if (ticker_.joinable()) ticker_.join();
 	wait_eval();
@@ -950,16 +1093,7 @@ void repl_eval_widget<evaluator_t>::drain_output(bool flush_partial) {
 	};
 	// The end of the loop restored the terminal, and a second restore throws.
 	if (loop_ended_) return print();
-	restore_([&] {
-		// Clears rows the previous frame drew below the cursor, not just the current line.
-		std::cout << "\r\033[J";
-		print();
-		// Scrolls past the next frame's stale reset-cursor move so it lands below this text, not on it.
-		const int dimy = screen_->dimy();
-		const size_t dy = dimy > 0 ? static_cast<size_t>(dimy - 1) : 0;
-		pad_scroll_rows(dy, dy);
-		std::cout.flush();
-	});
+	print_above_frame_(print);
 }
 
 template <typename evaluator_t>
@@ -1089,6 +1223,34 @@ void repl_ftxui<evaluator_t>::restore_io(const std::function<void()>& fn) {
 }
 
 template <typename evaluator_t>
+void repl_ftxui<evaluator_t>::print_above_frame(
+	const std::function<void()>& print)
+{
+	restore_io([&] {
+		const size_t height = static_cast<size_t>(
+			std::max(screen_->dimy(), 0));
+		// The cursor of a frame that fills the terminal has no known row, but
+		// a move up ends at the top and a move down at the last row.
+		const bool cut = height != 0 && frame_rows_ > height;
+		const size_t up = height == 0 ? 0 : cut ? height : frame_cursor_row_;
+		if (up > 0) std::cout << "\033[" << up << "A";
+		std::cout << "\r\033[J";
+		print();
+		// The next draw moves as if the cursor stood in the old frame, so the
+		// cursor goes to the row that it had there.
+		if (height > 0) pad_scroll_rows(height - 1,
+			cut ? 0 : height - 1 - frame_cursor_row_);
+		std::cout.flush();
+	});
+}
+
+template <typename evaluator_t>
+bool repl_ftxui<evaluator_t>::frame_fits() const {
+	const ftxui::Dimensions size = ftxui::Terminal::Size();
+	return size.dimx == frame_columns_ && size.dimy == frame_lines_;
+}
+
+template <typename evaluator_t>
 void repl_ftxui<evaluator_t>::drop_typed_keys() {
 	for (const ftxui::Event& k : typed_keys_) wipe_key(k);
 	typed_keys_.clear();
@@ -1113,14 +1275,33 @@ void repl_ftxui<evaluator_t>::set_continuation_prompt(const std::string& p) {
 }
 
 template <typename evaluator_t>
-std::string repl_ftxui<evaluator_t>::gutter(size_t row) {
+size_t repl_ftxui<evaluator_t>::gutter_max() const {
+	// The screen keeps its old width until the first draw after a resize.
+	const size_t columns = static_cast<size_t>(
+		std::max(ftxui::Terminal::Size().dimx, 0));
+	size_t input = 0;
+	for (size_t pos = 0, end; pos <= input_text_.size(); pos = end + 1) {
+		end = std::min(input_text_.find('\n', pos), input_text_.size());
+		input = std::max(input, static_cast<size_t>(
+			ftxui::string_width(input_text_.substr(pos, end - pos))));
+	}
+	++input; // the cursor behind the text
+	std::lock_guard<std::mutex> lock(prompt_mutex_);
+	return std::max(columns > input ? columns - input : 0,
+		std::min(last_word_width(prompt_cells(prompt_)), columns / 2));
+}
+
+template <typename evaluator_t>
+std::string repl_ftxui<evaluator_t>::gutter(size_t row, size_t max) {
 	std::lock_guard<std::mutex> lock(prompt_mutex());
-	size_t pw = visible_width(prompt_);
-	size_t cw = visible_width(continuation_prompt_);
+	const std::string prompt = fit_prompt(prompt_, max);
+	const std::string continuation = fit_prompt(continuation_prompt_, max);
+	size_t pw = visible_width(prompt);
+	size_t cw = visible_width(continuation);
 	size_t w = std::max(pw, cw);
 	// the prompt keeps its column, the continuation prompt ends where it ends
-	if (row == 0) return prompt_ + std::string(w - pw, ' ');
-	return std::string(w - cw, ' ') + continuation_prompt_;
+	if (row == 0) return prompt + std::string(w - pw, ' ');
+	return std::string(w - cw, ' ') + continuation;
 }
 
 template <typename evaluator_t>

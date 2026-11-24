@@ -10,11 +10,14 @@ Usage:
   ./test_repl_keybindings.py <tgf_binary> <grammar_file>
 """
 
+import os
 import sys
 import time
 import argparse
+import tempfile
 
 from test_repl_ftxui import ReplTester
+from test_repl_ftxui_drain import long_grammar_path_in
 
 # tau.tgf is large; allow a generous initial load before the prompt appears.
 LOAD_TIMEOUT = 180
@@ -23,11 +26,16 @@ LOAD_TIMEOUT = 180
 class KeyTester:
     """Drives one REPL session and reads its buffer via the pyte screen."""
 
-    def __init__(self, tgf_bin, grammar_file, ftxui, cols=120):
+    def __init__(self, tgf_bin, grammar_file, ftxui, cols=120, cwd=None):
+        """With @p cwd, the prompt shows the full path of the grammar."""
         self.ftxui = ftxui
-        self.t = ReplTester.in_temp_dir(tgf_bin, grammar_file,
-                                        timeout=LOAD_TIMEOUT,
-                                        legacy=not ftxui, cols=cols)
+        options = {"timeout": LOAD_TIMEOUT, "legacy": not ftxui,
+                   "cols": cols}
+        if cwd is None:
+            self.t = ReplTester.in_temp_dir(tgf_bin, grammar_file, **options)
+        else:
+            self.t = ReplTester(os.path.abspath(tgf_bin), grammar_file,
+                                cwd=cwd, **options)
 
     def ready(self):
         return self.t.wait_ready(timeout=LOAD_TIMEOUT)
@@ -51,8 +59,8 @@ class KeyTester:
         self.t.close()
 
 
-def run_tests(tgf_bin, grammar_file, ftxui):
-    kt = KeyTester(tgf_bin, grammar_file, ftxui)
+def run_tests(tgf_bin, grammar_file, ftxui, cwd=None):
+    kt = KeyTester(tgf_bin, grammar_file, ftxui, cwd=cwd)
     if not kt.ready():
         print("error: REPL did not show prompt", file=sys.stderr)
         kt.close()
@@ -61,6 +69,8 @@ def run_tests(tgf_bin, grammar_file, ftxui):
     passed = 0
     failed = 0
     mode = "FTXUI" if ftxui else "legacy"
+    if cwd is not None:
+        mode += ", long path"
 
     def test(name, fn):
         nonlocal passed, failed
@@ -128,12 +138,26 @@ def run_tests(tgf_bin, grammar_file, ftxui):
             return False, f"expected 'hello ', got {line!r}"
         return True, "hello "
 
+    # --- the whole input stays visible while it grows - FTXUI only ---
+    def input_visible():
+        if not ftxui:
+            return True, "skipped (the input wraps)"
+        typed = ""
+        for part in ("A", "BCDEFGH", "IJKLMNOPQRS", "TUVWXYZ0123456789"):
+            kt.t.send_text(part)
+            typed += part
+            line = kt.buffer()
+            if not line.endswith("tgf> " + typed):
+                return False, f"expected {typed!r}, got {line!r}"
+        return True, f"{len(typed)} characters"
+
     print(f"Key binding tests [{mode}]:")
     test("Ctrl+A (home)", ctrl_home)
     test("Ctrl+E (end)", ctrl_end)
     test("Ctrl+K (kill to end)", ctrl_kill)
     test("Ctrl+U (kill to start)", ctrl_kill_start)
     test("Ctrl+W (delete word)", ctrl_word)
+    test("the input stays visible", input_visible)
 
     kt.close()
     return passed, failed
@@ -203,6 +227,11 @@ def main():
     passed, failed = 0, 0
     for ftxui in (False, True):
         pp, ff = run_tests(args.tgf_bin, args.grammar, ftxui=ftxui)
+        passed += pp
+        failed += ff
+    with tempfile.TemporaryDirectory(prefix="tgf-repl-") as root:
+        path = long_grammar_path_in(root, args.grammar)
+        pp, ff = run_tests(args.tgf_bin, path, ftxui=True, cwd=root)
         passed += pp
         failed += ff
     for cols in (WRAP_COLS, 20):

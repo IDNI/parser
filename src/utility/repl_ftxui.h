@@ -33,7 +33,11 @@ struct repl_eval_widget {
 	/// Runs a function with the terminal of the screen restored.
 	using restore_fn = std::function<void(const std::function<void()>&)>;
 
-	repl_eval_widget(evaluator_t& evaluator, restore_fn restore);
+	/// @p print_above_frame runs a function that prints whole lines in the
+	/// place of the last frame, and the next frame starts below them.
+	/// @p frame_fits tells whether the last frame has the terminal size.
+	repl_eval_widget(evaluator_t& evaluator, restore_fn restore,
+		restore_fn print_above_frame, std::function<bool()> frame_fits);
 	~repl_eval_widget();
 
 	bool active() const;
@@ -71,6 +75,8 @@ private:
 
 	evaluator_t& evaluator_;
 	restore_fn restore_;
+	restore_fn print_above_frame_;
+	std::function<bool()> frame_fits_;
 	ftxui::ScreenInteractive* screen_ = nullptr;
 	completion_fn completion_;
 	std::atomic<bool> active_{false};
@@ -172,8 +178,12 @@ private:
 	diagnostics::result<void> store_history(const std::string& s);
 	std::mutex& prompt_mutex() { return prompt_mutex_; }
 	/// Gutter of input row `row`: the prompt on the first, the continuation
-	/// prompt on the others, both padded to one width.
-	std::string gutter(size_t row);
+	/// prompt on the others, both padded to one width of @p max columns at
+	/// most.
+	std::string gutter(size_t row, size_t max);
+	/// The columns that the widest input line leaves for the gutter. An
+	/// input that is too wide still leaves the last word of the prompt.
+	size_t gutter_max() const;
 	void apply_eval_result(int result, const std::string& text,
 		int cursor, bool store, bool allow_incomplete);
 	void drop_typed_keys();
@@ -181,6 +191,10 @@ private:
 	void request_end();
 	/// Runs @p fn with the terminal of the screen restored.
 	void restore_io(const std::function<void()>& fn);
+	/// Runs @p print, which prints whole lines, with the terminal restored.
+	/// The lines take the place of the last frame, and the next one starts
+	/// below them, also when no draw comes between two calls.
+	void print_above_frame(const std::function<void()>& print);
 	/// The next line of a pipe. An LF, a CR or a CR LF ends it, as in the
 	/// legacy front. False at the end of the input.
 	bool read_pipe_line(std::string& line);
@@ -200,6 +214,14 @@ private:
 
 	std::string input_text_;     ///< current edit buffer (may be multiline)
 	int         cursor_pos_ = 0; ///< cursor index within input_text_
+	/// The input rows and the cursor row of the last frame. The keys of one
+	/// batch change the input with no draw, so the input does not tell them.
+	size_t frame_rows_ = 1, frame_cursor_row_ = 0;
+	/// The terminal size of the last frame. After a resize, the keys wait
+	/// for a frame of the new size, because the old frame can wrap or move.
+	int frame_columns_ = 0, frame_lines_ = 0;
+	bool keys_wait_frame_ = false;
+	bool frame_fits() const;
 	/// The keys typed during an evaluation, for the input after it. A list
 	/// moves no string, so the wipe of an entry leaves no copy.
 	std::list<ftxui::Event> typed_keys_;
