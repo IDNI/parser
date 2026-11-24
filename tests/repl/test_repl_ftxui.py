@@ -22,9 +22,11 @@ Requirements:
   pip install -r tests/requirements.txt
 """
 
+import os
 import sys
 import time
 import argparse
+import tempfile
 import pexpect
 import pyte
 
@@ -78,6 +80,28 @@ class ReplTester:
             cwd=cwd,
         )
         self.child.logfile_read = self.feeder
+        self._tmp: tempfile.TemporaryDirectory | None = None
+
+    @classmethod
+    def in_temp_dir(cls, tgf_bin: str, grammar_file: str, **kwargs):
+        """Start the REPL in a new folder that close() removes.
+
+        The REPL writes its history file into its working folder, and the
+        prompt shows the grammar argument, so a short name keeps the input
+        line on one row.
+        """
+        tmp = tempfile.TemporaryDirectory(prefix="tgf-repl-")
+        name = os.path.basename(grammar_file)
+        try:
+            os.symlink(os.path.abspath(grammar_file),
+                       os.path.join(tmp.name, name))
+            tester = cls(os.path.abspath(tgf_bin), name, cwd=tmp.name,
+                         **kwargs)
+        except BaseException:
+            tmp.cleanup()
+            raise
+        tester._tmp = tmp
+        return tester
 
     @staticmethod
     def _clean_env():
@@ -170,6 +194,14 @@ class ReplTester:
 
     def close(self) -> None:
         """Terminate the child process."""
+        try:
+            self._stop_child()
+        finally:
+            if self._tmp is not None:
+                self._tmp.cleanup()
+                self._tmp = None
+
+    def _stop_child(self) -> None:
         if not self.child.isalive():
             return
         try:
@@ -256,7 +288,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    tester = ReplTester(
+    tester = ReplTester.in_temp_dir(
         args.tgf_bin,
         args.grammar,
         prompt=args.prompt.encode("utf-8"),

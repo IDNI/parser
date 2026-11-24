@@ -25,8 +25,9 @@ class KeyTester:
 
     def __init__(self, tgf_bin, grammar_file, ftxui):
         self.ftxui = ftxui
-        self.t = ReplTester(tgf_bin, grammar_file,
-                            timeout=LOAD_TIMEOUT, legacy=not ftxui)
+        self.t = ReplTester.in_temp_dir(tgf_bin, grammar_file,
+                                        timeout=LOAD_TIMEOUT,
+                                        legacy=not ftxui)
 
     def ready(self):
         return self.t.wait_ready(timeout=LOAD_TIMEOUT)
