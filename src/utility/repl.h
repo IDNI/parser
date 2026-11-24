@@ -513,8 +513,10 @@ private:
 		TDBG(std::cerr << " <GO: [" << r << ", " << c << "] -> "
 			<< "relative [up:" << (r_ - r) << ", left: "
 			<< (c_ - c) << "]";)
-		term::cursor_up(r_ - r);
-		term::cursor_left(c_ - c);
+		if (r < r_) term::cursor_up(r_ - r);
+		else term::cursor_down(r - r_);
+		if (c < c_) term::cursor_left(c_ - c);
+		else term::cursor_right(c - c_);
 		r_ = r, c_ = c;
 		TDBG(std::cerr << " >";)
 	}
@@ -620,9 +622,8 @@ private:
 		size_t ps = printed_size(prompt_);
 		if (ps > 0 && term_w_) r_ = (ps - 1) / term_w_, c_ = ps % term_w_;
 		else r_ = 0, c_ = 0;
-		lws_.clear(), lws_.reserve(r_);
-		if (r_ > 1) for (size_t i = 0; i != r_ - 1; ++i)
-				lws_.push_back(term_w_ - 1);
+		// one full width for each row of the prompt above the cursor row
+		lws_.assign(r_, term_w_ - 1);
 		lws_.push_back(c_);
 		size_t x = 0;
 		TDBG(std::cerr << " <PROMPT SIZE: " << ps
