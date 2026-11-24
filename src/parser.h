@@ -774,6 +774,17 @@ public:
 		// a value that dynamic_terminals rejects gives nullopt and an
 		// error in diag
 		idni::diagnostics::report* diag = nullptr);
+	/// The outcome of a dynamic value that try_add_dynamic_production_from
+	/// accepts. Only `added` has a production index.
+	struct dynamic_add {
+		enum class reason : uint8_t { added, empty, live };
+		reason why = reason::added;
+		std::optional<size_t> prod;
+	};
+	/// add_dynamic_production_from, with the reason of a value that adds
+	/// no production. A value that dynamic_terminals rejects gives an error.
+	idni::diagnostics::result<dynamic_add> try_add_dynamic_production_from(
+		const lit<C, T>& l, const std::basic_string<C>& value);
 	/**
 	 * Decides every value add_dynamic_production_from added since the last
 	 * commit or rollback: a confirmed one moves to the committed state and
