@@ -144,6 +144,9 @@ tgf <tgf file> gen [ <options> ]
 ```
 For more information about decoder and encoder functions see [recoders](recoders.md)
 
+`--output` is the header file. `gen` uses an absolute path as it is and puts a relative path in the output directory.
+`--output-dir` is the folder of each other written file. The default is the folder of the grammar file.
+
 A rule with the name of a member of the parser struct `<name>`, for example `tree` or `name`, is reached through `<name>_nonterminals`, for example `treemr_parser_nonterminals::name`.
 A rule with the name of a C macro, for example `EOF`, `NULL` or `errno`, or of a GNU keyword such as `typeof` gives a header that does not compile.
 

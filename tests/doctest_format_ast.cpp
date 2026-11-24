@@ -494,7 +494,8 @@ TEST_SUITE("format ast: literals and paths") {
 TEST_SUITE("format ast: the generator") {
 	parser_gen_options gen_options(const string& name) {
 		parser_gen_options o;
-		o.output_dir = filesystem::temp_directory_path().string() + "/";
+		// the temporary folder of macOS and Windows ends with a separator
+		o.output_dir = (filesystem::temp_directory_path() / "").string();
 		o.name = name;
 		o.ast = true;
 		return o;
