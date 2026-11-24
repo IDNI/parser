@@ -2240,6 +2240,154 @@ TEST_SUITE("boolean grammar: fuzz") {
 
 
 // ---------------------------------------------------------------------------
+// TEST SUITE: the join of many conjuncts
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("boolean grammar: the join of many conjuncts") {
+
+	static vector<size_t> ords(const conjs<char>& c) {
+		vector<size_t> r;
+		for (const lits<char>& a : c) r.push_back(a.ord);
+		return r;
+	}
+
+	static lits<char> seq(const string& s) {
+		lits<char> r;
+		for (char ch : s) r.push_back(lit<char>(ch));
+		return r;
+	}
+
+	static void check_join(conjs<char> x, const conjs<char>& y) {
+		const conjs<char> expected = x & y;
+		x &= y;
+		CHECK(x == expected);
+		CHECK(ords(x) == ords(expected));
+	}
+
+	TEST_CASE("conjs &= gives the set and the places of &") {
+		lits<char> a = seq("a"), b = seq("bc"), c = seq("c"), d = seq("d");
+		b.ord = 1;
+		d.ord = 1;
+		check_join({ a, b }, { c, d });
+		check_join({ a, b }, { a, d });
+		check_join({}, { c, d });
+		check_join({ a, b }, {});
+	}
+
+	TEST_CASE("conjs &= gives an empty set for a negated pair") {
+		lits<char> a = seq("a"), b = seq("b"), c = seq("c");
+		b.ord = 1;
+		lits<char> na = ~a, nc = ~c;
+		nc.ord = 1;
+		check_join({ a, b }, { na });
+		check_join({ a, b }, { c, nc });
+		conjs<char> x{ a, b };
+		x &= conjs<char>{ na };
+		CHECK(x.empty());
+	}
+
+	TEST_CASE("prods &= gives the result of &") {
+		nonterminals<char> nts;
+		prods<char> a(nts("a")), b(nts("b")), c(nts("c")), d('d');
+		const vector<prods<char>> terms{ a, ~b, c + d, a | b, ~(c + d) };
+		prods<char> r1, r2;
+		for (const prods<char>& t : terms) {
+			r1 = r1 & t;
+			r2 &= t;
+			CHECK(r1 == r2);
+			REQUIRE(r1.size() == r2.size());
+			for (size_t i = 0; i != r1.size(); ++i) {
+				REQUIRE(r1[i].second.size() == r2[i].second.size());
+				auto x = r1[i].second.begin(), y = r2[i].second.begin();
+				for (; x != r1[i].second.end(); ++x, ++y)
+					CHECK(ords(*x) == ords(*y));
+			}
+		}
+		prods<char> e1 = a, e2 = a;
+		e1 = e1 & ~a;
+		e2 &= ~a;
+		CHECK(e1 == e2);
+		CHECK(top(e2).empty());
+		prods<char> f1 = a & ~b, f2 = f1;
+		f1 = f1 & prods<char>{};
+		f2 &= prods<char>{};
+		CHECK(f1 == f2);
+	}
+
+	// the order of lit treats null as the terminal 0, but its == does not
+	TEST_CASE("null and a negated terminal 0 are no contradiction") {
+		lits<char> n({ lit<char>() }), z({ lit<char>('\0') });
+		lits<char> nz = ~z;
+		nz.ord = 1;
+		const conjs<char> c{ n, nz }, y{ ~z };
+		CHECK(simplify(c) == c);
+		conjs<char> x{ n };
+		x &= y;
+		CHECK(x == c);
+		CHECK(ords(x) == ords(c));
+		CHECK(x == (conjs<char>{ n } & y));
+	}
+
+	TEST_CASE("a join with itself gives the result of &") {
+		lits<char> a = seq("a"), b = seq("b");
+		b.ord = 1;
+		conjs<char> c{ a, b };
+		const conjs<char> c2 = c & c;
+		c &= c;
+		CHECK(c == c2);
+		CHECK(ords(c) == ords(c2));
+		disjs<char> d{ conjs<char>{ a, b } };
+		const disjs<char> d2 = d & d;
+		d &= d;
+		CHECK(d == d2);
+		REQUIRE(d.size() == 1);
+		CHECK(ords(*d.begin()) == ords(*d2.begin()));
+		nonterminals<char> nts;
+		prods<char> p = prods<char>(nts("a")) & ~prods<char>(nts("b"));
+		const prods<char> p2 = p & p;
+		p &= p;
+		CHECK(p == p2);
+	}
+
+	// n different conjuncts: the nullable symbols n0 and n1 write the
+	// number of each conjunct, so the set does not merge them
+	static string conjunct_rule(size_t n) {
+		string s = "start => ";
+		for (size_t i = 0; i != n; ++i) {
+			if (i) s += " & ";
+			s += "w";
+			for (int b = 12; b >= 0; --b)
+				s += (i >> b) & 1 ? " n1" : " n0";
+			s += " 'z'";
+		}
+		return s + ".\nn0 => null.\nn1 => null.\nw => '\\U000F0002'+.\n";
+	}
+
+	static bool conjunct_rule_parses(size_t n, const string& in) {
+		nonterminals<char, char32_t> nts;
+		auto loaded = tgf<char, char32_t>::from_string(nts, conjunct_rule(n));
+		REQUIRE(loaded.has_value());
+		auto g = std::move(loaded).value();
+		parser<char, char32_t> p(g,
+			default_parser_options<char, char32_t>());
+		return p.parse(in.data(), in.size()).found;
+	}
+
+	// a join that checks each conjunct against all others is cubic, and
+	// such a rule then does not load in minutes
+	TEST_CASE("a rule of 4100 different conjuncts loads"
+		* doctest::timeout(30))
+	{
+		CHECK(conjunct_rule_parses(4100, "\xF3\xB0\x80\x82z"));
+	}
+
+	TEST_CASE("a rule of 64 different conjuncts rejects another input") {
+		CHECK(conjunct_rule_parses(64, "\xF3\xB0\x80\x82z"));
+		CHECK_FALSE(conjunct_rule_parses(64, "\xF3\xB0\x80\x82y"));
+	}
+}
+
+// ---------------------------------------------------------------------------
 // TEST SUITE: the place of a negation
 // ---------------------------------------------------------------------------
 
