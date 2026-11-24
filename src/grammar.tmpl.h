@@ -177,12 +177,17 @@ bool operator<=(const conjs<C, T>& x, const conjs<C, T>& y) {
 	for (const lits<C, T>& a : x) if (y.find(a) == y.end()) return false;
 	return true;
 }
+// the order of lit is coarser than its ==, so a found conjunct can differ
+template <typename C, typename T>
+bool holds_equal(const conjs<C, T>& c, const lits<C, T>& a) {
+	auto it = c.find(a);
+	return it != c.end() && *it == a;
+}
 template <typename C, typename T>
 conjs<C, T> simplify(const conjs<C, T>& c) {
 	for (lits<C, T> na : c) {
 		na.neg = !na.neg;
-		for (const lits<C, T>& a : c) if (a.neg == na.neg && a == na)
-			return {};
+		if (holds_equal(c, na)) return {};
 	}
 	return c;
 }
@@ -199,6 +204,19 @@ conjs<C, T> operator&(const conjs<C, T>& x, const conjs<C, T>& y) {
 	const size_t base = conjs_end(x);
 	for (lits<C, T> b : y) b.ord += base, r.insert(std::move(b));
 	return simplify<C, T>(r);
+}
+// x must have no contradiction, as each result of simplify(), because only
+// the conjuncts of y are checked: a join then copies no set and checks no pair
+template <typename C, typename T>
+conjs<C, T>& operator&=(conjs<C, T>& x, const conjs<C, T>& y) {
+	if (&x == &y) return x = x & y;
+	const size_t base = conjs_end(x);
+	for (lits<C, T> b : y) b.ord += base, x.insert(std::move(b));
+	for (lits<C, T> nb : y) {
+		nb.neg = !nb.neg;
+		if (holds_equal(x, nb)) return x.clear(), x;
+	}
+	return x;
 }
 template <typename C, typename T>
 conjs<C, T> operator+(const conjs<C, T>& x, const conjs<C, T>& y) {
@@ -247,6 +265,16 @@ disjs<C, T> operator&(const disjs<C, T>& x, const disjs<C, T>& y) {
 	for (const conjs<C, T>& c : x)
 		for (const conjs<C, T>& d : y) r.insert(c & d);
 	return simplify<C, T>(r);
+}
+// a join of single conjunctions changes the one conjunction of x in place,
+// so that conjunction has the precondition of conjs &=
+template <typename C, typename T>
+disjs<C, T>& operator&=(disjs<C, T>& x, const disjs<C, T>& y) {
+	if (&x == &y || x.size() != 1 || y.size() != 1) return x = x & y;
+	auto c = x.extract(x.begin());
+	c.value() &= *y.begin();
+	if (!c.value().empty()) x.insert(std::move(c));
+	return x;
 }
 template <typename C, typename T>
 disjs<C, T> operator+(const disjs<C, T>& x, const conjs<C, T>& y) {
@@ -346,6 +374,17 @@ prods<C, T> operator&(const prods<C, T>& x, const prods<C, T>& y) {
 	for (size_t n = 0; n != x.size() - 1; ++n) r.push_back(x[n]);
 	for (size_t n = 0; n != y.size() - 1; ++n) r.push_back(y[n]);
 	return r.emplace_back(lit<C, T>{}, top<C, T>(x) & top<C, T>(y)), r;
+}
+template <typename C, typename T>
+prods<C, T>& operator&=(prods<C, T>& x, const prods<C, T>& y) {
+	if (&x == &y) return x = x & y;
+	if (x.empty()) return x = y;
+	if (y.empty()) return x;
+	disjs<C, T> d = std::move(top<C, T>(x));
+	x.pop_back();
+	for (size_t n = 0; n != y.size() - 1; ++n) x.push_back(y[n]);
+	d &= top<C, T>(y);
+	return x.emplace_back(lit<C, T>{}, std::move(d)), x;
 }
 
 template <typename C, typename T>
