@@ -1655,9 +1655,23 @@ std::optional<size_t> grammar<C, T>::add_dynamic_production_from(
 	const lit<C, T>& l, const std::basic_string<C>& value,
 	idni::diagnostics::report* diag)
 {
+	auto r = try_add_dynamic_production_from(l, value);
+	if (!r.has_value()) {
+		if (diag) diag->append(std::move(r).report());
+		return std::nullopt;
+	}
+	return r->prod;
+}
+template <typename C, typename T>
+idni::diagnostics::result<typename grammar<C, T>::dynamic_add>
+	grammar<C, T>::try_add_dynamic_production_from(
+	const lit<C, T>& l, const std::basic_string<C>& value)
+{
+	using reason = typename dynamic_add::reason;
+	idni::diagnostics::result<dynamic_add> r;
 	// an empty value would make l nullable, which needs the full
 	// compute_nullables() this method skips; use add_dynamic for that.
-	if (value.empty()) return std::nullopt;
+	if (value.empty()) return r.with_value(dynamic_add{ reason::empty, {} });
 	std::pair<size_t, size_t> pc =
 		active_grow_.second != static_cast<size_t>(-1)
 			? active_grow_
@@ -1668,29 +1682,27 @@ std::optional<size_t> grammar<C, T>::add_dynamic_production_from(
 		auto& e = dynamic_[idx];
 		if (e.st == dynamic_entry::state::host ||
 			e.st == dynamic_entry::state::committed)
-			return std::nullopt; // already live and permanent enough
+			return r.with_value(dynamic_add{ reason::live, {} });
 		if (e.st == dynamic_entry::state::pending) {
 			// already pending, maybe from another parent: tag this pair
 			// too, so whichever registered parent completes first still
 			// confirms it
 			e.grown_by.insert(pc);
-			return idx;
+			return r.with_value(dynamic_add{ reason::added, idx });
 		}
 		// retired: re-link its old index instead of appending a new one
 		e.st = dynamic_entry::state::pending;
 		e.grown_by = { pc }, e.confirmed = false;
 		link(idx);
 		pending_.push_back(idx);
-		return idx;
+		return r.with_value(dynamic_add{ reason::added, idx });
 	}
 	auto body = dynamic_terminals(value);
-	if (!body) {
-		if (diag) diag->error(idni::diagnostics::code::invalid_argument,
+	if (!body)
+		return r.with_error(idni::diagnostics::code::invalid_argument,
 			idni::parser_strings::messages::dynamic_invalid_utf8,
 			{{ idni::parser_strings::label::name,
 				to_std_string(nts.get(l.n())) }});
-		return std::nullopt;
-	}
 	auto& [a, terminals] = *body;
 	G.push_back(production{ l, { a } });
 	size_t idx = G.size() - 1;
@@ -1704,7 +1716,7 @@ std::optional<size_t> grammar<C, T>::add_dynamic_production_from(
 	// compute_nullables() is skipped: the new production holds a
 	// non-null terminal, so all_nulls() rejects it and l's nullability
 	// is unchanged.
-	return idx;
+	return r.with_value(dynamic_add{ reason::added, idx });
 }
 template <typename C, typename T>
 bool grammar<C, T>::commit_dynamic(dynamic_context<C>& ctx) {

@@ -978,6 +978,63 @@ TEST_SUITE("dynamic grow: add_dynamic_production_from return value") {
 	}
 }
 
+TEST_SUITE("dynamic grow: try_add_dynamic_production_from reason") {
+
+	using reason = grammar<char>::dynamic_add::reason;
+
+	TEST_CASE("an empty value gives empty and no production") {
+		def_fixture f;
+		const size_t size = f.g.size();
+		auto r = f.g.try_add_dynamic_production_from(f.type_name_l, "");
+		REQUIRE(r.has_value());
+		CHECK(r->why == reason::empty);
+		CHECK_FALSE(r->prod.has_value());
+		CHECK_FALSE(r.report().has_error());
+		CHECK(f.g.size() == size);
+	}
+
+	TEST_CASE("a new value and a pending repeat give added with one index")
+	{
+		def_fixture f;
+		auto first = f.g.try_add_dynamic_production_from(f.type_name_l,
+			"Point");
+		REQUIRE(first.has_value());
+		CHECK(first->why == reason::added);
+		REQUIRE(first->prod.has_value());
+		auto repeat = f.g.try_add_dynamic_production_from(f.type_name_l,
+			"Point");
+		REQUIRE(repeat.has_value());
+		CHECK(repeat->why == reason::added);
+		CHECK(repeat->prod == first->prod);
+	}
+
+	TEST_CASE("a committed value gives live and no production") {
+		def_fixture f;
+		parser<char> p(f.g, f.popt);
+		string in = "t Point=X";
+		REQUIRE(p.parse(in.c_str(), in.size()).found);
+		const size_t size = f.g.size();
+		auto r = f.g.try_add_dynamic_production_from(f.type_name_l,
+			"Point");
+		REQUIRE(r.has_value());
+		CHECK(r->why == reason::live);
+		CHECK_FALSE(r->prod.has_value());
+		CHECK(f.g.size() == size);
+	}
+
+	TEST_CASE("a host value gives live and no production") {
+		def_fixture f;
+		REQUIRE(f.g.add_dynamic("type_name", { "Point" }).has_value());
+		const size_t size = f.g.size();
+		auto r = f.g.try_add_dynamic_production_from(f.type_name_l,
+			"Point");
+		REQUIRE(r.has_value());
+		CHECK(r->why == reason::live);
+		CHECK_FALSE(r->prod.has_value());
+		CHECK(f.g.size() == size);
+	}
+}
+
 TEST_SUITE("dynamic grow: pending hooks are always decided") {
 
 	TEST_CASE("a value added directly, with no registered parent able "
@@ -1375,6 +1432,8 @@ namespace {
 		CHECK(rep.first_error_code() == diagnostics::code::invalid_argument);
 		CHECK(rep.first_error_message()
 			== parser_strings::messages::dynamic_invalid_utf8);
+		CHECK(rep.error_text_attr(parser_strings::label::name)
+			== "type_name");
 	}
 
 	const vector<string> utf8_values = {
@@ -1433,6 +1492,36 @@ TEST_SUITE("dynamic grow: a char32_t grammar decodes a UTF-8 value") {
 				v, &rep).has_value());
 			CHECK(f.g.size() == size);
 			check_invalid_utf8(rep);
+		}
+		CHECK_FALSE(f.g.has_pending_dynamic());
+	}
+
+	TEST_CASE("a value that is not valid UTF-8 adds no production with "
+		"no diag")
+	{
+		utf8_fixture f;
+		const size_t size = f.g.size();
+		for (const auto& v : invalid_utf8_values) {
+			CAPTURE(v);
+			CHECK_FALSE(f.g.add_dynamic_production_from(f.type_name_l,
+				v).has_value());
+			CHECK(f.g.size() == size);
+		}
+		CHECK_FALSE(f.g.has_pending_dynamic());
+	}
+
+	TEST_CASE("try_add_dynamic_production_from gives the error of a value "
+		"that is not valid UTF-8")
+	{
+		utf8_fixture f;
+		const size_t size = f.g.size();
+		for (const auto& v : invalid_utf8_values) {
+			CAPTURE(v);
+			auto r = f.g.try_add_dynamic_production_from(f.type_name_l,
+				v);
+			CHECK_FALSE(r.has_value());
+			check_invalid_utf8(r.report());
+			CHECK(f.g.size() == size);
 		}
 		CHECK_FALSE(f.g.has_pending_dynamic());
 	}
