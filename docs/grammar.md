@@ -161,6 +161,8 @@ Each other path of a dynamic value decodes the same way, and gives the same erro
 - A set of the option `dynamic` returns the error and changes nothing.
 - A parse adds no production for such a value of its `dynamic_context`. The report of the parse holds the error. The error does not change `found`.
 
+A return of `std::nullopt` has three causes: an empty value, a value that is already host or committed, and a value that is not valid UTF-8. Only the third cause writes into `diag`. Use `try_add_dynamic_production_from` to get the cause.
+
 A value this method adds stays pending until the parse ends. `commit_dynamic` and `rollback_dynamic` then decide what happens to it. See below, and see [parser::options::dynamic_grow_nts](parser_options.md) for how a value gets confirmed in the first place.
 
 A caller does not have to call this method from inside `on_dynamic_grow`. A caller may call it directly, between parses. `grammar::has_pending_dynamic()` reports whether such a call is still undecided. The value it adds stays pending and live until the next parse ends. `parser::parse` always resolves every pending hook by then, even when `parser::options::dynamic_grow_nts` has no pair registered for that parse. So a value added outside a parse survives only when a registered parent of the very next parse confirms it.
@@ -190,6 +192,32 @@ parser<char> p(g, popt);
 std::string in = "t Point=X";
 // p.parse(in.c_str(), in.size()).found == true
 // a later parse can then match type_name against "Point"
+```
+
+
+### idni::diagnostics::result<dynamic_add> try_add_dynamic_production_from(const lit<C, T>& l, const std::basic_string<C>& value);
+
+Does the same work as `add_dynamic_production_from`. The result also gives the reason of a value that adds no production. `add_dynamic_production_from` calls this method.
+
+```
+struct dynamic_add {
+	enum class reason : uint8_t { added, empty, live };
+	reason why = reason::added;
+	std::optional<size_t> prod;
+};
+```
+
+- `added`: the value is pending. `prod` holds the production index. A repeat of a pending value and a retired value that the method links again also give `added`.
+- `empty`: the value is empty. The method adds nothing, and `prod` is empty.
+- `live`: the value is already host or committed. The method adds nothing, and `prod` is empty.
+
+A value that is not valid UTF-8 in a grammar with `C = char` and `T = char32_t` gives no value. The report of the result holds the error `invalid_argument` with the message "A value of a dynamic nonterminal is not valid UTF-8".
+
+```
+auto r = g.try_add_dynamic_production_from(type_name_l, "Point");
+if (!r.has_value()) std::cerr << r.report();
+else if (r->why == grammar<char>::dynamic_add::reason::live)
+	; // "Point" already matches type_name
 ```
 
 
