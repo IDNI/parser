@@ -1169,6 +1169,16 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			VERBATIM)
 		list(APPEND _outs "${_ctl_h}")
 	endforeach()
+	# the C1 control codes in a code point grammar
+	set(_c1_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/gen_c1_codes.tgf")
+	set(_c1_h "${_gen_dir}/c1_u8_parser.generated.h")
+	add_custom_command(
+		OUTPUT  "${_c1_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_c1_tgf}" gen --utf8
+			--name c1_u8_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_c1_tgf}" tgf
+		VERBATIM)
+	list(APPEND _outs "${_c1_h}")
 	add_executable(${N} "${N}.cpp" ${_outs})
 	tauparser_setup(${N} PRIVATE "")
 	if(TAU_PARSER_IS_GNU_OR_CLANG)

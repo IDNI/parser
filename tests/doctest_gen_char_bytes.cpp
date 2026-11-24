@@ -1,7 +1,7 @@
 // To view the license please visit
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
-// A generated header writes each byte from 0x80 up, each control byte and
+// A generated header writes each byte from 0x80 up, each control code and
 // U+007F as an escape, so it compiles with -Werror. The generated parser
 // gives the results of the grammar text.
 
@@ -12,12 +12,14 @@
 #include <string>
 #include "parser.h"
 #include "format/tgf/tgf.h"
+#include "tgf/parser_gen.h"
 #include "use_file_char_parser.generated.h"
 #include "use_file_char_parser_builders.generated.h"
 #include "use_file_char_parser_ast.generated.h"
 #include "use_file_char_parser_printer.generated.h"
 #include "control_char_parser.generated.h"
 #include "control_u8_parser.generated.h"
+#include "c1_u8_parser.generated.h"
 
 using namespace std;
 using namespace idni;
@@ -135,4 +137,39 @@ TEST_CASE("a generated parser takes the control bytes") {
 	auto& u8 = control_u8_parser::instance();
 	CHECK(u8.parse(in.data(), in.size()).found);
 	CHECK_FALSE(u8.parse("\x1f", 1).found);
+}
+
+TEST_CASE("a generated header holds no raw C1 control code") {
+	const string h = read_file(string(GEN_DIR) + "/c1_u8_parser.generated.h");
+	REQUIRE(!h.empty());
+	size_t raw = 0;
+	for (size_t i = 0; i + 1 < h.size(); ++i)
+		if ((unsigned char)h[i] == 0xC2 && (unsigned char)h[i + 1] >= 0x80
+			&& (unsigned char)h[i + 1] <= 0x9F) ++raw;
+	CHECK(raw == 0);
+	CHECK(h.find("U'\\0', U'\\x80', U'\\x9F', ") != string::npos);
+	CHECK(h.find("=> '\\u0080'.") != string::npos);
+	CHECK(h.find("=> '\\u009F'.") != string::npos);
+}
+
+TEST_CASE("a generated parser takes the C1 control codes") {
+	auto& p = c1_u8_parser::instance();
+	const string in = "\xC2\x80\xC2\x9F";
+	CHECK(p.parse(in.data(), in.size()).found);
+	CHECK_FALSE(p.parse("\xC2\xA0", 2).found);
+}
+
+// a char32_t literal takes a surrogate value through a hex escape
+static_assert(U'\xD800' == char32_t(0xD800));
+
+TEST_CASE("a surrogate code point goes into a header as an escape") {
+	CHECK(cpp_char_constant<char32_t>(char32_t(0xD800), "U") == "U'\\xD800'");
+	CHECK(ascii_comment("x => '\xED\xA0\x80'.") == "x => '\\uD800'.");
+}
+
+TEST_CASE("a comment escapes each C1 code and each byte that starts no code") {
+	CHECK(ascii_comment("na\xC2\x80me") == "na\\u0080me");
+	CHECK(ascii_comment("x\xED\xA0\x80") == "x\\uD800");
+	CHECK(ascii_comment("\xC3\xA9") == "\\u00E9");
+	CHECK(ascii_comment("a\xF0" "b") == "a\\xF0b");
 }
