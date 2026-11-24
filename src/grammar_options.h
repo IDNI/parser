@@ -151,6 +151,8 @@ struct highlight_variant_codec {
 /// per value. `name=` is a name with no value.
 template <typename C>
 struct dynamic_codec {
+	/// A value of a grammar with C = char and T = char32_t must be UTF-8.
+	bool utf8 = false;
 	using values = std::map<std::basic_string<C>,
 		std::vector<std::basic_string<C>>>;
 	option_value to_value(const values& m) const;

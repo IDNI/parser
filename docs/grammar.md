@@ -140,7 +140,7 @@ It returns production rule index or `(size_t) -1` if the check fails, ie. charac
 Adds a new production rule: `l => ch` and returns index of it.
 
 
-### std::optional<size_t> add_dynamic_production_from(const lit<C, T>& l, const std::basic_string<C>& value);
+### std::optional<size_t> add_dynamic_production_from(const lit<C, T>& l, const std::basic_string<C>& value, idni::diagnostics::report* diag = nullptr);
 
 Adds one pending alternative `value` to a `@dynamic` nonterminal `l`. It works like `add_dynamic` does for each of its values. It skips the full grammar rebuild that `add_dynamic` does. It only appends one production and inserts its index into `ntsm`, the same trade `add_char_class_production` makes. This makes it cheap enough to call while a parse using `l` runs. Call it from `parser::options::on_dynamic_grow` for that (see [parser::options](parser_options.md)).
 
@@ -151,6 +151,15 @@ A repeat of a value still pending in the current parse does not add a second pro
 If `value` was added and later retired, the method reuses that production's original index instead of appending a new one. The grammar holds at most one production per distinct `(l, value)` pair for the life of the process.
 
 `compute_nullables()` is not called, so `l`'s nullability is not recomputed. An empty `value` would make `l` nullable, so this method refuses it and returns `std::nullopt` without adding anything. `add_dynamic` refuses an empty value too.
+
+In a grammar with `C = char` and `T = char32_t`, the input has one terminal for each code point. So the method decodes `value` as UTF-8, and the production has one terminal for each code point. A value that is not valid UTF-8 adds no production. The method then returns `std::nullopt` and writes the error `invalid_argument` with the message "A value of a dynamic nonterminal is not valid UTF-8" into `diag`. The grammar keeps the UTF-8 text as the key of the value. Each other pair of types keeps one terminal for each `C`.
+
+Each other path of a dynamic value decodes the same way, and gives the same error for a value that is not valid UTF-8:
+
+- `add_dynamic` returns the error in its `result` and adds nothing.
+- The constructor erases such a value from `opt.dynamic` and writes the error into `diag`.
+- A set of the option `dynamic` returns the error and changes nothing.
+- A parse adds no production for such a value of its `dynamic_context`. The report of the parse holds the error. The error does not change `found`.
 
 A value this method adds stays pending until the parse ends. `commit_dynamic` and `rollback_dynamic` then decide what happens to it. See below, and see [parser::options::dynamic_grow_nts](parser_options.md) for how a value gets confirmed in the first place.
 
@@ -228,7 +237,7 @@ p.parse(next_input.c_str(), next_input.size());
 
 Adds a production rule for every value in `values` that a nonterminal named `nt` does not have yet. Each value becomes one terminal string alternative. `add_dynamic` skips a value already added and never removes a production.
 
-An empty value is an error in the returned `result`, and `add_dynamic` adds nothing. An empty value would make `nt` nullable.
+An empty value is an error in the returned `result`, and `add_dynamic` adds nothing. An empty value would make `nt` nullable. In a grammar with `C = char` and `T = char32_t`, a value that is not valid UTF-8 is an error too, and `add_dynamic` adds nothing.
 
 One grammar object serves every parser that holds a reference to it. So `add_dynamic` changes the grammar for all of them. It is not per parser.
 

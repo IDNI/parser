@@ -263,6 +263,8 @@ struct messages {
 		"Dynamic directive names must be separated by ';', not ','.";
 	static constexpr sv dynamic_empty_value =
 		"A value of a dynamic nonterminal is empty";
+	static constexpr sv dynamic_invalid_utf8 =
+		"A value of a dynamic nonterminal is not valid UTF-8";
 	static constexpr sv invalid_variant_profile =
 		"A variant profile is name : guards";
 	static constexpr sv variant_defined_twice =
