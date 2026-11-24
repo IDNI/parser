@@ -3000,6 +3000,10 @@ template <typename C, typename T>
 prods<C, T> not_behind(const prods<C, T>& x);
 template <typename C, typename T>
 prods<C, T> operator&(const prods<C, T>&, const prods<C, T>&);
+/// The same result as x = x & y, with no copy of x. The conjunction of x
+/// must have no contradiction, as each result of the operators.
+template <typename C, typename T>
+prods<C, T>& operator&=(prods<C, T>& x, const prods<C, T>& y);
 template <typename C, typename T>
 prods<C, T> operator&(const prods<C, T>& x, const T& c);
 template <typename C, typename T>
