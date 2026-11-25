@@ -688,16 +688,13 @@ template <typename C, typename T>
 std::map<std::tuple<size_t, size_t, size_t>, typename parser<C, T>::item>
 	parser<C, T>::conj_items(size_t set) const
 {
-	// A completed item decides, then the order of item, so the order of
-	// the set decides nothing.
+	// The largest dot decides: a completed item has it, and else the line
+	// names the point where the conjunct stopped.
 	std::map<std::tuple<size_t, size_t, size_t>, item> best;
 	for (const item& x : S[set]) {
 		if (!g.conjunctive(x.prod)) continue;
 		auto [it, added] = best.try_emplace({ x.prod, x.con, x.from }, x);
-		const item& b = it->second;
-		if (!added && ((completed(x) && !completed(b))
-			|| (completed(x) == completed(b) && x < b)))
-			it->second = x;
+		if (!added && it->second < x) it->second = x;
 	}
 	return best;
 }

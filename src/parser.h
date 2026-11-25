@@ -2845,8 +2845,8 @@ private:
 		const item& i) const;
 	/// returns number of literals for a given item
 	size_t n_literals(const item& i) const;
-	/// The item of each conjunct of a conjunctive rule in a set, by its
-	/// rule, its conjunct and its origin.
+	/// The item with the largest dot of each conjunct of a conjunctive rule
+	/// in a set, by its rule, its conjunct and its origin.
 	std::map<std::tuple<size_t, size_t, size_t>, item> conj_items(
 		size_t set) const;
 	void pre_process(const item& i);
