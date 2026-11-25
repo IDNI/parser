@@ -685,20 +685,21 @@ size_t parser<C, T>::n_literals(const item& i) const {
 	return g[i.prod][i.con].size();
 }
 template <typename C, typename T>
-std::pair<typename parser<C, T>::item, bool> parser<C, T>::get_conj(size_t set,
-	size_t prod, size_t con, size_t from) const
+std::map<std::tuple<size_t, size_t, size_t>, typename parser<C, T>::item>
+	parser<C, T>::conj_items(size_t set) const
 {
 	// A completed item decides, then the order of item, so the order of
 	// the set decides nothing.
-	const item* best = nullptr;
+	std::map<std::tuple<size_t, size_t, size_t>, item> best;
 	for (const item& x : S[set]) {
-		if (x.prod != prod || x.con != con || x.from != from) continue;
-		if (!best || (completed(x) && !completed(*best))
-			|| (completed(x) == completed(*best) && x < *best))
-			best = &x;
+		if (!g.conjunctive(x.prod)) continue;
+		auto [it, added] = best.try_emplace({ x.prod, x.con, x.from }, x);
+		const item& b = it->second;
+		if (!added && ((completed(x) && !completed(b))
+			|| (completed(x) == completed(b) && x < b)))
+			it->second = x;
 	}
-	if (best) return { *best, true };
-	return { item(0, 0, 0, 0, 0), false };
+	return best;
 }
 template <typename C, typename T>
 bool parser<C, T>::completed(const item& i) const {
@@ -3508,6 +3509,10 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		}
 		// the item of each line of err.expv
 		std::vector<item> keys;
+		const auto conjs = conj_items(i);
+		// The items of a conjunctive rule from one origin give the same
+		// lines, so each rule and origin gives them one time.
+		std::set<std::pair<size_t, size_t>> conj_done;
 		// smallest length item that may be used as delimiter
 		for (const item& t : S[i]) {
 			//DBG(print(std::cout << "t0 = ", t) << "\n";)
@@ -3516,8 +3521,15 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 			//DBG(print(std::cout << "t1 = ", t) << "\n";)
 			item x(t);
 			if (g.conjunctive(t.prod)) {
+				if (!conj_done.emplace(t.prod, t.from).second) continue;
+				// the back track reads only the rule and the origin of t
+				std::optional<std::vector<typename error::exp_prod_t>>
+					bktrk;
 				for (size_t c = 0; c != g.n_conjs(t.prod); ++c){
-					auto[cit,ok] = get_conj(t.set,t.prod,c,t.from);
+					const auto cj = conjs.find({ t.prod, c, t.from });
+					const bool ok = cj != conjs.end();
+					const item cit = ok ? cj->second
+						: item(0, 0, 0, 0, 0);
 					//DBGP(std::cout << "c: " << c << " ok: " << ok;)
 					//DBGP(if (ok) print(std::cout<< " cit: ", cit);)
 					//DBGP(std::cout << std::endl;)
@@ -3528,11 +3540,13 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 						err.expv.emplace_back(
 							item2_ept(x));
 						keys.push_back(x);
-						auto bv = back_track(t);
-						for (const item& b : bv)
-							err.expv.back()
-							.bktrk.emplace_back(
-								item2_ept(b));
+						if (!bktrk) {
+							bktrk.emplace();
+							for (const item& b : back_track(t))
+								bktrk->emplace_back(
+									item2_ept(b));
+						}
+						err.expv.back().bktrk = *bktrk;
 					}
 				}
 			} else {
