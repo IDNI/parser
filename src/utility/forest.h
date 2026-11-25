@@ -124,6 +124,7 @@ private:
 			//DBG(std::cout <<"-"<< NodeT::nid().size() <<" "<<nc );
 			//if(id){
 			if (!tree_store_lock) {
+				typename bintree<NodeT>::use_check in;
 				const size_t n = nc.load(std::memory_order_relaxed);
 				if (n == NodeT::nid().size() + 1) {
 					//DBG(std::cout<<"GCing nodes:  "<< nc-1 <<std::endl);
