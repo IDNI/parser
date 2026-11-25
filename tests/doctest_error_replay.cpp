@@ -786,13 +786,11 @@ TEST_CASE("the error report reads each row after a cycle of an unused rule") {
 			"\t  ..required from \"b\" in (d => • b [0,0])\n"
 			"\t   ..required from \"d\" in (a => • d [0,0])\n";
 	check_mode_cases({
-		// each item of a conjunctive rule gives the lines of each conjunct
 		{ "a => d.\nb => 'x' & c.\nc => 'z' & ~c.\nd => b.\n", "a", "zx",
 			"reject\n0 1 1 0 0 " + no_pos + "\n"
 			"---\n" + head + "---\n"
-			+ head + x + x + c + c + z + z + n + n + "---\n"
-			+ head + x + of_b + x + of_b + c + of_b + c + of_b
-			+ z + of_c + z + of_c + n + of_c + n
+			+ head + x + c + z + n + "---\n"
+			+ head + x + of_b + c + of_b + z + of_c + n
 			+ of_c.substr(0, of_c.size() - 1),
 			false, first_set_modes },
 		{ "start => 'x' d & b.\na => 'z' 'z' a | d | 'x'.\na => 'z'.\n"
