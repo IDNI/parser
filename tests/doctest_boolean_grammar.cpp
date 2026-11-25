@@ -2314,7 +2314,7 @@ TEST_SUITE("boolean grammar: the join of many conjuncts") {
 		CHECK(f1 == f2);
 	}
 
-	// the order of lit treats null as the terminal 0, but its == does not
+	// null holds the terminal 0 as its value, but it is another literal
 	TEST_CASE("null and a negated terminal 0 are no contradiction") {
 		lits<char> n({ lit<char>() }), z({ lit<char>('\0') });
 		lits<char> nz = ~z;
@@ -2326,6 +2326,45 @@ TEST_SUITE("boolean grammar: the join of many conjuncts") {
 		CHECK(x == c);
 		CHECK(ords(x) == ords(c));
 		CHECK(x == (conjs<char>{ n } & y));
+	}
+
+	TEST_CASE("a conjs keeps null and the terminal 0 with the same neg") {
+		lits<char> n({ lit<char>() }), z({ lit<char>('\0') });
+		const conjs<char> c{ n, z };
+		CHECK(c.size() == 2);
+		const conjs<char> nc{ ~n, ~z };
+		CHECK(nc.size() == 2);
+		const lits<char> a({ lit<char>('a'), lit<char>() }),
+			b({ lit<char>('a'), lit<char>('\0') });
+		CHECK(conjs<char>{ a, b }.size() == 2);
+	}
+
+	TEST_CASE("null & ~'\\x00' keeps its production") {
+		const prods<char> p = prods<char>(lit<char>()) & ~prods<char>('\0');
+		REQUIRE(top(p).size() == 1);
+		CHECK(top(p).begin()->size() == 2);
+	}
+
+	TEST_CASE("null & '\\x00' & ~'\\x00' is a contradiction") {
+		const prods<char> p = prods<char>(lit<char>()) & prods<char>('\0')
+			& ~prods<char>('\0');
+		CHECK(top(p).empty());
+	}
+
+	TEST_CASE("a grammar with null and the terminal 0 in one conjunction") {
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start"));
+		ps(start, ~prods<char>(lit<char>()) & ~prods<char>('\0'));
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		expect_parses(g, "a");
+		expect_rejects(g, string(1, '\0'));
+		expect_rejects(g, "");
+		nonterminals<char> nts2;
+		prods<char> ps2, start2(nts2("start"));
+		ps2(start2, prods<char>(lit<char>()) & prods<char>('\0'));
+		grammar<char> g2(nts2, ps2, start2, {}, make_grammar_options());
+		expect_rejects(g2, string(1, '\0'));
+		expect_rejects(g2, "");
 	}
 
 	TEST_CASE("a join with itself gives the result of &") {
