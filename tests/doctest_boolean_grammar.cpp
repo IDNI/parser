@@ -2455,14 +2455,34 @@ TEST_SUITE("boolean grammar: the join of many conjuncts") {
 	TEST_CASE("the error of a conjunctive rule gives each line one time") {
 		const string w = "\xF3\xB0\x80\x82";
 		auto line = [](const string& bits) {
-			return "\n...expecting n0 due to (start => w • n0 n0 n0 n0 n0"
-				" n0 n0 n0 n0 n0 n0 " + bits + " 'z' [0,1])";
+			return "\n...expecting 'z' due to (start => w n0 n0 n0 n0 n0"
+				" n0 n0 n0 n0 n0 n0 " + bits + " • 'z' [0,1])";
 		};
 		const string want = "Syntax Error: Unexpected 'y' at 1:2 (2): "
 			+ w + "y" + line("n0 n0") + line("n0 n1") + line("n1 n0")
 			+ line("n1 n1") + "\n...expecting '" + w
 			+ "' due to (__E_w_0 => __E_w_0 • '" + w + "' [0,1])";
 		CHECK(conjunct_rule_error(4).to_str() == want);
+	}
+
+	// a nullable symbol before the stop point does not hide the terminal
+	// that the conjunct expects there
+	TEST_CASE("the error line of a conjunct names its most advanced item") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"start => s.\ns => 'a' n 'b' n 'c' & 'a' n 'b' 'd'.\n"
+			"n => null | 'x'.\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g, make_parser_options());
+		const string in = "aby";
+		auto r = p.parse(in.data(), in.size());
+		REQUIRE_FALSE(r.found);
+		CHECK(r.parse_error.to_str() ==
+			"Syntax Error: Unexpected 'y' at 1:3 (3): aby"
+			"\n...expecting 'c' due to (s => 'a' n 'b' n • 'c' [0,2])"
+			"\n...expecting 'd' due to (s => 'a' n 'b' • 'd' [0,2])"
+			"\n...expecting 'x' due to (n => • 'x' [2,2])");
 	}
 }
 
