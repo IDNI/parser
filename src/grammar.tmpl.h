@@ -136,7 +136,9 @@ template <typename C, typename T>
 auto lit<C, T>::operator<=>(const lit<C, T>& l) const {
 	if (nt() != l.nt()) return nt() <=> l.nt();
 	if (nt()) return n() == l.n() ? nts <=> l.nts : n() <=> l.n();
-	return t() <=> l.t();
+	// null holds T(0), so it sorts next to the terminal 0 and stays apart
+	if (t() != l.t()) return t() <=> l.t();
+	return l.is_null() <=> is_null();
 }
 template <typename C, typename T>
 bool lit<C, T>::operator==(const lit<C, T>& l) const {
@@ -177,17 +179,11 @@ bool operator<=(const conjs<C, T>& x, const conjs<C, T>& y) {
 	for (const lits<C, T>& a : x) if (y.find(a) == y.end()) return false;
 	return true;
 }
-// the order of lit is coarser than its ==, so a found conjunct can differ
-template <typename C, typename T>
-bool holds_equal(const conjs<C, T>& c, const lits<C, T>& a) {
-	auto it = c.find(a);
-	return it != c.end() && *it == a;
-}
 template <typename C, typename T>
 conjs<C, T> simplify(const conjs<C, T>& c) {
 	for (lits<C, T> na : c) {
 		na.neg = !na.neg;
-		if (holds_equal(c, na)) return {};
+		if (c.contains(na)) return {};
 	}
 	return c;
 }
@@ -214,7 +210,7 @@ conjs<C, T>& operator&=(conjs<C, T>& x, const conjs<C, T>& y) {
 	for (lits<C, T> b : y) b.ord += base, x.insert(std::move(b));
 	for (lits<C, T> nb : y) {
 		nb.neg = !nb.neg;
-		if (holds_equal(x, nb)) return x.clear(), x;
+		if (x.contains(nb)) return x.clear(), x;
 	}
 	return x;
 }
