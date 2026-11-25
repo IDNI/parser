@@ -103,13 +103,13 @@ template <typename T>
 tref bintree<T>::get() const { return reinterpret_cast<tref>(this); }
 
 template <typename T>
-std::shared_lock<std::shared_mutex> bintree<T>::read_lock() {
+std::shared_lock<tree_lock> bintree<T>::read_lock() {
 	if (!tree_store_lock) return {};
 	return std::shared_lock(mutex());
 }
 
 template <typename T>
-std::unique_lock<std::shared_mutex> bintree<T>::write_lock() {
+std::unique_lock<tree_lock> bintree<T>::write_lock() {
 	if (!tree_store_lock) return {};
 	return std::unique_lock(mutex());
 }
