@@ -2560,6 +2560,15 @@ private:
 		if (po.measure_counters)
 			peak = std::max(peak, v);
 	}
+	void count_head(std::vector<size_t>& by_head, size_t prod) {
+		if (!po.measure_counters) return;
+		const size_t h = g.G[prod].first.n();
+		if (h >= by_head.size()) by_head.resize(h + 1);
+		++by_head[h];
+	}
+	static constexpr size_t measure_counters_heads = 20;
+	void flush_head_counters(idni::diagnostics::report::key name,
+		const std::vector<size_t>& by_head);
 #endif
 	lit<C, T> get_lit(const item& i) const;
 	lit<C, T> get_nt(const item& i) const;

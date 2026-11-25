@@ -801,6 +801,7 @@ bool parser<C, T>::divert(const item& x) {
 	// negation open since an early position costs no solver run here
 	if (grp.value == conj_value::unknown && negative(x)) {
 		MC(count(cnt.conjunction_failures);)
+		MC(count_head(cnt.head_conjunction_failures, x.prod);)
 		grp.value = conj_value::no;
 		for (const item& y : grp.items) gc_uncount(y);
 		grp.items.clear();
@@ -997,6 +998,7 @@ void parser<C, T>::decide_spans(Possible&& possible_at, Accept&& accept,
 		for (auto& [key, grp] : groups_) {
 			if (key.second != from || grp.value != conj_value::unknown)
 				continue;
+			MC(count_head(cnt.head_conjunction_attempts, key.first);)
 			conj_value v = group_value(key.first, from, &grp);
 			if (v == conj_value::unknown) continue;
 			grp.value = v, changed = true;
@@ -1005,6 +1007,7 @@ void parser<C, T>::decide_spans(Possible&& possible_at, Accept&& accept,
 				accepted = true;
 			} else {
 				MC(count(cnt.conjunction_failures);)
+				MC(count_head(cnt.head_conjunction_failures, key.first);)
 				for (const item& x : grp.items) reject(x);
 			}
 			grp.items.clear();
@@ -1015,6 +1018,27 @@ void parser<C, T>::decide_spans(Possible&& possible_at, Accept&& accept,
 		return;
 	}
 }
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+template <typename C, typename T>
+void parser<C, T>::flush_head_counters(idni::diagnostics::report::key name,
+	const std::vector<size_t>& by_head)
+{
+	std::vector<size_t> heads;
+	for (size_t h = 0; h != by_head.size(); ++h)
+		if (by_head[h]) heads.push_back(h);
+	if (heads.empty()) return;
+	const auto top = heads.begin() + static_cast<std::ptrdiff_t>(
+		std::min(heads.size(), measure_counters_heads));
+	std::partial_sort(heads.begin(), top, heads.end(),
+		[&by_head](size_t a, size_t b) {
+			return by_head[a] != by_head[b] ? by_head[a] > by_head[b]
+				: a < b;
+		});
+	auto _ = report_.open(name, idni::diagnostics::code::info_scope);
+	for (auto it = heads.begin(); it != top; ++it)
+		report_.count(g.nt(*it).to_std_string(), by_head[*it]);
+}
+#endif
 template <typename C, typename T>
 std::string parser<C, T>::cycle_members(size_t from) const {
 	// a step from a head to a literal that can match the whole span
@@ -2378,6 +2402,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 			if (r.d) count(cnt.regular_scan_states, r.d->states());
 		count(cnt.regular_class_tests, g.class_tests_ - kept_class_tests);
 		flush_counters(report_, cnt);
+		flush_head_counters(label::conjunction_attempts_by_head,
+			cnt.head_conjunction_attempts);
+		flush_head_counters(label::conjunction_failures_by_head,
+			cnt.head_conjunction_failures);
+		flush_head_counters(label::lr0_items_by_head, cnt.head_lr0_items);
 		report_.kb(label::rss_after,
 			measures::current_rss_kb());
 		report_.kb(label::peak_rss_after,
