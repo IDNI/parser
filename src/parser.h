@@ -23,6 +23,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <tuple>
 #include <unordered_map>
 
 #include "ankerl/unordered_dense.h"
@@ -2844,9 +2845,10 @@ private:
 		const item& i) const;
 	/// returns number of literals for a given item
 	size_t n_literals(const item& i) const;
-	/// The item of the conjunct con of prod from the origin from in a set.
-	std::pair<item, bool> get_conj(size_t set, size_t prod, size_t con,
-		size_t from) const;
+	/// The item of each conjunct of a conjunctive rule in a set, by its
+	/// rule, its conjunct and its origin.
+	std::map<std::tuple<size_t, size_t, size_t>, item> conj_items(
+		size_t set) const;
 	void pre_process(const item& i);
 	// Init/build forest:
 	//   bintree path:  build_bintree returns a tref
