@@ -458,8 +458,6 @@ struct tgf_test_parser : public idni::parser<char, char32_t>, public tgf_test_pa
 	}
 	// each thread owns its grammar, because a parse writes into it
 	static tgf_test_parser& thread_instance() {
-		[[maybe_unused]] thread_local const bool checked =
-			(assert(::idni::thread_use_ok()), true);
 		thread_local tgf_test_parser inst(
 			tgf_test_parser_data::make_grammar());
 		return inst;

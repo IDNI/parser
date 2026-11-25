@@ -284,6 +284,7 @@ list(APPEND DOCTESTS
 	forest_threads THREADS
 	grammar_threads THREADS
 	tree_lock THREADS
+	tree_use_check THREADS
 )
 
 list(APPEND DOCTESTS

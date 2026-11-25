@@ -157,6 +157,7 @@ template <typename C, typename T>
 typename forest<pnode_type<C,T>>::node pnode_type<C,T>::ptrof(const pnode_type<C,T>& pn)
 {
 	if (!tree_store_lock) {
+		typename bintree<pnode_type<C, T>>::use_check in;
 		auto r = nid().try_emplace(pn);
 		if (r.second) {
 			r.first->second.id = &(r.first->first);
@@ -1863,6 +1864,7 @@ parser<C, T>::result parser<C, T>::parse_span_tree(std::vector<T> span,
 	size_t start, std::optional<T> before, std::optional<T> after,
 	parse_options popts)
 {
+	typename bintree<pnode>::use_check in_store;
 	po = popts;
 	span_build_ = popts.regular_span_direct ? span_build::fallback
 		: span_build::parsed;
@@ -2271,6 +2273,7 @@ parser<C, T>::result parser<C, T>::parse_span(std::vector<T> span,
 	size_t start, std::optional<T> before, std::optional<T> after,
 	parse_options popts)
 {
+	typename bintree<pnode>::use_check in_store;
 	report_.clear();
 	po = popts;
 	po.start = start;
@@ -2401,6 +2404,8 @@ parser<C, T>::result parser<C, T>::parse(int fd) {
 #endif
 template <typename C, typename T>
 parser<C, T>::result parser<C, T>::_parse() {
+	// One check for the parse, so each forest node inside it costs one load.
+	typename bintree<pnode>::use_check in_store;
 	// Entry points clear the report first, so an input error survives here.
 	// A chart position and span field is 32-bit, so a longer input cannot
 	// be represented and is stopped before the first item is built.

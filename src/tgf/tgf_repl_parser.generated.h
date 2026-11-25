@@ -637,8 +637,6 @@ struct tgf_repl_parser : public idni::parser<char, char32_t>, public tgf_repl_pa
 	}
 	// each thread owns its grammar, because a parse writes into it
 	static tgf_repl_parser& thread_instance() {
-		[[maybe_unused]] thread_local const bool checked =
-			(assert(::idni::thread_use_ok()), true);
 		thread_local tgf_repl_parser inst(
 			tgf_repl_parser_data::make_grammar());
 		return inst;

@@ -114,11 +114,31 @@ std::unique_lock<tree_lock> bintree<T>::write_lock() {
 	return std::unique_lock(mutex());
 }
 
+// acquire pairs with the release of the last thread in the store
+template <typename T>
+bintree<T>::use_check::use_check() {
+	if (tree_store_lock) return;
+	const std::thread::id self = std::this_thread::get_id();
+	// only this thread writes its own id, so a nested entry needs no write
+	if (user.load(std::memory_order_relaxed) == self) return;
+	std::thread::id seen{};
+	if (user.compare_exchange_strong(seen, self,
+		std::memory_order_acquire, std::memory_order_relaxed))
+			mine = true;
+	else if (seen != self) tree_store_used_by_two_threads();
+}
+
+template <typename T>
+bintree<T>::use_check::~use_check() {
+	if (mine) user.store(std::thread::id{}, std::memory_order_release);
+}
+
 template <typename T>
 const htref bintree<T>::geth(tref h) {
 	if (h == NULL) return htree::null();
 	MC(++geth_calls();)
 	auto lock = write_lock();
+	use_check in;
 	S().rebuild_marked_index();
 	auto& m = M();
 	auto res = m.find(reinterpret_cast<const bintree*>(h));
@@ -150,6 +170,8 @@ const bintree<T>& bintree<T>::get(const htref& h) {
 
 template <typename T>
 tref bintree<T>::get(const T& v, tref l, tref r) {
+	// the hash of bn reads the children, so the check comes first
+	use_check in;
 	bintree bn(v, l, r);
 	// a cached value hash that no longer matches its content poisons the map
 	DBG(if constexpr (requires { v.hash; v.hashit(); }) { assert(v.hash == v.hashit()); })
@@ -188,6 +210,7 @@ tref bintree<T>::replace_value(const T& v) const { return get(v, l, r); }
 
 template <typename T>
 void bintree<T>::dump() {
+	use_check in;
 	std::cout << "-----\n";
 	std::cout << "MB:" << M().size() << "\n";
 	for (auto& x : M()) {
@@ -229,6 +252,8 @@ void bintree<T>::collect(std::unordered_set<tref>* keep) {
 	// acquire pairs with the release of ~gc_pause
 	if (gc_pause_depth.load(std::memory_order_acquire) > 0) return;
 	auto lock = write_lock();
+	// the callbacks run inside, so a callback that calls get() is nested
+	use_check in;
 	// a pause opens under the lock, so this check sees every open pause
 	if (gc_pause_depth.load(std::memory_order_acquire) > 0) return;
 #ifdef __cpp_exceptions
@@ -326,6 +351,7 @@ cache_t& bintree<T>::create_cache(const cache_t& init) {
 	static std::deque<cache_t> caches;
 	// Protect both caches and the gc callback lists under the exclusive lock.
 	auto lock = write_lock();
+	use_check in;
 	cache_t& cache = caches.emplace_back(init);
 
 	// Pre-sweep: once this entry's key is fully reachable, its value's
@@ -563,12 +589,14 @@ size_t& bintree<T>::geth_calls() {
 template <typename T>
 size_t bintree<T>::node_count() {
 	auto lock = read_lock();
+	use_check in;
 	return S().node_count();
 }
 
 template <typename T>
 typename bintree<T>::store_counts bintree<T>::store_stats() {
 	std::shared_lock lock(mutex());
+	use_check in;
 	const auto& s = S();
 	store_counts c;
 	c.entries = s.node_count();
@@ -593,6 +621,7 @@ void bintree<T>::hash_group_stats(size_t& distinct_hashes,
 	size_t& largest_group_stale_count)
 {
 	auto lock = read_lock();
+	use_check in;
 	auto& m = M();
 	std::unordered_map<std::uint64_t, std::vector<const bintree*>> groups;
 	for (auto& [node, wp] : m) groups[node->hash].push_back(node);
@@ -819,6 +848,7 @@ tref lcrs_tree<T>::get(const T& v, const tref* ch, size_t len, tref r) {
 	hook_function h;
 	{
 		auto lock = hook_read_lock();
+		typename bintree<T>::use_check in;
 		if (!use_hooks || !hook) return get_raw(v, ch, len, r);
 		h = hook;
 	}
@@ -1302,18 +1332,21 @@ std::unique_lock<std::shared_mutex> lcrs_tree<node>::hook_write_lock() {
 template <typename node>
 void lcrs_tree<node>::set_hook(hook_function h) {
 	auto lock = hook_write_lock();
+	typename bintree<node>::use_check in;
 	hook = h;
 }
 
 template <typename node>
 void lcrs_tree<node>::reset_hook() {
 	auto lock = hook_write_lock();
+	typename bintree<node>::use_check in;
 	hook = nullptr;
 }
 
 template <typename node>
 bool lcrs_tree<node>::is_hooked() {
 	auto lock = hook_read_lock();
+	typename bintree<node>::use_check in;
 	return hook != nullptr;
 }
 

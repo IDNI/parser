@@ -161,9 +161,6 @@ struct slow_evaluator {
 				<< "\n";
 			result = 0;
 		} else if (text == "thread") {
-			// the check of thread_instance(); a reused thread id hides a new
-			// thread from it, but not from a thread_local
-			assert(idni::thread_use_ok());
 			thread_local bool seen = false;
 			std::cout << "thread: " << (thread_evals++ == 0 ? "first"
 				: seen ? "same" : "new") << "\n";

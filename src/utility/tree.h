@@ -20,6 +20,8 @@
 #include <sstream>
 #include <cassert>
 #include <iterator>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <shared_mutex>
 #include <atomic>
@@ -183,15 +185,18 @@ private:
 /// A program turns it on at its start, before a second thread.
 inline bool tree_store_lock = false;
 
-/// True on the first thread that calls it. True on each other thread
-/// only while tree_store_lock is on, because two threads share the tree store.
-inline bool thread_use_ok() {
-	static std::atomic<std::thread::id> first{};
-	const std::thread::id self = std::this_thread::get_id();
-	std::thread::id seen{};
-	if (first.compare_exchange_strong(seen, self)) return true;
-	return seen == self || tree_store_lock;
+// The library raises no exception, and the second thread must not change
+// the store, so the process stops.
+[[noreturn]] inline void tree_store_used_by_two_threads() {
+	std::fputs("tree store: two threads at the same time with "
+		"tree_store_lock off\n", stderr);
+	std::abort();
 }
+
+template <typename C, typename T> struct pnode_type;
+template <typename NodeT> struct forest;
+template <typename T> struct lcrs_tree;
+template <typename C, typename T> class parser;
 
 /**
  * @brief Binary tree (each node has left and right child)
@@ -484,6 +489,24 @@ protected:
 	static std::vector<const bintree*>& handled();
 
 	static void collect(std::unordered_set<tref>* keep);
+private:
+	template <typename C, typename U> friend struct pnode_type;
+	template <typename N> friend struct forest;
+	friend struct lcrs_tree<T>;
+	template <typename C, typename U> friend class parser;
+	// The thread inside the store while tree_store_lock is off.
+	inline static std::atomic<std::thread::id> user{};
+	// Each entry into the store while tree_store_lock is off holds one. A
+	// second thread stops the process. A nested entry of one thread passes.
+	class use_check {
+	public:
+		use_check();
+		~use_check();
+		use_check(const use_check&) = delete;
+		use_check& operator=(const use_check&) = delete;
+	private:
+		bool mine = false;
+	};
 };
 
 template <typename T> struct pre_order;
