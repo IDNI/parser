@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <new>
 #include <regex>
 #include <sstream>
@@ -825,6 +826,118 @@ TEST_CASE("each failed allocation of the tree print escapes") {
 }
 
 }
+
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+namespace {
+
+// The counts in the scope @p scope of a report, by the name of the head.
+map<string, size_t> by_head(const diagnostics::report& rep,
+	const string& scope)
+{
+	map<string, size_t> r;
+	const auto& ns = rep.nodes();
+	for (size_t i = 0; i != ns.size(); ++i) {
+		if (rep.str(ns[i].key) != scope) continue;
+		for (const auto& c : ns)
+			if (c.parent == static_cast<int32_t>(i))
+				r[string(rep.str(c.key))] = static_cast<size_t>(c.value);
+	}
+	return r;
+}
+
+// `one` holds, `two` fails in the solver, and the negation of `three`
+// fails it before the solver.
+const string heads_src = "start => one | two | three.\n"
+	"one => p & q.\n"
+	"two => p & r.\n"
+	"three => p & ~q.\n"
+	"p => \"ab\".\n"
+	"q => 'a' 'b'.\n"
+	"r => \"bb\".\n";
+
+} // namespace
+
+TEST_SUITE("measure counters by head") {
+
+TEST_CASE("the item engine counts the conjunctions of each head") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, heads_src);
+	parser<char> p(g);
+	auto r = p.parse("ab", 2, { .measure_counters = true,
+		.regular_scan = false, .lr0_states = false });
+	REQUIRE(r.found);
+	const auto attempts = by_head(r.report(), "conjunction attempts by head");
+	const auto failures = by_head(r.report(), "conjunction failures by head");
+	CHECK(attempts == map<string, size_t>{ { "one", 1 }, { "two", 1 } });
+	CHECK(failures == map<string, size_t>{ { "two", 1 }, { "three", 1 } });
+	CHECK(counter(r.report(), "conjunction attempts") == 1);
+	CHECK(counter(r.report(), "conjunction failures") == 2);
+	CHECK(by_head(r.report(), "lr0 fallback items by head").empty());
+}
+
+TEST_CASE("the recognizer counts its fallback items by head") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, heads_src);
+	parser<char> p(g);
+	auto r = p.parse("ab", 2, { .measure_counters = true,
+		.regular_scan = false, .lr0_states = true });
+	REQUIRE(r.found);
+	REQUIRE(counter(r.report(), "lr0 runs") == 1);
+	const auto items = by_head(r.report(), "lr0 fallback items by head");
+	size_t sum = 0;
+	for (const auto& [head, n] : items) {
+		CHECK((head == "one" || head == "two" || head == "three"));
+		sum += n;
+	}
+	CHECK(items.size() == 3);
+	CHECK(sum == counter(r.report(), "lr0 fallback items"));
+	CHECK(by_head(r.report(), "conjunction failures by head")
+		== map<string, size_t>{ { "two", 1 }, { "three", 1 } });
+}
+
+TEST_CASE("the report names the 20 heads with the largest counts") {
+	string src = "start => h0";
+	for (size_t i = 1; i != 25; ++i) src += " | h" + to_string(i);
+	src += ".\np => \"ab\".\nq => 'a' 'b'.\n";
+	for (size_t i = 0; i != 25; ++i)
+		src += "h" + to_string(i) + " => p & q.\n";
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, src);
+	parser<char> p(g);
+	auto r = p.parse("ab", 2, { .measure_counters = true,
+		.regular_scan = false, .lr0_states = false });
+	REQUIRE(r.found);
+	const auto attempts = by_head(r.report(), "conjunction attempts by head");
+	CHECK(attempts.size() == 20);
+	for (const auto& [head, n] : attempts) CHECK(n == 1);
+	// equal counts keep the heads with the lowest nonterminal index
+	vector<pair<size_t, string>> by_index;
+	for (size_t i = 0; i != 25; ++i) {
+		const string h = "h" + to_string(i);
+		by_index.emplace_back(g.nt(h).n(), h);
+	}
+	sort(by_index.begin(), by_index.end());
+	map<string, size_t> lowest;
+	for (size_t i = 0; i != 20; ++i) lowest[by_index[i].second] = 1;
+	CHECK(attempts == lowest);
+}
+
+TEST_CASE("a parse with the counters off has no head node") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, heads_src);
+	parser<char> p(g);
+	for (bool lr0 : { false, true }) {
+		auto r = p.parse("ab", 2, { .regular_scan = false,
+			.lr0_states = lr0 });
+		REQUIRE(r.found);
+		CHECK(by_head(r.report(), "conjunction attempts by head").empty());
+		CHECK(by_head(r.report(), "conjunction failures by head").empty());
+		CHECK(by_head(r.report(), "lr0 fallback items by head").empty());
+	}
+}
+
+}
+#endif // TAU_PARSER_MEASURE_COUNTERS
 
 #ifdef PROJECT_SOURCE_DIR
 TEST_SUITE("lr0 states: the grammar test files") {
