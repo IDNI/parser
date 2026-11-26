@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <random>
 #include <sstream>
 
 using namespace idni;
@@ -191,6 +192,43 @@ void check_mode_cases(const std::vector<mode_case>& cases) {
 		const std::string got = check_all_modes(p, c.in,
 			*nts.find(c.start), c.need);
 		CHECK_MESSAGE(got.find(c.want) != std::string::npos, got);
+	}
+}
+
+// The result and the place of the error. The lines of the report name the
+// rules, so they show one more rule above the start rule.
+std::string place(const cparser::result& r) {
+	if (r.found) return "found";
+	const auto& e = r.parse_error;
+	std::ostringstream ss;
+	ss << e.loc << ' ' << e.line << ' ' << e.col << ' ' << e.end << ' '
+		<< e.to_str(error_t::INFO_BASIC);
+	return ss.str();
+}
+
+// Parses each case with its start rule, with the rule root above it, and with
+// its start rule again. One parser object takes all three starts.
+void check_root_cases(const std::vector<mode_case>& cases) {
+	for (const auto& c : cases) {
+		INFO(c.src);
+		INFO(c.in);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, "@use char class any.\n" + c.src
+			+ "root => " + c.start + ".\n");
+		cparser p(g, default_parser_options<char, char32_t>());
+		const size_t start = *nts.find(c.start);
+		std::vector<std::string> places;
+		for (size_t s : { start, *nts.find("root"), start }) {
+			const std::string got = check_all_modes(p, c.in, s, c.need);
+			CHECK_MESSAGE(got.find(c.want) != std::string::npos, got);
+			places.push_back(place(p.parse(c.in.data(), c.in.size(),
+				mode_options(c.need, s))));
+		}
+		CHECK(places[0] == places[1]);
+		CHECK(places[0] == places[2]);
+		const auto span = p.parse_span(std::vector<char32_t>(c.in.begin(),
+			c.in.end()), start, {}, {}, {});
+		CHECK(place(span) == places[0]);
 	}
 }
 
@@ -514,6 +552,17 @@ TEST_CASE("a scanned conjunction gives the text of the exact parse") {
 	}
 }
 
+namespace {
+const std::string neg_copy_grammar =
+	"@use char classes alpha, digit, printable.\n"
+	"start => \"s{\" _ mems \"}\".\n_ => null | ' '.\n"
+	"mems => mem | mem _ mems.\nmem => body ';'.\nbody => decl & ~ehc.\n"
+	"decl => \"enum \" name \" : \" num | \"int \" name.\n"
+	"ehc => [any_run ' '] \"enum \" name \" : \" any_run.\n"
+	"any_run => null | any_run printable.\n"
+	"name => alpha | alpha name.\nnum => digit | digit num.\n";
+}
+
 // high => any & ~ascii rejects '/', but another alternative of ch reads it,
 // so the error is the character where the parse fails.
 TEST_CASE("a negation names the text only where it rejects the text") {
@@ -591,7 +640,10 @@ TEST_CASE("a negation names the text only where it rejects the text") {
 			"Unexpected 'x' at 1:14 (14)" },
 		{ "start => (A 'c') & ~(B 'c') | 'z' B 'd'.\nA => 'a' | 'c'.\n"
 			"B => 'b' B | 'c'.\n", "bbbbbbbbbbbbcc",
-			"Unexpected 'b' at 1:1 (1)" }
+			"Unexpected 'b' at 1:1 (1)" },
+		// a failed copy of ~ehc from the empty _ reads before the rejected text
+		{ neg_copy_grammar, "s{ enum E : 3;}",
+			"Unexpected \"enum E : 3\" at 1:4 (4)" }
 	};
 	// With derived classes off, the __N_ items of the chart give the report.
 	for (bool derive : { true, false })
@@ -609,6 +661,31 @@ TEST_CASE("a negation names the text only where it rejects the text") {
 		const std::string basic
 			= r.parse_error.to_str(cparser::error::INFO_BASIC);
 		CHECK_MESSAGE(basic.find(want) != std::string::npos, basic);
+	}
+}
+
+// The report names the rejected text, so the lines of the negated rule go.
+TEST_CASE("a rejected text keeps only the lines of the positive reading") {
+	for (bool derive : { true, false }) {
+		INFO(derive);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, neg_copy_grammar);
+		g.derive_char_classes(derive);
+		cparser p(g, default_parser_options<char, char32_t>());
+		const std::string in = "s{ enum E : 3;}";
+		const auto r = p.parse(in.data(), in.size(), exact_options({}));
+		REQUIRE_FALSE(r.found);
+		bool num = false;
+		for (const auto& e : r.parse_error.expv) {
+			const std::string line = e.prod_nt + " =>" + e.prod_body;
+			INFO(line);
+			// a line of the conjunct ~ehc of body names ehc in its body only
+			CHECK(line.find("ehc") == std::string::npos);
+			CHECK(e.prod_nt != "any_run");
+			num = num || (e.prod_nt == "num"
+				&& e.prod_body.find("• digit") != std::string::npos);
+		}
+		CHECK(num);
 	}
 }
 
@@ -769,6 +846,57 @@ TEST_CASE("an error window with no item keeps the place of the error") {
 	});
 }
 
+// The chain of a copy of the negation starts in the window and goes on before
+// it. It can end at the start rule, and then the copy is another reading.
+TEST_CASE("the chain of a negation before the window gives one text in each "
+	"mode")
+{
+	check_mode_cases({
+		{ "a => a a & ~('x' any*) | null | 'x'.\na => 'y'.\n", "a", "yxxz",
+			"Unexpected 'z' at 1:4 (4)" },
+		{ "a => b 'x'.\nb => d 'y' c.\nc => 'x' d & ~(any* 'x' any*).\n"
+			"c => 'x'.\nd => a | null.\nd => 'y'.\n", "a", "yyx",
+			"Unexpected end of file at 1:4 (4)" },
+		{ "a => d d | c d.\nb => a 'z' | 'y' & ~(any* 'x' any*).\n"
+			"c => 'z'.\nc => 'x'.\nd => 'z' b & ~a | 'x' b 'z'.\n"
+			"d => 'y'.\n", "a", "xxyzxyz",
+			"Unexpected end of file at 1:8 (8)" },
+		{ "a => 'z' & d.\na => 'z'.\nd => 'x' & ~('x' any*) | a a.\n"
+			"a => ('x' | 'y')+.\n", "a", "yzx",
+			"Unexpected end of file at 1:4 (4)" },
+		{ "a => a d | 'z' & ~b.\na => 'z'.\nb => 'z'.\n"
+			"d => a & 'y' | 'z'.\na => 'x'.\n", "a", "zxz",
+			"Unexpected end of file at 1:4 (4)" },
+		{ "a => b | null.\na => 'x'.\nb => a a & ~('x' any*).\n"
+			"b => 'z'.\n", "a", "xzx", "Unexpected \"xzx\" at 1:1 (1)" }
+	});
+}
+
+// The parse needs its start rule at the first position, also when only a
+// conjunct of the start rule uses it there.
+TEST_CASE("a rule above the start rule keeps the place of the error") {
+	check_root_cases({
+		// "yxx" parses, so the negation of "xx" stops nothing
+		{ "a => a a & ~('x' any*) | null | 'x'.\na => 'y'.\n", "a", "yxxz",
+			"Unexpected 'z' at 1:4 (4)" },
+		{ "a => a a & ~('x' any*) | null | 'x'.\na => 'y'.\n", "a", "yxx",
+			"found" },
+		// the rule d reads "xx", so the negation of c stops nothing
+		{ "a => b & ~c | d.\nb => 'x' 'x'.\nc => 'x' 'x'.\n"
+			"d => 'x' 'x'.\n", "a", "xxz", "Unexpected 'z' at 1:3 (3)" },
+		// only the negated conjunct uses the start rule
+		{ "a => 'x' 'y' & ~(a 'y') | 'x'.\n", "a", "xy!",
+			"Unexpected \"xy\" at 1:1 (1)" },
+		{ "a => b & ~c.\nb => null.\nc => null.\n", "a", "",
+			"at 1:1 (1)" },
+		// The start rule after the empty _ is a part of the negation c
+		// only, so it reads the text no other way.
+		{ "a => 's' _ b ';' | w.\n_ => null | ' '.\nb => \"in\" & ~c.\n"
+			"c => a \"in\".\nw => null | w ('i' | 'n' | ' ').\n", "a",
+			"s in;", "Unexpected \"in\" at 1:3 (3)" }
+	});
+}
+
 // The first sets leave out a rule that cannot start with the next character.
 // The error report reads no first sets in its window, so it can meet the cycle
 // of such a rule. The modes with no first sets meet the cycle in the parse.
@@ -843,6 +971,135 @@ TEST_CASE("the error report reads each row after a cycle of an unused rule") {
 		{ "start => a.\na => d & ~b.\nb => d & ~a.\nd => 'x'.\n", "start",
 			"x", "cycle\n" }
 	});
+}
+
+namespace {
+
+// A grammar of the rules start, a, b, c and d. A positive conjunct that uses
+// its own rule or an earlier one has a terminal, so no rule derives itself over
+// one span and no input has an endless number of trees.
+struct random_rules {
+	std::mt19937 rng;
+	bool looks = false;
+	explicit random_rules(unsigned seed) : rng(seed) {
+		looks = below(3) == 0;
+	}
+	// the modulo of the raw output is the same on every platform
+	size_t below(size_t n) { return rng() % n; }
+	std::string terminal() {
+		return std::string("'") + "xyz"[below(3)] + "' ";
+	}
+	std::string sequence(size_t head) {
+		std::string s;
+		bool back = false, consumes = false;
+		for (size_t n = 1 + below(3); n; --n) {
+			if (looks && below(5) == 0) {
+				const char* forms[] = { ">'x' ", "!>'x' ", "<'y' ",
+					"<!'y' " };
+				s += forms[below(4)];
+			}
+			if (below(2)) { s += terminal(), consumes = true; continue; }
+			const size_t r = 1 + below(4);
+			back = back || r <= head;
+			s += std::string(1, "sabcd"[r]) + ' ';
+		}
+		return back && !consumes ? terminal() + s : s;
+	}
+	std::string conjunct(size_t head) {
+		switch (below(4)) {
+		case 0: return std::string("& ~") + "abcd"[below(4)] + ' ';
+		case 1: return "& " + sequence(head);
+		case 2: return "& ~(any* 'x' any*) ";
+		default: return "& ~('x' any*) ";
+		}
+	}
+	std::string text() {
+		const std::string names[] = { "start", "a", "b", "c", "d" };
+		std::string s = "@use char class any.\n";
+		const bool lone = below(12) == 0;
+		if (lone) s += std::string("start => ~") + "abcd"[below(4)] + ".\n";
+		for (size_t h = lone; h != 5; ++h) {
+			s += names[h] + " => ";
+			for (size_t n = 1 + below(3); n; --n) {
+				if (below(12) == 0) s += "null ";
+				else {
+					s += sequence(h);
+					if (below(3) == 0) s += conjunct(h);
+				}
+				if (n != 1) s += "| ";
+			}
+			s += ".\n";
+			// each rule can end
+			if (h) s += names[h] + " => " + (looks && below(3) == 0
+				? "!>'x' " : terminal()) + ".\n";
+		}
+		return below(3) ? s : s + "a => ('x' | 'y')+.\n";
+	}
+	std::string input() {
+		std::string s;
+		for (size_t n = below(9); n; --n) s += "xyzx!"[below(
+			below(4) ? 4 : 5)];
+		return s;
+	}
+};
+
+} // namespace
+
+TEST_CASE("random conjunctive grammars give one outcome in all modes") {
+	size_t found = 0, rejects = 0, compared = 0;
+	// A fixed range gives each run the same grammars and inputs.
+	for (unsigned seed = 1301; seed <= 1460; ++seed) {
+		random_rules r(seed);
+		const std::string src = r.text();
+		INFO(src);
+		nonterminals<char, char32_t> nts;
+		const bool presplit = r.below(2);
+		auto gr = presplit
+			? tgf<char, char32_t>::from_string_presplit(nts, src)
+			: tgf<char, char32_t>::from_string(nts, src);
+		if (!gr.has_value()) continue;
+		auto g = std::move(gr).value();
+		// With the first sets or the regular scan off, a parse can meet a
+		// cycle that the option leaves out, so only the modes with both
+		// options on agree on a grammar with a cycle warning.
+		const auto& cycle_report = g.negation_cycles();
+		const unsigned need = cycle_report.has_warning()
+			&& !cycle_report.has_error()
+				? first_set_modes | regular_scan_modes : 0;
+		cparser p(g, default_parser_options<char, char32_t>());
+		nonterminals<char, char32_t> root_nts;
+		const std::string root_src = src + "s => start.\nt => a.\n";
+		auto root_gr = presplit
+			? tgf<char, char32_t>::from_string_presplit(root_nts, root_src)
+			: tgf<char, char32_t>::from_string(root_nts, root_src);
+		REQUIRE(root_gr.has_value());
+		auto root_g = std::move(root_gr).value();
+		cparser q(root_g, default_parser_options<char, char32_t>());
+		for (size_t k = 0; k != 8; ++k) {
+			const std::string in = r.input();
+			INFO(in);
+			const bool from_start = r.below(4);
+			const size_t start = *nts.find(from_start ? "start" : "a");
+			const std::string got = check_all_modes(p, in, start, need);
+			++(got.starts_with("found") ? found : rejects);
+			// Only a start rule can have negated conjuncts alone. A start
+			// rule with no production gives the report no item.
+			if (g.start_has_negation_only(g.nt(start))
+				|| g.prod_ids_of_literal(g.nt(start)).empty()) continue;
+			const size_t root = *root_nts.find(from_start ? "s" : "t");
+			for (unsigned m : { need, all_modes - 1 }) {
+				INFO(m);
+				CHECK(place(q.parse(in.data(), in.size(),
+					mode_options(m, root)))
+					== place(p.parse(in.data(), in.size(),
+						mode_options(m, start))));
+			}
+			++compared;
+		}
+	}
+	CHECK(compared > 1000);
+	CHECK(found > 100);
+	CHECK(rejects > 100);
 }
 
 // The first sets of the replay follow the enabled productions, and a second
