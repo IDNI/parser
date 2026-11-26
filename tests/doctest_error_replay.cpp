@@ -438,6 +438,17 @@ TEST_CASE("a scanned conjunction gives the text of the exact parse") {
 	}
 }
 
+namespace {
+const std::string neg_copy_grammar =
+	"@use char classes alpha, digit, printable.\n"
+	"start => \"s{\" _ mems \"}\".\n_ => null | ' '.\n"
+	"mems => mem | mem _ mems.\nmem => body ';'.\nbody => decl & ~ehc.\n"
+	"decl => \"enum \" name \" : \" num | \"int \" name.\n"
+	"ehc => [any_run ' '] \"enum \" name \" : \" any_run.\n"
+	"any_run => null | any_run printable.\n"
+	"name => alpha | alpha name.\nnum => digit | digit num.\n";
+}
+
 // high => any & ~ascii rejects '/', but another alternative of ch reads it,
 // so the error is the character where the parse fails.
 TEST_CASE("a negation names the text only where it rejects the text") {
@@ -515,7 +526,10 @@ TEST_CASE("a negation names the text only where it rejects the text") {
 			"Unexpected 'x' at 1:14 (14)" },
 		{ "start => (A 'c') & ~(B 'c') | 'z' B 'd'.\nA => 'a' | 'c'.\n"
 			"B => 'b' B | 'c'.\n", "bbbbbbbbbbbbcc",
-			"Unexpected 'b' at 1:1 (1)" }
+			"Unexpected 'b' at 1:1 (1)" },
+		// a failed copy of ~ehc from the empty _ reads before the rejected text
+		{ neg_copy_grammar, "s{ enum E : 3;}",
+			"Unexpected \"enum E : 3\" at 1:4 (4)" }
 	};
 	// With derived classes off, the __N_ items of the chart give the report.
 	for (bool derive : { true, false })
@@ -533,6 +547,31 @@ TEST_CASE("a negation names the text only where it rejects the text") {
 		const std::string basic
 			= r.parse_error.to_str(cparser::error::INFO_BASIC);
 		CHECK_MESSAGE(basic.find(want) != std::string::npos, basic);
+	}
+}
+
+// The report names the rejected text, so the lines of the negated rule go.
+TEST_CASE("a rejected text keeps only the lines of the positive reading") {
+	for (bool derive : { true, false }) {
+		INFO(derive);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, neg_copy_grammar);
+		g.derive_char_classes(derive);
+		cparser p(g, default_parser_options<char, char32_t>());
+		const std::string in = "s{ enum E : 3;}";
+		const auto r = p.parse(in.data(), in.size(), exact_options({}));
+		REQUIRE_FALSE(r.found);
+		bool num = false;
+		for (const auto& e : r.parse_error.expv) {
+			const std::string line = e.prod_nt + " =>" + e.prod_body;
+			INFO(line);
+			// a line of the conjunct ~ehc of body names ehc in its body only
+			CHECK(line.find("ehc") == std::string::npos);
+			CHECK(e.prod_nt != "any_run");
+			num = num || (e.prod_nt == "num"
+				&& e.prod_body.find("• digit") != std::string::npos);
+		}
+		CHECK(num);
 	}
 }
 
