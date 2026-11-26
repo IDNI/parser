@@ -140,40 +140,6 @@ std::ostream& operator<<(std::ostream& os,
 					<< obj.second[1] << "]";
 }
 
-template <typename C, typename T>
-void pnode_type<C, T>::locked_nid_release() {
-	using handle = typename forest<pnode_type>::node;
-	// swap the node map out before unlock so nested dtors skip re-lock.
-	node_ids doomed;
-	{
-		auto lock = nid_write_lock();
-		// a count read before the lock can match a map that grew since.
-		if (handle::nc.load(std::memory_order_relaxed) == nid().size() + 1)
-			std::swap(doomed, nid());
-		handle::nc.fetch_sub(1, std::memory_order_relaxed);
-	}
-}
-template <typename C, typename T>
-typename forest<pnode_type<C,T>>::node pnode_type<C,T>::ptrof(const pnode_type<C,T>& pn)
-{
-	if (!tree_store_lock) {
-		typename bintree<pnode_type<C, T>>::use_check in;
-		auto r = nid().try_emplace(pn);
-		if (r.second) {
-			r.first->second.id = &(r.first->first);
-			r.first->second.hash = r.first->first.hash;
-		}
-		return r.first->second;
-	}
-	auto lock = bintree<pnode_type<C, T>>::write_lock();
-	auto r = nid().try_emplace(pn);
-	if (r.second) {
-		r.first->second.id = &(r.first->first);
-		r.first->second.hash = r.first->first.hash;
-	}
-	return r.first->second;
-}
-
 //------------------------------------------------------------------------------
 
 template <typename C, typename T>
@@ -2404,7 +2370,7 @@ parser<C, T>::result parser<C, T>::parse(int fd) {
 #endif
 template <typename C, typename T>
 parser<C, T>::result parser<C, T>::_parse() {
-	// One check for the parse, so each forest node inside it costs one load.
+	// One check for the parse, so each store entry inside it costs one load.
 	typename bintree<pnode>::use_check in_store;
 	// Entry points clear the report first, so an input error survives here.
 	// A chart position and span field is 32-bit, so a longer input cannot

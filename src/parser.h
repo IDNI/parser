@@ -1425,46 +1425,18 @@ private:
 template<typename C, typename T = C>
 struct pnode_type : public std::pair<lit<C, T>, std::array<size_t, 2>> {
 	using node_type = std::pair<lit<C, T>, std::array<size_t, 2>>;
-	friend forest<pnode_type>;
-private:
-	static typename forest<pnode_type>::node ptrof(const pnode_type& p);
-	struct stored_hash {
-		size_t operator()(const pnode_type& p) const {
-			return static_cast<size_t>(p.hash);
-		}
-	};
-	/// A forest node points into this map, so its nodes must not move.
-	using node_ids = std::unordered_map<pnode_type,
-		typename forest<pnode_type>::node, stored_hash>;
-	static node_ids& nid() {
-		static node_ids instance;
-		return instance;
-	}
-	static std::shared_lock<tree_lock> nid_read_lock() {
-		return bintree<pnode_type>::read_lock();
-	}
-	static std::unique_lock<tree_lock> nid_write_lock() {
-		return bintree<pnode_type>::write_lock();
-	}
-	// swap the node map out under tree-lock so nested dtors need no re-lock.
-	static void locked_nid_release();
-public:
 	const std::uint64_t hash;
 
 	pnode_type() : hash(hashit()) {}
 	pnode_type(const lit<C, T>& _f, const std::array<size_t, 2>& _s)
 		: node_type(_f, _s), hash(hashit()) {}
 	inline operator typename forest<pnode_type>::node() const {
-		return ptrof(*this);
+		return forest<pnode_type>::intern(*this);
 	}
 	friend std::ostream& operator<<<>(std::ostream& os, const node_type& n);
+	/// The count of the forest nodes of the calling thread.
 	inline size_t _mpsize() const {
-		if (!tree_store_lock) {
-			typename bintree<pnode_type>::use_check in;
-			return nid().size();
-		}
-		auto lock = nid_read_lock();
-		return nid().size();
+		return forest<pnode_type>::local_size();
 	}
 	std::uint64_t hashit() const {
 		std::uint64_t seed = this->first.hashit();

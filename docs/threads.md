@@ -44,8 +44,8 @@ static json_parser& thread_instance();  // one object for each thread
 
 While `tree_store_lock` is off, the tree store of each node type keeps the id of the thread that is inside it.
 Each entry into the store checks the id: `bintree::get()`, `geth()`, the gc, the counts of the store,
-the hook of `lcrs_tree` (`get()`, `set_hook()`, `reset_hook()` and `is_hooked()`), and the forest node paths of
-the parser. The hook is a part of the checked store. A parse holds the check of its node type from its start to
+and the hook of `lcrs_tree` (`get()`, `set_hook()`, `reset_hook()` and `is_hooked()`). The hook is a part of the
+checked store. A parse holds the check of its node type from its start to
 its end. When a second thread enters while another thread is inside, the second
 thread writes `tree store: two threads at the same time with tree_store_lock off` to stderr and stops the
 process with `std::abort()`. It stops before it changes the store. The check also works in a build with
@@ -65,6 +65,19 @@ A program of the parser can also set it by name. See [tree_option_set and tree-l
 
 The lock of the store (`tree_lock`) serves a waiting writer before a new reader. So a thread that holds the
 shared lock must not take it again, because it deadlocks while a writer waits.
+
+## The forest nodes of each thread
+
+A parse forest does not use the tree store for its nodes. Each thread has its own set of forest nodes:
+
+- A forest node handle (`forest<pnode>::node`) points into the set of the thread that made it. Two threads do
+  not share forest nodes. Two equal nodes of two threads still compare as equal.
+- A handle can go to another thread, and it can live after the end of its thread. Its set stays while a
+  handle points into it.
+- A new handle and the release of a handle take no lock of the tree store. A copy and a release change only
+  an atomic count of the set.
+- The set of a thread drops its nodes when the last handle into it goes. When the last handle goes on another
+  thread, the next new handle of the owner thread drops them.
 
 ## The gc pause rule
 
@@ -165,9 +178,9 @@ struct worker_handler : session_handler {
 
 ## What is not safe on two threads
 
-- A parse forest without `tree-lock`. Turn `tree-lock` on before a second thread, as for the tree store. Then
-  two threads can each build a parse forest, for example with `tree-path forest` and `get_forest()`. The JSON
-  reader makes no forest.
+- A parse forest without `tree-lock`. Turn `tree-lock` on before a second thread, because a parse holds the
+  use check of the tree store. Then two threads can each build a parse forest, for example with
+  `tree-path forest` and `get_forest()`. The JSON reader makes no forest.
 - The traversal caches of a slot traversal. `pre_order<node>` and `post_order<node>` with `slot != 0` keep a
   static cache for each node type, with no lock. Run them on one thread at a time. The JSON reader uses slot 0
   only.
@@ -187,6 +200,7 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 ctest --test-dir build/rele
 
 `tests/doctest_json_threads.cpp` reads JSON on four threads while a fifth thread runs the gc.
 `tests/doctest_grammar_threads.cpp` parses on four threads, each with its own grammar: a binarized grammar and
-a grammar with char classes. `tests/doctest_forest_threads.cpp` builds a parse forest on two threads.
+a grammar with char classes. `tests/doctest_forest_threads.cpp` builds parse forests on two and three threads,
+and moves forest node handles to another thread and past the end of their thread.
 `tests/net/doctest_line_server.cpp` runs a worker that posts its reply. A run under the sanitizer needs much more
 memory than a normal run, so run one test at a time.
