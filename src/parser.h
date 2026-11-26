@@ -2297,8 +2297,13 @@ private:
 	bool negation_item(const item& t) const;
 	/// Whether conjunct c of p ends over the span from f to i.
 	bool conjunct_ended(size_t p, size_t c, size_t f, size_t i);
-	/// A negated span of the last set starts before the error window.
+	/// A negated span of the last set starts before the error window, or the
+	/// last set has a negated span and an item of a negated rule starts there.
 	bool negation_before_window();
+	/// Adds rule h and each rule that it reaches to seen.
+	void reach_rules(size_t h, std::set<size_t>& seen);
+	/// Each prediction that leads to x comes from a negated conjunct.
+	bool negation_only(const item& x);
 	/// A dense set allocates in its noexcept move, so the chart grows by
 	/// copy and never moves a row.
 	void ensure_chart_rows(size_t rows);
