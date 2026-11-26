@@ -3436,14 +3436,92 @@ bool parser<C, T>::conjunct_ended(size_t p, size_t c, size_t f, size_t i) {
 	return false;
 }
 // The report reads the sets of a negated span, and the sets before the
-// window hold no incomplete item.
+// window hold no incomplete item. negation_only() also reads the sets where
+// a negated rule starts.
 template <typename C, typename T>
 bool parser<C, T>::negation_before_window() {
 	const size_t last = error_window_ ? last_set() : SIZE_MAX;
 	if (last == SIZE_MAX) return false;
+	bool any_negation = false;
 	for (const item& x : S[last])
-		if (negation_item(x) && x.from < error_window_) return true;
+		if (negation_item(x)) {
+			if (x.from < error_window_) return true;
+			any_negation = true;
+		}
+	// negation_only() runs only for a last set with a negation item
+	if (!any_negation) return false;
+	std::optional<std::set<size_t>> negated;
+	for (const item& x : S[last]) {
+		if (x.from >= error_window_) continue;
+		if (!negated) {
+			negated.emplace();
+			for (size_t p = 0; p < g.size(); ++p)
+				for (const lits<C, T>& cj : g[p])
+					if (cj.neg && cj.size() == 1 && cj[0].nt())
+						reach_rules(cj[0].n(), *negated);
+		}
+		if (negated->contains(get_nt(x).n())) return true;
+	}
 	return false;
+}
+template <typename C, typename T>
+void parser<C, T>::reach_rules(size_t h, std::set<size_t>& seen) {
+	std::vector<size_t> todo;
+	if (seen.insert(h).second) todo.push_back(h);
+	while (!todo.empty()) {
+		const size_t n = todo.back();
+		todo.pop_back();
+		for (size_t p : g.prod_ids_of_literal(g.nt(n)))
+			for (const lits<C, T>& cj : g[p])
+				for (const lit<C, T>& l : cj)
+					if (l.nt() && seen.insert(l.n()).second)
+						todo.push_back(l.n());
+	}
+}
+template <typename C, typename T>
+bool parser<C, T>::starts_parse(size_t r, size_t k) const {
+	const lit<C, T> start = po.start != SIZE_MAX ? g.nt(po.start)
+		: g.start_literal();
+	return k == 0 && start.nt() && start.n() == r;
+}
+// A failed copy of a negated rule can start before the span that the
+// negation rejects, and its items read no text for a positive reading.
+template <typename C, typename T>
+bool parser<C, T>::negation_only(const item& x) {
+	auto negated = [this](const item& y) {
+		const lits<C, T>& cj = g[y.prod][y.con];
+		return cj.neg && cj.la == lookahead::none;
+	};
+	if (negated(x)) return true;
+	// a rule and the set where it starts
+	using start = std::pair<size_t, size_t>;
+	std::set<start> seen{ { get_nt(x).n(), x.from } };
+	std::vector<start> todo{ { get_nt(x).n(), x.from } };
+	while (!todo.empty()) {
+		const auto [r, o] = todo.back();
+		todo.pop_back();
+		// a use of the start rule in itself hides that the parse needs it
+		if (starts_parse(r, o)) return false;
+		bool predicted = false;
+		auto go_up = [&](const item& y) {
+			predicted = true;
+			if (negated(y)) return;
+			const start up{ get_nt(y).n(), y.from };
+			if (seen.insert(up).second) todo.push_back(up);
+		};
+		// a packed set keeps its waiters only in the waiter index
+		if (o < error_window_) {
+			if (o >= cache.size()) return false;
+			const auto& v = cache[o];
+			const auto [lo, hi] = waiters_of(v, r);
+			for (size_t k = lo; k != hi; ++k)
+				if (!dead(v[k])) go_up(v[k].it);
+		} else for (const item& y : S[o])
+			if (!completed(y) && get_lit(y).nt() && get_lit(y).n() == r)
+				go_up(y);
+		if (!predicted) return false;
+	}
+	return true;
 }
 template <typename C, typename T>
 bool parser<C, T>::negation_tail() {
@@ -3495,20 +3573,6 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		size_t from = 0;
 		bool unexp_neg = false;
 		auto is_neg = [this](const item& t) { return negation_item(t); };
-		// the rules that a rule reaches, the rule too
-		auto reach = [this](size_t h, std::set<size_t>& seen) {
-			std::vector<size_t> todo;
-			if (seen.insert(h).second) todo.push_back(h);
-			while (!todo.empty()) {
-				const size_t n = todo.back();
-				todo.pop_back();
-				for (size_t p : g.prod_ids_of_literal(g.nt(n)))
-					for (const lits<C, T>& cj : g[p])
-						for (const lit<C, T>& l : cj)
-							if (l.nt() && seen.insert(l.n()).second)
-								todo.push_back(l.n());
-			}
-		};
 		// A positive conjunct of p from f that waits at i and did not end
 		// at i needs more text, so the negation did not stop the parse.
 		auto in_progress = [&](size_t p, size_t f) {
@@ -3516,7 +3580,8 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 				const lits<C, T>& cj = g[p][c];
 				if (cj.neg) continue;
 				std::set<size_t> rules;
-				for (const lit<C, T>& l : cj) if (l.nt()) reach(l.n(), rules);
+				for (const lit<C, T>& l : cj)
+					if (l.nt()) reach_rules(l.n(), rules);
 				bool waits = false;
 				for (const item& x : S[i]) {
 					if (completed(x) || x.from == x.set || x.from < f)
@@ -3543,8 +3608,12 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		// against `bf & ~bf_sub`), so the rejection did not fail.
 		auto read_elsewhere = [&](size_t f, const std::set<size_t>& own) {
 			for (const item& x : S[i])
-				if (!is_neg(x) && x.from != x.set && (x.from < f
-					|| !own.contains(get_nt(x).n())))
+				if (!is_neg(x) && x.from != x.set
+					&& (!own.contains(get_nt(x).n())
+						|| (x.from < f && !negation_only(x))
+						// a full parse of the text up to i
+						|| (completed(x) && starts_parse(
+							get_nt(x).n(), x.from))))
 					return true;
 			return false;
 		};
@@ -3557,12 +3626,12 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 			const size_t n = get_nt(t).n();
 			std::set<size_t> own;
 			bool open = false, matched = false;
-			reach(n, own);
+			reach_rules(n, own);
 			for (size_t p = 0; p < g.size(); ++p)
 				for (const lits<C, T>& cj : g[p])
 					if (cj.neg && cj.size() == 1 && cj[0].nt()
 						&& cj[0].n() == n)
-						reach(g(p).n(), own),
+						reach_rules(g(p).n(), own),
 						open = open || in_progress(p, t.from),
 						matched = matched || rejected(p, t.from);
 			if (!open && matched && !read_elsewhere(t.from, own)) neg = &t;
@@ -3584,6 +3653,8 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 			//DBG(print(std::cout << "t0 = ", t) << "\n";)
 			if (t.from > from && t.from != t.set)
 				from = t.from;
+			// the error names the rejected text, not the rule that rejects it
+			if (unexp_neg && negation_only(t)) continue;
 			//DBG(print(std::cout << "t1 = ", t) << "\n";)
 			item x(t);
 			if (g.conjunctive(t.prod)) {
