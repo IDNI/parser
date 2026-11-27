@@ -380,14 +380,16 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			return ts.size() - 1;
 		};
 		for (size_t i = 0; i != gi.G().size(); ++i) {
-			if (cc_prods.count(i) || gi.regular_leaf_prod_ids().count(i))
+			// the generated grammar makes the prefix rules again at its load
+			if (cc_prods.count(i) || gi.regular_leaf_prod_ids().count(i)
+				|| gi.prefix_rule_prod_ids().count(i))
 				continue;
 			const auto& p = gi.G()[i];
-			g.print_production(os << "//", i, true) << "\n";
+			g.print_production(os << "//", i, true, { false }, true) << "\n";
 			os << "\tp(NT(" << p.first.n() << "), ";
-			bool first_c = true;
-			for (const auto& c : p.second) {
-				if (!first_c) os << " & "; else first_c = false;
+			for (size_t k = 0; k != p.second.size(); ++k) {
+				const auto& c = g.source_conjunct(i, k);
+				if (k != 0) os << " & ";
 				if (c.neg) os << '~';
 				static constexpr const char* look[] = { "",
 					"idni::ahead", "idni::not_ahead",
