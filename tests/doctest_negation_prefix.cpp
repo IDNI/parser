@@ -12,6 +12,8 @@
 #include "report_counter.h"
 #include "recoders.h"
 
+#include <algorithm>
+#include <functional>
 #include <random>
 #include <map>
 #include <sstream>
@@ -43,6 +45,19 @@ size_t marks(const grammar<char, T>& g) {
 	return n;
 }
 
+// the marks of the negated or of the positive conjuncts
+template <typename T>
+size_t kind_marks(const grammar<char, T>& g, bool positive) {
+	size_t n = 0;
+	for (size_t p = 0; p != g.size(); ++p)
+		for (size_t c = 0; c != g.n_conjs(p); ++c)
+			n += g.negation_prefix(p, c) && g[p][c].neg != positive;
+	return n;
+}
+
+const string negation_option = "negation-prefix",
+	conjunct_option = "conjunct-prefix";
+
 struct run {
 	vector<string> trees;
 	vector<size_t> completes;
@@ -58,14 +73,15 @@ const vector<mode> modes{ {}, { { "lr0-states", false } },
 template <typename T = char>
 run parse_all(const string& src, const vector<string>& inputs, bool on,
 	const mode& m = {},
-	typename parser<char, T>::decoder_type decode = nullptr)
+	typename parser<char, T>::decoder_type decode = nullptr,
+	const string& option = negation_option)
 {
 	options_repository repo;
 	options_scope scope(repo);
 	nonterminals<char, T> nts;
 	auto g = load<T>(nts, src);
 	REQUIRE(g.bind_options().has_value());
-	REQUIRE(repo.set("negation-prefix", option_value(on)).has_value());
+	REQUIRE(repo.set(option, option_value(on)).has_value());
 	typename parser<char, T>::options o;
 	if (decode) o.codec.decode = decode;
 	parser<char, T> p(g, o);
@@ -74,7 +90,7 @@ run parse_all(const string& src, const vector<string>& inputs, bool on,
 	for (const auto& [name, value] : m)
 		REQUIRE(repo.set(name, option_value(value)).has_value());
 	run r;
-	r.marks = marks(g);
+	r.marks = kind_marks(g, option == conjunct_option);
 	for (const auto& in : inputs) {
 		auto res = p.parse(in.data(), in.size());
 		r.trees.push_back(!res.found ? string("-")
@@ -112,12 +128,13 @@ vector<string> inputs(const string& alphabet, size_t len, size_t extra = 300,
 // The item engine, the LR(0) recognizer and both of them give one answer.
 template <typename T = char>
 size_t same_language(const string& src, const vector<string>& in,
-	typename parser<char, T>::decoder_type decode = nullptr)
+	typename parser<char, T>::decoder_type decode = nullptr,
+	const string& option = negation_option)
 {
 	size_t marks = 0;
 	for (size_t mi = 0; mi != modes.size(); ++mi) {
-		const run on = parse_all<T>(src, in, true, modes[mi], decode),
-			off = parse_all<T>(src, in, false, modes[mi], decode);
+		const run on = parse_all<T>(src, in, true, modes[mi], decode, option),
+			off = parse_all<T>(src, in, false, modes[mi], decode, option);
 		for (size_t k = 0; k != in.size(); ++k) {
 			const string shown = "mode " + to_string(mi) + ", input \""
 				+ in[k] + "\"";
@@ -471,7 +488,7 @@ TEST_CASE("the first enable after a load with the option off") {
 			else ps(s, any_run_ & ~q);
 			ps(q, a);
 			grammar<char>::options o;
-			o.negation_prefix = false;
+			o.negation_prefix = false, o.conjunct_prefix = false;
 			o.dynamic = { { "name", { "x" } } };
 			grammar<char> g(nts, ps, start, cc, o);
 			REQUIRE(g.bind_options().has_value());
@@ -666,7 +683,8 @@ enum class wild_tail { any_run, with_wild, hi_zc, zc_hi, zc_d_zc };
 
 wild_run parse_wild(wild_tail kind, const vector<string>& in, bool on,
 	bool scan = true,
-	parser<char, char32_t>::decoder_type decode = raw_decode)
+	parser<char, char32_t>::decoder_type decode = raw_decode,
+	bool positive = false)
 {
 	nonterminals<char, char32_t> nts;
 	auto cc = predefined_char_classes<char, char32_t>({ "any" }, nts);
@@ -695,9 +713,11 @@ wild_run parse_wild(wild_tail kind, const vector<string>& in, bool on,
 			ps(tail, arun | (z + d + z));
 			break;
 	}
-	ps(start, wrun & ~(a + tail));
+	if (positive) ps(start, wrun & (a + tail));
+	else ps(start, wrun & ~(a + tail));
 	grammar<char, char32_t>::options o;
-	o.negation_prefix = on, o.regular_scan = scan;
+	o.regular_scan = scan;
+	(positive ? o.conjunct_prefix : o.negation_prefix) = on;
 	grammar<char, char32_t> g(nts, ps, start, cc, o);
 	wild_run r;
 	r.marks = marks(g);
@@ -790,5 +810,626 @@ TEST_CASE("a scanned char32_t rule reads a value above U+10FFFF") {
 		CHECK(r.trees[0] != "-");
 		CHECK(r.trees[1] != "-");
 		CHECK(r.trees[2] == "-");
+	}
+}
+
+namespace {
+
+size_t same_conjunct(const string& src, const vector<string>& in) {
+	return same_language(src, in, nullptr, conjunct_option);
+}
+
+} // namespace
+
+TEST_CASE("a positive conjunct holds when a prefix of the span matches P") {
+	const string src = head + "start => any_run & ('a' any_run).\n"
+		+ any_run;
+	const vector<string> in{ "", "a", "ab", "b", "ba", "abc" };
+	for (const bool on : { true, false }) {
+		const run r = parse_all(src, in, on, {}, nullptr, conjunct_option);
+		CHECK(r.marks == (on ? 1 : 0));
+		CHECK(r.trees[0] == "-");
+		CHECK(r.trees[1] != "-");
+		CHECK(r.trees[2] != "-");
+		CHECK(r.trees[3] == "-");
+		CHECK(r.trees[4] == "-");
+		CHECK(r.trees[5] != "-");
+	}
+	CHECK(same_conjunct(src, inputs("ab", 6)) == 1);
+}
+
+TEST_CASE("the forms of a positive conjunct") {
+	const string base = head + "start => s.\n"
+		"x => 'a' | 'a' 'b'.\np => 'a'.\n_ => null | ' '.\n" + any_run;
+	const vector<string> in = inputs("ab{= ", 5);
+	SUBCASE("the cpp form") {
+		CHECK(same_conjunct(base + "s => (x _ any_run) & "
+			"(p _ ('=' | '{') any_run).\n", in) == 1);
+	}
+	SUBCASE("a right recursive tail") {
+		CHECK(same_conjunct(base + "r => null | any r.\n"
+			"s => (x _ any_run) & (p '{' r).\n", in) == 1);
+	}
+	SUBCASE("a group with a star") {
+		CHECK(same_conjunct(base + "s => (x _ any_run) & "
+			"(p '{' any*).\n", in) == 1);
+	}
+	SUBCASE("two tails") {
+		CHECK(same_conjunct(base + "s => (x any_run) & "
+			"(p '=' any_run any_run).\n", in) == 1);
+	}
+	SUBCASE("P can match the empty string") {
+		CHECK(same_conjunct(base + "q => null | 'a'.\n"
+			"s => (x any_run) & (q '=' any_run).\n", in) == 1);
+		CHECK(same_conjunct(base + "q => null | 'a'.\n"
+			"s => (x any_run) & (q any_run).\n", in) == 1);
+	}
+	SUBCASE("a rule of the conjunct") {
+		CHECK(same_conjunct(base + "q => p '=' any_run.\n"
+			"s => (x any_run) & q.\n", in) == 1);
+	}
+	SUBCASE("two positive prefix tests") {
+		CHECK(same_conjunct(base + "s => (x any_run) & (p any_run) & "
+			"('a' 'b' any_run).\n", in) == 2);
+	}
+	SUBCASE("with a negation prefix test") {
+		const string src = base + "s => (x any_run) & (p any_run) & "
+			"~(p 'b' any_run).\n";
+		CHECK(same_conjunct(src, in) == 1);
+		CHECK(same_language(src, in) == 1);
+	}
+}
+
+TEST_CASE("a positive conjunct that keeps its old body") {
+	const string base = head + "x => 'a' | 'a' 'b'.\np => 'a'.\n" + any_run;
+	const vector<string> in = inputs("abx", 5);
+	SUBCASE("the first positive conjunct") {
+		CHECK(same_conjunct(base + "start => (p any_run) & (x 'b').\n",
+			in) == 0);
+	}
+	SUBCASE("the only positive conjunct") {
+		CHECK(same_conjunct(base + "start => (p any_run) & ~(x 'b').\n",
+			in) == 0);
+	}
+	SUBCASE("R is not the last part") {
+		CHECK(same_conjunct(base + "start => (x any_run) & "
+			"(p any_run 'x').\n", in) == 0);
+	}
+	SUBCASE("P is empty") {
+		CHECK(same_conjunct(base + "start => (x any_run) & (any_run).\n",
+			in) == 0);
+	}
+	SUBCASE("a tail that is not each string") {
+		CHECK(same_conjunct(base + "r => null | r ('a' | 'b').\n"
+			"start => (x any_run) & (p r).\n", in) == 0);
+	}
+	SUBCASE("the head is a lookaround argument") {
+		CHECK(same_conjunct(base + "w => (any any) & ('a' any_run).\n"
+			"start => >w any_run.\n", in) == 0);
+		CHECK(same_conjunct(base + "w => any & (any any_run).\n"
+			"start => >w any_run.\n", in) == 0);
+	}
+	SUBCASE("a dynamic rule in the body") {
+		CHECK(same_conjunct(head + "@dynamic tn defaults b, bb.\n"
+			"x => 'a' | 'a' 'b'.\n" + any_run + "start => (x any_run) & "
+			"(tn any_run).\n", inputs("ab", 5)) == 0);
+	}
+}
+
+TEST_CASE("a positive conjunct with a guarded tail keeps its old body") {
+	const vector<string> in = inputs("ab", 5);
+	vector<string> trees[2];
+	size_t mk[2] = { 0, 0 };
+	for (int on = 0; on != 2; ++on) {
+		nonterminals<char> nts;
+		auto cc = predefined_char_classes<char>({ "any" }, nts);
+		prods<char> ps, start(nts("start")), tail(nts("tail")),
+			any_run_(nts("any_run")), any(nts("any")),
+			nll(lit<char>{}), a('a');
+		ps(any_run_, nll | (any_run_ + any));
+		ps(tail, nll);
+		ps(tail, tail + any);
+		ps.back().guard = "g";
+		ps(start, any_run_ & (a + tail));
+		grammar<char>::options o;
+		o.enabled_guards = { "g" }, o.conjunct_prefix = on;
+		grammar<char> g(nts, ps, start, cc, o);
+		g.productions_disable("g");
+		mk[on] = marks(g);
+		parser<char> p(g);
+		for (const auto& s : in) {
+			auto r = p.parse(s.data(), s.size());
+			trees[on].push_back(!r.found ? string("-")
+				: parser<char>::tree::get(r.get_bintree()).print_to_str());
+		}
+	}
+	CHECK(mk[1] == 0);
+	for (size_t k = 0; k != in.size(); ++k) {
+		const string shown = "input \"" + in[k] + "\"";
+		INFO(shown);
+		CHECK(trees[0][k] == trees[1][k]);
+	}
+}
+
+TEST_CASE("a positive conjunct with an open char32_t tail class") {
+	const vector<string> in{ "a", "aZ", "aZb", "Za", "ab", "b" };
+	const wild_run on = parse_wild(wild_tail::with_wild, in, true, true,
+		raw_decode, true), off = parse_wild(wild_tail::with_wild, in, false,
+		true, raw_decode, true);
+	CHECK(on.marks == 0);
+	CHECK(on.trees == off.trees);
+	const wild_run any_on = parse_wild(wild_tail::any_run, in, true, true,
+		raw_decode, true), any_off = parse_wild(wild_tail::any_run, in, false,
+		true, raw_decode, true);
+	CHECK(any_on.marks == 1);
+	CHECK(any_on.trees == any_off.trees);
+}
+
+TEST_CASE("the cost of a positive conjunct grows linearly with the input") {
+	const string src = head + "start => body.\n"
+		"body => null | body decl.\n"
+		"decl => 'i' e ';' & ('i' any_run).\n"
+		"e => 'x' | '(' e ')'.\n" + any_run;
+	vector<string> in;
+	for (size_t n : { size_t(50), size_t(100), size_t(200) }) {
+		string s;
+		for (size_t k = 0; k != n; ++k) s += "i(x);";
+		in.push_back(s);
+	}
+	const run on = parse_all(src, in, true, {}, nullptr, conjunct_option),
+		off = parse_all(src, in, false, {}, nullptr, conjunct_option);
+	CHECK(on.marks == 1);
+	for (const run* r : { &on, &off })
+		for (const string& t : r->trees) CHECK(t != "-");
+	CHECK(on.trees == off.trees);
+	const double on1 = double(on.completes[1]) / double(on.completes[0]),
+		on2 = double(on.completes[2]) / double(on.completes[1]),
+		off2 = double(off.completes[2]) / double(off.completes[1]);
+	ostringstream os;
+	os << "work on " << on.completes[0] << " " << on.completes[1] << " "
+		<< on.completes[2] << ", off " << off.completes[0] << " "
+		<< off.completes[1] << " " << off.completes[2];
+	const string work = os.str();
+	INFO(work);
+	CHECK(on1 <= 2.2);
+	CHECK(on2 <= 2.2);
+	// the old path grows with the square of the input
+	CHECK(off2 > 3.0);
+}
+
+TEST_CASE("conjunct-prefix and negation-prefix switch apart") {
+	options_repository repo;
+	options_scope scope(repo);
+	nonterminals<char> nts;
+	const string src = head + "x => 'a' | 'a' 'b'.\np => 'a'.\n" + any_run
+		+ "start => (x any_run) & (p any_run) & ~(p 'b' any_run).\n";
+	auto g = load(nts, src);
+	REQUIRE(g.bind_options().has_value());
+	const size_t count = g.size();
+	auto check = [&](size_t positive, size_t negative) {
+		CHECK(kind_marks(g, true) == positive);
+		CHECK(kind_marks(g, false) == negative);
+		CHECK(g.size() == count);
+	};
+	check(1, 1);
+	size_t mp = g.size(), mc = 0;
+	for (size_t p = 0; p != g.size(); ++p)
+		for (size_t c = 0; c != g.n_conjs(p); ++c)
+			if (g.negation_prefix(p, c) && !g[p][c].neg) mp = p, mc = c;
+	REQUIRE(mp != g.size());
+	grammar_inspector<char, char> gi(g);
+	const lits<char> rewritten = gi.G()[mp].second[mc];
+	ostringstream printed, source;
+	g.print_production(printed, mp);
+	g.print_production(source, mp, false, { false }, true);
+	CHECK(printed.str().find("# prefix test") != string::npos);
+	CHECK(source.str().find("# prefix test") == string::npos);
+	REQUIRE(repo.set(conjunct_option, option_value(false)).has_value());
+	check(0, 1);
+	const lits<char> old = gi.G()[mp].second[mc];
+	CHECK(old != rewritten);
+	// the negation of the production keeps its mark
+	ostringstream off;
+	g.print_production(off, mp);
+	CHECK(off.str() == source.str() + "\t # prefix test");
+	CHECK(printed.str() != off.str());
+	REQUIRE(repo.set(negation_option, option_value(false)).has_value());
+	check(0, 0);
+	REQUIRE(repo.set(conjunct_option, option_value(true)).has_value());
+	check(1, 0);
+	CHECK(g.source_conjunct(mp, mc) == old);
+	CHECK(gi.G()[mp].second[mc] == rewritten);
+	REQUIRE(repo.set(negation_option, option_value(true)).has_value());
+	check(1, 1);
+}
+
+TEST_CASE("the first conjunct-prefix enable after a load with both off") {
+	for (size_t mi = 0; mi != modes.size(); ++mi) {
+		CAPTURE(mi);
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		auto cc = predefined_char_classes<char>({ "any" }, nts);
+		prods<char> ps, start(nts("start")), x(nts("x")),
+			any_run_(nts("any_run")), any(nts("any")),
+			nll(lit<char>{}), a('a'), b('b');
+		ps(any_run_, nll | (any_run_ + any));
+		ps(x, a | (a + b));
+		ps(start, (x + any_run_) & (a + any_run_) & ~(b + any_run_));
+		grammar<char>::options o;
+		o.negation_prefix = false, o.conjunct_prefix = false;
+		grammar<char> g(nts, ps, start, cc, o);
+		REQUIRE(g.bind_options().has_value());
+		parser<char> p(g);
+		REQUIRE(p.bind_options().has_value());
+		for (const auto& [n, value] : modes[mi])
+			REQUIRE(repo.set(n, option_value(value)).has_value());
+		CHECK(marks(g) == 0);
+		const vector<string> in = inputs("ab", 5);
+		vector<bool> found;
+		for (const string& s : in)
+			found.push_back(p.parse(s.data(), s.size()).found);
+		REQUIRE(repo.set(conjunct_option, option_value(true)).has_value());
+		CHECK(kind_marks(g, true) == 1);
+		CHECK(kind_marks(g, false) == 0);
+		for (size_t k = 0; k != in.size(); ++k) {
+			CAPTURE(in[k]);
+			CHECK(p.parse(in[k].data(), in[k].size()).found == found[k]);
+		}
+	}
+}
+
+namespace {
+
+const string tail_rules = "p => 'p'.\nq => 'q'.\nr => 'r' 'r'.\n"
+	"x_run => any | x_run any.\nnonalnum => ' ' | ';'.\n";
+
+// The printed tree with the alternatives of each ambiguous node sorted. The
+// order of the alternatives follows the hash of the nodes, and each run has
+// its own nonterminals table.
+string sorted_alternatives(const string& printed) {
+	struct node { string label; vector<node> kids; };
+	node root;
+	vector<node*> path{ &root };
+	istringstream lines(printed);
+	for (string line; getline(lines, line);) {
+		const size_t depth = line.find_first_not_of('\t');
+		if (depth == string::npos) continue;
+		path.resize(depth + 1);
+		path[depth]->kids.push_back({ line.substr(depth), {} });
+		path.push_back(&path[depth]->kids.back());
+	}
+	std::function<string(const node&)> text = [&](const node& n) {
+		vector<string> kids;
+		for (const node& k : n.kids) kids.push_back(text(k));
+		if (n.label.starts_with("__AMB__")) sort(kids.begin(), kids.end());
+		string s = n.label + "(";
+		for (const string& k : kids) s += k + ",";
+		return s + ")";
+	};
+	return text(root);
+}
+
+// The sorted texts of all trees of the forest. The first graph alone
+// follows the node order, and the split production changes that order.
+string all_forest_trees(parser<char>::result& r) {
+	vector<string> texts;
+	auto* f = r.get_forest();
+	f->extract_graphs(f->root(), [&](parser<char>::pgraph& fg) {
+		r.inline_grammar_transformations(fg);
+		texts.push_back(sorted_alternatives(parser<char>::tree::get(
+			fg.extract_tree2()->get()).print_to_str()));
+		return true;
+	});
+	sort(texts.begin(), texts.end());
+	string s;
+	for (const string& t : texts) s += t + "\n";
+	return s;
+}
+
+// The forest of each input with conjunct-prefix on and off, on each tree
+// path, in each mode and with the auto disambiguation on and off.
+void same_forest(const string& src, const vector<string>& in) {
+	for (const string path : { "bintree", "forest" })
+	for (const bool disambiguate : { true, false })
+		for (size_t mi = 0; mi != modes.size(); ++mi) {
+			vector<string> trees[2];
+			vector<size_t> counts[2], ambiguous[2];
+			for (const bool on : { false, true }) {
+				options_repository repo;
+				options_scope scope(repo);
+				nonterminals<char> nts;
+				auto g = load(nts, src);
+				REQUIRE(g.bind_options().has_value());
+				REQUIRE(repo.set(conjunct_option, option_value(on)).has_value());
+				REQUIRE(repo.set("auto-disambiguate",
+					option_value(disambiguate)).has_value());
+				parser<char> p(g);
+				REQUIRE(p.bind_options().has_value());
+				REQUIRE(repo.set("tree-path", option_value(path)).has_value());
+				for (const auto& [name, value] : modes[mi])
+					REQUIRE(repo.set(name, option_value(value)).has_value());
+				for (const string& s : in) {
+					auto r = p.parse(s.data(), s.size());
+					trees[on].push_back(!r.found ? string("-")
+						: path == "forest" ? all_forest_trees(r)
+						: sorted_alternatives(parser<char>::tree::get(
+							r.get_bintree()).print_to_str()));
+					counts[on].push_back(r.found ? r.count_trees() : 0);
+					ambiguous[on].push_back(r.found
+						? r.ambiguous_nodes().size() : 0);
+				}
+			}
+			for (size_t k = 0; k != in.size(); ++k) {
+				const string shown = "tree path " + path + ", mode "
+					+ to_string(mi) + ", disambiguate "
+					+ to_string(disambiguate) + ", input \"" + in[k] + "\"";
+				INFO(shown);
+				CHECK(trees[1][k] == trees[0][k]);
+				CHECK(counts[1][k] == counts[0][k]);
+				CHECK(ambiguous[1][k] == ambiguous[0][k]);
+			}
+		}
+}
+
+// the work of a parse of n declarations with each option value
+run growth(const string& src, const string& decl, bool on) {
+	vector<string> in;
+	for (size_t n : { size_t(50), size_t(100), size_t(200) }) {
+		string s;
+		for (size_t k = 0; k != n; ++k) s += decl;
+		in.push_back(s);
+	}
+	return parse_all(src, in, on, {}, nullptr, conjunct_option);
+}
+
+void grows_linearly(const string& src, const string& decl) {
+	const run on = growth(src, decl, true), off = growth(src, decl, false);
+	for (const run* r : { &on, &off })
+		for (const string& t : r->trees) CHECK(t != "-");
+	CHECK(on.trees == off.trees);
+	const double on1 = double(on.completes[1]) / double(on.completes[0]),
+		on2 = double(on.completes[2]) / double(on.completes[1]),
+		off2 = double(off.completes[2]) / double(off.completes[1]);
+	ostringstream os;
+	os << "work on " << on.completes[0] << " " << on.completes[1] << " "
+		<< on.completes[2] << ", off " << off.completes[0] << " "
+		<< off.completes[1] << " " << off.completes[2];
+	const string work = os.str();
+	INFO(work);
+	CHECK(on.marks == 1);
+	CHECK(on1 <= 2.2);
+	CHECK(on2 <= 2.2);
+	// the old path grows with the square of the input
+	CHECK(off2 > 3.0);
+}
+
+} // namespace
+
+TEST_CASE("a free tail in one alternative of a positive conjunct") {
+	const vector<string> in = inputs("pqr", 5);
+	SUBCASE("a group") {
+		CHECK(same_conjunct(head + "start => x_run & (p | q any_run | r).\n"
+			+ tail_rules + any_run, in) == 1);
+	}
+	SUBCASE("a rule") {
+		CHECK(same_conjunct(head + "start => x_run & y.\n"
+			"y => p | q any_run | r.\n" + tail_rules + any_run, in) == 1);
+	}
+	SUBCASE("two alternatives with a free tail") {
+		CHECK(same_conjunct(head + "start => x_run & (p | q any_run | "
+			"r 'p' any_run).\n" + tail_rules + any_run, in) == 1);
+	}
+	SUBCASE("an alternative that is also a prefix of another") {
+		CHECK(same_conjunct(head + "start => x_run & (q | q any_run).\n"
+			+ tail_rules + any_run, in) == 1);
+	}
+	SUBCASE("a third conjunct") {
+		CHECK(same_conjunct(head + "start => x_run & (p | q any_run) & "
+			"(p | q) any_run.\n" + tail_rules + any_run, in) == 2);
+	}
+}
+
+TEST_CASE("an optional tail behind a lookahead") {
+	const vector<string> in = inputs("pq ;", 5);
+	SUBCASE("a group of alternatives") {
+		CHECK(same_conjunct(head + "start => x_run & m.\n"
+			"m => (p | q) [>nonalnum any_run].\n" + tail_rules + any_run,
+			in) == 1);
+	}
+	SUBCASE("one part") {
+		CHECK(same_conjunct(head + "start => x_run & m.\n"
+			"m => p [>nonalnum any_run].\n" + tail_rules + any_run, in) == 1);
+	}
+	SUBCASE("two rules with the form") {
+		CHECK(same_conjunct(head + "start => x_run & m | x_run & n.\n"
+			"m => p [>nonalnum any_run].\nn => q [>' ' any_run].\n"
+			+ tail_rules + any_run, in) == 2);
+	}
+}
+
+TEST_CASE("a split conjunct keeps the forest") {
+	same_forest(head + "start => x_run & (q | q any_run | r).\n" + tail_rules
+		+ any_run, inputs("qr", 4));
+	same_forest(head + "start => x_run & m.\n"
+		"m => (p | q) [>nonalnum any_run].\n" + tail_rules + any_run,
+		inputs("pq ", 4));
+	// the head is a node inside the tree of another rule
+	same_forest(head + "start => s | s ' ' start.\n"
+		"s => x_run & (q | q any_run).\n" + tail_rules + any_run,
+		inputs("q ", 5));
+}
+
+TEST_CASE("a split conjunct keeps the default tree") {
+	const string rules = "q => 'q'.\nx_run => any | x_run any.\n" + any_run;
+	// the split production gets a larger id than the other production of h
+	same_forest(head + "start => h.\n"
+		"h => x_run & (q | q any_run) | q x_run.\n" + rules, inputs("qx", 4));
+	same_forest(head + "start => h.\n"
+		"h => q x_run | x_run & (q | q any_run).\n" + rules, inputs("qx", 4));
+}
+
+TEST_CASE("a split conjunct that keeps its old body") {
+	const vector<string> in = inputs("pqr", 4);
+	SUBCASE("a negation in the production") {
+		CHECK(same_conjunct(head + "start => x_run & (p | q any_run) & "
+			"~('r' any_run).\n" + tail_rules + any_run, in) == 0);
+	}
+	SUBCASE("no alternative with a free tail") {
+		CHECK(same_conjunct(head + "start => x_run & (p | q | r).\n"
+			+ tail_rules + any_run, in) == 0);
+	}
+	SUBCASE("an optional tail that is not each string") {
+		CHECK(same_conjunct(head + "start => x_run & m.\n"
+			"m => p [>nonalnum 'q'].\n" + tail_rules + any_run, in) == 0);
+	}
+	SUBCASE("an optional part with a guarded alternative") {
+		CHECK(same_conjunct(head + "@enable g.\nstart => x_run & m.\n"
+			"m => p o.\no => null | >nonalnum any_run.\no[g] => 'r'.\n"
+			+ tail_rules + any_run, in) == 0);
+	}
+	SUBCASE("a dynamic rule in an alternative") {
+		CHECK(same_conjunct(head + "@dynamic tn defaults p, q.\n"
+			"start => x_run & (p | tn any_run).\n" + tail_rules + any_run,
+			in) == 0);
+	}
+	SUBCASE("the first positive conjunct") {
+		CHECK(same_conjunct(head + "start => (p | q any_run) & x_run.\n"
+			+ tail_rules + any_run, in) == 0);
+	}
+}
+
+TEST_CASE("a split conjunct switches with conjunct-prefix") {
+	options_repository repo;
+	options_scope scope(repo);
+	nonterminals<char> nts;
+	auto g = load(nts, head + "start => x_run & (p | q any_run | r).\n"
+		+ tail_rules + any_run);
+	REQUIRE(g.bind_options().has_value());
+	const size_t count = g.size();
+	grammar_inspector<char, char> gi(g);
+	size_t sp = g.size(), sc = 0;
+	for (size_t p = 0; p != g.size(); ++p)
+		for (size_t c = 0; c != g.n_conjs(p); ++c)
+			if (g.source_conjunct(p, c) != gi.G()[p].second[c]) sp = p, sc = c;
+	REQUIRE(sp != g.size());
+	const lits<char> split = gi.G()[sp].second[sc];
+	ostringstream printed;
+	g.print_production(printed, sp, false, { false }, true);
+	CHECK(printed.str().find("__S_") == string::npos);
+	CHECK(printed.str().find("# prefix test") == string::npos);
+	CHECK(kind_marks(g, true) == 1);
+	for (const bool on : { false, true, false, true }) {
+		REQUIRE(repo.set(conjunct_option, option_value(on)).has_value());
+		CHECK(g.size() == count);
+		CHECK(kind_marks(g, true) == (on ? 1 : 0));
+		CHECK((gi.G()[sp].second[sc] == split) == on);
+		ostringstream shown;
+		g.print_production(shown, sp);
+		CHECK((shown.str().find("# prefix test") != string::npos) == on);
+		CHECK(g.has_negation_prefix(sp) == on);
+	}
+}
+
+namespace {
+
+// the split production of the head of the start rule, or g.size()
+size_t split_of_start(grammar_inspector<char, char>& gi, size_t size) {
+	for (size_t id : gi.prefix_rule_prod_ids())
+		if (gi.G()[id].first == gi.start()) return id;
+	return size;
+}
+
+} // namespace
+
+TEST_CASE("a host dynamic value drops a split") {
+	for (const auto& m : modes)
+		for (const bool through_option : { false, true })
+			for (const bool applied : { false, true }) {
+				CAPTURE(through_option);
+				CAPTURE(applied);
+				options_repository repo;
+				options_scope scope(repo);
+				nonterminals<char> nts;
+				auto g = load(nts, head + "start => x_run & (p | q any_run).\n"
+					+ tail_rules + any_run);
+				REQUIRE(g.bind_options().has_value());
+				REQUIRE(kind_marks(g, true) == 1);
+				grammar_inspector<char, char> gi(g);
+				const size_t sp = split_of_start(gi, g.size());
+				REQUIRE(sp != g.size());
+				CHECK(g.prod_ids_of_literal(gi.start()).contains(sp));
+				REQUIRE(repo.set(conjunct_option, option_value(false)).has_value());
+				const auto source = gi.G();
+				REQUIRE(repo.set(conjunct_option, option_value(true)).has_value());
+				parser<char> p(g);
+				REQUIRE(p.bind_options().has_value());
+				for (const auto& [name, value] : m)
+					REQUIRE(repo.set(name, option_value(value)).has_value());
+				CHECK(p.parse("qx", 2).found);
+				CHECK_FALSE(p.parse("bx", 2).found);
+				REQUIRE(repo.set(conjunct_option, option_value(applied)).has_value());
+				if (through_option)
+					REQUIRE(repo.set("dynamic", option_value(option_list{ "q=b" })).has_value());
+				else REQUIRE(g.add_dynamic("q", { "b" }).has_value());
+				CHECK(marks(g) == 0);
+				REQUIRE(gi.G().size() >= source.size());
+				for (size_t k = 0; k != source.size(); ++k)
+					CHECK(gi.G()[k].second == source[k].second);
+				for (const bool on : { true, false, true }) {
+					REQUIRE(repo.set(conjunct_option, option_value(on)).has_value());
+					CHECK(marks(g) == 0);
+					CHECK_FALSE(g.prod_ids_of_literal(gi.start()).contains(sp));
+					for (const string in : { "p", "q", "qp", "qr", "b", "bq", "bpp" })
+						CHECK(p.parse(in.data(), in.size()).found);
+					for (const string in : { "", "r", "pq", "rq", "x" })
+						CHECK_FALSE(p.parse(in.data(), in.size()).found);
+				}
+			}
+}
+
+TEST_CASE("a guarded production with a split") {
+	for (const auto& m : modes)
+		for (const bool on : { true, false }) {
+			CAPTURE(on);
+			options_repository repo;
+			options_scope scope(repo);
+			nonterminals<char> nts;
+			auto g = load(nts, head + "@enable g.\nstart => 'z'.\n"
+				"start[g] => x_run & (p | q any_run).\n" + tail_rules + any_run);
+			REQUIRE(g.bind_options().has_value());
+			REQUIRE(kind_marks(g, true) == 1);
+			grammar_inspector<char, char> gi(g);
+			const size_t sp = split_of_start(gi, g.size());
+			REQUIRE(sp != g.size());
+			CHECK(gi.grdm().contains(sp));
+			REQUIRE(repo.set(conjunct_option, option_value(on)).has_value());
+			for (const bool guard : { true, false, true }) {
+				CAPTURE(guard);
+				if (guard) g.productions_enable("g");
+				else g.productions_disable("g");
+				parser<char> p(g);
+				REQUIRE(p.bind_options().has_value());
+				for (const auto& [name, value] : m)
+					REQUIRE(repo.set(name, option_value(value)).has_value());
+				CHECK(p.parse("z", 1).found);
+				for (const string in : { "p", "q", "qx", "qpq" })
+					CHECK(p.parse(in.data(), in.size()).found == guard);
+				for (const string in : { "", "r", "pq", "zz" })
+					CHECK_FALSE(p.parse(in.data(), in.size()).found);
+			}
+		}
+}
+
+TEST_CASE("the cost of a split conjunct grows linearly with the input") {
+	const string base = head + "start => body.\nbody => null | body decl.\n"
+		"e => 'x' | '(' e ')'.\nparen => '('.\n" + any_run;
+	SUBCASE("a free tail in one alternative") {
+		grows_linearly(base + "decl => 'i' e ';' & ('k' | 'i' any_run).\n",
+			"i(x);");
+	}
+	SUBCASE("an optional tail behind a lookahead") {
+		grows_linearly(base + "decl => 'i' e ';' & m.\n"
+			"m => ('i' | 'k') [>paren any_run].\n", "i(x);");
 	}
 }
