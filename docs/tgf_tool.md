@@ -69,6 +69,7 @@ tgf <tgf file> [ repl ] [ <options> ]
         --regular-longest-end
                                    give only the longest end of a scan that the grammar proves (default: true)
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --session                  session id of a tgf serve session
         --start            -s      starting literal (default: start)
         --stop-on-error            stop a text at its first failed statement (default: false)
@@ -113,6 +114,7 @@ tgf <tgf file> gen [ <options> ]
         --regular                  nonterminals that must be regular
         --regular-except           regular nonterminals that the DFA scan skips
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --start            -s      starting literal (default: start)
         --terminal-type    -T      terminal character type (e.g. char, char32_t) (default: char)
         --treemr                   add a matcher() member built on idni::treemr::matcher_for (default: false)
@@ -177,6 +179,7 @@ tgf <tgf file> parse [ <options> ]
         --regular-longest-end
                                    give only the longest end of a scan that the grammar proves (default: true)
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --start            -s      starting literal (default: start)
         --tree-path        -P      parse tree path: bintree or forest (default: bintree)
         --trim                     nonterminals to trim from the tree
@@ -241,6 +244,7 @@ tgf <tgf file> grammar [ <options> ]
         --regular                  nonterminals that must be regular
         --regular-except           regular nonterminals that the DFA scan skips
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --start            -s      starting literal (default: start)
         --trim                     nonterminals to trim from the tree
         --trim-children            nonterminals whose children are trimmed
@@ -274,6 +278,7 @@ tgf <tgf file> test [ <options> ]
         --regular                  nonterminals that must be regular
         --regular-except           regular nonterminals that the DFA scan skips
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --start                    starting literal (default: start)
         --trim                     nonterminals to trim from the tree
         --trim-children            nonterminals whose children are trimmed
@@ -540,6 +545,7 @@ A list option can be additionally updated by `add` and `del` commands.
   regular                   nonterminals that must be regular                                             list
   regular-except            regular nonterminals that the DFA scan skips                                  list
   regular-scan              scan the regular nonterminals with their DFA                                  flag
+  negation-prefix           test a negation with a free tail once for each start                          flag
   highlight-auto            highlight by name and content heuristics                                      flag
   highlight                 highlight types, each entry written as type: nonterminal                      list
   dynamic                   default values for a @dynamic nonterminal, each entry written as name=value   list

@@ -650,6 +650,8 @@ struct lr0_recognizer {
 	// parser::divert without the gc and without the parked items, which
 	// wait here in the set of their own position
 	bool divert(const item& x) {
+		if (g.negation_prefix(x.prod, x.con))
+			p.negation_hits_.insert(p.hit_key(x.prod, x.con, x.from));
 		auto [it, fresh] = p.groups_.try_emplace({ x.prod, x.from });
 		auto& grp = it->second;
 		if (fresh && x.from == n) grp.value = p.conjuncts_empty_here(x.prod)
@@ -749,6 +751,10 @@ struct lr0_recognizer {
 			}
 			here = &open_at(n);
 			p.pos_prev_ = n && n == p.pos_ + 1 ? p.pos_ch_ : in.prev(n);
+			// a free tail cannot read an invalid terminal
+			if constexpr (terminal_traits<T>::has_invalid_value)
+				if (n && is_invalid_terminal(p.pos_prev_))
+					p.negation_hits_.clear();
 			p.pos_ = n, p.pos_ch_ = ch, p.pos_at_end_ = at_end;
 			p.groups_.clear(), p.done_nts_.clear();
 			done_here.clear(), done_set.clear(), predicted_here.clear();
@@ -946,7 +952,7 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 	regular_scan_init(start_lit);
 	// a variant or a grown rule changes the productions between parses
 	predictions_by_first.clear(), rest_fits_.clear();
-	cycle_ = {};
+	cycle_ = {}, negation_hits_.clear();
 	scan_spans_.clear();
 	auto lr = std::make_unique<lr0_recognizer<C, T>>(*this, start_lit.n());
 	MC(const size_t kept_states = lr->a.size();)

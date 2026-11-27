@@ -160,7 +160,13 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 		regular::char_set s = class_chars(n, class_sets, ri.class_tests,
 			false);
 		class_tests_ += ri.class_tests - before;
+		if (s.none()) ri.empty_classes.insert(n);
 		return class_sets.insert_or_assign(n, std::move(s)).first->second;
+	};
+	std::map<size_t, bool> open_of;
+	auto open_above = [&](size_t n) {
+		if (auto it = open_of.find(n); it != open_of.end()) return it->second;
+		return open_of[n] = class_open_above(n);
 	};
 	// the characters that a lookaround lets through
 	auto look_set = [&](size_t n) {
@@ -193,9 +199,12 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 	};
 	auto prod_expr = [&](size_t p) {
 		std::vector<expr> cs;
-		for (const lits<C, T>& c : G[p].second) {
+		for (size_t ci = 0; ci != G[p].second.size(); ++ci) {
+			const lits<C, T>& c = G[p].second[ci];
 			std::vector<expr> xs;
 			for (const lit<C, T>& l : c) xs.push_back(lit_expr(l));
+			// a prefix test is the complement of its body and any tail
+			if (negation_prefix(p, ci)) xs.push_back(free_tail(rs));
 			const expr x = rs.seq(xs);
 			cs.push_back(c.neg ? rs.neg(x) : x);
 		}
@@ -271,6 +280,11 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 						if (!c[i].nt()) continue;
 						const size_t n = c[i].n();
 						if (is_look(n)) {
+							if (open_above(n)) {
+								fail(h, "a lookaround in " + name(h)
+									+ " can read a value above U+10FFFF");
+								continue;
+							}
 							auto t = target(c[i]);
 							auto it = lookahead_rejects_.find(n);
 							if (t && cs.contains(*t)) fail(h,
@@ -293,6 +307,8 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 								+ name(n) + ", which is not regular");
 						} else if (!cc_fns.is_fn(n))
 							fail(h, "undefined " + name(n));
+						else if (open_above(n)) fail(h, "the class " + name(n)
+							+ " can read a value above U+10FFFF");
 					}
 					if (refs.empty()) continue;
 					recursive = true;
@@ -438,7 +454,22 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 					if (auto t = target(l); t && ri.is_regular(*t))
 						ri.predicted[*t].insert(n);
 	}
-	compute_longest(ri, look_set, chars_of);
+	regular::char_set above;
+	if constexpr (terminal_traits<T>::has_invalid_value)
+		above = regular::char_set::range(char_class_range_limit<T>() + 1,
+			regular::store<T>::to_code(terminal_traits<T>::invalid_value()) - 1);
+	// a larger set of an open class can only stop a proof
+	auto wide_chars = [&](size_t n) {
+		auto s = chars_of(n);
+		return open_above(n) ? s.unite(above) : s;
+	};
+	auto wide_look = [&](size_t n) {
+		auto [k, s] = look_set(n);
+		if ((k == lookahead::ahead || k == lookahead::behind) && open_above(n))
+			s = s.unite(above);
+		return std::pair{ k, std::move(s) };
+	};
+	compute_longest(ri, wide_look, wide_chars);
 }
 
 namespace detail {
@@ -452,6 +483,83 @@ constexpr regular::code regular_class_top() {
 }
 
 } // namespace detail
+
+template <typename C, typename T>
+template <typename Leaf, typename Terminal>
+bool grammar<C, T>::class_reaches(size_t n, Leaf&& leaf, Terminal&& terminal) const {
+	std::set<size_t> seen{ n };
+	std::vector<size_t> todo{ n };
+	auto visit = [&](const lit<C, T>& l) {
+		if (l.nt()) {
+			if (seen.insert(l.n()).second) todo.push_back(l.n());
+		} else if (!l.is_null()) terminal(l.t());
+	};
+	while (!todo.empty()) {
+		const size_t m = todo.back();
+		todo.pop_back();
+		if (cc_fns.is_fn(m) && !cc_fns.is_derived(m)
+			&& !lookahead_prods_.contains(m)) {
+			if (leaf(m)) return true;
+		} else if (auto it = lookahead_prods_.find(m); it != lookahead_prods_.end()) {
+			visit(G[it->second.second].second[0][0]);
+		} else if (m < ntsm_by_nt.size())
+			for (size_t p : ntsm_by_nt[m])
+				for (const auto& c : G[p].second)
+					for (const auto& l : c) visit(l);
+	}
+	return false;
+}
+
+template <typename C, typename T>
+bool grammar<C, T>::class_open_above(size_t n) const {
+	if constexpr (!terminal_traits<T>::has_invalid_value) return false;
+	return class_reaches(n, [&](size_t m) { return cc_fns.is_open_above(m); },
+		[](T) {});
+}
+
+template <typename C, typename T>
+regular::char_set grammar<C, T>::class_chars_above(size_t n,
+	const char_class_fn<T>& fn) const
+{
+	regular::char_set s;
+	if constexpr (terminal_traits<T>::has_invalid_value) {
+		using regular::char_set;
+		using regular::code;
+		const code first = char_class_range_limit<T>() + 1,
+			bad = regular::store<T>::to_code(terminal_traits<T>::invalid_value());
+		const char_set above = char_set::range(first, bad - 1);
+		if (auto a = cc_fns.above_ranges.find(n); a != cc_fns.above_ranges.end())
+			for (const auto& [lo, hi] : a->second)
+				s = s.unite(char_set::range(regular::store<T>::to_code(lo),
+					regular::store<T>::to_code(hi)).intersect(above));
+		if ((cc_fns.is_derived(n) || lookahead_prods_.contains(n))
+			&& !class_open_above(n)) {
+			std::set<code> cuts{ first };
+			auto cut = [&](code c) { if (first < c && c < bad) cuts.insert(c); };
+			auto cut_range = [&](T lo, T hi) {
+				const code a = regular::store<T>::to_code(lo),
+					b = regular::store<T>::to_code(hi);
+				if (a <= b) cut(a), cut(b + 1);
+			};
+			class_reaches(n, [&](size_t m) {
+				if (auto a = cc_fns.above_ranges.find(m); a != cc_fns.above_ranges.end())
+					for (const auto& [lo, hi] : a->second) cut_range(lo, hi);
+				if (auto a = cc_fns.ranges.find(m); a != cc_fns.ranges.end())
+					cut_range(a->second.first, a->second.second);
+				return false;
+			}, [&](T t) { cut_range(t, t); });
+			for (auto c = cuts.begin(); c != cuts.end(); ++c) {
+				const auto next = std::next(c);
+				const code last = next == cuts.end() ? bad - 1 : *next - 1;
+				if (fn(static_cast<T>(*c))) s = s.unite(char_set::range(*c, last));
+			}
+		}
+		// one call reads the invalid value exactly, also for a class of the
+		// caller
+		if (fn(static_cast<T>(bad))) s = s.unite(char_set::of(bad));
+	}
+	return s;
+}
 
 template <typename C, typename T>
 regular::char_set grammar<C, T>::leaf_class_chars(size_t nt,
@@ -468,7 +576,7 @@ regular::char_set grammar<C, T>::leaf_class_chars(size_t nt,
 	{
 		for (const auto& [lo, hi] : f->second(top))
 			s.ranges.push_back({ lo, hi });
-		return s;
+		return s.unite(class_chars_above(nt, fn));
 	}
 	tests += size_t(top) + 1;
 	regular::code lo = 0;
@@ -480,7 +588,7 @@ regular::char_set grammar<C, T>::leaf_class_chars(size_t nt,
 		if (c == top) break;
 	}
 	if (open) s.ranges.push_back({ lo, top });
-	return s;
+	return s.unite(class_chars_above(nt, fn));
 }
 
 template <typename C, typename T>
@@ -540,7 +648,9 @@ regular::char_set grammar<C, T>::class_chars(size_t nt,
 		done.push_back(std::move(v));
 		stack.pop_back();
 	}
-	return std::move(done.back());
+	const auto fn = cc_fns.fns.find(nt);
+	if (fn == cc_fns.fns.end()) return std::move(done.back());
+	return done.back().unite(class_chars_above(nt, fn->second));
 }
 
 // A scan of R can give only its longest end when no complete parse uses a

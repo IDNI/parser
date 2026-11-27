@@ -434,6 +434,7 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  reprocess_epoch_(other.reprocess_epoch_),
 	  groups_(std::move(other.groups_)),
 	  done_nts_(std::move(other.done_nts_)),
+	  negation_hits_(std::move(other.negation_hits_)),
 	  possible_nt_(std::move(other.possible_nt_)),
 	  possible_list_(std::move(other.possible_list_)),
 	  possible_conj_(std::move(other.possible_conj_)),
@@ -558,6 +559,7 @@ void parser<C, T>::reset_indexes() {
 		c = empty;
 	};
 	reset(groups_), reset(done_nts_), reset(possible_conj_),
+		reset(negation_hits_),
 		reset(parked_next_), reset(fromS),
 		reset(waiting_), reset(live_count), reset(live_items),
 		reset(gcready), reset(sorted_citem), reset(rsorted_citem),
@@ -792,6 +794,9 @@ template <typename C, typename T>
 bool parser<C, T>::divert(const item& x) {
 	// a scanned conjunct ends at the next position, where its group is
 	if (x.set != pos_) return parked_next_.insert(x), true;
+	// a prefix match stays true for each later end of the span
+	if (g.negation_prefix(x.prod, x.con))
+		negation_hits_.insert(hit_key(x.prod, x.con, x.from));
 	auto [it, fresh] = groups_.try_emplace({ x.prod, x.from });
 	conj_group& grp = it->second;
 	// the empty span does not depend on the input
@@ -909,7 +914,9 @@ typename parser<C, T>::conj_value parser<C, T>::group_value(size_t p,
 		conj_value s = conj_value::no;
 		if ((grp && std::any_of(grp->items.begin(), grp->items.end(),
 				[c](const item& x) { return x.con == c; }))
-			|| (one_nt && done_nts_.contains({ conj[0].n(), from })))
+			|| (one_nt && done_nts_.contains({ conj[0].n(), from }))
+			|| (conj.neg && g.negation_prefix(p, c)
+				&& negation_hits_.contains(hit_key(p, c, from))))
 			s = conj_value::yes;
 		else if (possible_conj_.contains({ p, c })
 			|| (one_nt && possible(conj[0].n())))
@@ -2463,6 +2470,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		gcready.clear(), sorted_citem.clear(),
 		rsorted_citem.clear(), complete_memo.clear(),
 		dyn_child_span.clear(), groups_.clear(), done_nts_.clear(),
+		negation_hits_.clear(),
 		parked_next_.clear(), empty_memo_.clear(), scan_spans_.clear();
 	clear_open_waiters();
 	empty_memo_pos_ = SIZE_MAX;
@@ -2540,6 +2548,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 		revisit_.clear();
 		// a lookbehind reads the character of the previous position
 		pos_prev_ = n && n == pos_ + 1 ? pos_ch_ : in_->prev(n);
+		// a free tail cannot read an invalid terminal
+		if constexpr (terminal_traits<T>::has_invalid_value)
+			if (n && is_invalid_terminal(pos_prev_)) negation_hits_.clear();
 		pos_ = n, groups_.clear(), done_nts_.clear(), waiting_.clear();
 		pos_ch_ = ch, pos_at_end_ = at_end;
 		for (const item& x : parked_next_) t.insert(x);
@@ -2951,7 +2962,7 @@ void parser<C, T>::release_recognition() {
 	drop(live_count),
 	drop(live_items), drop(dead_rules),
 	drop(gcready), drop(complete_memo), drop(dyn_child_span), drop(groups_),
-	drop(done_nts_), drop(possible_nt_), drop(possible_list_),
+	drop(done_nts_), drop(negation_hits_), drop(possible_nt_), drop(possible_list_),
 	drop(possible_conj_), drop(parked_next_);
 }
 // The tree and the error report are built. The chart and the binarization

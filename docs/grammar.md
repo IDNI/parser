@@ -330,7 +330,7 @@ Returns true if the production rule with index `p` is the `eof` character class.
 
 ### std::ostream& print_production(std::ostream& os, const production& p) const;
 
-Prints a production rule with index `p` into ostream `os`.
+Prints a production rule with index `p` into ostream `os`. With the argument `source`, each conjunct prints in its original form.
 
 
 ### lit<C, T> nt(size_t n);
@@ -357,3 +357,12 @@ grammar<char> g(nts, ps);
 g.nt("start") == nts("start");
 g.nt("hi") == nts("hi");
 ```
+
+### Negation prefix tests
+
+The option `negation-prefix` tests a negated conjunct with a free tail once for each start. It is enabled by default.
+For `~(P R)`, where R accepts each valid string, no prefix of the span can match P.
+`negation_prefix(p, c)` reports the mark of conjunct c in production p. `has_negation_prefix(p)` reports whether a production contains a mark.
+`apply_negation_prefixes(bool)` switches between the original and rewritten bodies. `source_conjunct(p, c)` gives the original body of conjunct c in production p. The generated rules remain setup productions across option changes and dynamic updates.
+Grammar text marks these productions with `# prefix test`. Production JSON includes the boolean field `prefix_test`.
+Generated parsers get the original bodies, omit synthetic prefix rules and create the rewrite at load.

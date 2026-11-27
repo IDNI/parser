@@ -507,6 +507,41 @@ TEST_SUITE("tgf cli: derived character classes") {
 	}
 }
 
+TEST_SUITE("tgf cli: negation prefix") {
+
+	TEST_CASE("--negation-prefix false keeps the old body") {
+		namespace fs = std::filesystem;
+		const string path = (fs::temp_directory_path()
+			/ "tgf_cli_negation_prefix.tgf").string();
+		{
+			ofstream f(path);
+			f << "@use char classes any.\n"
+				"start => any_run & ~('a' any_run).\n"
+				"any_run => null | any_run any.\n";
+		}
+		string on = capture_tgf_run({ "tgf", path, "grammar" }).out;
+		string off = capture_tgf_run({ "tgf", path, "grammar",
+			"--negation-prefix", "false" }).out;
+		CHECK(on.find("# prefix test") != string::npos);
+		CHECK(off.find("# prefix test") == string::npos);
+		CHECK(off.find("# conjunctive") != string::npos);
+		for (const char* in : { "ab", "b", "a", "ba" }) {
+			string a = capture_tgf_run({ "tgf", path, "parse",
+				"-e", in, "-c", "false" }).out;
+			string b = capture_tgf_run({ "tgf", path, "parse",
+				"-e", in, "-c", "false", "--negation-prefix", "false" }).out;
+			const bool fails = a.find("Syntax Error") != string::npos;
+			CHECK(fails == (b.find("Syntax Error") != string::npos));
+			// a prefix test keeps no item of the tail,
+			// so an error lists fewer symbols
+			if (!fails) CHECK(a == b);
+		}
+		CHECK(capture_tgf_run({ "tgf", path, "parse", "-e", "ab", "-c",
+			"false" }).out.find("Syntax Error") != string::npos);
+		fs::remove(path);
+	}
+}
+
 TEST_SUITE("tgf cli: negation cycles") {
 
 	TEST_CASE("tgf parse reports a negation cycle") {

@@ -26,6 +26,9 @@ struct grammar_inspector {
 	/// Production indices of the internal DFA leaf rules.
 	const std::set<size_t>& regular_leaf_prod_ids() const
 		{ return g.regular_leaf_prod_ids_; }
+	/// Production indices of the rules that the prefix tests make.
+	const std::set<size_t>& prefix_rule_prod_ids() const
+		{ return g.prefix_rule_prods_; }
 	/// The repository the options are bound to, null when unbound.
 	const options_repository* options_repo() const
 		{ return g.options_repo_; }

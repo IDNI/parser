@@ -56,6 +56,8 @@ inline const option_set& grammar_option_set() {
 			"regular nonterminals that the DFA scan skips" },
 		{ "regular-scan", "grammar", true,
 			"scan the regular nonterminals with their DFA" },
+		{ "negation-prefix", "grammar", true,
+			"test a negation with a free tail once for each start" },
 		{ "highlight-auto", "grammar", false,
 			"highlight by name and content heuristics" },
 		{ "highlight", "grammar", option_list{},
