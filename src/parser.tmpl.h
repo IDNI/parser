@@ -915,7 +915,7 @@ typename parser<C, T>::conj_value parser<C, T>::group_value(size_t p,
 		if ((grp && std::any_of(grp->items.begin(), grp->items.end(),
 				[c](const item& x) { return x.con == c; }))
 			|| (one_nt && done_nts_.contains({ conj[0].n(), from }))
-			|| (conj.neg && g.negation_prefix(p, c)
+			|| (g.negation_prefix(p, c)
 				&& negation_hits_.contains(hit_key(p, c, from))))
 			s = conj_value::yes;
 		else if (possible_conj_.contains({ p, c })
@@ -3048,8 +3048,10 @@ bool parser<C, T>::found(size_t start) {
 			bool neg = g[n][c].neg;
 			//DBG(print(std::cout << "search: ", probe) << "\n";)
 			//DBG(std::cout << "neg: " << neg << "\n";)
-			f = has(probe);
-			f = f != neg;
+			// a positive prefix test ends on a prefix, no item spans it all
+			if (!neg && g.negation_prefix(n, c))
+				f = negation_hits_.contains(hit_key(n, c, 0));
+			else f = has(probe) != neg;
 			if (!f)	break;
 		}
 		if (f) break;
@@ -4029,8 +4031,9 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			std::pair<size_t, size_t> best{ SIZE_MAX, SIZE_MAX };
 			for (auto& cur : cands) {
 				if (!matches_cand(cur)) continue;
-				if (std::pair<size_t, size_t>{ cur.prod, cur.con }
-					>= best) continue;
+				const std::pair<size_t, size_t> id{
+					g.choice_id(cur.prod), cur.con };
+				if (id >= best) continue;
 				std::vector<pnode> nxtlits;
 				value_packs cur_packs;
 				if (o.binarize)
@@ -4039,7 +4042,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 					sbl_chd_forest(cur, nxtlits,
 						cur.set, cur_packs);
 				if (!cur_packs.empty()) {
-					best = { cur.prod, cur.con };
+					best = id;
 					packs = std::move(cur_packs);
 				}
 			}
@@ -4617,16 +4620,17 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 				// with different prod id, and across the conjuncts of one
 				// production, so that the chart order does not decide
 				if (allowed_disambg) {
+					const size_t cur_p = g.choice_id(cur.prod);
 					if (cambset.size()) { // any new sub forest
 						if (ambset.size() == 0) // first time if
-							last_p = cur.prod, last_c = cur.con,
+							last_p = cur_p, last_c = cur.con,
 							ambset = cambset;
 						else {
 							// get the smallest one
-							if (last_p > cur.prod || (last_p == cur.prod
+							if (last_p > cur_p || (last_p == cur_p
 								&& last_c > cur.con))
 								ambset.clear(),
-								last_p = cur.prod,
+								last_p = cur_p,
 								last_c = cur.con,
 								ambset = cambset;
 						}
