@@ -253,6 +253,7 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "regular-except", tgf_grammar_commands() },
 		{ "regular-scan", tgf_grammar_commands() },
 		{ "negation-prefix", tgf_grammar_commands() },
+		{ "conjunct-prefix", tgf_grammar_commands() },
 		{ "highlight-auto", tgf_grammar_commands() },
 		{ "highlight", tgf_grammar_commands() },
 		{ "highlight-variant", tgf_grammar_commands() },

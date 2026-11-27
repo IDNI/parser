@@ -903,7 +903,7 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 	// the load, so negation_cycles() gives them and the load does not
 	set_enabled_productions(opt_.enabled_guards);
 	if (diag) diag->append(check_lookaheads().report());
-	if (opt_.negation_prefix) apply_negation_prefixes(true);
+	apply_prefixes(opt_.negation_prefix, opt_.conjunct_prefix);
 	runtime_base_ = G.size();
 	//DBG(print_data(std::cout << "\n", "\t") << "\n\n";)
 }
@@ -974,12 +974,15 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  first_sets_(std::move(o.first_sets_)),
 	  nt_kinds_(std::move(o.nt_kinds_)),
 	  conjunctives(std::move(o.conjunctives)),
+	  split_prods_(std::move(o.split_prods_)),
+	  split_sources_(std::move(o.split_sources_)),
 	  prefix_edits_(std::move(o.prefix_edits_)),
 	  negation_prefixes_(std::move(o.negation_prefixes_)),
 	  prefix_prods_(std::move(o.prefix_prods_)),
 	  prefix_rule_prods_(std::move(o.prefix_rule_prods_)),
 	  prefixes_found_(o.prefixes_found_),
 	  prefixes_applied_(o.prefixes_applied_),
+	  conjunct_applied_(o.conjunct_applied_),
 	  negation_prods_(std::move(o.negation_prods_)), G(std::move(o.G)),
 	  runtime_base_(o.runtime_base_),
 	  runtime_nts_(std::move(o.runtime_nts_)), changes_(o.changes_),
@@ -1084,6 +1087,9 @@ idni::diagnostics::result<void> grammar<C, T>::bind_to(
 	r.merge(repo.bind("negation-prefix", opt_.negation_prefix, [this] {
 		apply_negation_prefixes(opt_.negation_prefix);
 	}));
+	r.merge(repo.bind("conjunct-prefix", opt_.conjunct_prefix, [this] {
+		apply_conjunct_prefixes(opt_.conjunct_prefix);
+	}));
 	r.merge(repo.bind("highlight-auto", opt_.highlight_heuristics));
 	r.merge(repo.bind("highlight", opt_.highlights,
 		detail::highlights_codec{}));
@@ -1156,6 +1162,8 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 		if (is_retired(n)) continue;
 		if (cc_char_prod_ids_.count(n)) continue;
 		if (regular_leaf_prod_ids_.count(n)) continue;
+		if (auto s = split_prods_.find(n); s != split_prods_.end()
+			&& !(conjunct_applied_ && s->second)) continue;
 		auto it = grdm.find(n); // if not guarded or guard is enabled
 		if (it == grdm.end() || gids.count(it->second))
 			ntsm[G[n].first].insert(n);
@@ -1441,20 +1449,21 @@ bool grammar<C, T>::conjunctive(size_t p) const {
 }
 template <typename C, typename T>
 bool grammar<C, T>::negation_prefix(size_t p, size_t c) const {
-	return prefixes_applied_ && p < prefix_prods_.size() && prefix_prods_[p]
-		&& negation_prefixes_.contains({ p, c });
+	return (prefixes_applied_ || conjunct_applied_) && p < prefix_prods_.size()
+		&& prefix_prods_[p] && negation_prefixes_.contains({ p, c })
+		&& prefix_applied(!G[p].second[c].neg);
 }
 template <typename C, typename T>
 bool grammar<C, T>::has_negation_prefix(size_t p) const {
 	for (size_t c = 0; c != n_conjs(p); ++c)
 		if (negation_prefix(p, c)) return true;
-	return false;
+	return has_split(p);
 }
 template <typename C, typename T>
 const lits<C, T>& grammar<C, T>::source_conjunct(size_t p, size_t c) const {
-	if (prefixes_applied_)
-		for (const prefix_edit& e : prefix_edits_)
-			if (e.prod == p && e.conj == c) return e.old_body;
+	for (const prefix_edit& e : prefix_edits_)
+		if (e.prod == p && e.conj == c && prefix_applied(e.positive))
+			return e.old_body;
 	return G[p].second[c];
 }
 template <typename C, typename T>
@@ -1507,55 +1516,24 @@ regular::expr grammar<C, T>::free_tail(regular::store<T>& rs) const {
 	} else return rs.all();
 }
 // ~(P R) with R that accepts each string holds on [i, j] when no k <= j has
-// P on [i, k]. The rewrite drops R, and the parser keeps each such k.
+// P on [i, k], and (P R) when some k does. The rewrite drops R, and the
+// parser keeps each such k.
 template <typename C, typename T>
 void grammar<C, T>::find_negation_prefixes() {
 	prefixes_found_ = true;
-	// Host values do not define the source language of a dynamic rule.
-	auto dynamic_nt = [&](size_t n) {
-		if (opt_.dynamic.contains(nts.get(n))) return true;
-		for (const auto& [dl, m] : dynamic_idx_)
-			if (dl.nt() && dl.n() == n) return true;
-		return false;
-	};
-	auto has_dynamic = [&](const lits<C, T>& b) {
-		for (const lit<C, T>& l : b)
-			if (l.nt() && dynamic_nt(l.n())) return true;
-		return false;
-	};
-	auto strip = [&](lits<C, T> b) -> std::optional<lits<C, T>> {
-		bool cut = false;
-		for (;;) {
-			while (!b.empty() && b.back().is_null()) b.pop_back();
-			if (b.empty() || !b.back().nt()
-				|| !accepts_each_string(b.back().n())) break;
-			b.pop_back(), cut = true;
-		}
-		if (!cut || b.empty()) return std::nullopt;
-		return b;
-	};
 	// the productions of M, each with one positive conjunct and a free tail
-	auto strip_rule = [&](size_t m)
-		-> std::optional<std::vector<std::pair<size_t, lits<C, T>>>>
-	{
-		std::vector<std::pair<size_t, lits<C, T>>> r;
-		if (dynamic_nt(m)) return std::nullopt;
-		for (size_t q = 0; q != runtime_base_; ++q) {
-			if (!is_source(q) || !G[q].first.nt() || G[q].first.n() != m) continue;
-			const auto& cs = G[q].second;
-			if (cs.size() != 1 || cs[0].neg || cs[0].la != lookahead::none
-				|| has_dynamic(cs[0])) return std::nullopt;
-			auto b = strip(cs[0]);
-			if (!b) return std::nullopt;
-			r.push_back({ q, std::move(*b) });
+	auto strip_rule = [&](size_t m) -> std::optional<rule_bodies> {
+		auto r = source_bodies(m);
+		if (r) for (auto& [q, b] : *r) {
+			if (auto s = strip_free_tail(b)) b = std::move(*s);
+			else return std::nullopt;
 		}
-		if (r.empty()) return std::nullopt;
 		return r;
 	};
 	// the one nonterminal of the one production of the rule m
 	auto unit_target = [&](size_t m) -> std::optional<size_t> {
 		std::optional<size_t> r;
-		if (dynamic_nt(m)) return r;
+		if (prefix_dynamic_nt(m)) return r;
 		for (size_t q = 0; q != runtime_base_; ++q) {
 			if (!is_source(q) || !G[q].first.nt() || G[q].first.n() != m) continue;
 			const auto& cs = G[q].second;
@@ -1585,16 +1563,17 @@ void grammar<C, T>::find_negation_prefixes() {
 			|| look_args.contains(G[p].first.n())) continue;
 		for (size_t c = 0; c != G[p].second.size(); ++c) {
 			const lits<C, T>& cj = G[p].second[c];
-			if (!cj.neg || cj.la != lookahead::none) continue;
+			if (!prefix_candidate(p, c)) continue;
+			const bool positive = !cj.neg;
 			size_t ep = p, ec = c;
-			if (cj.size() == 1 && cj[0].nt()) {
+			if (cj.neg && cj.size() == 1 && cj[0].nt()) {
 				const auto& ps = prod_ids_of_literal(cj[0]);
 				if (ps.size() == 1 && negation_prods_.contains(
 					*ps.begin()) && G[*ps.begin()].second.size() == 1)
 						ep = *ps.begin(), ec = 0;
 			}
 			const lits<C, T> body = G[ep].second[ec];
-			if (has_dynamic(body)) continue;
+			if (prefix_has_dynamic(body)) continue;
 			std::set<size_t> uses;
 			auto note = [&](const lits<C, T>& b) {
 				for (const lit<C, T>& l : b) if (l.nt()) uses.insert(l.n());
@@ -1605,7 +1584,7 @@ void grammar<C, T>::find_negation_prefixes() {
 						for (const lits<C, T>& b : G[q].second) note(b);
 			};
 			note(body);
-			std::optional<lits<C, T>> nb = strip(body);
+			std::optional<lits<C, T>> nb = strip_free_tail(body);
 			lits<C, T> one;
 			for (const lit<C, T>& l : body) if (!l.is_null()) one.push_back(l);
 			if (!nb && one.size() == 1 && one[0].nt()) {
@@ -1617,25 +1596,18 @@ void grammar<C, T>::find_negation_prefixes() {
 					if (!u) break;
 					m = *u, rs = strip_rule(m), note_rule(m);
 				}
-				if (!rs) continue;
-				std::basic_string<C> name;
-				do name = from_cstr<C>("__P_")
-					+ from_str<C>(std::to_string(made++));
-				while (nts.find(name));
-				auto m = nts(name);
-				for (auto& [q, b] : *rs) {
-					G.emplace_back(m, std::vector<lits<C, T>>{ b });
-					prefix_rule_prods_.insert(G.size() - 1);
-					if (auto g = grdm.find(q); g != grdm.end())
-						grdm[G.size() - 1] = g->second;
+				if (!rs) {
+					if (positive) split_prefix_conjunct(p, c, one[0].n(),
+						std::move(uses), made);
+					continue;
 				}
 				lits<C, T> x(body);
-				x.clear(), x.push_back(m);
+				x.clear(), x.push_back(add_prefix_rule("__P_", *rs, made));
 				nb = std::move(x);
 			}
 			if (!nb) continue;
 			prefix_edits_.push_back({ ep, ec, body, std::move(*nb), { p, c },
-				std::move(uses) });
+				std::move(uses), positive });
 			negation_prefixes_.insert({ p, c });
 			if (prefix_prods_.size() <= p) prefix_prods_.resize(p + 1);
 			prefix_prods_[p] = true;
@@ -1646,31 +1618,202 @@ template <typename C, typename T>
 void grammar<C, T>::drop_negation_prefixes_of(size_t n) {
 	std::erase_if(prefix_edits_, [&](const prefix_edit& e) {
 		if (!e.uses.contains(n)) return false;
-		if (prefixes_applied_) G[e.prod].second[e.conj] = e.old_body;
+		if (prefix_applied(e.positive)) G[e.prod].second[e.conj] = e.old_body;
 		negation_prefixes_.erase(e.mark);
+		if (e.split != SIZE_MAX) split_prods_[e.split] = false;
 		return true;
 	});
 }
+// Host values do not define the source language of a dynamic rule.
+template <typename C, typename T>
+bool grammar<C, T>::prefix_dynamic_nt(size_t n) const {
+	if (opt_.dynamic.contains(nts.get(n))) return true;
+	for (const auto& [dl, m] : dynamic_idx_)
+		if (dl.nt() && dl.n() == n) return true;
+	return false;
+}
+template <typename C, typename T>
+bool grammar<C, T>::prefix_has_dynamic(const lits<C, T>& b) const {
+	for (const lit<C, T>& l : b)
+		if (l.nt() && prefix_dynamic_nt(l.n())) return true;
+	return false;
+}
+template <typename C, typename T>
+std::optional<lits<C, T>> grammar<C, T>::strip_free_tail(lits<C, T> b) const {
+	bool cut = false;
+	for (;;) {
+		while (!b.empty() && b.back().is_null()) b.pop_back();
+		if (b.empty() || !b.back().nt()
+			|| !accepts_each_string(b.back().n())) break;
+		b.pop_back(), cut = true;
+	}
+	if (!cut || b.empty()) return std::nullopt;
+	return b;
+}
+// the bodies of the rule m, each one positive conjunct with no dynamic rule
+template <typename C, typename T>
+std::optional<typename grammar<C, T>::rule_bodies>
+	grammar<C, T>::source_bodies(size_t m) const
+{
+	rule_bodies r;
+	if (prefix_dynamic_nt(m)) return std::nullopt;
+	for (size_t q = 0; q != runtime_base_; ++q) {
+		if (!is_source(q) || !G[q].first.nt() || G[q].first.n() != m) continue;
+		const auto& cs = G[q].second;
+		if (cs.size() != 1 || cs[0].neg || cs[0].la != lookahead::none
+			|| prefix_has_dynamic(cs[0])) return std::nullopt;
+		r.push_back({ q, cs[0] });
+	}
+	if (r.empty()) return std::nullopt;
+	return r;
+}
+// The bodies of x, where a last optional part [O] gives the body without O
+// and the body with each other alternative of O.
+template <typename C, typename T>
+std::optional<typename grammar<C, T>::rule_bodies>
+	grammar<C, T>::tail_alternatives(size_t x) const
+{
+	auto bs = source_bodies(x);
+	if (!bs) return bs;
+	rule_bodies r;
+	for (auto& [q, b] : *bs) {
+		if (strip_free_tail(b)) { r.push_back({ q, b }); continue; }
+		lits<C, T> head(b);
+		while (!head.empty() && head.back().is_null()) head.pop_back();
+		std::optional<rule_bodies> os;
+		if (!head.empty() && head.back().nt() && head.back().n() != x
+			&& !lookahead_prods_.contains(head.back().n()))
+				os = source_bodies(head.back().n());
+		bool empty = false;
+		rule_bodies with;
+		if (os) for (auto& [oq, ob] : *os) {
+			if (grdm.contains(oq)) { empty = false; break; }
+			if (std::all_of(ob.begin(), ob.end(),
+				[](const lit<C, T>& l) { return l.is_null(); })) empty = true;
+			else with.push_back({ q, ob });
+		}
+		if (!empty || with.empty()) { r.push_back({ q, b }); continue; }
+		head.pop_back();
+		r.push_back({ q, head });
+		for (auto& [wq, ob] : with) {
+			lits<C, T> e(head);
+			for (const lit<C, T>& l : ob) if (!l.is_null()) e.push_back(l);
+			r.push_back({ wq, std::move(e) });
+		}
+	}
+	return r;
+}
+template <typename C, typename T>
+lit<C, T> grammar<C, T>::add_prefix_rule(const char* prefix,
+	const rule_bodies& bs, size_t& made)
+{
+	std::basic_string<C> name;
+	do name = from_cstr<C>(prefix) + from_str<C>(std::to_string(made++));
+	while (nts.find(name));
+	const lit<C, T> m = nts(name);
+	for (auto& [q, b] : bs) {
+		G.emplace_back(m, std::vector<lits<C, T>>{ b });
+		prefix_rule_prods_.insert(G.size() - 1);
+		if (auto g = grdm.find(q); g != grdm.end())
+			grdm[G.size() - 1] = g->second;
+	}
+	return m;
+}
+// X & (A | B R) holds as X & S on the spans of S => A, and as
+// X & ~S & P with P => B elsewhere, so one span has one production.
+template <typename C, typename T>
+bool grammar<C, T>::split_prefix_conjunct(size_t p, size_t c, size_t x,
+	std::set<size_t> uses, size_t& made)
+{
+	// a copied negation can name a __N_ rule that its own edit rewrites
+	for (size_t k = 0; k != G[p].second.size(); ++k)
+		if (k != c && G[p].second[k].neg) return false;
+	auto alts = tail_alternatives(x);
+	if (!alts) return false;
+	rule_bodies exact, prefix;
+	for (auto& [q, b] : *alts) {
+		for (const lit<C, T>& l : b) if (l.nt()) uses.insert(l.n());
+		if (auto s = strip_free_tail(b)) prefix.push_back({ q, *s });
+		else exact.push_back({ q, b });
+	}
+	if (exact.empty() || prefix.empty()) return false;
+	const lits<C, T> old = G[p].second[c];
+	std::vector<lits<C, T>> cs = G[p].second;
+	lits<C, T> nb(old), skip(old), test(old);
+	nb.clear(), skip.clear(), test.clear();
+	nb.push_back(add_prefix_rule("__S_", exact, made));
+	skip.push_back(nb[0]), skip.neg = true;
+	test.push_back(add_prefix_rule("__P_", prefix, made));
+	cs[c] = skip, cs.push_back(test);
+	const lit<C, T> head = G[p].first;
+	G.emplace_back(head, std::move(cs));
+	const size_t s = G.size() - 1, t = G[s].second.size() - 1;
+	prefix_rule_prods_.insert(s), conjunctives.insert(s), split_prods_[s] = true;
+	split_sources_[s] = p;
+	if (auto g = grdm.find(p); g != grdm.end()) grdm[s] = g->second;
+	prefix_edits_.push_back({ p, c, old, std::move(nb), { s, t },
+		std::move(uses), true, s });
+	negation_prefixes_.insert({ s, t });
+	if (prefix_prods_.size() <= s) prefix_prods_.resize(s + 1);
+	prefix_prods_[s] = true;
+	return true;
+}
+template <typename C, typename T>
+bool grammar<C, T>::has_split(size_t p) const {
+	if (!conjunct_applied_) return false;
+	for (const prefix_edit& e : prefix_edits_)
+		if (e.prod == p && e.split != SIZE_MAX && split_prods_.at(e.split))
+			return true;
+	return false;
+}
+template <typename C, typename T>
+size_t grammar<C, T>::choice_id(size_t p) const {
+	if (split_sources_.empty()) return p;
+	auto s = split_sources_.find(p);
+	return s == split_sources_.end() ? p : s->second;
+}
 template <typename C, typename T>
 void grammar<C, T>::apply_negation_prefixes(bool on) {
-	bool cleared = false;
-	if (on && !prefixes_found_) {
+	apply_prefixes(on, conjunct_applied_);
+}
+template <typename C, typename T>
+void grammar<C, T>::apply_conjunct_prefixes(bool on) {
+	apply_prefixes(prefixes_applied_, on);
+}
+template <typename C, typename T>
+void grammar<C, T>::apply_prefixes(bool negation, bool conjunct) {
+	bool changed = false;
+	if ((negation || conjunct) && !prefixes_found_) {
 		const kept_dynamic committed = clear_runtime();
 		find_negation_prefixes();
 		runtime_base_ = G.size();
 		for (const auto& [l, value] : committed)
 			add_committed_dynamic(l, value);
-		cleared = true;
+		// a parser keeps the ids of the cleared run-time productions until
+		// the change count moves
+		changed = true;
 	}
-	if (on == prefixes_applied_) return;
-	prefixes_applied_ = on;
-	// a parser keeps the ids of the cleared run-time productions until
-	// the change count moves
-	if (prefix_edits_.empty() && !cleared) return;
+	const bool flip[2] = { negation != prefixes_applied_,
+		conjunct != conjunct_applied_ };
+	prefixes_applied_ = negation, conjunct_applied_ = conjunct;
 	for (const prefix_edit& e : prefix_edits_)
-		G[e.prod].second[e.conj] = on ? e.new_body : e.old_body;
+		if (flip[e.positive]) changed = true, G[e.prod].second[e.conj] =
+			prefix_applied(e.positive) ? e.new_body : e.old_body;
+	if (!changed) return;
 	compute_nullables();
 	set_enabled_productions(opt_.enabled_guards);
+}
+// A positive conjunct needs an earlier positive conjunct, which gives the
+// span and the tree of the production.
+template <typename C, typename T>
+bool grammar<C, T>::prefix_candidate(size_t p, size_t c) const {
+	const lits<C, T>& cj = G[p].second[c];
+	if (cj.la != lookahead::none) return false;
+	if (cj.neg) return true;
+	for (size_t k = 0; k != c; ++k)
+		if (!G[p].second[k].neg && G[p].second[k].la == lookahead::none)
+			return true;
+	return false;
 }
 template <typename C, typename T>
 bool grammar<C, T>::char_class_check(lit<C, T> l, T ch) const
@@ -1784,10 +1927,12 @@ std::optional<cc_expr<T>> grammar<C, T>::single_char_rule(size_t nt,
 			gset.insert(guards[git->second]);
 	if (ps.empty()) return cc_reject(nt, w, "no production");
 	// a class reads a conjunct over its whole span, not over its prefixes
-	for (size_t p : ps)
+	for (size_t p : ps) {
+		if (has_split(p)) return cc_reject(nt, w, "prefix negation");
 		for (size_t c = 0; c != G[p].second.size(); ++c)
 			if (negation_prefix(p, c))
 				return cc_reject(nt, w, "prefix negation");
+	}
 	static constexpr size_t max_nodes = 256, max_depth = 64;
 	cc_expr<T> alts;
 	alts.k = cc_expr<T>::kind::any_of;

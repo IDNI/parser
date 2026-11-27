@@ -663,6 +663,9 @@ struct grammar {
 		/// Read a negated conjunct whose tail accepts each string as a
 		/// test of the prefixes of its span, once for each start.
 		bool negation_prefix = true;
+		/// Read a positive conjunct whose tail accepts each string as a
+		/// test of the prefixes of its span, once for each start.
+		bool conjunct_prefix = true;
 	};
 private:
 	// private, so a write runs the codec and the hook of its option
@@ -744,16 +747,21 @@ public:
 	bool conjunctive(size_t p) const;
 	/// Returns number of conjunctions for a given production p
 	size_t n_conjs(size_t p) const;
-	/// True when the conjunct c of p is a negated prefix test: it holds on
-	/// a span when no prefix of the span matches its body.
+	/// True when the conjunct c of p is a prefix test. A negated one holds
+	/// on a span when no prefix of the span matches its body, a positive
+	/// one when a prefix matches it.
 	bool negation_prefix(size_t p, size_t c) const;
-	/// True when a conjunct of p is a negated prefix test.
+	/// True when a conjunct of p is a prefix test, or when p is the source
+	/// production of a live split.
 	bool has_negation_prefix(size_t p) const;
 	/// The conjunct c of p in its source form, also when a prefix test
 	/// replaces its body.
 	const lits<C, T>& source_conjunct(size_t p, size_t c) const;
 	/// Turns the prefix tests on or off. The hook of negation-prefix.
 	void apply_negation_prefixes(bool on);
+	/// Turns the prefix tests of the positive conjuncts on or off. The
+	/// hook of conjunct-prefix.
+	void apply_conjunct_prefixes(bool on);
 	/// Checks if the char class function returns true on the char ch
 	bool char_class_check(lit<C, T> l, T ch) const;
 	/**
@@ -1109,12 +1117,38 @@ private:
 		lits<C, T> old_body, new_body;
 		std::pair<size_t, size_t> mark;
 		std::set<size_t> uses;
+		bool positive;
+		/// the production that holds the prefix test of a split conjunct
+		size_t split = SIZE_MAX;
 	};
+	/// The split productions, each with false after a dynamic value drops it.
+	std::map<size_t, bool> split_prods_ = {};
+	/// The source production of each split production.
+	std::map<size_t, size_t> split_sources_ = {};
+	using rule_bodies = std::vector<std::pair<size_t, lits<C, T>>>;
+	bool prefix_dynamic_nt(size_t n) const;
+	bool prefix_has_dynamic(const lits<C, T>& b) const;
+	std::optional<lits<C, T>> strip_free_tail(lits<C, T> b) const;
+	std::optional<rule_bodies> source_bodies(size_t m) const;
+	std::optional<rule_bodies> tail_alternatives(size_t x) const;
+	lit<C, T> add_prefix_rule(const char* prefix, const rule_bodies& bs,
+		size_t& made);
+	bool split_prefix_conjunct(size_t p, size_t c, size_t x,
+		std::set<size_t> uses, size_t& made);
+	bool has_split(size_t p) const;
+	/// The id that orders p for the choice of a tree. A split production
+	/// takes the id of its source production, so the default tree stays.
+	size_t choice_id(size_t p) const;
 	std::vector<prefix_edit> prefix_edits_ = {};
 	std::set<std::pair<size_t, size_t>> negation_prefixes_ = {};
 	std::vector<bool> prefix_prods_ = {};
 	std::set<size_t> prefix_rule_prods_ = {};
-	bool prefixes_found_ = false, prefixes_applied_ = false;
+	bool prefixes_found_ = false, prefixes_applied_ = false,
+		conjunct_applied_ = false;
+	bool prefix_applied(bool positive) const
+		{ return positive ? conjunct_applied_ : prefixes_applied_; }
+	void apply_prefixes(bool negation, bool conjunct);
+	bool prefix_candidate(size_t p, size_t c) const;
 	void find_negation_prefixes();
 	bool accepts_each_string(size_t n) const;
 	regular::expr free_tail(regular::store<T>& rs) const;
