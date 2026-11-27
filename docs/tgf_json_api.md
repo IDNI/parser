@@ -227,7 +227,8 @@ ids carry what the text shows as `sym(5)` and `G0`:
   `# guarded: name`.
 - `conjunctive`: true when the production has more than one conjunct.
   The text shows it as `# conjunctive`.
-- `prefix_test`: true when a negated conjunct of the production is a
+- `prefix_test`: true when a conjunct of the production is a prefix
+  test, or when the load split a conjunct of the production into a
   prefix test. The text shows it as `# prefix test`.
 
 The arrays appear on `igrammar`, `unreachable`,
