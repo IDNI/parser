@@ -49,6 +49,7 @@ struct tgf_protocol : repl_json_keys {
 	static constexpr const char* body = "body";
 	static constexpr const char* guard = "guard";
 	static constexpr const char* conjunctive = "conjunctive";
+	static constexpr const char* prefix_test = "prefix_test";
 	static constexpr const char* terminals = "terminals";
 	static constexpr const char* tml_rules = "tml_rules";
 	static constexpr const char* tml_facts = "tml_facts";
