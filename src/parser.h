@@ -389,6 +389,7 @@ struct char_class_fns {
 	/// Bounds of each range class. The codec and the parser generator
 	/// rebuild the predicate from them.
 	std::map<size_t, std::pair<T, T>> ranges = {};
+	std::map<size_t, std::vector<std::pair<T, T>>> above_ranges = {};
 	/// The range form of each predefined class: it gives the code points
 	/// from 0 to a top code point that the class accepts. A pointer and not
 	/// the ranges, so only a regular scan pays for the ranges.
@@ -399,6 +400,10 @@ struct char_class_fns {
 	/// under \p nt. It checks nothing. add_char_class_range() checks the
 	/// bounds and the name.
 	void range(size_t nt, T lo, T hi);
+	/// Hints let the regular analysis include values above U+10FFFF.
+	void above(size_t nt, std::vector<std::pair<T, T>> r);
+	/// Returns true if the values of \p nt above U+10FFFF are not known.
+	bool is_open_above(size_t nt) const;
 	/// Returns true if a \p nt is a character class function.
 	bool is_fn(size_t nt) const;
 	/// Returns true if a \p nt is a range class.
@@ -552,6 +557,7 @@ struct regular_info {
 	std::set<size_t> reachable = {};
 	/// The expression of each regular nonterminal
 	std::map<size_t, regular::expr> exprs = {};
+	std::set<size_t> empty_classes = {};
 	/// The prefixes of each regular nonterminal where the item engine keeps
 	/// an item of it, for each rule that the expression alone does not give
 	std::map<size_t, regular::expr> live = {};
@@ -654,6 +660,9 @@ struct grammar {
 		/// same: the build parses the span of a scanned node again, unless
 		/// the build shaping drops its children.
 		bool regular_scan = true;
+		/// Read a negated conjunct whose tail accepts each string as a
+		/// test of the prefixes of its span, once for each start.
+		bool negation_prefix = true;
 	};
 private:
 	// private, so a write runs the codec and the hook of its option
@@ -735,6 +744,16 @@ public:
 	bool conjunctive(size_t p) const;
 	/// Returns number of conjunctions for a given production p
 	size_t n_conjs(size_t p) const;
+	/// True when the conjunct c of p is a negated prefix test: it holds on
+	/// a span when no prefix of the span matches its body.
+	bool negation_prefix(size_t p, size_t c) const;
+	/// True when a conjunct of p is a negated prefix test.
+	bool has_negation_prefix(size_t p) const;
+	/// The conjunct c of p in its source form, also when a prefix test
+	/// replaces its body.
+	const lits<C, T>& source_conjunct(size_t p, size_t c) const;
+	/// Turns the prefix tests on or off. The hook of negation-prefix.
+	void apply_negation_prefixes(bool on);
 	/// Checks if the char class function returns true on the char ch
 	bool char_class_check(lit<C, T> l, T ch) const;
 	/**
@@ -897,10 +916,11 @@ public:
 	/// The count of the changes of the enabled productions. A parser keeps
 	/// what it derives from them while the count stays the same.
 	size_t changes() const { return changes_; }
-	/// Prints a production rule with index p into ostream os.
+	/// Prints a production rule with index p into ostream os. With
+	/// @p source, each conjunct prints in its source form.
 	std::ostream& print_production(std::ostream& os,
 		size_t p, bool print_ids = false,
-		const term::colors& TC = {false}) const;
+		const term::colors& TC = {false}, bool source = false) const;
 	std::ostream& print_internal_grammar(std::ostream& os,
 		std::string prep = {}, bool print_ids = false,
 		const term::colors& TC = {false}) const;
@@ -969,7 +989,8 @@ private:
 	void apply_dynamic_values();
 	/// A production of the source grammar, not a dynamic or a run-time one.
 	bool is_source(size_t p) const {
-		return p < runtime_base_ && !dynamic_.contains(p);
+		return p < runtime_base_ && !dynamic_.contains(p)
+			&& !prefix_rule_prods_.contains(p);
 	}
 	using kept_dynamic = std::vector<std::pair<lit<C, T>,
 		std::basic_string<C>>>;
@@ -1000,6 +1021,13 @@ private:
 	/// string, and a warning for each cycle of the enabled productions
 	/// through a negated conjunct whose steps can stay on one span.
 	void check_negation_cycles();
+	/// Warns for each class whose predicate differs from its values above
+	/// U+10FFFF at a bound of the values, at U+110000 or at the last value.
+	void check_above_ranges(idni::diagnostics::report& diag) const;
+	template <typename Leaf, typename Terminal>
+	bool class_reaches(size_t n, Leaf&& leaf, Terminal&& terminal) const;
+	bool class_open_above(size_t n) const;
+	regular::char_set class_chars_above(size_t n, const char_class_fn<T>& fn) const;
 	/// Collects the nonterminals of the enabled productions that match
 	/// the empty span only where a lookaround holds.
 	void compute_lookaround_nullables();
@@ -1076,6 +1104,24 @@ private:
 	/// map. Empty while cc_fns can differ from it.
 	std::vector<uint8_t> nt_kinds_ = {};
 	std::set<size_t> conjunctives = {};
+	struct prefix_edit {
+		size_t prod, conj;
+		lits<C, T> old_body, new_body;
+		std::pair<size_t, size_t> mark;
+		std::set<size_t> uses;
+	};
+	std::vector<prefix_edit> prefix_edits_ = {};
+	std::set<std::pair<size_t, size_t>> negation_prefixes_ = {};
+	std::vector<bool> prefix_prods_ = {};
+	std::set<size_t> prefix_rule_prods_ = {};
+	bool prefixes_found_ = false, prefixes_applied_ = false;
+	void find_negation_prefixes();
+	bool accepts_each_string(size_t n) const;
+	regular::expr free_tail(regular::store<T>& rs) const;
+	void drop_negation_prefixes_of(size_t n);
+	/// The productions of the rules `__N_<k>` that the constructor adds for
+	/// the negative conjuncts. They are no rules of the source text.
+	std::set<size_t> negation_prods_ = {};
 	std::vector<production> G;
 	/// The productions below it come from the setup calls: the source and
 	/// the host dynamic values. A parse adds the productions above it.
@@ -2338,6 +2384,16 @@ private:
 		groups_;
 	/// head and start of each nonterminal completed at the current position
 	ankerl::unordered_dense::set<std::pair<size_t, size_t>> done_nts_;
+	/// production, conjunct and start of each prefix test whose body
+	/// matched a prefix of the span, at this or an earlier position
+	ankerl::unordered_dense::set<std::pair<std::uint64_t, std::uint64_t>>
+		negation_hits_;
+	// 64 bits, so that the key is unique also with a 32-bit size_t
+	static std::pair<std::uint64_t, std::uint64_t> hit_key(size_t p,
+		size_t c, size_t from)
+	{
+		return { std::uint64_t(p) << 16 | c, from };
+	}
 	/// the nonterminals, and the production and conjunct of each
 	/// conjunct, that can still match the span the solver decides
 	std::vector<bool> possible_nt_;
