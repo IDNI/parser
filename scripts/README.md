@@ -137,6 +137,28 @@ The presets that build the net library, `tgf serve` or `tgf connect` set
 `release-tgf-serve` and `release-tgf-connect` do this. These presets resolve
 BoringSSL and the Boost headers from the dependency store.
 
+#### The Python interpreter of a preset run
+
+A preset run uses one interpreter for the configure, the producers and the
+tests. It exports this interpreter as `TAU_PYTHON` and gives it to CMake as
+`-DPython3_EXECUTABLE`.
+
+- A `-DPython_EXECUTABLE=<file>` or `-DPython3_EXECUTABLE=<file>` value names
+  the interpreter. A typed value such as `-DPython_EXECUTABLE:FILEPATH=<file>`
+  works too. The value is an absolute path, for example
+  `/opt/venv/bin/python3`, or `C:/venv/Scripts/python.exe` on MSYS2. The
+  run stops on a relative path.
+- The run stops before the configure when the two values name different
+  files. The run also stops when a set `TAU_PYTHON` names another file. A
+  symbolic link and its target count as one file.
+- Without such a value, a set `TAU_PYTHON` stays. Else the run takes the
+  venv of `$TAU_SHARED_PREFIX/py312`, then `python3.12` on PATH, then a
+  `python3` that runs.
+
+```bash
+./dev preset release-tests -DPython_EXECUTABLE=$HOME/venv/bin/python3
+```
+
 #### Preset reference
 
 | Preset | Builds | `binaryDir` |
