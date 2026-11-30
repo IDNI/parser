@@ -1396,6 +1396,11 @@ TEST_SUITE("tgf json api: ambiguous data") {
 	}
 }
 
+static std::string ambig_chain_path() {
+	return std::string(PROJECT_SOURCE_DIR)
+		+ "/tests/fixtures/ambig_chain.tgf";
+}
+
 // The ambiguity print of parse, with the other prints off.
 static std::string parse_ambiguity(const std::string& grammar,
 	const std::string& input, bool json)
@@ -1488,6 +1493,16 @@ TEST_SUITE("tgf parse: ambiguity print") {
 			R"("text":"x"}]}]},{"children":[{"symbol":"C","id":4,)"
 			R"("range":[0,1],"children":[{"symbol":"","range":[0,1],)"
 			R"("text":"x"}]}]}]}]}})", true));
+	}
+	TEST_CASE("the text of a tree count") {
+		const std::string two = parse_ambiguity(ambig_chain_path(),
+			"x", false);
+		CHECK(two.substr(0, two.find('\n')) == "# n trees: 2");
+		// 2^70 trees saturate the count
+		const std::string sat = parse_ambiguity(ambig_chain_path(),
+			std::string(70, 'x'), false);
+		CHECK(sat.substr(0, sat.find('\n'))
+			== "# n trees: 18446744073709551615");
 	}
 	TEST_CASE("the text of a nested ambiguity") {
 		CHECK(sorted_alternatives(parse_ambiguity(ambig_nested_path(),
