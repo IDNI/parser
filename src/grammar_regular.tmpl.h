@@ -205,7 +205,13 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 			for (const lit<C, T>& l : c) xs.push_back(lit_expr(l));
 			// a prefix test is the complement of its body and any tail
 			if (negation_prefix(p, ci)) xs.push_back(free_tail(rs));
-			const expr x = rs.seq(xs);
+			// a suffix test is its body after any head, or after a head
+			// that ends with the boundary
+			expr x = rs.seq(xs);
+			if (const suffix_test* t = suffix_of(p, ci))
+				x = !t->optional() ? rs.seq({ free_tail(rs), x })
+					: rs.alt({ x, rs.seq({ free_tail(rs),
+						lit_expr(t->boundary), x }) });
 			cs.push_back(c.neg ? rs.neg(x) : x);
 		}
 		return rs.conj(std::move(cs));
@@ -237,8 +243,13 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 	auto prod_live = [&](size_t p) {
 		std::vector<expr> cs;
 		bool positive = false;
-		for (const lits<C, T>& c : G[p].second)
-			cs.push_back(seq_live(c)), positive |= !c.neg;
+		for (size_t ci = 0; ci != G[p].second.size(); ++ci) {
+			const lits<C, T>& c = G[p].second[ci];
+			// each string is a prefix of a match after a free head
+			cs.push_back(suffix_of(p, ci) ? free_tail(rs)
+				: seq_live(c));
+			positive |= !c.neg;
+		}
 		if (!positive) cs.push_back(prod_expr(p));
 		return rs.alt(std::move(cs));
 	};
