@@ -914,6 +914,28 @@ public:
 		hash_combine(seed, this->second[0], this->second[1]);
 		return static_cast<size_t>(seed);
 	}
+	/// Orders by the nonterminal name or the terminal, then by the range.
+	/// The hash order depends on the tables that the process made before.
+	static bool content_less(const node_type& a, const node_type& b) {
+		const lit<C, T>& x = a.first, & y = b.first;
+		if (x.nt() != y.nt()) return x.nt();
+		if (x.nt()) {
+			if (x != y) {
+				const auto c = x.nts->get(x.n()) <=> y.nts->get(y.n());
+				if (c != 0) return c < 0;
+			}
+		} else if (x != y) return x < y;
+		return a.second < b.second;
+	}
+	/// Orders two packs child by child with content_less. @p get gives
+	/// the node of a pack member.
+	template <typename Pack, typename Get>
+	static bool pack_content_less(const Pack& a, const Pack& b, Get get) {
+		return std::lexicographical_compare(a.begin(), a.end(),
+			b.begin(), b.end(), [&get](const auto& x, const auto& y) {
+				return content_less(get(x), get(y));
+			});
+	}
 	//inline lit<C,T> &first() const { return this->first; }
 	//inline std::array<size_t, 2>& second() const { return this->second; }
 };
@@ -1476,6 +1498,10 @@ public:
 		bool has_single_parse_tree() const;
 		/// Returns ambiguous nodes
 		std::set<std::pair<pnode, pnodes_set>> ambiguous_nodes() const;
+		/// The ambiguous nodes and their alternatives in the order of
+		/// pnode::content_less, which is the same in each process.
+		std::vector<std::pair<pnode, std::vector<pnodes>>>
+			sorted_ambiguous_nodes() const;
 		/// Number of distinct parse trees, the count the text prints as
 		/// "# n trees:". One when the parse is unambiguous.
 		size_t count_trees() const;

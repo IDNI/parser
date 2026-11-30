@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <fstream>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <sstream>
@@ -349,12 +350,47 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 		jt::build_string(res.get_input())));
 	if (opt.print_ambiguity) {
 		trefs nodes;
-		for (const auto& [n, alts] : res.ambiguous_nodes()) {
+		const auto ambiguous = res.sorted_ambiguous_nodes();
+		using pnode = parser_type::pnode;
+		// the forest path keeps the alternatives of a nested __AMB__ in the
+		// hash order, which depends on the tables made before
+		const auto& amb = res.ambiguity_literal();
+		auto member = [&amb](tref m) -> const pnode& {
+			const auto& t = tree::get(m);
+			return t.value.first == amb ? tree::get(t.first()).value
+				: t.value;
+		};
+		auto same = [](const pnode& x) -> const pnode& { return x; };
+		auto in_content_order = [&](tref n) -> tref {
+			const auto& t = tree::get(n);
+			if (t.value.first != amb) return n;
+			trefs alts;
+			std::vector<std::vector<pnode>> packs;
+			for (tref a : t.children()) {
+				alts.push_back(a);
+				packs.emplace_back();
+				for (tref m : tree::get(a).children())
+					packs.back().push_back(member(m));
+			}
+			std::vector<size_t> order(alts.size());
+			std::iota(order.begin(), order.end(), 0);
+			std::stable_sort(order.begin(), order.end(),
+				[&](size_t i, size_t j) {
+					return pnode::pack_content_less(
+						packs[i], packs[j], same);
+				});
+			trefs sorted;
+			for (size_t i : order) sorted.push_back(alts[i]);
+			return tree::get(t.value, sorted);
+		};
+		for (const auto& [n, alts] : ambiguous) {
 			trefs alts_arr;
 			for (const auto& ns : alts) {
 				trefs children;
 				for (const auto& child : ns) {
 					tref t = res.get_tree2(child);
+					if (t && amb.nt()) t = post_order<pnode>(t)
+						.apply_unique(in_content_order);
 					if (t) children.push_back(
 						format::ast_json::
 							node_to_tree<tree>(t));
