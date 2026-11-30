@@ -502,6 +502,7 @@ std::string tgf_repl_evaluator::production_string(size_t p) const {
 	}
 	s += ".";
 	if (g().has_negation_prefix(p)) s += "\t# prefix test";
+	if (g().has_suffix_test(p)) s += "\t# suffix test";
 	return s;
 }
 
@@ -527,7 +528,9 @@ tref tgf_repl_evaluator::production_id_entry(size_t p) const {
 		jt::build_pair(tp::conjunctive,
 			jt::build_bool(g().conjunctive(p))),
 		jt::build_pair(tp::prefix_test,
-			jt::build_bool(g().has_negation_prefix(p))) });
+			jt::build_bool(g().has_negation_prefix(p))),
+		jt::build_pair(tp::suffix_test,
+			jt::build_bool(g().has_suffix_test(p))) });
 }
 
 tref tgf_repl_evaluator::productions_value(const char* key,

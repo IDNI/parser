@@ -645,6 +645,92 @@ TEST_SUITE("lr0 states: the cases") {
 		check(t);
 	}
 
+	TEST_CASE("a free-head conjunct runs in the states") {
+		const string any_run = "any_run => null | any_run any.\n",
+			base = "@use char classes any, space.\n"
+			"start => s | 'x' start.\nq => 'b' | 'a' 'b'.\n"
+			"y => 'a' any & any 'b'.\n" + any_run;
+		const string t = "t => 'a' t | 'b' t | 'a' | 'b'.\n";
+		const string enum_head = "@use char classes any, alpha.\n"
+			"start => enum_head_colon.\n"
+			"enum_head_colon => (decl & ([any_run nonword_char] \"enum\" __ "
+			"[nested_name_specifier _] identifier))\n"
+			"\t_ (member_declarator_list & (':' !>':' any_run)).\n"
+			"decl => dname | decl __ dname.\n"
+			"dname => word | word \"::\" word.\n"
+			"word => alpha | word alpha.\n"
+			"identifier => word & ~\"enum\".\n"
+			"nested_name_specifier => word \"::\".\n"
+			"__ => ' ' | __ ' '.\n_ => __ | null.\n"
+			"nonword_char => ' ' | ':' | ';' | '('.\n"
+			"member_declarator_list => ':' word | member_declarator_list "
+			"',' word.\n" + any_run;
+		// the plain form, the optional form, and a P with a conjunction
+		const vector<pair<string, vector<string>>> rows{
+			{ base + "s => any_run & (any_run y).\n", words("abx", 5) },
+			{ base + "s => any_run & any_run q.\n", words("ab x", 4) },
+			{ "@use char classes any.\nstart => any_run & (any_run y).\n"
+				"y => 'a' any & any 'b'.\n" + any_run, words("abx", 5) },
+			{ base + "s => any_run & ([any_run ' '] q).\n", words("ab x", 4) },
+			{ base + "s => any_run & ([any_run ' '] y).\n", words("ab x", 4) },
+			{ base + "s => any_run & ([any_run space] q).\n",
+				words("ab x", 4) },
+			{ "@use char classes any.\nstart => 'x' s | 'z' u.\n"
+				"q => 'b' | 'a' 'b'.\ns => any_run & (any_run q).\n"
+				"u => any_run & ([any_run ' '] q).\n" + any_run,
+				words("abxz ", 4) },
+			{ "@use char classes any.\nstart => 'x' s ';' | 'z'.\n"
+				"s => t & (any_run y).\ny => 'a' any & any 'b'.\n" + t
+				+ any_run, words("abxz;q", 4) },
+			{ enum_head, { "enum a :b", "x enum a:b", "xenum a:b",
+				"enum c::a :b", "x(enum a :b", "enum enum :b", "enum a",
+				"x enum" } } };
+		for (const auto& [src, in] : rows) {
+			INFO(src);
+			{
+				options_repository repo;
+				options_scope scope(repo);
+				nonterminals<char> nts;
+				grammar<char> g = load(nts, src);
+				REQUIRE(g.bind_options().has_value());
+				CHECK(!g.suffix_tests().empty());
+				g.unbind_options();
+			}
+			tally c;
+			compare(src, in, c);
+			check(c);
+		}
+	}
+
+	TEST_CASE("a free-head conjunct of a char32_t grammar runs in the states") {
+		const string base = "@use char classes any, space.\n"
+			"start => s | 'x' start.\nq => 'b' | 'a' 'b'.\n"
+			"any_run => null | any_run any.\n";
+		vector<string> in = words("ab x", 3);
+		for (const char* s : { "\xc3\xa9" "b", "a\xc3\xa9" " b",
+			"\xff" "b", "a\xff" "b", "b\xff", "\xff" " b", "x\xff" "ab",
+			"\xe2\x82" "ab", "x \xf0\x9f\x98\x80 ab" }) in.push_back(s);
+		for (const string& src : { base + "s => any_run & (any_run q).\n",
+			base + "s => any_run & ([any_run ' '] q).\n" })
+		{
+			INFO(src);
+			{
+				options_repository repo;
+				options_scope scope(repo);
+				nonterminals<char, char32_t> nts;
+				auto gr = tgf<char, char32_t>::from_string(nts, src);
+				REQUIRE(gr.has_value());
+				grammar<char, char32_t> g(std::move(gr).value());
+				REQUIRE(g.bind_options().has_value());
+				CHECK(!g.suffix_tests().empty());
+				g.unbind_options();
+			}
+			tally c;
+			compare<char32_t>(src, in, c);
+			check(c);
+		}
+	}
+
 	TEST_CASE("a scanned nonterminal inside another") {
 		tally t;
 		compare("start => x (' ' x)*.\n"
