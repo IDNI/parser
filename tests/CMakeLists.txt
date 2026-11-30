@@ -1205,6 +1205,11 @@ if(TAU_TEST_BASH)
 	add_test(NAME specialize_help
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/specialize-help-self-check.sh")
+	# A -D interpreter of ./dev preset wins over the default choice, with a
+	# fake cmake on PATH.
+	add_test(NAME preset_python
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/preset-python-self-check.sh")
 	# The release workflow must pin a new tag to the built commit.
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"
