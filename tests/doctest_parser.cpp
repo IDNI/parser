@@ -3087,6 +3087,92 @@ TEST_SUITE("parse_tree_path") {
 		}
 	}
 
+	TEST_CASE("get_trees2 gives the tree of get_tree2 for each child") {
+		const char* srcs[] = {
+			"@disable disambiguation.\n"
+			"start => S. S => A 'y' | B. A => C | D.\n"
+			"B => 'x' 'y'. C => 'x'. D => 'x'.\n",
+			"@disable disambiguation.\n"
+			"start => L. L => S L | S. S => A | B.\n"
+			"A => 'x'. B => 'x'.\n" };
+		const char* inputs[] = { "xy", "xxxx" };
+		for (size_t i = 0; i != 2; ++i)
+		for (auto path : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+		{
+			INFO(i, " ", path == parse_tree_path::bintree_path);
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, string(srcs[i]));
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			parser<char> p(g);
+			const string in = inputs[i];
+			auto r = p.parse(in.data(), in.size(),
+				{ .tree_path = path, .enable_gc = false });
+			REQUIRE(r.found);
+			using pnode = parser<char>::pnode;
+			std::unordered_set<pnode> wanted;
+			for (const auto& [n, alts] : r.ambiguous_nodes())
+				for (const auto& ns : alts)
+					for (const auto& c : ns)
+						wanted.insert(pnode(c));
+			REQUIRE_FALSE(wanted.empty());
+			const auto trees = r.get_trees2(wanted);
+			CHECK(trees.size() == wanted.size());
+			for (const auto& n : wanted) {
+				auto t = trees.find(n);
+				REQUIRE(t != trees.end());
+				CHECK(t->second == r.get_tree2(n));
+			}
+		}
+	}
+
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+	// The nodes that get_trees2 visits for all children of the
+	// ambiguous nodes of n ambiguous statements.
+	size_t trees2_visits(size_t n) {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@disable disambiguation.\n"
+			"start => L. L => S L | S. S => A | B.\n"
+			"A => 'x'. B => 'x'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g);
+		const string in(n, 'x');
+		auto r = p.parse(in.data(), in.size(),
+			{ .measure_counters = true,
+				.tree_path = parse_tree_path::bintree_path,
+				.enable_gc = false });
+		REQUIRE(r.found);
+		using pnode = parser<char>::pnode;
+		std::unordered_set<pnode> wanted;
+		for (const auto& [a, alts] : r.ambiguous_nodes())
+			for (const auto& ns : alts)
+				for (const auto& c : ns) wanted.insert(pnode(c));
+		CHECK(wanted.size() == 2 * n);
+		r.get_trees2(wanted);
+		ostringstream os;
+		r.report().print(os, term::colors(false));
+		const string key = "trees2 visited nodes:";
+		const string text = os.str();
+		const size_t at = text.find(key);
+		REQUIRE(at != string::npos);
+		istringstream is(text.substr(at + key.size()));
+		size_t v = 0;
+		is >> v;
+		return v;
+	}
+
+	TEST_CASE("get_trees2 visits a number of nodes linear in the input") {
+		const size_t small = trees2_visits(50);
+		const size_t large = trees2_visits(200);
+		INFO(small, " ", large);
+		CHECK(small > 0);
+		CHECK(large < 6 * small);
+	}
+#endif
+
 	TEST_CASE("bintree_path ignores incr_gen_forest") {
 		nonterminals<char> nts;
 		auto start = nts("start");

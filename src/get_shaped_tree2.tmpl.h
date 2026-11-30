@@ -299,6 +299,39 @@ tref parser<C, T>::result::get_tree2(const pnode& n) {
 	return get_bintree(n);
 }
 
+// The first hit of each node in the pre order of get_bintree(n), so each
+// tree is the one that get_bintree(n) gives.
+template <typename C, typename T>
+std::unordered_map<typename parser<C, T>::pnode, tref>
+	parser<C, T>::result::get_trees2(const std::unordered_set<pnode>& ns)
+{
+	std::unordered_map<pnode, tref> r;
+	if (froot == 0) {
+		if (!f) return r;
+		for (const auto& n : ns)
+			if (tref t = get_bintree(n); t) r.emplace(n, t);
+		return r;
+	}
+	tref root = froot->get();
+	if (!root || ns.empty()) return r;
+	[[maybe_unused]] size_t visited = 0;
+	auto hit = [&](const pnode& v, tref ref) {
+		if (ns.contains(v)) r.try_emplace(v, ref);
+	};
+	auto search = [&](tref ref) {
+		MC(++visited;)
+		const auto& t = tree::get(ref);
+		if (amb_node.nt() && t.value.first == amb_node)
+			for (tref c : t.children()) hit(tree::get(c).value, ref);
+		else hit(t.value, ref);
+		return r.size() < ns.size();
+	};
+	pre_order<pnode>(root).search_unique(search);
+	MC(if (measure_counters) diag_report.count(label::trees2_visits,
+		visited);)
+	return r;
+}
+
 template <typename C, typename T>
 tref parser<C, T>::result::get_trimmed_tree2(tref ref,
 	const shaping_options& opts) const
