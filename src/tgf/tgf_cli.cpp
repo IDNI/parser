@@ -370,18 +370,26 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 			for (size_t i : order) sorted.push_back(alts[i]);
 			return tree::get(t.value, sorted);
 		};
+		std::unordered_set<pnode> wanted;
+		for (const auto& [n, alts] : ambiguous)
+			for (const auto& ns : alts)
+				for (const auto& child : ns)
+					wanted.insert(pnode(child));
+		auto trees = res.get_trees2(wanted);
+		if (amb.nt()) for (auto& [n, t] : trees)
+			t = post_order<pnode>(t).apply_unique(in_content_order);
+		// a subtree of many children is converted once
+		format::ast_json::node_tree_map<tree> converted;
 		for (const auto& [n, alts] : ambiguous) {
 			trefs alts_arr;
 			for (const auto& ns : alts) {
 				trefs children;
-				for (const auto& child : ns) {
-					tref t = res.get_tree2(child);
-					if (t && amb.nt()) t = post_order<pnode>(t)
-						.apply_unique(in_content_order);
-					if (t) children.push_back(
-						format::ast_json::
-							node_to_tree<tree>(t));
-				}
+				for (const auto& child : ns)
+					if (auto t = trees.find(pnode(child));
+							t != trees.end())
+						children.push_back(format::ast_json::
+							node_to_tree<tree>(t->second,
+								converted));
 				alts_arr.push_back(jt::build_object({
 					jt::build_pair(tp::children,
 						jt::build_array(children)) }));
