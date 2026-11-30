@@ -540,6 +540,54 @@ TEST_SUITE("tgf cli: negation prefix") {
 			"false" }).out.find("Syntax Error") != string::npos);
 		fs::remove(path);
 	}
+
+	// A free head gives a suffix test, and a free tail a prefix test.
+	TEST_CASE("a suffix test has its own mark in the text and the JSON") {
+		namespace fs = std::filesystem;
+		const string path = (fs::temp_directory_path()
+			/ "tgf_cli_suffix_test.tgf").string();
+		{
+			ofstream f(path);
+			f << "@use char classes any.\n"
+				"start => s | t.\n"
+				"s => any_run & (any_run q).\n"
+				"t => 'x' any_run & ('x' q any_run).\n"
+				"q => 'b' | 'a' 'b'.\n"
+				"any_run => null | any_run any.\n";
+		}
+		auto lines_with = [](const string& out, const string& mark) {
+			size_t n = 0;
+			istringstream lines(out);
+			for (string line; getline(lines, line);)
+				n += line.find(mark) != string::npos;
+			return n;
+		};
+		const string on = capture_tgf_run({ "tgf", path, "grammar" }).out,
+			off = capture_tgf_run({ "tgf", path, "grammar",
+				"--conjunct-prefix", "false" }).out;
+		CHECK(lines_with(on, "# suffix test") == 1);
+		CHECK(lines_with(on, "# prefix test") == 1);
+		CHECK(lines_with(on, "# prefix test\t # suffix test") == 0);
+		CHECK(lines_with(on, "s(") != 0);
+		CHECK(lines_with(off, "# suffix test") == 0);
+		CHECK(lines_with(off, "# prefix test") == 0);
+		const string json_on = capture_tgf_run({ "tgf", path, "grammar",
+			"--json" }).out, json_off = capture_tgf_run({ "tgf", path,
+			"grammar", "--json", "--conjunct-prefix", "false" }).out;
+		auto count = [](const string& s, const string& what) {
+			size_t n = 0;
+			for (size_t at = s.find(what); at != string::npos;
+				at = s.find(what, at + 1)) ++n;
+			return n;
+		};
+		CHECK(count(json_on, "\"suffix_test\":true") == 1);
+		CHECK(count(json_on, "\"prefix_test\":true") == 1);
+		CHECK(count(json_on, "# suffix test") == 1);
+		CHECK(count(json_off, "\"suffix_test\":true") == 0);
+		CHECK(count(json_off, "\"suffix_test\":false")
+			== count(json_off, "\"prefix_test\":false"));
+		fs::remove(path);
+	}
 }
 
 TEST_SUITE("tgf cli: negation cycles") {
