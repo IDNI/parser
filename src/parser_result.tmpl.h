@@ -806,6 +806,34 @@ std::set<std::pair<typename parser<C, T>::pnode,
 }
 
 template <typename C, typename T>
+std::vector<std::pair<typename parser<C, T>::pnode,
+	std::vector<typename parser<C, T>::pnodes>>>
+		parser<C, T>::result::sorted_ambiguous_nodes() const
+{
+	auto pack_less = [](const pnodes& a, const pnodes& b) {
+		return pnode::pack_content_less(a, b,
+			[](const typename pforest::node& x) -> const pnode& {
+				return *x.operator->();
+			});
+	};
+	const auto amb = ambiguous_nodes();
+	// a pnode cannot be assigned, so the sort moves set iterators
+	std::vector<decltype(amb.begin())> order;
+	for (auto it = amb.begin(); it != amb.end(); ++it) order.push_back(it);
+	std::sort(order.begin(), order.end(), [](auto a, auto b) {
+		return pnode::content_less(a->first, b->first);
+	});
+	std::vector<std::pair<pnode, std::vector<pnodes>>> r;
+	for (auto it : order) {
+		r.emplace_back(it->first, std::vector<pnodes>(
+			it->second.begin(), it->second.end()));
+		std::sort(r.back().second.begin(), r.back().second.end(),
+			pack_less);
+	}
+	return r;
+}
+
+template <typename C, typename T>
 size_t parser<C, T>::result::count_trees() const {
 	if (froot != 0) return count_bintree_parses(froot->get(), amb_node);
 	return f ? f->count_trees() : 0;
@@ -816,27 +844,13 @@ std::ostream& parser<C, T>::result::print_ambiguous_nodes(std::ostream& os)
 	const
 {
 	if (!is_ambiguous()) return os;
-	if (froot != 0) {
-		os << "# n trees: " << count_bintree_parses(froot->get(), amb_node)
-			<< "\n# ambiguous nodes:\n";
-		for (auto& n : ambiguous_nodes()) {
-			os << "\t `" << n.first.first << "` [" << n.first.second[0]
-				<< "," << n.first.second[1] << "]\n";
-			size_t d = 0;
-			for (auto& ns : n.second) {
-				std::stringstream ss;
-				ss << "\t\t " << d++ << "\t";
-				for (auto& nt : ns) ss << " `" << nt->first << "`["
-					<< nt->second[0] << "," << nt->second[1] << "] ";
-				os << ss.str() << "\n";
-			}
-		}
-		return os;
-	}
-	auto* pf = get_forest();
-	if (!pf) return os;
-	os << "# n trees: " << pf->count_trees() << "\n# ambiguous nodes:\n";
-	for (auto& n : ambiguous_nodes()) {
+	if (froot != 0) os << "# n trees: "
+		<< count_bintree_parses(froot->get(), amb_node);
+	else if (auto* pf = get_forest()) os << "# n trees: "
+		<< pf->count_trees();
+	else return os;
+	os << "\n# ambiguous nodes:\n";
+	for (auto& n : sorted_ambiguous_nodes()) {
 		os << "\t `" << n.first.first << "` [" << n.first.second[0]
 			<< "," << n.first.second[1] << "]\n";
 		size_t d = 0;
