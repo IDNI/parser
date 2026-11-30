@@ -206,6 +206,9 @@ byte, on every platform.
 `trees` is the number of parse trees, the count the text prints as
 `# n trees:`. `symbol`, `id` and `range` name the ambiguous nonterminal.
 Each alternative holds its child AST nodes, in the text's order.
+The nodes, the alternatives and the children of each `__AMB__` node in
+a child AST node follow the order of `pnode::content_less`. So each
+process gives the same JSON for the same grammar and text.
 
 ### `production_ids`
 
