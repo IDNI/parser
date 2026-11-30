@@ -452,6 +452,32 @@ TEST_SUITE("parser: papers") {
 		expect_parses(g, "aaaaa", SIZE_MAX, true);
 	}
 
+	// A long ambiguous chain whose operator has many alternatives: each
+	// position holds items waiting since every earlier one, and the
+	// operator predicted after each operand has one production per
+	// alternative. Each waiting item is filed once (parser::predict,
+	// parser::cache_insert), and the chain still parses whole; a missing
+	// or misplaced operand still fails.
+	TEST_CASE("long ambiguous chain over an operator of many alternatives") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		auto op    = nts("op");
+		const string ops = "+-*/%^&|<>";
+		prods<char> ps, a('a'), alts(ops[0]);
+		for (size_t k = 1; k < ops.size(); ++k)
+			alts = alts | prods<char>(ops[k]);
+		ps(op, alts);
+		ps(start, (prods<char>(start) + prods<char>(op)
+			+ prods<char>(start)) | a);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		string in = "a";
+		for (size_t k = 0; k < 40; ++k)
+			in += string(1, ops[k % ops.size()]) + "a";
+		expect_parses(g, in, SIZE_MAX, true);
+		expect_parse_error(g, (in + "+").c_str(), "Unexpected end of file");
+		expect_parse_error(g, (in + "aa").c_str(), "Unexpected 'a'");
+	}
+
 	// Elizabeth Scott example 3, pg 64
 	TEST_CASE("escott ex3 p64") {
 		nonterminals<char> nts;
