@@ -1,0 +1,14 @@
+# A nested ambiguity two levels deep: S parses "xy" as A 'y' or as B, A
+# parses "x" as C, D, E or F, and each of these parses "x" as P or as Q.
+@disable disambiguation.
+
+start => S.
+S     => A 'y' | B.
+A     => C | D | E | F.
+B     => 'x' 'y'.
+C     => P | Q.
+D     => P | Q.
+E     => P | Q.
+F     => P | Q.
+P     => 'x'.
+Q     => 'x'.

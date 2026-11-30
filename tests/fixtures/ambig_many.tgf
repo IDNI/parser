@@ -1,0 +1,14 @@
+# An ambiguous node with an ambiguous child of 6 alternatives: S parses
+# "xy" as A 'y' or as B, and A parses "x" as P, Q, R, X, Y or Z.
+@disable disambiguation.
+
+start => S.
+S     => A 'y' | B.
+A     => P | Q | R | X | Y | Z.
+B     => 'x' 'y'.
+P     => 'x'.
+Q     => 'x'.
+R     => 'x'.
+X     => 'x'.
+Y     => 'x'.
+Z     => 'x'.
