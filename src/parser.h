@@ -2126,6 +2126,10 @@ public:
 		tref get_shaped_tree2(tref t, const shaping_options& opts);
 		tref get_tree2();
 		tref get_tree2(const pnode& n);
+		/// The tree that get_tree2(n) gives for each n of @p ns. A node
+		/// with no tree has no entry. A bintree is walked once.
+		std::unordered_map<pnode, tref> get_trees2(
+			const std::unordered_set<pnode>& ns);
 
 		/// Is input good = stream is good or mmap is opened
 		bool good() const;
