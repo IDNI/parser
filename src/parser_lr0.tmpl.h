@@ -412,6 +412,7 @@ struct lr0_recognizer {
 		for (;;) {
 			if (!o.item_keys.insert(it).second) return;
 			o.items.push_back(it), ++claims[it.from], ++items;
+			if (it.dot == 0 && !g.suffix_tests().empty()) p.open_suffix(it);
 			MC(p.count_head(head_items, it.prod);)
 			if (!close) return;
 			const lits<C, T>& b = g[it.prod][it.con];
@@ -578,7 +579,7 @@ struct lr0_recognizer {
 		}
 	}
 	void complete(size_t x, size_t from) {
-		if (p.any_conj) p.done_nts_.insert({ x, from });
+		if (p.any_conj) p.note_done(x, from);
 		if (x == start_nt && from == 0 && last) accepted = true;
 		if (from == n) {
 			if (!done_set.insert(static_cast<uint32_t>(x)).second) return;
@@ -724,13 +725,29 @@ struct lr0_recognizer {
 			[this](const item& x) { accepted_items.push_back(x); },
 			[](const item&) {});
 	}
-	void start() {
-		const kind k = a.nt_kind(start_nt);
-		if (k == kind::states || k == kind::mixed)
-			add_entry(0, a.start(start_nt), 0);
-		// the item engine predicts the start without the first sets
+	// The item engine predicts the start and a probe without the first sets.
+	// A scanned probe runs its productions, as the item engine seeds them.
+	void predict_rule(size_t x) {
+		const kind k = a.nt_kind(x);
+		if (k != kind::items && k != kind::empty) add_entry(n, a.start(x), n);
 		if (k == kind::mixed || k == kind::items)
-			predict_items(start_nt, k == kind::mixed, false);
+			predict_items(x, k == kind::mixed, false);
+	}
+	void start() { predict_rule(start_nt); }
+	void seed_suffixes() {
+		p.seed_suffixes(n, !at_end && !last, reach,
+			[this](size_t w) { predict_rule(w); });
+	}
+	// A scan ends a probe in a later set, and no complete() reads that end.
+	void scanned_probe_ends() {
+		const auto& ts = g.suffix_tests();
+		if (!p.any_conj || ts.empty()) return;
+		for (const item& x : cur().done) {
+			const size_t h = head(x);
+			if (std::any_of(ts.begin(), ts.end(), [h](const auto& t) {
+				return h == t.probe || h == t.qualified; }))
+					p.note_done(h, x.from);
+		}
 	}
 	// The input is read as the item engine reads it. Null when the start
 	// is not a nonterminal with productions.
@@ -744,21 +761,24 @@ struct lr0_recognizer {
 			// a span parse sees the terminal after its span
 			if (at_end && in.after) at_end = false, ch = *in.after;
 			claims.resize(n + 1);
+			done_here.clear(), done_set.clear(), predicted_here.clear();
+			ends_here.clear(), kept_here.clear();
+			p.pos_prev_ = n && n == p.pos_ + 1 ? p.pos_ch_ : in.prev(n);
+			// a probe can start at a position that no item reaches
+			seed_suffixes();
 			if (n && (open.empty() || open.begin()->first != n)) {
 				close_empty();
 				if (last || reach == n || !in.tnext()) break;
 				continue;
 			}
 			here = &open_at(n);
-			p.pos_prev_ = n && n == p.pos_ + 1 ? p.pos_ch_ : in.prev(n);
-			// a free tail cannot read an invalid terminal
+			// a free tail or a free head cannot read an invalid terminal
 			if constexpr (terminal_traits<T>::has_invalid_value)
 				if (n && is_invalid_terminal(p.pos_prev_))
-					p.negation_hits_.clear();
+					p.negation_hits_.clear(), p.suffix_floor_ = n;
 			p.pos_ = n, p.pos_ch_ = ch, p.pos_at_end_ = at_end;
-			p.groups_.clear(), p.done_nts_.clear();
-			done_here.clear(), done_set.clear(), predicted_here.clear();
-			ends_here.clear(), kept_here.clear();
+			p.groups_.clear(), p.done_nts_.clear(), p.suffix_max_.clear();
+			scanned_probe_ends();
 			if (n == 0) start();
 			size_t se = 0, si = 0;
 			for (;;) {
@@ -953,7 +973,7 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 	// a variant or a grown rule changes the productions between parses
 	predictions_by_first.clear(), rest_fits_.clear();
 	cycle_ = {}, negation_hits_.clear();
-	scan_spans_.clear();
+	scan_spans_.clear(), reset_suffixes();
 	auto lr = std::make_unique<lr0_recognizer<C, T>>(*this, start_lit.n());
 	MC(const size_t kept_states = lr->a.size();)
 	const std::optional<bool> r = lr->run();
@@ -982,7 +1002,7 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 	MC(if (po.measure_counters)
 		report_.kb(label::lr0_peak_rss_after, measures::peak_rss_kb());)
 	// the caller reads the cycle, and the item engine clears it
-	groups_.clear(), done_nts_.clear();
+	groups_.clear(), done_nts_.clear(), reset_suffixes();
 	return r;
 }
 

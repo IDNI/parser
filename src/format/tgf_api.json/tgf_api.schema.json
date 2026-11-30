@@ -476,6 +476,9 @@
 				},
 				"prefix_test": {
 					"type": "boolean"
+				},
+				"suffix_test": {
+					"type": "boolean"
 				}
 			},
 			"required": [
@@ -484,7 +487,8 @@
 				"body",
 				"guard",
 				"conjunctive",
-				"prefix_test"
+				"prefix_test",
+				"suffix_test"
 			],
 			"additionalProperties": false
 		},

@@ -223,7 +223,7 @@ else if (r->why == grammar<char>::dynamic_add::reason::live)
 
 ### bool commit_dynamic(dynamic_context<C>& ctx);
 
-Decides every value `add_dynamic_production_from` added since the last commit or rollback. For a confirmed value, `commit_dynamic` writes it into `ctx`'s values and keeps it linked into `ntsm`. A parse that reads the same `ctx` then still matches it. `commit_dynamic` retires an unconfirmed value the same way `rollback_dynamic` does. It returns `true` when it confirms at least one value.
+Decides every value `add_dynamic_production_from` added since the last commit or rollback. For a confirmed value, `commit_dynamic` writes it into `ctx`'s values and keeps it linked into `ntsm`. A parse that reads the same `ctx` then still matches it. `commit_dynamic` retires an unconfirmed value the same way `rollback_dynamic` does. It returns `true` when it confirms at least one value. In a grammar whose source type is not `char`, a confirmed value with the invalid terminal also drops each suffix test that reaches its rule.
 
 `parser::parse` calls `commit_dynamic` at the end of a parse that succeeds. It passes the `dynamic_context` that parse used. `parser::parse` calls `rollback_dynamic` instead at the end of a parse that fails. One of these two calls always runs, even when `parser::options::dynamic_grow_nts` has no pair registered. A hook added outside `on_dynamic_grow` still gets decided at the end of the very next parse. See [parser::options::dynamic_grow_nts](parser_options.md) for how a value gets confirmed, and for the scope of `dynamic_context`.
 
@@ -366,7 +366,16 @@ The option `conjunct-prefix` does the same for a positive conjunct `(P R)`: a pr
 A positive conjunct `(A | B R)`, where only some alternatives end in a free tail, gets the same test for those alternatives. The load splits `H => X & (A | B R)` into `H => X & S` with `S => A`, and a setup production `H => X & ~S & P` with the prefix test `P => B`. So one span gets one production, and the tree stays the same.
 An optional tail behind a lookahead, `P [>c R]`, counts as the two alternatives `P` and `P >c R`.
 Only a positive conjunct after another positive conjunct gets this test, because the first positive conjunct gives the span and the tree.
+The option `conjunct-prefix` also tests a positive conjunct `(R P)` with a free head. It holds on a span when P matches a suffix of the span.
+The load gives P a probe rule `__H_<k>`. The parser starts the probe at each position after a parent of the conjunct starts, as R would read from there.
+The form `([R c] P)`, where c reads one terminal, holds when P matches the span, or when P matches a suffix that starts after a c.
+The parser tests c on the terminal before each probe start. c is a terminal, a character class, or a rule of such literals.
+`suffix_of(p, c)` gives the suffix test of conjunct c in production p. The item engine and the LR(0) states start the probes by the same rule.
+In a `char32_t` grammar, R does not read the invalid terminal. So a span of the test starts after the last invalid terminal before its end. When R, P or c can read the invalid terminal, the conjunct keeps the old body. A guarded production counts under each guard set, also when its guard is off at the load. A conjunct that is one rule with a guarded production keeps the old body, and so does a conjunct whose R, optional head or c has a guarded production. A dynamic rule counts as a read when the grammar has a source type other than `char`, because such a grammar copies a host value as it is. In such a grammar, a host value with the invalid terminal that comes after the load drops each suffix test whose R, P or c reaches the rule of the value, and the conjunct gets its old body again. A grow value with the invalid terminal that `commit_dynamic` keeps drops the same tests.
+A parse with a grow hook reads the old body of each suffix test, so the hook gets the same calls as with the option off.
+The error replay of a failed parse reads the old body of each suffix test, so the error report is equal to the report with the option off. `use_suffix_sources(bool)` gives each suffix test its old body, or the probe again.
 `negation_prefix(p, c)` reports the mark of conjunct c in production p, for both kinds. `has_negation_prefix(p)` reports whether a production contains a mark, or is the source production `H => X & S` of a live split.
 `apply_negation_prefixes(bool)` and `apply_conjunct_prefixes(bool)` switch between the original and rewritten bodies of each kind. `source_conjunct(p, c)` gives the original body of conjunct c in production p. The generated rules remain setup productions across option changes and dynamic updates.
 Grammar text marks these productions with `# prefix test`. Production JSON includes the boolean field `prefix_test`.
+Grammar text marks a production with a suffix test with `# suffix test`, and production JSON includes the boolean field `suffix_test`. `has_suffix_test(p)` reports whether a conjunct of p is a suffix test.
 Generated parsers get the original bodies, omit synthetic prefix rules and create the rewrite at load.

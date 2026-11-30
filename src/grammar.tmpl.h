@@ -978,6 +978,9 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  split_sources_(std::move(o.split_sources_)),
 	  prefix_edits_(std::move(o.prefix_edits_)),
 	  negation_prefixes_(std::move(o.negation_prefixes_)),
+	  suffix_index_(std::move(o.suffix_index_)),
+	  suffix_nt_(std::move(o.suffix_nt_)),
+	  suffix_list_(std::move(o.suffix_list_)),
 	  prefix_prods_(std::move(o.prefix_prods_)),
 	  prefix_rule_prods_(std::move(o.prefix_rule_prods_)),
 	  prefixes_found_(o.prefixes_found_),
@@ -1392,6 +1395,16 @@ template <typename C, typename T>
 void grammar<C, T>::host_dynamic_values(const lit<C, T>& l,
 	const std::vector<std::basic_string<C>>& values)
 {
+	// a wide C copies a value as it is, so it can hold the invalid value,
+	// which no suffix test that reaches l can read
+	if constexpr (!std::is_same_v<C, char>
+		&& terminal_traits<T>::has_invalid_value)
+		if (l.nt() && std::any_of(values.begin(), values.end(),
+			[](const std::basic_string<C>& v) {
+				auto b = dynamic_terminals(v);
+				return b && std::any_of(b->second.begin(), b->second.end(),
+					[](T t) { return is_invalid_terminal(t); });
+			})) note_suffix_reach(l.n());
 	if (l.nt()) drop_negation_prefixes_of(l.n());
 	auto& idx_for_l = dynamic_idx_[l];
 	for (const std::basic_string<C>& v : values) {
@@ -1458,6 +1471,38 @@ bool grammar<C, T>::has_negation_prefix(size_t p) const {
 	for (size_t c = 0; c != n_conjs(p); ++c)
 		if (negation_prefix(p, c)) return true;
 	return has_split(p);
+}
+template <typename C, typename T>
+bool grammar<C, T>::has_suffix_test(size_t p) const {
+	for (size_t c = 0; c != n_conjs(p); ++c)
+		if (suffix_of(p, c)) return true;
+	return false;
+}
+template <typename C, typename T>
+const typename grammar<C, T>::suffix_test* grammar<C, T>::suffix_of(size_t p,
+	size_t c) const
+{
+	if (!conjunct_applied_ || suffix_sources_ || suffix_index_.empty())
+		return nullptr;
+	auto it = suffix_index_.find({ p, c });
+	return it == suffix_index_.end() ? nullptr : &suffix_list_[it->second];
+}
+template <typename C, typename T>
+const std::vector<typename grammar<C, T>::suffix_test>&
+	grammar<C, T>::suffix_tests() const
+{
+	static const std::vector<suffix_test> none;
+	return conjunct_applied_ && !suffix_sources_ ? suffix_list_ : none;
+}
+// P cannot match the empty string, so R P and the probe have one nullable
+// value, and the switch needs no new grammar analysis.
+template <typename C, typename T>
+void grammar<C, T>::use_suffix_sources(bool on) {
+	if (on == suffix_sources_ || (on && !conjunct_applied_)) return;
+	suffix_sources_ = on;
+	for (const prefix_edit& e : prefix_edits_)
+		if (e.positive && suffix_index_.contains(e.mark))
+			G[e.prod].second[e.conj] = on ? e.old_body : e.new_body;
 }
 template <typename C, typename T>
 const lits<C, T>& grammar<C, T>::source_conjunct(size_t p, size_t c) const {
@@ -1555,6 +1600,14 @@ void grammar<C, T>::find_negation_prefixes() {
 	for (const auto& [n, kp] : lookahead_prods_)
 		for (const lit<C, T>& l : G[kp.second].second[0])
 			if (l.nt()) look_args.insert(l.n());
+	// each source production of a head, under each guard set
+	head_prods heads;
+	if constexpr (terminal_traits<T>::has_invalid_value) {
+		heads.resize(nts.size());
+		for (size_t q = 0; q != runtime_base_; ++q)
+			if (is_source(q) && G[q].first.nt())
+				heads[G[q].first.n()].push_back(q);
+	}
 	size_t made = 0;
 	const size_t n_source = runtime_base_;
 	for (size_t p = 0; p != n_source; ++p) {
@@ -1584,6 +1637,16 @@ void grammar<C, T>::find_negation_prefixes() {
 						for (const lits<C, T>& b : G[q].second) note(b);
 			};
 			note(body);
+			// R stops at an invalid terminal. When R, P and c cannot read
+			// one, the parser bounds a span after the last invalid terminal.
+			auto head_test = [&](const lits<C, T>& hb) {
+				if (!positive) return false;
+				auto h = strip_free_head(hb);
+				if (!h || reads_invalid_terminal(hb, heads)) return false;
+				for (const lit<C, T>& l : hb)
+					if (!l.is_null()) { note_rule(l.n()); break; }
+				return add_suffix_test(p, c, *h, body, std::move(uses), made);
+			};
 			std::optional<lits<C, T>> nb = strip_free_tail(body);
 			lits<C, T> one;
 			for (const lit<C, T>& l : body) if (!l.is_null()) one.push_back(l);
@@ -1597,6 +1660,11 @@ void grammar<C, T>::find_negation_prefixes() {
 					m = *u, rs = strip_rule(m), note_rule(m);
 				}
 				if (!rs) {
+					auto hs = source_bodies(one[0].n());
+					// a probe gets the guard of p, not of the group
+					if (hs && hs->size() == 1
+						&& !grdm.contains(hs->front().first)
+						&& head_test(hs->front().second)) continue;
 					if (positive) split_prefix_conjunct(p, c, one[0].n(),
 						std::move(uses), made);
 					continue;
@@ -1605,6 +1673,7 @@ void grammar<C, T>::find_negation_prefixes() {
 				x.clear(), x.push_back(add_prefix_rule("__P_", *rs, made));
 				nb = std::move(x);
 			}
+			if (!nb && head_test(body)) continue;
 			if (!nb) continue;
 			prefix_edits_.push_back({ ep, ec, body, std::move(*nb), { p, c },
 				std::move(uses), positive });
@@ -1620,9 +1689,45 @@ void grammar<C, T>::drop_negation_prefixes_of(size_t n) {
 		if (!e.uses.contains(n)) return false;
 		if (prefix_applied(e.positive)) G[e.prod].second[e.conj] = e.old_body;
 		negation_prefixes_.erase(e.mark);
+		if (auto s = suffix_index_.find(e.mark); s != suffix_index_.end()) {
+			const suffix_test& t = suffix_list_[s->second];
+			suffix_nt_[t.probe] = false;
+			if (t.optional()) suffix_nt_[t.qualified] = false;
+			suffix_list_.erase(suffix_list_.begin()
+				+ static_cast<std::ptrdiff_t>(s->second));
+			suffix_index_.clear();
+			for (size_t k = 0; k != suffix_list_.size(); ++k)
+				suffix_index_[suffix_list_[k].at] = k;
+		}
 		if (e.split != SIZE_MAX) split_prods_[e.split] = false;
 		return true;
 	});
+}
+// The uses of a test hold only the rules that the conjunct names, so the
+// drop of a deeper rule needs its reach.
+template <typename C, typename T>
+void grammar<C, T>::note_suffix_reach(size_t n) {
+	head_prods heads(nts.size());
+	for (size_t q = 0; q != runtime_base_; ++q)
+		if (is_source(q) && G[q].first.nt())
+			heads[G[q].first.n()].push_back(q);
+	for (prefix_edit& e : prefix_edits_) {
+		if (!e.positive || !suffix_index_.contains(e.mark)) continue;
+		std::set<size_t> seen;
+		std::vector<size_t> todo;
+		auto visit = [&](const lit<C, T>& l) {
+			if (l.nt() && seen.insert(l.n()).second) todo.push_back(l.n());
+		};
+		for (const lit<C, T>& l : e.old_body) visit(l);
+		while (!todo.empty() && !seen.contains(n)) {
+			const size_t m = todo.back();
+			todo.pop_back();
+			if (m < heads.size()) for (size_t p : heads[m])
+				for (const lits<C, T>& cj : G[p].second)
+					for (const lit<C, T>& l : cj) visit(l);
+		}
+		if (seen.contains(n)) e.uses.insert(n);
+	}
 }
 // Host values do not define the source language of a dynamic rule.
 template <typename C, typename T>
@@ -1649,6 +1754,151 @@ std::optional<lits<C, T>> grammar<C, T>::strip_free_tail(lits<C, T> b) const {
 	}
 	if (!cut || b.empty()) return std::nullopt;
 	return b;
+}
+// P of R P or of [R c] P, when P cannot match the empty string. A body with
+// a free tail gets the prefix test before this.
+template <typename C, typename T>
+std::optional<typename grammar<C, T>::free_head>
+	grammar<C, T>::strip_free_head(const lits<C, T>& b) const
+{
+	size_t k = 0;
+	while (k != b.size() && b[k].is_null()) ++k;
+	free_head h;
+	if (k != b.size() && b[k].nt())
+		if (auto o = optional_head(b[k].n())) h = std::move(*o), ++k;
+	bool cut = h.boundary.has_value();
+	if (!cut) for (; k != b.size(); ++k) {
+		if (b[k].is_null()) continue;
+		if (!b[k].nt() || !accepts_each_string(b[k].n())) break;
+		cut = true;
+	}
+	if (!cut) return std::nullopt;
+	h.rest = b, h.rest.clear();
+	for (; k != b.size(); ++k) if (!b[k].is_null()) h.rest.push_back(b[k]);
+	const lits<C, T>& r = h.rest;
+	if (std::all_of(r.begin(), r.end(),
+		[this](const lit<C, T>& l) { return nullable(l)
+			|| (l.nt() && lookaround_nullable(l.n())); }))
+		return std::nullopt;
+	return h;
+}
+// The class c of the rule o => null | R c, when c reads one terminal with a
+// fixed test. The parser tests c on the terminal before a probe start.
+template <typename C, typename T>
+std::optional<typename grammar<C, T>::free_head>
+	grammar<C, T>::optional_head(size_t o) const
+{
+	if (lookahead_prods_.contains(o)) return std::nullopt;
+	auto bs = source_bodies(o);
+	if (!bs || bs->size() != 2) return std::nullopt;
+	bool empty = false;
+	free_head h;
+	for (const auto& [q, ob] : *bs) {
+		if (grdm.contains(q)) return std::nullopt;
+		lits<C, T> one;
+		for (const lit<C, T>& l : ob) if (!l.is_null()) one.push_back(l);
+		if (one.empty()) { empty = true; continue; }
+		if (one.size() < 2) return std::nullopt;
+		for (size_t k = 0; k + 1 != one.size(); ++k)
+			if (!one[k].nt() || !accepts_each_string(one[k].n()))
+				return std::nullopt;
+		auto set = one_terminal(one.back());
+		if (!set) return std::nullopt;
+		h.boundary = one.back(), h.boundary_set = std::move(*set);
+	}
+	if (!empty || !h.boundary) return std::nullopt;
+	return h;
+}
+// The literals that l matches one terminal with: a terminal, a fixed class,
+// or a rule whose productions each hold one of them.
+template <typename C, typename T>
+std::optional<std::vector<lit<C, T>>> grammar<C, T>::one_terminal(
+	const lit<C, T>& l) const
+{
+	auto fixed = [this](const lit<C, T>& x) {
+		if (!x.nt()) return !x.is_null();
+		return cc_fns.is_fn(x.n()) && !cc_fns.is_derived(x.n())
+			&& !cc_fns.is_eof_fn(x.n()) && !is_lookahead_fn(x.n());
+	};
+	if (fixed(l)) return std::vector<lit<C, T>>{ l };
+	if (lookahead_prods_.contains(l.n())) return std::nullopt;
+	auto bs = source_bodies(l.n());
+	if (!bs) return std::nullopt;
+	std::vector<lit<C, T>> r;
+	for (const auto& [q, b] : *bs) {
+		lits<C, T> one;
+		for (const lit<C, T>& x : b) if (!x.is_null()) one.push_back(x);
+		if (grdm.contains(q) || one.size() != 1 || !fixed(one[0]))
+			return std::nullopt;
+		r.push_back(one[0]);
+	}
+	return r;
+}
+template <typename C, typename T>
+bool grammar<C, T>::reads_invalid_terminal(const std::vector<lit<C, T>>& ls,
+	const head_prods& heads) const
+{
+	if constexpr (!terminal_traits<T>::has_invalid_value) return false;
+	else {
+		const T bad = terminal_traits<T>::invalid_value();
+		std::set<size_t> seen;
+		std::vector<size_t> todo;
+		auto reads = [&](const lit<C, T>& l) {
+			if (l.is_null()) return false;
+			if (!l.nt()) return is_invalid_terminal(l.t());
+			if (seen.insert(l.n()).second) todo.push_back(l.n());
+			return false;
+		};
+		for (const lit<C, T>& l : ls) if (reads(l)) return true;
+		while (!todo.empty()) {
+			const size_t m = todo.back();
+			todo.pop_back();
+			if (cc_fns.is_fn(m) && !cc_fns.is_derived(m)
+				&& !lookahead_prods_.contains(m))
+			{
+				// eof has the invalid value as its test, but it reads no
+				// terminal
+				if (!cc_fns.is_eof_fn(m)
+					&& !char_class_check(lit<C, T>(m, &nts), bad))
+						return true;
+				continue;
+			}
+			if (auto it = lookahead_prods_.find(m);
+				it != lookahead_prods_.end())
+			{
+				if (reads(G[it->second.second].second[0][0])) return true;
+				continue;
+			}
+			// a wide C copies a host value as it is, also the invalid value
+			if (!std::is_same_v<C, char> && prefix_dynamic_nt(m)) return true;
+			// not ntsm_by_nt: a variant can enable a production after the load
+			if (m < heads.size()) for (size_t p : heads[m])
+				for (const lits<C, T>& cj : G[p].second)
+					for (const lit<C, T>& l : cj) if (reads(l)) return true;
+		}
+		return false;
+	}
+}
+template <typename C, typename T>
+bool grammar<C, T>::add_suffix_test(size_t p, size_t c, const free_head& h,
+	const lits<C, T>& body, std::set<size_t> uses, size_t& made)
+{
+	suffix_test t{ { p, c },
+		add_prefix_rule("__H_", { { p, h.rest } }, made).n() };
+	if (h.boundary) t.boundary = *h.boundary,
+		t.boundary_set = h.boundary_set, t.qualified =
+			add_prefix_rule("__H_", { { p, h.rest } }, made).n();
+	lits<C, T> x(body);
+	x.clear(), x.push_back(nt(t.probe));
+	prefix_edits_.push_back({ p, c, body, std::move(x), { p, c },
+		std::move(uses), true });
+	// the exact start of the optional form needs no largest start
+	const size_t kept = t.optional() ? t.qualified : t.probe;
+	if (suffix_nt_.size() <= kept) suffix_nt_.resize(kept + 1);
+	suffix_nt_[kept] = true;
+	suffix_index_[{ p, c }] = suffix_list_.size();
+	suffix_list_.push_back(std::move(t));
+	return true;
 }
 // the bodies of the rule m, each one positive conjunct with no dynamic rule
 template <typename C, typename T>
@@ -2171,16 +2421,26 @@ idni::diagnostics::result<typename grammar<C, T>::dynamic_add>
 template <typename C, typename T>
 bool grammar<C, T>::commit_dynamic(dynamic_context<C>& ctx) {
 	bool any_confirmed = false;
+	std::set<size_t> invalid_heads;
 	for (size_t idx : pending_) {
 		auto& e = dynamic_[idx];
 		if (e.confirmed) {
 			e.st = dynamic_entry::state::committed; // stays linked already
 			ctx.values[e.l.n()].insert(e.value);
 			any_confirmed = true;
+			if constexpr (!std::is_same_v<C, char>
+				&& terminal_traits<T>::has_invalid_value)
+				if (e.l.nt() && std::any_of(e.terminals.begin(),
+					e.terminals.end(),
+					[](T t) { return is_invalid_terminal(t); }))
+						invalid_heads.insert(e.l.n());
 		} else retire(idx);
 		e.grown_by.clear(), e.confirmed = false;
 	}
 	pending_.clear();
+	// a committed value stays for each later parse, as a host value does
+	for (size_t n : invalid_heads)
+		note_suffix_reach(n), drop_negation_prefixes_of(n);
 	return any_confirmed;
 }
 template <typename C, typename T>
@@ -2672,6 +2932,8 @@ std::vector<bool> grammar<C, T>::initialize_first_sets() {
 		if (auto n = nts.find(name)) unknown(*n);
 	for (const auto& [l, values] : dynamic_idx_) unknown(l.n());
 	for (size_t n : cc_excluded_nts_) unknown(n);
+	// a suffix test stands for its free head too, which starts anywhere
+	for (const suffix_test& t : suffix_list_) unknown(t.probe);
 	return fixed;
 }
 template <typename C, typename T>
@@ -3025,6 +3287,8 @@ std::ostream& grammar<C, T>::print_production(std::ostream& os,
 	if (conjunctive(p)) os << "\t "<< TC_NULL<<"# conjunctive" <<TC_DEFAULT;
 	if (!source && has_negation_prefix(p))
 		os << "\t " << TC_NULL << "# prefix test" << TC_DEFAULT;
+	if (!source && has_suffix_test(p))
+		os << "\t " << TC_NULL << "# suffix test" << TC_DEFAULT;
 	if (grdm.find(p) != grdm.end()) os << "\t "<< TC_NULL << "# guarded: "
 					<< guards[grdm.at(p)] << TC_DEFAULT;
 	return os;
