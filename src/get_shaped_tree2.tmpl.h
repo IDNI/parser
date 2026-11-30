@@ -273,6 +273,13 @@ tref parser<C, T>::result::get_bintree(const pnode& n) {
 		return hit;
 	}
 	if (!f) return nullptr;
+	return get_forest_bintree(n, grammar_transformation_nts());
+}
+
+template <typename C, typename T>
+tref parser<C, T>::result::get_forest_bintree(const pnode& n,
+	const std::set<size_t>& inline_nts)
+{
 	htref t;
 	auto _rb = diag_report
 			.open_if(measure_scopes, label::reconstruct_bintree);
@@ -281,7 +288,7 @@ tref parser<C, T>::result::get_bintree(const pnode& n) {
 		return f->extract_first_graph(n);
 	});
 	diag_report.step(measure_scopes, label::inline_grammar, [&] {
-		inline_grammar_transformations(fg);
+		inline_nodes(fg, inline_nts);
 	});
 	t = diag_report.step(measure_scopes, label::extract_tree2, [&] {
 		return fg.extract_tree2();
@@ -308,8 +315,16 @@ std::unordered_map<typename parser<C, T>::pnode, tref>
 	std::unordered_map<pnode, tref> r;
 	if (froot == 0) {
 		if (!f) return r;
-		for (const auto& n : ns)
-			if (tref t = get_bintree(n); t) r.emplace(n, t);
+		const auto inline_nts = grammar_transformation_nts();
+		[[maybe_unused]] size_t visited = 0;
+		for (const auto& n : ns) {
+			if (tref t = get_forest_bintree(n, inline_nts); t)
+				r.emplace(n, t);
+			MC(visited += f->last_first_graph_steps
+				+ inline_scan_steps;)
+		}
+		MC(if (measure_counters) diag_report.count(
+			label::trees2_visits, visited);)
 		return r;
 	}
 	tref root = froot->get();

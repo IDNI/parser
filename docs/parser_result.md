@@ -41,7 +41,7 @@ Returns the parse tree as a bintree (`tref`). In forest parse mode the tree is e
 
 ### std::unordered_map<pnode, tref> get_trees2(const std::unordered_set<pnode>& ns);
 
-Returns the tree that `get_tree2(n)` gives for each node `n` of `ns`. A node with no tree has no entry. In bintree parse mode, the function walks the tree one time for all the nodes. A call of `get_tree2(n)` for each node walks the tree one time for each node. With `measure_counters`, the report gets the count `trees2 visited nodes`.
+Returns the tree that `get_tree2(n)` gives for each node `n` of `ns`. A node with no tree has no entry. In bintree parse mode, the function walks the tree one time for all the nodes. A call of `get_tree2(n)` for each node walks the tree one time for each node. In forest parse mode, the function extracts the first graph of each node, and reads only the subgraph of that node. With `measure_counters`, the report gets the count `trees2 visited nodes`. In forest parse mode, this count is the sum of the nodes that each graph extract and each inline step read.
 
 
 ## Tree representations

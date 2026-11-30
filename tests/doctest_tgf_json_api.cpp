@@ -1403,11 +1403,12 @@ static std::string ambig_chain_path() {
 
 // The ambiguity print of parse, with the other prints off.
 static std::string parse_ambiguity(const std::string& grammar,
-	const std::string& input, bool json)
+	const std::string& input, bool json, bool forest = false)
 {
 	std::vector<std::string> args{ "tgf", grammar, "parse", "-e", input,
 		"-p", "false", "-t", "false", "-c", "false" };
 	if (json) args.push_back("--json");
+	if (forest) args.insert(args.end(), { "-P", "forest" });
 	auto [code, out, err] = capture_tgf_run(args, "", false);
 	CHECK(code == 0);
 	if (!json) return out;
@@ -1528,6 +1529,58 @@ TEST_SUITE("tgf parse: ambiguity print") {
 			R"({"symbol":"A","id":3,"range":[0,1],"children":[)"
 			R"({"symbol":"C","id":5,"range":[0,1],"children":[)"
 			R"({"symbol":"","range":[0,1],"text":"x"}]}]}]},)"
+			R"({"symbol":"","range":[1,2],"text":"y"}]},)"
+			R"({"children":[{"symbol":"B","id":4,"range":[0,2],)"
+			R"("children":[{"symbol":"","range":[0,1],"text":"x"},)"
+			R"({"symbol":"","range":[1,2],"text":"y"}]}]}]},)"
+			R"({"symbol":"A","id":3,"range":[0,1],"alternatives":[)"
+			R"({"children":[{"symbol":"D","id":6,"range":[0,1],)"
+			R"("children":[{"symbol":"","range":[0,1],"text":"x"}]}]},)"
+			R"({"children":[{"symbol":"C","id":5,"range":[0,1],)"
+			R"("children":[{"symbol":"","range":[0,1],"text":"x"}]}]}]}]}})",
+			true));
+	}
+	TEST_CASE("the text of ambig_bc.tgf on the forest path") {
+		CHECK(sorted_alternatives(parse_ambiguity(ambig_bc_path(), "x",
+				false, true), false) == sorted_alternatives(
+			"# n trees: 2\n"
+			"# ambiguous nodes:\n"
+			"\t `A` [0,1]\n"
+			"\t\t 0\t `B`[0,1] \n"
+			"\t\t 1\t `C`[0,1] \n", false));
+	}
+	TEST_CASE("the JSON of ambig_bc.tgf on the forest path") {
+		CHECK(sorted_alternatives(parse_ambiguity(ambig_bc_path(), "x",
+				true, true), true) == sorted_alternatives(
+			R"({"ambiguous":{"trees":2,"nodes":[{"symbol":"A","id":2,)"
+			R"("range":[0,1],"alternatives":[{"children":[{"symbol":"B",)"
+			R"("id":3,"range":[0,1],"children":[{"symbol":"","range":[0,1],)"
+			R"("text":"x"}]}]},{"children":[{"symbol":"C","id":4,)"
+			R"("range":[0,1],"children":[{"symbol":"","range":[0,1],)"
+			R"("text":"x"}]}]}]}]}})", true));
+	}
+	// The forest path has no __AMB__ node: the tree of A takes the first
+	// alternative of A.
+	TEST_CASE("the text of a nested ambiguity on the forest path") {
+		CHECK(sorted_alternatives(parse_ambiguity(ambig_nested_path(),
+				"xy", false, true), false) == sorted_alternatives(
+			"# n trees: 3\n"
+			"# ambiguous nodes:\n"
+			"\t `S` [0,2]\n"
+			"\t\t 0\t `A`[0,1]  `'y'`[1,2] \n"
+			"\t\t 1\t `B`[0,2] \n"
+			"\t `A` [0,1]\n"
+			"\t\t 0\t `D`[0,1] \n"
+			"\t\t 1\t `C`[0,1] \n", false));
+	}
+	TEST_CASE("the JSON of a nested ambiguity on the forest path") {
+		CHECK(sorted_alternatives(parse_ambiguity(ambig_nested_path(),
+				"xy", true, true), true) == sorted_alternatives(
+			R"({"ambiguous":{"trees":3,"nodes":[{"symbol":"S","id":2,)"
+			R"("range":[0,2],"alternatives":[{"children":[)"
+			R"({"symbol":"A","id":3,"range":[0,1],"children":[)"
+			R"({"symbol":"D","id":6,"range":[0,1],"children":[)"
+			R"({"symbol":"","range":[0,1],"text":"x"}]}]},)"
 			R"({"symbol":"","range":[1,2],"text":"y"}]},)"
 			R"({"children":[{"symbol":"B","id":4,"range":[0,2],)"
 			R"("children":[{"symbol":"","range":[0,1],"text":"x"},)"

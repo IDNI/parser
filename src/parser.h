@@ -2203,9 +2203,18 @@ public:
 		// from `froot`. `mutable` so lazy build stays inside const
 		// get_forest().
 		mutable std::unique_ptr<pforest> f = 0;
+		/// The nodes that the last inline_nodes() call reads. Set only
+		/// in a measure-counters build.
+		size_t inline_scan_steps = 0;
 		/// Filters nonterminals by prefixes
 		std::set<size_t> get_nts_by_prefixes(
 			const std::set<std::basic_string<C>>& prefixes) const;
+		/// The nonterminals that inline_grammar_transformations() inlines
+		std::set<size_t> grammar_transformation_nts() const;
+		/// The tree of n from the first graph of the forest, with the
+		/// nodes of @p inline_nts inlined
+		tref get_forest_bintree(const pnode& n,
+			const std::set<size_t>& inline_nts);
 		// if ambiguous, this is __AMB__ node lit used in a shaped tree
 		lit<C, T> amb_node{};
 		/// The options that the build applied in full, or null. Then
