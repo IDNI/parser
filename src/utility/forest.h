@@ -294,6 +294,9 @@ public:
 	/// takes, and each entry of a state copy for an ambiguous node. Set
 	/// only in a measure-counters build.
 	mutable size_t last_extract_steps = 0;
+	/// The work of the last extract_first_graph() call: each node that
+	/// gets an id. Set only in a measure-counters build.
+	mutable size_t last_first_graph_steps = 0;
 	/// Replaces node 'torep' in one pass with the given nodes
 	/// 'replacement' everywhere in the forest and returns true
 	/// if changed. Does not care if its recursive or cyclic, its
