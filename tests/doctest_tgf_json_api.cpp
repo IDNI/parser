@@ -1411,6 +1411,20 @@ static std::string ambig_chain_path() {
 		+ "/tests/fixtures/ambig_chain.tgf";
 }
 
+static std::string ambig_count_path() {
+	return std::string(PROJECT_SOURCE_DIR)
+		+ "/tests/fixtures/ambig_count.tgf";
+}
+
+// The member trees of the JSON ambiguity print.
+static std::string json_tree_count(const std::string& result) {
+	const std::string key = "\"trees\":";
+	const size_t b = result.find(key);
+	if (b == std::string::npos) return result;
+	const size_t e = result.find(',', b);
+	return result.substr(b + key.size(), e - b - key.size());
+}
+
 // The ambiguity print of parse, with the other prints off.
 static std::string parse_ambiguity(const std::string& grammar,
 	const std::string& input, bool json, bool forest = false)
@@ -1456,6 +1470,27 @@ TEST_SUITE("tgf parse: ambiguity print") {
 			std::string(70, 'x'), false);
 		CHECK(sat.substr(0, sat.find('\n'))
 			== "# n trees: 18446744073709551615");
+	}
+	TEST_CASE("an exact tree count above 2^53") {
+		auto first_line = [](const std::string& s) {
+			return s.substr(0, s.find('\n'));
+		};
+		// 2^54 - 3 trees is no double
+		const std::string x53(53, 'x');
+		CHECK(first_line(parse_ambiguity(ambig_count_path(), x53,
+			false)) == "# n trees: 18014398509481981");
+		CHECK(json_tree_count(parse_ambiguity(ambig_count_path(), x53,
+			true)) == "18014398509481981");
+		// 2^64 - 3 trees round to the double 2^64
+		const std::string x63(63, 'x');
+		CHECK(first_line(parse_ambiguity(ambig_count_path(), x63,
+			false)) == "# n trees: 18446744073709551613");
+		CHECK(json_tree_count(parse_ambiguity(ambig_count_path(), x63,
+			true)) == "18446744073709551613");
+		CHECK(json_tree_count(parse_ambiguity(ambig_chain_path(), "x",
+			true)) == "2");
+		CHECK(json_tree_count(parse_ambiguity(ambig_chain_path(),
+			std::string(70, 'x'), true)) == "18446744073709551615");
 	}
 	TEST_CASE("the text of a nested ambiguity") {
 		CHECK(parse_ambiguity(ambig_nested_path(), "xy", false) ==

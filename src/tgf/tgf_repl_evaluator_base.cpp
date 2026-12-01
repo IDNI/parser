@@ -253,12 +253,13 @@ static void render_data_parse(const cmd_result& r, std::ostream& os,
 		os << "input: \"" << *in << "\"\n";
 	if (auto amb = data | jtt::member(tp::ambiguous);
 			amb.is(json_parser::object)) {
-		double n = amb | jtt::member(tp::trees) | jtt::number;
+		const auto trees = amb | jtt::member(tp::trees);
+		const auto count = trees.has_value()
+			? trees.value_tree().get_unsigned_integer()
+			: std::nullopt;
 		// The text printer stays silent for an unambiguous parse.
-		if (n > 1) {
-			const uint64_t count = n >= 0x1p64 ? SIZE_MAX
-				: static_cast<uint64_t>(n);
-			os << "# n trees: " << count
+		if (count && *count > 1) {
+			os << "# n trees: " << *count
 				<< "\n# ambiguous nodes:\n";
 			if (auto nodes = amb | jtt::member(tp::nodes);
 					nodes.is(json_parser::arr))
