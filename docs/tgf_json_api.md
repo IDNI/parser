@@ -204,7 +204,9 @@ byte, on every platform.
                        {"children":[<ast node>,...]}]}]}}
 
 `trees` is the number of parse trees, the count the text prints as
-`# n trees:`. `symbol`, `id` and `range` name the ambiguous nonterminal.
+`# n trees:`. It is an exact integer. A count of 2^64 - 1 or more shows
+as 18446744073709551615, the largest `size_t` value. `symbol`, `id` and
+`range` name the ambiguous nonterminal.
 Each alternative holds its child AST nodes, in the text's order.
 The nodes, the alternatives and the children of each `__AMB__` node in
 a child AST node follow the order of `pnode::content_less`. So each
