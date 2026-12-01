@@ -2389,6 +2389,95 @@ TEST_CASE("a guard that reads the invalid value after the load keeps the "
 	}
 }
 
+// The free tail and the negation prefix need an R that never reads the
+// invalid value, also through a production that a variant enables later.
+TEST_CASE("a guard that reads the invalid value after the load keeps the "
+	"old tail")
+{
+	const vector<string> in = inputs("abZ", 5, 200, 10);
+	// a class in R, a class in q, both of them, a derived class in R, a
+	// rule that R reaches, a rule outside R
+	for (const int kind : { 0, 1, 2, 3, 4, 5 })
+	for (const bool negated : { false, true }) {
+		CAPTURE(kind);
+		CAPTURE(negated);
+		map<bool, vector<string>> out;
+		map<bool, size_t> tests;
+		for (const bool on : { false, true }) {
+			nonterminals<char, char32_t> nts;
+			auto cc = predefined_char_classes<char, char32_t>({ "any" }, nts);
+			const auto wild = nts("wild"), zc = nts("zc");
+			cc(wild.n(), [](char32_t) { return true; });
+			cc(zc.n(), [](char32_t c) { return c == 0xFFFFFFFF; });
+			cc.above(wild.n(), { { 0x110000, 0xFFFFFFFE } });
+			cc.above(zc.n(), {});
+			prods<char, char32_t> ps, start(nts("start")), s(nts("s")),
+				q(nts("q")), wrun(nts("wild_run")), arun(nts("any_run")),
+				any(nts("any")), w(wild), z(zc), c1(nts("c1")),
+				t(nts("t")), u(nts("u")),
+				nll(lit<char, char32_t>{}), a(U'a');
+			ps(wrun, nll | (wrun + w));
+			switch (kind) {
+				case 3:
+					ps(arun, nll | (arun + c1));
+					ps(c1, any);
+					ps(c1, z);
+					ps.back().guard = "g";
+					break;
+				case 4:
+					ps(arun, nll | t);
+					ps(t, any | (t + any));
+					ps(t, z);
+					ps.back().guard = "g";
+					break;
+				case 5:
+					ps(arun, nll | (arun + any));
+					ps(arun, arun + u);
+					ps.back().guard = "g";
+					ps(u, z);
+					break;
+				default: ps(arun, nll | (arun + any));
+			}
+			ps(start, s);
+			if (negated) ps(s, wrun & ~(q + arun));
+			else ps(s, wrun & (q + arun));
+			ps(q, a);
+			if (kind == 0 || kind == 2) {
+				ps(arun, arun + z);
+				ps.back().guard = "g";
+			}
+			if (kind == 1 || kind == 2) {
+				ps(q, a + z);
+				ps.back().guard = "g";
+			}
+			grammar<char, char32_t>::options go;
+			(negated ? go.negation_prefix : go.conjunct_prefix) = on;
+			grammar<char, char32_t> g(nts, ps, start, cc, go);
+			tests[on] = marks(g);
+			parser<char, char32_t>::options po;
+			po.codec.decode = raw_decode;
+			for (const bool enabled : { false, true }) {
+				if (enabled) g.productions_enable("g");
+				for (const bool lr0 : { true, false }) {
+					po.parse_opts.lr0_states = lr0;
+					parser<char, char32_t> p(g, po);
+					for (const string& str : in) {
+						auto res = p.parse(str.data(), str.size());
+						out[on].push_back("\"" + str + "\" enabled "
+							+ to_string(enabled) + " lr0 " + to_string(lr0)
+							+ " found " + to_string(res.found));
+					}
+				}
+			}
+		}
+		// a q that reads the invalid value leaves R free
+		CHECK(tests[true] == (kind == 1 ? 1u : 0u));
+		CHECK(tests[false] == 0);
+		for (size_t k = 0; k != out[false].size(); ++k)
+			CHECK(out[false][k] == out[true][k]);
+	}
+}
+
 // eof and a lookahead read no terminal, also under a guard that is off
 TEST_CASE("an eof or a lookahead in P reads no invalid value") {
 	const string src = "@use char classes any, eof.\nstart => s.\n"
