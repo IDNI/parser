@@ -148,6 +148,7 @@ set(DOCTESTS
 	grammar_ownership
 	options
 	program_args
+	term_colors
 )
 
 # The serve and connect tests need Boost.Asio. They run on every platform;
@@ -185,6 +186,10 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	set(N "doctest_${X}")
 	add_executable(${N} "${N}.cpp")
+	# a second translation unit, which shares the colour switch
+	if(${N} STREQUAL "doctest_term_colors")
+		target_sources(${N} PRIVATE "${N}_unit.cpp")
+	endif()
 	if(EMSCRIPTEN)
 		tauparser_emcc_setup(${N})
 	elseif(X STREQUAL "tgf_connect_core")
@@ -575,6 +580,15 @@ add_test(NAME tau_store_local
 		"${CMAKE_CURRENT_SOURCE_DIR}/tau-store-self-check.cmake"
 		"${PROJECT_SOURCE_DIR}/cmake/tau-store.cmake"
 		"${CMAKE_CURRENT_BINARY_DIR}")
+
+# Who decides TAU_PARSER_BUILD_SERVE over a series of configures of a fixture
+# project: the rules, or a value the user gave.
+add_test(NAME serve_option
+	COMMAND ${CMAKE_COMMAND} -P
+		"${CMAKE_CURRENT_SOURCE_DIR}/serve-option-self-check.cmake"
+		"${PROJECT_SOURCE_DIR}/cmake/serve-option.cmake"
+		"${CMAKE_CURRENT_BINARY_DIR}"
+		"${CMAKE_GENERATOR}")
 
 # dep_ensure shell bridge: hermetic, fake producer, build-local scratch prefix.
 # Skipped only when bash is unavailable.

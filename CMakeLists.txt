@@ -64,23 +64,9 @@ if(NOT DEFINED CACHE{TAU_PARSER_BUILD_EXAMPLES}
 endif()
 option(TAU_PARSER_BUILD_EXAMPLES       "Build examples"                     OFF)
 option(TAU_PARSER_BUILD_TGF            "Build tgf tool"                     OFF)
-# Remember whether the user set the serve option, so the rules below decide
-# it only when the user did not choose a value. A cached value that a rule or
-# the default wrote is no choice: _TAU_SERVE_AUTO keeps that value.
-if(NOT DEFINED TAU_PARSER_BUILD_SERVE)
-	set(_TAU_SERVE_USER_SET OFF)
-elseif(DEFINED CACHE{_TAU_SERVE_AUTO})
-	if("${TAU_PARSER_BUILD_SERVE}" STREQUAL "$CACHE{_TAU_SERVE_AUTO}")
-		set(_TAU_SERVE_USER_SET OFF)
-	else()
-		set(_TAU_SERVE_USER_SET ON)
-	endif()
-elseif(NOT TAU_PARSER_BUILD_SERVE)
-	# a cache without the marker holds the default
-	set(_TAU_SERVE_USER_SET OFF)
-else()
-	set(_TAU_SERVE_USER_SET ON)
-endif()
+# whether the user chose the serve option (cmake/serve-option.cmake)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/serve-option.cmake")
+tau_parser_serve_note_user_choice()
 option(TAU_PARSER_BUILD_SERVE          "Build tgf serve and tgf connect (needs the Boost headers)" OFF)
 option(TAU_PARSER_BUILD_CONNECT        "Build the tgf-connect client (needs the Boost headers)" OFF)
 option(TAU_PARSER_BUILD_NET            "Build the line server and client library (needs the Boost headers)" OFF)
@@ -203,33 +189,10 @@ if(TAU_PARSER_BUILD_TGF)
 	set(TAU_PARSER_MEASURE_COUNTERS ON CACHE BOOL "Measure parse counters and metrics" FORCE)
 endif()
 
-# tgf serve and tgf connect need the Boost headers; the core library never
-# does. BUILD_ALL and the tests turn them on unless the user set the option.
-# This runs after the final TAU_PARSER_BUILD_TGF value and before parser-deps.
-if(TAU_PARSER_BUILD_EMSCRIPTEN)
-	# Emscripten has no sockets or processes.
-	set(TAU_PARSER_BUILD_SERVE OFF
-		CACHE BOOL "Build tgf serve and tgf connect (needs the Boost headers)" FORCE)
-elseif(NOT TAU_PARSER_BUILD_TGF)
-	# Serve is part of tgf. A plain variable keeps the cached choice for a
-	# later configure that turns tgf on.
-	set(TAU_PARSER_BUILD_SERVE OFF)
-elseif(_TAU_SERVE_USER_SET)
-	# the value of the user stays
-elseif(TAU_PARSER_BUILD_ALL OR TAU_PARSER_BUILD_TESTS)
-	# the serve and connect tests need the server
-	set(TAU_PARSER_BUILD_SERVE ON
-		CACHE BOOL "Build tgf serve and tgf connect (needs the Boost headers)" FORCE)
-else()
-	set(TAU_PARSER_BUILD_SERVE OFF
-		CACHE BOOL "Build tgf serve and tgf connect (needs the Boost headers)" FORCE)
-endif()
-if(_TAU_SERVE_USER_SET)
-	unset(_TAU_SERVE_AUTO CACHE)
-else()
-	set(_TAU_SERVE_AUTO "$CACHE{TAU_PARSER_BUILD_SERVE}" CACHE INTERNAL "")
-endif()
-unset(_TAU_SERVE_USER_SET)
+# tgf serve and tgf connect need the Boost headers. BUILD_ALL and the tests
+# turn them on unless the user chose a value (cmake/serve-option.cmake). This
+# runs after the final TAU_PARSER_BUILD_TGF value and before parser-deps.
+tau_parser_decide_serve()
 message(STATUS "TAU_PARSER_BUILD_SERVE: ${TAU_PARSER_BUILD_SERVE}")
 # Emscripten has no sockets.
 if(TAU_PARSER_BUILD_EMSCRIPTEN)

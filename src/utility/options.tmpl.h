@@ -9,6 +9,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -651,9 +652,14 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 		if (!detail::option_prefix(opt, is_short)) {
 			const command_spec* c = has_cmd ? cat.command(surface)
 				: nullptr;
+			// A directory is an input, so the command names it in its own
+			// refusal: Windows does not open one as a stream.
+			std::error_code ec;
 			if (opt == "-" || (c && c->free_inputs)
 				|| (!has_cmd && cfg.free_inputs)
-				|| std::ifstream(opt).good() || detail::is_url(opt))
+				|| std::ifstream(opt).good()
+				|| std::filesystem::is_directory(opt, ec)
+				|| detail::is_url(opt))
 			{
 				out.inputs.push_back(opt);
 				++arg;
