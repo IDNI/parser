@@ -575,7 +575,7 @@ TEST_SUITE("grammar options") {
 	TEST_CASE("a write before the bind goes into the field") {
 		options_repository repo;
 		options_scope scope(repo);
-		REQUIRE(repo.declare(grammar_option_set).has_value());
+		REQUIRE(repo.declare(grammar_option_set()).has_value());
 		REQUIRE(repo.set_text("trim", "ws").has_value());
 		nonterminals<char> nts;
 		grammar<char> g = options_grammar(nts);
@@ -657,7 +657,7 @@ TEST_SUITE("grammar options") {
 	TEST_CASE("the bind pushes a value stored before it") {
 		options_repository repo;
 		options_scope scope(repo);
-		REQUIRE(repo.declare(grammar_option_set).has_value());
+		REQUIRE(repo.declare(grammar_option_set()).has_value());
 		REQUIRE(repo.set_text("trim", "x").has_value());
 		nonterminals<char> nts;
 		auto gr = load(nts, "@trim ws.\n");
@@ -789,7 +789,7 @@ TEST_SUITE("grammar options") {
 	TEST_CASE("the default of start is start") {
 		options_repository repo;
 		options_scope scope(repo);
-		REQUIRE(repo.declare(grammar_option_set).has_value());
+		REQUIRE(repo.declare(grammar_option_set()).has_value());
 		CHECK(text_of(repo, "start") == "start");
 	}
 
@@ -919,19 +919,79 @@ TEST_SUITE("grammar options") {
 				!= string::npos);
 	}
 
-	TEST_CASE("two profiles with one set of guards are an error") {
+	TEST_CASE("two profiles may share one set of guards") {
 		options_repository repo;
 		options_scope scope(repo);
 		nonterminals<char> nts;
 		grammar<char> g = variant_grammar(nts);
-		auto r = repo.set_text("variants", "va=a, vc=a");
-		CHECK(r.has_error());
-		ostringstream printed;
-		r.report().print(printed);
-		CHECK(printed.str().find(
-			parser_strings::messages::variant_same_guards)
-				!= string::npos);
-		CHECK(text_of(repo, "variants") == "va=a, vb=b");
+		REQUIRE(repo.set_text("variants", "va=a, vc=a").has_value());
+		CHECK(text_of(repo, "variants") == "va=a, vc=a");
+		REQUIRE(repo.set_text("variant", "vc").has_value());
+		CHECK(text_of(repo, "enabled-productions") == "a");
+		CHECK(text_of(repo, "variant") == "vc");
+		REQUIRE(repo.set_text("enabled-productions", "a").has_value());
+		CHECK(text_of(repo, "variant") == "vc");
+		REQUIRE(repo.set_text("enabled-productions", "b").has_value());
+		CHECK(text_of(repo, "variant") == "");
+		REQUIRE(repo.set_text("enabled-productions", "a").has_value());
+		CHECK(text_of(repo, "variant") == "va");
+		REQUIRE(repo.set_text("variants", "va=a, vb=b, vc=a")
+			.has_value());
+		REQUIRE(repo.set_text("variant", "vb").has_value());
+		REQUIRE(repo.set_text("enabled-productions", "a").has_value());
+		CHECK(text_of(repo, "variant") == "va");
+	}
+
+	TEST_CASE("set_variant selects a profile by name") {
+		const string src = "@variants va: a; vc: a.\n"
+			+ variant_productions;
+		auto check = [](grammar<char>& g) {
+			REQUIRE(g.set_variant("vc").has_value());
+			CHECK(g.opt().variant == "vc");
+			CHECK(g.opt().enabled_guards == set<string>{ "a" });
+			auto r = g.set_variant("nosuch");
+			CHECK(r.has_error());
+			ostringstream printed;
+			r.report().print(printed);
+			CHECK(printed.str().find(
+				parser_strings::messages::unknown_variant)
+					!= string::npos);
+			CHECK(g.opt().variant == "vc");
+			CHECK(g.opt().enabled_guards == set<string>{ "a" });
+		};
+		SUBCASE("unbound") {
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, src);
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			check(g);
+		}
+		SUBCASE("bound") {
+			options_repository repo;
+			options_scope scope(repo);
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, src);
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			REQUIRE(g.bind_options().has_value());
+			check(g);
+			CHECK(text_of(repo, "variant") == "vc");
+		}
+	}
+
+	TEST_CASE("@variant selects one of two profiles with one set of guards") {
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"@variants va: a; vc: a.\n@variant vc.\n"
+			+ variant_productions);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		CHECK(g.opt().variant == "vc");
+		REQUIRE(g.bind_options().has_value());
+		CHECK(text_of(repo, "variant") == "vc");
+		CHECK(g.opt().enabled_guards == set<string>{ "a" });
 	}
 }
 
@@ -1035,5 +1095,83 @@ TEST_SUITE("parser generator") {
 		CHECK(printed.str().find(
 			parser_strings::messages::cannot_open_file) != string::npos);
 		CHECK(printed.str().find(dir) != string::npos);
+	}
+
+	TEST_CASE("a generated parser keeps the variant profiles") {
+		namespace fs = std::filesystem;
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@variants va: a; vc: a, b.\n@variant vc.\n"
+			"start[a] => 'a'.\nstart[b] => 'b'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser_gen_options gopt;
+		gopt.output_dir = fs::temp_directory_path().string() + "/";
+		gopt.output = "variants_gen_test.generated.h";
+		gopt.name = "variants_gen_test_parser";
+		REQUIRE(generate_parser_cpp<char>("variants_gen_test.tgf", g, gopt)
+			.has_value());
+		const fs::path out = fs::path(gopt.output_dir) / gopt.output;
+		ifstream in(out);
+		REQUIRE(in.is_open());
+		ostringstream text;
+		text << in.rdbuf();
+		in.close();
+		fs::remove(out);
+		const string s = text.str();
+		CHECK(s.find(".variants = {") != string::npos);
+		CHECK(s.find("{ \"va\", { \"a\" } }") != string::npos);
+		CHECK(s.find("{ \"vc\", { \"a\", \"b\" } }") != string::npos);
+		CHECK(s.find(".variant = \"vc\"") != string::npos);
+	}
+
+	TEST_CASE("a generated productions() fills its table in one static") {
+		namespace fs = std::filesystem;
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string("start => 'a'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser_gen_options gopt;
+		gopt.output_dir = fs::temp_directory_path().string() + "/";
+		gopt.output = "productions_gen_test.generated.h";
+		gopt.name = "productions_gen_test_parser";
+		REQUIRE(generate_parser_cpp<char>("productions_gen_test.tgf", g,
+			gopt).has_value());
+		const fs::path out = fs::path(gopt.output_dir) / gopt.output;
+		ifstream in(out);
+		REQUIRE(in.is_open());
+		ostringstream text;
+		text << in.rdbuf();
+		in.close();
+		fs::remove(out);
+		const string s = text.str();
+		// a flag set after the fill lets two first callers fill it twice
+		CHECK(s.find("static bool loaded") == string::npos);
+		CHECK(s.find("static idni::prods<char_type, terminal_type> p = [] {")
+			!= string::npos);
+		CHECK(s.find("\t}();\n\treturn p;\n") != string::npos);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TEST SUITE: options detach
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("options detach") {
+
+	TEST_CASE("a grammar and a parser outlive their repository") {
+		nonterminals<char> nts;
+		grammar<char> g = options_grammar(nts);
+		parser<char> p(g);
+		{
+			options_repository repo;
+			options_scope scope(repo);
+			REQUIRE(g.bind_options().has_value());
+			REQUIRE(p.bind_options().has_value());
+		}
+		CHECK(grammar_inspector<char, char>(g).options_repo() == nullptr);
+		// a dangling repository would make the unbind touch freed memory
+		p.unbind_options();
+		g.unbind_options();
 	}
 }

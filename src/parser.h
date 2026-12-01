@@ -22,6 +22,7 @@
 #include "utility/memory_map.h"
 #include "utility/characters.h"
 #include "utility/charclasses.h"
+#include "utility/terminal_traits.h"
 #include "utility/term_colors.h"
 #include "utility/tree.h"
 #include "utility/forest.h"
@@ -208,6 +209,12 @@ struct prods : public std::vector<prod<C, T>> {
 	 * literal lit usable in expressions.
 	 */
 	prods(const lit<C, T>& l);
+	/// The same as prods(lit<C, T>(t)).
+	prods(T t);
+	/// A wider integer is a nonterminal id, which needs the nonterminals.
+	template <std::integral U>
+		requires (sizeof(U) > sizeof(T))
+	prods(U) = delete;
 	/**
 	 * Same as previous constructor but instead of a single literal l in body
 	 * of the rule it represents a sequence of terminal literals from the
@@ -519,6 +526,10 @@ public:
 	void unbind_options();
 	/// Sets guards of enabled productions
 	void set_enabled_productions(const std::set<std::string>&);
+	/// Enables the guards of the profile @p name and selects it. An
+	/// unknown name is an error, and nothing changes.
+	[[nodiscard]] idni::diagnostics::result<void> set_variant(
+		const std::string& name);
 	/**
 	 * Turns the derived character class scanner on or off and applies it.
 	 * The grammar object is shared by every parser that uses it, so this
@@ -711,7 +722,7 @@ private:
 	 * a registered parent completes, passing that head as parent.
 	 */
 	void confirm_dynamic(size_t parent, const lit<C, T>& l,
-		const std::basic_string<T>& value);
+		const terminal_string<T>& value);
 	/// True iff idx names a dynamic production currently retired.
 	bool is_retired(size_t idx) const;
 	/// Links idx into ntsm. The only place a dynamic entry gets linked.
@@ -809,7 +820,7 @@ private:
 		/// value in the terminal alphabet, matching what
 		/// parser::input::get_terminals resolves a span to; this is
 		/// what confirm_dynamic compares against.
-		std::basic_string<T> value_t;
+		terminal_string<T> terminals;
 		/// Meaningful in pending: every (parent, child) dynamic_grow_nts
 		/// pair this grow is associated with, for confirm_dynamic's
 		/// lookup. active_grow_ at each add call for this (l, value), or
@@ -898,7 +909,7 @@ public:
 	struct input;
 	using char_type       = C;
 	using terminal_type   = T;
-	using traits_type     = std::char_traits<char_type>;
+	using traits_type     = terminal_char_traits<char_type>;
 	using int_type        = typename traits_type::int_type;
 	using grammar_type    = idni::grammar<char_type, terminal_type>;
 	using grammar_options = grammar_type::options;
@@ -1061,23 +1072,23 @@ public:
 				std::function<std::vector<T>(input&)>;
 		input(const C* data, size_t size, size_t max_length = 0,
 			decoder_type decoder = 0,
-			int_type e = std::char_traits<C>::eof());
+			int_type e = traits_type::eof());
 		input(std::basic_istream<C>& is, size_t max_length = 0,
 			decoder_type decoder = 0,
-			int_type e = std::char_traits<C>::eof());
+			int_type e = traits_type::eof());
 		input(const std::string& filename, size_t max_length = 0,
 			decoder_type decoder = 0,
-			int_type e = std::char_traits<C>::eof(),
+			int_type e = traits_type::eof(),
 			idni::diagnostics::report* diag = nullptr);
 #ifdef _WIN32
 		input(const std::wstring& filename, size_t max_length = 0,
 			decoder_type decoder = 0,
-			int_type e = std::char_traits<C>::eof(),
+			int_type e = traits_type::eof(),
 			idni::diagnostics::report* diag = nullptr);
 #else
 		input(int filedescriptor, size_t max_length = 0,
 			decoder_type decoder = 0,
-			int_type e = std::char_traits<C>::eof());
+			int_type e = traits_type::eof());
 #endif
 		~input();
 		inline bool good() const;
@@ -1086,8 +1097,8 @@ public:
 		void clear();
 		/// Returns input data as a string
 		std::basic_string<C> get_string();
-		std::basic_string<T> get_terminals(size_t start, size_t end);
-		std::basic_string<T> get_terminals(
+		terminal_string<T> get_terminals(size_t start, size_t end);
+		terminal_string<T> get_terminals(
 			std::array<size_t, 2> pos_span);
 		// source stream access
 		/// The current character.
@@ -1114,12 +1125,17 @@ public:
 		/// Number of input positions known before the parse, or 0 for an
 		/// unbounded stream.
 		size_t known_length() const;
+		/// The terminal position of the first terminal that the decoder
+		/// gave as invalid input, SIZE_MAX when there is none.
+		size_t invalid_tpos() const;
+		/// The input position where the sequence of invalid_tpos() starts.
+		size_t invalid_pos() const;
 	private:
 		void decode();
 		/// input type
 		enum type { POINTER, STREAM, MMAP } itype = POINTER;
 		/// end of a stream
-		int_type e = std::char_traits<C>::eof();
+		int_type e = traits_type::eof();
 		decoder_type decoder = 0;
 		fs::memory_map mm{};
 		/// input position
@@ -1138,6 +1154,11 @@ public:
 		std::vector<T> ts{};
 		/// current terminal pos
 		size_t tp = 0;
+		/// number of characters that next() consumed
+		size_t cn = 0;
+		/// see invalid_tpos() and invalid_pos()
+		size_t bad_tp = SIZE_MAX;
+		size_t bad_n = SIZE_MAX;
 	};
 	using decoder_type = input::decoder_type;
 	/// Parse error
@@ -1167,6 +1188,12 @@ public:
 
 		/// List of expected token and respective productions
 		std::vector<exp_prod_t> expv;
+		/// Whether the error is at the end of the input.
+		bool end = false;
+		/// Whether the unexpected terminal is input that the decoder
+		/// could not decode, and the input position where it starts.
+		bool invalid_input = false;
+		size_t input_pos = SIZE_MAX;
 		error() : loc(SIZE_MAX) {}
 		bool at_eof() const;
 		/// Produces a string containing human readable information about the error.
@@ -1180,7 +1207,7 @@ public:
 		/// Start non-terminal, SIZE_MAX = use default
 		size_t start = SIZE_MAX;
 		/// End of a stream
-		int_type eof = std::char_traits<C>::eof();
+		int_type eof = traits_type::eof();
 		/// Record timed scopes in diagnostics report
 		bool measure_scopes = false;
 		/// Record parse counters and RSS metrics in report
@@ -1312,20 +1339,20 @@ public:
 		/// result was produced in bintree mode.
 		psptree get_trimmed_forest_tree(const pnode& n) const;
 		psptree get_trimmed_forest_tree(const pnode& n,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree inline_forest_tree_nodes(const psptree& t,
 			psptree& parent) const;
 		psptree inline_forest_tree_nodes(const psptree& t,
-			psptree& parent, const shaping_options opts) const;
+			psptree& parent, const shaping_options& opts) const;
 		psptree inline_forest_tree_paths(const psptree& t) const;
 		psptree inline_forest_tree_paths(const psptree& t,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree inline_forest_tree(psptree& t) const;
 		psptree inline_forest_tree(psptree& t,
 			const shaping_options opts) const;
 		psptree trim_forest_tree_child_terminals(const psptree& t) const;
 		psptree trim_forest_tree_child_terminals(const psptree& t,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree get_shaped_forest_tree() const;
 		psptree get_shaped_forest_tree(const shaping_options opts) const;
 		psptree get_shaped_forest_tree(const pnode& n) const;
@@ -1365,20 +1392,20 @@ public:
 		/// derive a bintree from the forest when the result was produced in
 		/// forest mode.
 		tref get_trimmed_bintree(tref ref) const;
-		tref get_trimmed_bintree(tref ref, const shaping_options opts) const;
+		tref get_trimmed_bintree(tref ref, const shaping_options& opts) const;
 		tref inline_bintree_nodes(tref t) const;
-		tref inline_bintree_nodes(tref t, const shaping_options opts) const;
+		tref inline_bintree_nodes(tref t, const shaping_options& opts) const;
 		tref inline_bintree_paths(tref t) const;
-		tref inline_bintree_paths(tref t, const shaping_options opts) const;
+		tref inline_bintree_paths(tref t, const shaping_options& opts) const;
 		tref inline_bintree(tref t) const;
-		tref inline_bintree(tref t, const shaping_options opts) const;
+		tref inline_bintree(tref t, const shaping_options& opts) const;
 		tref trim_bintree_child_terminals(tref ref) const;
 		tref trim_bintree_child_terminals(tref ref,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		tref get_shaped_bintree();
-		tref get_shaped_bintree(const shaping_options opts);
+		tref get_shaped_bintree(const shaping_options& opts);
 		tref get_shaped_bintree(tref t);
-		tref get_shaped_bintree(tref t, const shaping_options opts);
+		tref get_shaped_bintree(tref t, const shaping_options& opts);
 		tref get_bintree();
 		/// Returns the bintree rooted at pnode n. In bintree mode this
 		/// searches froot directly and preserves an __AMB__ wrapper when n
@@ -1387,20 +1414,20 @@ public:
 
 		/// Legacy names for bintree (`tref`) APIs.
 		tref get_trimmed_tree2(tref ref) const;
-		tref get_trimmed_tree2(tref ref, const shaping_options opts) const;
+		tref get_trimmed_tree2(tref ref, const shaping_options& opts) const;
 		tref inline_tree_nodes2(tref t) const;
-		tref inline_tree_nodes2(tref t, const shaping_options opts) const;
+		tref inline_tree_nodes2(tref t, const shaping_options& opts) const;
 		tref inline_tree_paths2(tref t) const;
-		tref inline_tree_paths2(tref t, const shaping_options opts) const;
+		tref inline_tree_paths2(tref t, const shaping_options& opts) const;
 		tref inline_tree2(tref t) const;
-		tref inline_tree2(tref t, const shaping_options opts) const;
+		tref inline_tree2(tref t, const shaping_options& opts) const;
 		tref trim_children_terminals2(tref ref) const;
 		tref trim_children_terminals2(tref ref,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		tref get_shaped_tree2();
-		tref get_shaped_tree2(const shaping_options opts);
+		tref get_shaped_tree2(const shaping_options& opts);
 		tref get_shaped_tree2(tref t);
-		tref get_shaped_tree2(tref t, const shaping_options opts);
+		tref get_shaped_tree2(tref t, const shaping_options& opts);
 		tref get_tree2();
 		tref get_tree2(const pnode& n);
 
@@ -1409,10 +1436,10 @@ public:
 		/// Returns the input as a string (input's char type, ie. C)
 		std::basic_string<C> get_input();
 		/// Read terminals from input (input's terminal type, ie. T)
-		std::basic_string<T> get_terminals() const;
+		terminal_string<T> get_terminals() const;
 		/// Read terminals from input according to the position span of
 		/// a provided node
-		std::basic_string<T> get_terminals(const pnode& n) const;
+		terminal_string<T> get_terminals(const pnode& n) const;
 		/// Reads terminals of a node and converts them to int
 		/// if the conversion fails or the int is out of range
 		/// returns no value
@@ -1746,14 +1773,16 @@ private:
 	/// `ch` is the character at the item's set; a production whose first
 	/// literal is a terminal or character-class function that cannot
 	/// match it is not predicted (one-character lookahead).
-	void predict(const item& i, container_t& t, T ch);
-	/// true iff conjunct `c` of production `p` may start with `ch`.
-	bool first_can_match(size_t p, size_t c, T ch) const;
+	void predict(const item& i, container_t& t, T ch, bool at_end);
+	/// true iff conjunct `c` of production `p` may start with `ch`, or
+	/// with the end of the input when `at_end`.
+	bool first_can_match(size_t p, size_t c, T ch, bool at_end) const;
 	/// Predict, without lookahead, everything predictable at set `n`,
 	/// so an error report lists every alternative the lookahead skipped.
 	void predict_all_at(size_t n);
-	void scan(const item& i, size_t n, T ch);
-	void scan_cc_function(const item& i, size_t n, T ch, container_t& t);
+	void scan(const item& i, size_t n, T ch, bool at_end);
+	void scan_cc_function(const item& i, size_t n, T ch, bool at_end,
+		container_t& t);
 	void complete(const item& i, container_t& t, container_t& c,
 						bool conj_resolved = false);
 	/// Confirms every registered child span x's completion grew, once x
@@ -1780,6 +1809,8 @@ private:
 	/// productions and the character at pos, instead of from the chart.
 	void derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
 		pnodes_set& packs) const;
+	/// True for the node of an EBNF helper, which has no node of its own.
+	bool is_ebnf_helper(const pnode& n) const;
 #ifdef DEBUG
 	template <typename CharU>
 	friend std::ostream& operator<<(std::ostream& os, lit<C, T>& l);

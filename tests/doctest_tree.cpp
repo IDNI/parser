@@ -5,6 +5,10 @@
 
 #include "init_test.h"
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 struct is_capture_predicate {
 
 	bool operator()(const tref& n) const {
@@ -1331,4 +1335,142 @@ TEST_SUITE("apply") {
 		auto replaced = apply_rule<char, is_capture_predicate>(r, root, is_capture);
 		CHECK( cmp(replaced, expected) );
 	}
+}
+
+enum class print_deep_node : uint32_t {};
+
+std::ostream& operator<<(std::ostream& os, print_deep_node v) {
+	return os << static_cast<uint32_t>(v);
+}
+
+// Checks each line of a printed chain: line k has k tabs and the value
+// depth - 1 - k. It keeps no copy of the text.
+struct print_check_buf : std::streambuf {
+	explicit print_check_buf(size_t depth) : depth(depth) {
+		setp(buf, buf + sizeof buf);
+	}
+	size_t depth, lines = 0, bad = 0, tabs = 0;
+	uint64_t value = 0;
+	char buf[4096];
+	void scan() {
+		for (char* c = pbase(); c != pptr(); ++c) {
+			if (*c == '\t') ++tabs;
+			else if (*c != '\n') value = value * 10 + uint64_t(*c - '0');
+			else {
+				if (tabs != lines || value != depth - 1 - lines) ++bad;
+				++lines, tabs = 0, value = 0;
+			}
+		}
+		setp(buf, buf + sizeof buf);
+	}
+	int overflow(int c) override {
+		scan();
+		if (c != traits_type::eof()) *pptr() = char(c), pbump(1);
+		return 0;
+	}
+	int sync() override { return scan(), 0; }
+};
+
+TEST_SUITE("print") {
+
+	TEST_CASE("print: given a chain 10000 levels deep, it prints each level "
+		"on its own line with one more tab")
+	{
+		using N = print_deep_node;
+		using tree = lcrs_tree<N>;
+		// the text grows with the square of the depth
+		constexpr uint32_t depth = 10000;
+		tref t = tree::get(N{ 0 });
+		for (uint32_t i = 1; i < depth; ++i) t = tree::get(N{ i }, t);
+		print_check_buf buf(depth);
+		std::ostream os(&buf);
+		tree::get(t).print(os);
+		os.flush();
+		CHECK( buf.lines == depth );
+		CHECK( buf.bad == 0 );
+	}
+}
+
+// Each gc case has a node type of its own, so its intern map holds only its
+// own nodes and no other case sees a gc.
+enum class gc_deep_node : uint32_t {};
+enum class gc_wide_node : uint32_t {};
+enum class gc_pause_node : uint32_t {};
+
+TEST_SUITE("gc") {
+
+	constexpr uint32_t gc_size = 1000000;
+
+	TEST_CASE("gc: given a tree 1000000 levels deep held by a handle, it "
+		"keeps the tree and frees the nodes outside it")
+	{
+		using N = gc_deep_node;
+		using tree = lcrs_tree<N>;
+		tref t = tree::get(N{ 0 });
+		for (uint32_t i = 1; i < gc_size; ++i) t = tree::get(N{ i }, t);
+		htref h = tree::geth(t);
+		for (uint32_t i = 0; i < 10; ++i) tree::get(N{ gc_size + i });
+		CHECK( bintree<N>::node_count() == gc_size + 10 );
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == gc_size );
+		uint32_t level = gc_size;
+		for (tref c = h->get(); c != nullptr; c = tree::get(c).l)
+			if (tree::get(c).value != N{ --level }) break;
+		CHECK( level == 0 );
+	}
+
+	TEST_CASE("gc: given a node with 1000000 children held by a handle, it "
+		"keeps the sibling chain and frees the unplaced children")
+	{
+		using N = gc_wide_node;
+		using tree = lcrs_tree<N>;
+		trefs ch;
+		ch.reserve(gc_size);
+		for (uint32_t i = 0; i < gc_size; ++i) ch.push_back(tree::get(N{ i }));
+		htref h = tree::geth(tree::get(N{ gc_size }, ch));
+		// the chain copies each child but the last with its right sibling
+		CHECK( bintree<N>::node_count() == 2 * size_t{ gc_size } );
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == size_t{ gc_size } + 1 );
+		CHECK( tree::get(h).children_size() == gc_size );
+	}
+
+	TEST_CASE("gc: inside an open gc_pause, gc frees nothing") {
+		using N = gc_pause_node;
+		using tree = lcrs_tree<N>;
+		htref h = tree::geth(tree::get(N{ 0 }, tree::get(N{ 1 })));
+		tree::get(N{ 2 });
+		CHECK( bintree<N>::node_count() == 3 );
+		{
+			typename bintree<N>::gc_pause pause;
+			bintree<N>::gc();
+			CHECK( bintree<N>::node_count() == 3 );
+			std::unordered_set<tref> keep;
+			bintree<N>::gc(keep);
+			CHECK( bintree<N>::node_count() == 3 );
+		}
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 2 );
+		CHECK( tree::get(h).children_size() == 1 );
+	}
+
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+	TEST_CASE("gc_pause: a pause waits while the gc holds the lock") {
+		using N = gc_pause_node;
+		std::atomic<bool> opened{ false };
+		std::thread t;
+		{
+			std::unique_lock lock(bintree<N>::mutex());
+			t = std::thread([&opened] {
+				typename bintree<N>::gc_pause pause;
+				opened = true;
+			});
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			CHECK_FALSE( opened.load() );
+		}
+		t.join();
+		CHECK( opened.load() );
+		CHECK( bintree<N>::gc_pause_depth.load() == 0 );
+	}
+#endif
 }

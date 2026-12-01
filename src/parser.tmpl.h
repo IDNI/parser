@@ -146,15 +146,29 @@ bool parser<C, T>::input::next() {
 							std::ios_base::in);
 		n = off == -1 ? 0 : static_cast<size_t>(off);
 		int_type c = sb->sbumpc();
-		if (c == e) sgood = false;
-		return l = n + (c == e ? 0 : 1), true;
+		const bool end = traits_type::eq_int_type(c, traits_type::eof())
+			|| traits_type::eq_int_type(c, e);
+		if (end) sgood = false;
+		else ++cn;
+		return l = n + (end ? 0 : 1), true;
 	}
-	return n < l && (max_l == 0 || n < max_l) ? ++n, true : false;
+	return n < l && (max_l == 0 || n < max_l) ? ++n, ++cn, true : false;
 }
 template <typename C, typename T>
 size_t parser<C, T>::input::pos() { return n; }
 template <typename C, typename T>
-bool parser<C, T>::input::eof() { return cur() == static_cast<C>(e); }
+bool parser<C, T>::input::eof() {
+	// The end is a position. A character whose value casts to e is input,
+	// unless the caller set e to a character value.
+	if (isstream()) {
+		if (!sgood) return true;
+		const int_type c = sb->sgetc();
+		return traits_type::eq_int_type(c, traits_type::eof())
+			|| traits_type::eq_int_type(c, e);
+	}
+	if (n >= l || (max_l != 0 && n >= max_l)) return true;
+	return traits_type::eq_int_type(traits_type::to_int_type(d[n]), e);
+}
 template <typename C, typename T>
 C parser<C, T>::input::at(size_t p) {
 	if (isstream()) return static_cast<C>(
@@ -184,6 +198,10 @@ size_t parser<C, T>::input::known_length() const {
 	return l;
 }
 template <typename C, typename T>
+size_t parser<C, T>::input::invalid_tpos() const { return bad_tp; }
+template <typename C, typename T>
+size_t parser<C, T>::input::invalid_pos() const { return bad_n; }
+template <typename C, typename T>
 size_t parser<C, T>::input::tpos() { return tp; }
 template <typename C, typename T>
 T parser<C, T>::input::tat(size_t p) {
@@ -200,7 +218,16 @@ bool parser<C, T>::input::teof() {
 template <typename C, typename T>
 void parser<C, T>::input::decode() {
 	if (!decoder || eof()) return;
+	[[maybe_unused]] const size_t at = cn;
 	std::vector<T> x = decoder(*this);
+	// the decoder gives the end value of T for a sequence it cannot decode
+	if constexpr (terminal_traits<T>::has_invalid_value) if (bad_tp == SIZE_MAX) {
+		for (size_t i = 0; i != x.size(); ++i)
+			if (is_invalid_terminal(x[i])) {
+				bad_tp = ts.size() + i, bad_n = at;
+				break;
+			}
+	}
 	ts.insert(ts.end(), x.begin(), x.end());
 }
 //------------------------------------------------------------------------------
@@ -267,7 +294,7 @@ idni::diagnostics::result<void> parser<C, T>::bind_options() {
 	if (options_repo_) return r;
 	// qualified, because parser::options names the struct of the fields
 	options_repository& repo = idni::options();
-	if (!r.merge_ok(repo.declare(parser_option_set))) return r;
+	if (!r.merge_ok(repo.declare(parser_option_set()))) return r;
 	r.merge(bind_to(repo));
 	return r;
 }
@@ -278,6 +305,8 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 {
 	idni::diagnostics::result<void> r;
 	options_repo_ = &repo;
+	// a parser can outlive the repository, so it must forget it then
+	repo.add_detach(this, [this] { options_repo_ = nullptr; });
 	auto& f = o.parse_opts;
 	// parse() reads po, and po holds o.parse_opts between parses
 	auto sync = [this] { po = o.parse_opts; };
@@ -307,8 +336,9 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 template <typename C, typename T>
 void parser<C, T>::unbind_options() {
 	if (!options_repo_) return;
-	for (const auto& opt : parser_option_set.options)
+	for (const auto& opt : parser_option_set().options)
 		options_repo_->unbind(opt.name);
+	options_repo_->remove_detach(this);
 	options_repo_ = nullptr;
 }
 
@@ -720,19 +750,22 @@ void parser<C, T>::complete(const item& i, container_t& t, container_t& c,
 	//gcready.insert(i);
 }
 template <typename C, typename T>
-bool parser<C, T>::first_can_match(size_t p, size_t c, T ch) const {
+bool parser<C, T>::first_can_match(size_t p, size_t c, T ch, bool at_end)
+	const
+{
 	const auto& conj = g[p][c];
 	if (conj.size() == 0) return true;
 	const lit<C, T>& l = conj[0];
 	if (l.is_null()) return true;
-	if (!l.nt()) return l.t() == ch;
+	if (!l.nt()) return !at_end && l.t() == ch;
 	if (!g.is_cc_fn(l.n())) return true;
-	if (g.is_eof_fn(l.n()))
-		return ch == static_cast<T>(0) || ch == static_cast<T>(-1);
-	return !g.char_class_check(l, ch);
+	if (g.is_eof_fn(l.n())) return at_end;
+	return !at_end && !g.char_class_check(l, ch);
 }
 template <typename C, typename T>
-void parser<C, T>::predict(const item& i, container_t& t, T ch) {
+void parser<C, T>::predict(const item& i, container_t& t, T ch,
+	bool at_end)
+{
 	MC(count(cnt.predict_calls);)
 	DBGP(std::cout << "    predicting\n";)
 	lit<C, T> parl = get_lit(i);
@@ -779,7 +812,7 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch) {
 			// is never predicted never completes, which is exactly
 			// what its scan failure would have produced, for
 			// positive and negated conjuncts alike.
-			if (!first_can_match(p, c, ch)) {
+			if (!first_can_match(p, c, ch, at_end)) {
 				MC(count(cnt.predict_lookahead_skips);)
 				continue;
 			}
@@ -803,13 +836,17 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch) {
 	}
 }
 template <typename C, typename T>
-void parser<C, T>::scan(const item& i, size_t n, T ch) {
+void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
 	MC(count(cnt.scan_calls);)
 	DBGP(std::cout << "    scanning character: '"<<to_std_string(ch)<<"' ";)
-	item j(n + (ch == static_cast<T>(0) ? 0 : 1),
+	item j(n + (at_end ? 0 : 1),
 		i.prod, i.con, i.from, i.dot + 1);
-	DBGP(std::cout << (ch == get_lit(i).t()?"SUCCESS":"FAIL") << "\n";)
-	if (ch != get_lit(i).t()) {
+	// a null literal holds the value 0, so it must not match a NUL byte:
+	// it matches only the end of the input, with no width
+	const bool ok = get_lit(i).is_null() ? at_end
+		: !at_end && ch == get_lit(i).t();
+	DBGP(std::cout << (ok ? "SUCCESS" : "FAIL") << "\n";)
+	if (!ok) {
 		if(po.enable_gc) {
 			//when the item fails, decrement refcount of items that
 			//predicted it i.e predicting items ( only the one) for
@@ -871,7 +908,7 @@ void parser<C, T>::scan(const item& i, size_t n, T ch) {
 }
 template <typename C, typename T>
 void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
-	container_t& c)
+	bool at_end, container_t& c)
 {
 	MC(count(cnt.scan_cc_calls);)
 	DBGP(std::cout << "    scanning cc function for char: `"
@@ -879,7 +916,7 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 	size_t p = 0; // character's prod rule
 	DBG(assert(!completed(i)));
 	lit<C, T> l = get_lit(i);
-	bool eof = ch == static_cast<T>(0) || ch == static_cast<T>(-1);
+	bool eof = at_end;
 	//DBG(std::cout << "\tEOF: " << (eof ? "true" : "false") << "\n";)
 	bool eof_fn = g.is_eof_fn(l.n());
 	if (eof_fn) {
@@ -888,6 +925,8 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 		p = eofprods.size() == 1 ? *eofprods.begin()
 			: g.add_char_class_production(l, ch);
 	} else {
+		// only the eof class matches at the end of the input
+		if (eof) return;
 		p = g.get_char_class_production(l, ch);
 		if (p == static_cast<size_t>(-1)) return;
 	}
@@ -1095,6 +1134,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	do {
 		if ((new_pos = (cn != in_->pos()))) cn = in_->pos();
 		ch = in_->tcur(), n = in_->tpos();
+		const bool at_end = in_->teof();
 		if (n > max_item_pos) { too_long = true; break; }
 		if (n >= S.size()) S.resize(n + 1);
 		if (debug && debug_at.second > 0) debug =
@@ -1159,9 +1199,10 @@ parser<C, T>::result parser<C, T>::_parse() {
 				if (completed(x)) complete(x, t, c);
 				else if (get_lit(x).nt()) {
 					if (g.is_cc_fn(get_lit(x).n()))
-						scan_cc_function(x, n, ch, c);
-					else predict(x, t, ch);
-				} else scan(x, n, ch);
+						scan_cc_function(x, n, ch, at_end,
+							c);
+					else predict(x, t, ch, at_end);
+				} else scan(x, n, ch, at_end);
 			}
 			//DBGP(print_S(std::cout << "S loop:\n") << "\n";)
 			//DBGP(print(std::cout << "t loop:\n", t) << "\n";)
@@ -1455,45 +1496,42 @@ std::vector<typename parser<C, T>::item> parser<C, T>::rsorted_citem(
 //------------------------------------------------------------------------------
 template <typename C, typename T>
 bool parser<C, T>::error::at_eof() const {
-	if (unexp.size() == 0) return false;
-	for (const auto& t : unexp)
-		if (t.nt() || t.is_null()
-			|| (t.t() != static_cast<T>(0)
-				&& t.t() != static_cast<T>(-1)))
-			return false;
-	return true;
+	return unexp.size() != 0 && end;
 }
 //------------------------------------------------------------------------------
 template <typename C, typename T>
 std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 	if (ctxt.size() == 0) return "";
 	std::stringstream ss;
-	bool eof = unexp.size() != 0;
-	for (const auto& t : unexp) {
-		if (t.nt() || t.is_null() || (t.t() != static_cast<T>(0)
-						&& t.t() != static_cast<T>(-1)))
-		{
-			eof = false;
-			std::string s = t.to_std_string();
-			if (s.size() >= 2) ss << s.substr(1, s.size() - 2);
-		}
+	bool eof = at_eof();
+	if (!eof && !invalid_input) for (const auto& t : unexp) {
+		std::string s = t.to_std_string();
+		if (s.size() >= 2) ss << s.substr(1, s.size() - 2);
 	}
 	std::string s{ ss.str() }; ss = {};
-	if (!eof && s.size()) {
+	if (invalid_input) ss << "invalid UTF-8";
+	else if (!eof && s.size()) {
 		char quote = unexp.size() > 1 ? '"' : '\'';
 		ss << quote << s << quote;
 	} else ss << "end of file";
 	s = ss.str();
 	ss = {}, ss << "Syntax Error: Unexpected " << s << " at "
 		<< (line_start+line) << ":" << col << " (" << loc+1 << "): ";
-	for (size_t i = ctxt.size() - 1; i != 0; --i)
-		if (ctxt[i] != static_cast<T>(0)
-			&& ctxt[i] != static_cast<T>(-1))
-		{
-			if constexpr (std::is_same_v<T, char32_t>)
-				ss << to_std_string(ctxt[i]);
-			else ss << ctxt[i];
-		}
+	for (size_t i = ctxt.size(); i-- > 1; ) {
+		const T c = ctxt[i];
+		// a NUL and a byte 0xFF are input, so they show as escapes
+		if constexpr (std::is_same_v<T, bool>
+			|| !std::is_integral_v<T>) ss << c;
+		else if (c == static_cast<T>(0)) ss << "\\0";
+		// the message already names the input that did not decode
+		else if (is_invalid_terminal(c)) continue;
+		else if constexpr (sizeof(T) == 1) {
+			if (c == static_cast<T>(0xFF)) ss << "\\xff";
+			else ss << c;
+		} else if constexpr (std::is_same_v<T, char32_t>)
+			ss << to_std_string(c);
+		else ss << c;
+	}
 	if (elvl == INFO_BASIC) return ss.str();
 	for (auto& e : expv) {
 		ss << "\n...expecting " << e.exp << " due to (" << e.prod_nt
@@ -1543,14 +1581,15 @@ void parser<C, T>::predict_all_at(size_t n) {
 	// deeper prediction is needed, and a skipped conjunct starts with
 	// a terminal or a character class, so no nullable advance either.
 	if (n >= S.size()) return;
-	T ch = n < in_->tpos() ? in_->tat(n) : static_cast<T>(0);
+	const bool at_end = n >= in_->tpos();
+	T ch = at_end ? static_cast<T>(0) : in_->tat(n);
 	std::vector<item> snapshot(S[n].begin(), S[n].end());
 	for (const item& x : snapshot) {
 		if (completed(x) || !get_lit(x).nt()
 			|| g.is_cc_fn(get_lit(x).n())) continue;
 		for (size_t p : g.prod_ids_of_literal(get_lit(x)))
 			for (size_t c = 0; c != g.n_conjs(p); ++c)
-				if (!first_can_match(p, c, ch))
+				if (!first_can_match(p, c, ch, at_end))
 					S[n].insert(item(n, p, c, n, 0));
 	}
 }
@@ -1677,6 +1716,9 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 
 		break;
 	}
+	err.end = err.loc == in.tpos();
+	if (err.loc != SIZE_MAX && err.loc == in.invalid_tpos())
+		err.invalid_input = true, err.input_pos = in.invalid_pos();
 	err.line = 1;
 	if (err.loc != SIZE_MAX) {
 		size_t line_loc = 0;
@@ -1767,6 +1809,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			if (n.first.nt() && n.first.n() == nt) return false;
 		return true;
 	};
+	auto listed = [this](const pnode& n) {
+		return n.first.nt()
+			&& g.opt().nodisambig_list.count(n.first.n()) > 0;
+	};
 
 	auto pick_best = [](pnodes_set& packs) -> pnodes {
 		if (packs.size() <= 1)
@@ -1799,19 +1845,16 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		return *cand.front();
 	};
 
-	auto is_ebnf = [](const pnode& n) -> bool {
-		auto s = n.first.to_std_string();
-		return s.size() >= 4 && s.substr(0, 4) == "__E_";
-	};
+	auto is_ebnf = [this](const pnode& n) { return is_ebnf_helper(n); };
 
 	std::set<pnode> visiting;
 
 	// collects the child packs of a node; sets ad_allowed for the node
-	auto collect_packs = [&](const pnode& node, bool& ad_allowed)
-		-> pnodes_set
+	auto collect_packs = [&](const pnode& node, bool& ad_allowed,
+		bool keep_all) -> pnodes_set
 	{
 		pnodes_set packs;
-		ad_allowed = check_allowed(node);
+		ad_allowed = !keep_all && check_allowed(node);
 		const size_t nt = node.first.n(), from = node.second[0],
 			set = node.second[1];
 		if (set == from + 1 && g.uses_derived_recipe(nt)) {
@@ -1872,9 +1915,16 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t sink;             // frame index that takes the output
 		bool flatten = false;    // EBNF helper: no node of its own
 		bool amb = false;        // one alternative node per pack
+		// EBNF helper: its packs become alternatives of the sink
+		bool lift = false;
 		std::vector<pnodes> packs;
 		size_t pi = 0, ei = 0;
 		trefs children, alts;
+		// a lifted helper: the children of each of its packs
+		std::vector<trefs> lifted{};
+		// each lifted helper of this node: its place in children, and
+		// the children of each of its packs
+		std::vector<std::pair<size_t, std::vector<trefs>>> lifts{};
 	};
 	std::vector<frame> stack;
 	trefs result;
@@ -1887,15 +1937,19 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t sink = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
 		visiting.insert(n);
-		stack.push_back(frame{ n, sink, flatten, amb_node,
-			std::move(packs), 0, 0, {}, {} });
+		stack.push_back(frame{ n, sink, flatten, amb_node, false,
+			std::move(packs), 0, 0, {}, {}, {}, {} });
 	};
 	auto open_node = [&](const pnode& n, size_t from) {
-		bool ad_allowed = false;
-		pnodes_set packs = collect_packs(n, ad_allowed);
 		bool ebnf = is_ebnf(n);
-		trefs& out = sink_of(from == SIZE_MAX ? SIZE_MAX
-			: stack[from].flatten ? stack[from].sink : from);
+		size_t si = from == SIZE_MAX ? SIZE_MAX
+			: stack[from].flatten ? stack[from].sink : from;
+		// a helper has no node of its own, so its sink's directive decides
+		bool lift = ebnf && si != SIZE_MAX && listed(stack[si].node)
+			&& !stack[si].amb;
+		bool ad_allowed = false;
+		pnodes_set packs = collect_packs(n, ad_allowed, lift);
+		trefs& out = sink_of(si);
 		if (packs.empty()) {
 			if (!ebnf) out.push_back(tree::get(n));
 			return;
@@ -1904,8 +1958,11 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			push_frame(n, from, ebnf, false, { *packs.begin() });
 		else if (ad_allowed)
 			push_frame(n, from, ebnf, false, { pick_best(packs) });
-		else push_frame(n, from, false, true,
-			std::vector<pnodes>(packs.begin(), packs.end()));
+		else {
+			push_frame(n, from, false, true,
+				std::vector<pnodes>(packs.begin(), packs.end()));
+			stack.back().lift = lift;
+		}
 	};
 	auto build = [&](const pnode& root) -> tref {
 		if (!root.first.nt()) return tree::get(root);
@@ -1926,18 +1983,54 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 					} else open_node(nxt, fi);
 					continue;
 				}
-				if (f.amb) {
+				if (f.lift) f.lifted.push_back(std::move(f.children));
+				else if (f.amb) {
 					if (auto alt = tree::get(f.node, f.children); alt)
 						f.alts.push_back(alt);
-					f.children.clear();
 				}
+				if (f.amb) f.children.clear();
 				f.pi++, f.ei = 0;
 				continue;
 			}
 			tref r = nullptr;
-			if (f.amb) r = tree::get(pnode(g.nt(from_str<C>(
-				std::string("__AMB__"))), f.node.second), f.alts);
-			else if (!f.flatten) r = tree::get(f.node, f.children);
+			auto amb_of = [&](const trefs& alts) {
+				return tree::get(pnode(g.nt(from_str<C>(
+					std::string("__AMB__"))), f.node.second), alts);
+			};
+			if (f.lift) {
+				frame& s = stack[f.sink];
+				s.lifts.emplace_back(s.children.size(),
+					std::move(f.lifted));
+			} else if (f.amb) r = amb_of(f.alts);
+			else if (!f.lifts.empty()) {
+				// one alternative for each choice of a pack per helper
+				auto at = [&f](size_t i) {
+					return f.children.begin()
+						+ static_cast<std::ptrdiff_t>(i);
+				};
+				std::vector<size_t> pick(f.lifts.size(), 0);
+				trefs alts;
+				for (size_t k = 1; k != 0; ) {
+					trefs ch;
+					size_t from = 0;
+					for (size_t h = 0; h != f.lifts.size(); ++h) {
+						const auto& [pos, lp] = f.lifts[h];
+						ch.insert(ch.end(), at(from), at(pos));
+						ch.insert(ch.end(), lp[pick[h]].begin(),
+							lp[pick[h]].end());
+						from = pos;
+					}
+					ch.insert(ch.end(), at(from), f.children.end());
+					if (auto alt = tree::get(f.node, ch); alt)
+						alts.push_back(alt);
+					for (k = pick.size(); k != 0; --k) {
+						if (++pick[k - 1] < f.lifts[k - 1].second.size())
+							break;
+						pick[k - 1] = 0;
+					}
+				}
+				r = amb_of(alts);
+			} else if (!f.flatten) r = tree::get(f.node, f.children);
 			if (r) sink_of(f.sink).push_back(r);
 			visiting.erase(f.node);
 			stack.pop_back();
@@ -2110,6 +2203,13 @@ void parser<C, T>::derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
 		}
 	}
 }
+template <typename C, typename T>
+bool parser<C, T>::is_ebnf_helper(const pnode& n) const {
+	if (!n.first.nt()) return false;
+	static const std::basic_string<C> prefix = from_str<C>(
+		std::string("__E_"));
+	return g.nts.get(n.first.n()).starts_with(prefix);
+}
 // default-mode build_forest — builds a pforest from a root pnode
 template <typename C, typename T>
 bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
@@ -2117,11 +2217,34 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 	// repetition does not overflow the C stack.
 	std::vector<pnode> stack{ root0 };
 	bool built = false;
+	auto is_ebnf = [this](const pnode& n) { return is_ebnf_helper(n); };
+	// the nodes seen with an EBNF helper in one of their packs
+	std::map<pnode, std::vector<pnode>> parents_of;
+	auto holds = [&f](const pnode& parent, const pnode& child) {
+		for (const pnodes& pp : f[parent])
+			if (std::find(pp.begin(), pp.end(), child) != pp.end())
+				return true;
+		return false;
+	};
 	while (!stack.empty()) {
 		pnode root = stack.back();
 		stack.pop_back();
 		if (!root.first.nt()) continue;
 		if (f.contains(root)) continue;
+		// A helper has no node of its own, so its parents' directive
+		// decides. It is lifted only when each parent that holds it lists it.
+		std::vector<pnode> listed_parents;
+		bool unlisted_parent = false;
+		if (is_ebnf(root))
+			if (auto it = parents_of.find(root); it != parents_of.end())
+				for (const pnode& pa : it->second) {
+					if (!f.contains(pa) || !holds(pa, root)) continue;
+					if (!is_ebnf(pa) && pa.first.nt()
+						&& g.opt().nodisambig_list.count(pa.first.n()))
+						listed_parents.push_back(pa);
+					else unlisted_parent = true;
+				}
+		const bool lift = !listed_parents.empty() && !unlisted_parent;
 		// std::cout << "build_forest for node: `" << root << "`" << std::endl;
 		//auto& nxtset = sorted_citem[root.n()][root.second[0]];
 		pnodes_set ambset, cambset;
@@ -2151,7 +2274,7 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 		}
 		if (recipe) {
 			derived_class_packs(root.first.n(), root.second[0],
-				check_allowed(root), ambset);
+				!lift && check_allowed(root), ambset);
 			snodes.insert(root);
 			f[root] = ambset;
 		} else if (fallback) {
@@ -2170,7 +2293,7 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 					? g(cur.prod) : g.nt(root.first.n()),
 					{ cur.from, cur.set });
 				cambset.clear();
-				bool allowed_disambg = check_allowed(cnode);
+				bool allowed_disambg = !lift && check_allowed(cnode);
 				if (o.binarize) binarize_comb(cur,
 								allowed_disambg ? cambset : ambset);
 				else {
@@ -2201,7 +2324,7 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 			}
 		}
 
-		if (snodes.size() && check_allowed(*snodes.begin())) {
+		if (!lift && snodes.size() && check_allowed(*snodes.begin())) {
 
 			// resolve ambiguity if WITHIN production, where same production with same symbols
 			// of different individual span
@@ -2250,12 +2373,32 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 		//std::cout << gi.size() << std::endl;
 		}
 
-		const pnodes_set& chosen =
-			(snodes.size() && check_allowed(*snodes.begin()))
-			? cambset : ambset;
+		if (lift && ambset.size() > 1) {
+			for (const pnode& pa : listed_parents) {
+				pnodes_set spliced;
+				for (const pnodes& pp : f[pa]) {
+					auto at = std::find(pp.begin(), pp.end(), root);
+					if (at == pp.end()) { spliced.insert(pp); continue; }
+					for (const pnodes& hp : ambset) {
+						pnodes np(pp.begin(), at);
+						np.insert(np.end(), hp.begin(), hp.end());
+						np.insert(np.end(), at + 1, pp.end());
+						spliced.insert(std::move(np));
+					}
+				}
+				f[pa] = std::move(spliced);
+			}
+			f.g.erase(root);
+		}
+		const pnodes_set& chosen = (!lift && snodes.size()
+			&& check_allowed(*snodes.begin())) ? cambset : ambset;
 		for (auto pit = chosen.rbegin(); pit != chosen.rend(); ++pit)
-			for (auto nit = pit->rbegin(); nit != pit->rend(); ++nit)
-				stack.push_back(*nit);
+			for (auto nit = pit->rbegin(); nit != pit->rend(); ++nit) {
+				pnode c = *nit;
+				if (c.first.nt() && is_ebnf(c))
+					parents_of[c].push_back(root);
+				stack.push_back(c);
+			}
 		built = true;
 	}
 	return built;
@@ -2270,33 +2413,35 @@ std::basic_string<C> parser<C, T>::input::get_string() {
 	return clear(), r;
 }
 template <typename C, typename T>
-std::basic_string<T> parser<C, T>::input::get_terminals(
+terminal_string<T> parser<C, T>::input::get_terminals(
 	std::array<size_t, 2> pos_span)
 {
 	return get_terminals(pos_span[0], pos_span[1]);
 }
 template <typename C, typename T>
-std::basic_string<T> parser<C, T>::input::get_terminals(
+terminal_string<T> parser<C, T>::input::get_terminals(
 	size_t start, size_t end)
 {
 	if (decoder) {
 		if (start > ts.size()) start = ts.size();
 		if (end > ts.size()) end = ts.size();
-		return std::basic_string<T>(ts.data() + start,
-			ts.data() + end);
+		// iterators, since std::vector<bool> has no data()
+		return terminal_string<T>(
+			ts.begin() + static_cast<std::ptrdiff_t>(start),
+			ts.begin() + static_cast<std::ptrdiff_t>(end));
 	}
 	// No decoder: Only valid when the parser's char_type and terminal_type match
 	if constexpr (std::is_same_v<C, T>) {
-		if (!isstream()) return std::basic_string<T>(d + start,
+		if (!isstream()) return terminal_string<T>(d + start,
 								end - start);
-		std::basic_string<T> r;
+		terminal_string<T> r;
 		sb->pubseekpos(static_cast<std::streamoff>(start),
 				std::ios_base::in);
 		while (end > start++)
 			r.push_back(traits_type::to_char_type(sb->sbumpc()));
 		return clear(), r;
 	} else {
-		return std::basic_string<T>{};
+		return terminal_string<T>{};
 	}
 }
 

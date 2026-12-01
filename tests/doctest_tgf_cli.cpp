@@ -27,8 +27,8 @@ using namespace idni;
 struct tgf_options_fixture {
 	options_repository repo;
 	tgf_options_fixture() {
-		for (const auto* set : { &tgf_option_set, &grammar_option_set,
-			&parser_option_set, &tgf_repl_option_set })
+		for (const auto* set : { &tgf_option_set, &grammar_option_set(),
+			&parser_option_set(), &tgf_repl_option_set })
 				REQUIRE(repo.declare(*set).has_value());
 		for (const auto& [name, surface] : tgf_surfaces)
 			REQUIRE(repo.add_surface(name, surface).has_value());
@@ -318,7 +318,7 @@ TEST_SUITE("tgf cli: grammar options") {
 		ostringstream ss;
 		ss << in.rdbuf();
 		const string text = ss.str();
-		const auto b = text.find("terminals{");
+		const auto b = text.find("terminals() {");
 		REQUIRE(b != string::npos);
 		return text.substr(b, text.find("};", b) - b);
 	}
@@ -418,6 +418,33 @@ TEST_SUITE("tgf cli: derived character classes") {
 		CHECK(on.find("expecting unescaped") != string::npos);
 		CHECK(off.find("expecting unescaped") == string::npos);
 		CHECK(on != off);
+	}
+}
+
+TEST_SUITE("tgf cli: trim keeps the root") {
+
+	TEST_CASE("parse --trim start prints the tree with the root") {
+		namespace fs = std::filesystem;
+		const string path = (fs::temp_directory_path()
+			/ "tgf_cli_trim_root.tgf").string();
+		{
+			ofstream f(path);
+			f << "start => 'a'.\n";
+		}
+		string out = capture_tgf_run({ "tgf", path, "parse", "--trim",
+			"start", "-e", "a", "-c", "false" });
+		CHECK(out.find("parsed graph:\n\tstart(") != string::npos);
+		CHECK(out.find("\t\t'a'[0, 1]") != string::npos);
+		fs::remove(path);
+	}
+
+	TEST_CASE("set trim start in the REPL, then a parse") {
+		const string tiny = string(PROJECT_SOURCE_DIR)
+			+ "/tests/fixtures/tiny.tgf";
+		string out = capture_tgf_run({ "tgf", tiny, "repl", "-c", "false",
+			"-e", "set trim start . parse 123" });
+		CHECK(out.find("parsed graph:\n\tstart(") != string::npos);
+		CHECK(out.find("\t\tnum(") != string::npos);
 	}
 }
 

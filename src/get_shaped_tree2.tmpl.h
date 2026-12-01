@@ -9,26 +9,34 @@ namespace idni {
 
 template <typename C, typename T>
 tref parser<C, T>::result::get_trimmed_bintree(tref ref,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	if (!ref) return nullptr;
-	const auto& t = tree::get(ref);
-	// std::cerr << "get_trimmed_tree for node: `" << t.value.first.to_std_string() << "`" << std::endl;
-	if (t.is_null()) return nullptr;
-	if (trimmable_node<C, T>(t.value, opts)) return nullptr;
-
-	if (t.is_t()) return ref; // terminal leaf node
-
-	trefs ch;
-	for (tref c : t.children()) {
-		// std::cerr << "child: " << tree::get(c).value.first.to_std_string() << std::endl;
-		if (trimmable_child<C, T>(t.value, tree::get(c).value, opts)) {
-			// std::cerr << "\t is trimmable, skipping" << std::endl;
-			continue;
+	// the root stays also when trim names it, so a parse keeps a tree
+	if (tree::get(ref).is_null()) return nullptr;
+	auto dropped = [&opts](tref parent, tref c) {
+		const auto& ct = tree::get(c);
+		return ct.is_null() || trimmable_node<C, T>(ct.value, opts)
+			|| trimmable_child<C, T>(tree::get(parent).value,
+				ct.value, opts);
+	};
+	// A child that the trim drops is not worth a visit. The root has no
+	// parent and is never dropped.
+	auto visit = [&dropped](tref c, tref parent = nullptr) {
+		return !parent || !dropped(parent, c);
+	};
+	auto trim = [&dropped](tref n) {
+		const auto& t = tree::get(n);
+		if (t.is_t()) return n; // terminal leaf node
+		trefs ch;
+		bool changed = false;
+		for (tref c : t.children()) {
+			if (dropped(n, c)) changed = true;
+			else ch.push_back(c);
 		}
-		if (auto x = get_trimmed_bintree(c, opts); x) ch.push_back(x);
-	}
-	return tree::get(t.value, ch);
+		return changed ? tree::get(t.value, ch) : n;
+	};
+	return post_order<pnode>(ref).apply_unique(trim, visit);
 }
 template <typename C, typename T>
 tref parser<C, T>::result::get_trimmed_bintree(tref n) const {
@@ -37,7 +45,7 @@ tref parser<C, T>::result::get_trimmed_bintree(tref n) const {
 
 template <typename C, typename T>
 tref parser<C, T>::result::inline_bintree_nodes(tref ref,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	if (!ref) return nullptr;
 	const lit<C, T> amb = amb_node;
@@ -67,35 +75,41 @@ tref parser<C, T>::result::inline_bintree_nodes(tref ref) const {
 
 template <typename C, typename T>
 tref parser<C, T>::result::inline_bintree_paths(tref ref,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
-	if (!ref) return nullptr;
-	const auto& t = tree::get(ref);
-	if (t.is_null()) return nullptr;
-	if (t.is_t()) return tree::get(t.value);
-	//std::cerr << "inlining treepath for node: `" << t.value.first.to_std_string() << "`" << std::endl;
-	for (auto& tp : opts.to_inline) {
-		if (tp.size() < 2) continue;
-		std::function<tref(tref, size_t)> go =
-			[&](tref ref, size_t i) -> tref
-		{
-			const auto& t = tree::get(ref);
-			if (!t.is_nt() || !t.is(tp[i])) return nullptr;
-			//std::cerr << "treepath go " << i << ": `"
-			//	<< t->value.first.to_std_string() << "`" << std::endl;
-			if (i == tp.size() - 1) return ref;
-			for (tref c : t.children())
-				if (auto y = go(c, i + 1); y) return y;
-			return nullptr;
-		};
-		if (auto hit = go(ref, 0); hit) return inline_bintree_paths(hit, opts);
-	}
-	trefs ch;
-	for (const auto& c : t.children()) {
-		if (auto x = inline_bintree_paths(c, opts); x)
-			ch.push_back(x);
-	}
-	return tree::get(t.value, ch);
+	if (!ref || tree::get(ref).is_null()) return nullptr;
+	// The end of the first tree path of to_inline that starts at n.
+	auto path_end = [&opts](tref n) -> tref {
+		for (auto& tp : opts.to_inline) {
+			if (tp.size() < 2) continue;
+			// a child goes above its right sibling, so the walk is pre order
+			std::vector<std::pair<tref, size_t>> todo{ { n, 0 } };
+			while (!todo.empty()) {
+				auto [r, i] = todo.back();
+				todo.pop_back();
+				const auto& t = tree::get(r);
+				if (i > 0) if (tref s = t.right_sibling(); s)
+					todo.emplace_back(s, i);
+				if (!t.is_nt() || !t.is(tp[i])) continue;
+				if (i == tp.size() - 1) return r;
+				if (tref c = t.first(); c) todo.emplace_back(c, i + 1);
+			}
+		}
+		return nullptr;
+	};
+	// Pre order, so the children of a path end are inlined as well.
+	auto inliner = [&path_end](tref n) {
+		if (tree::get(n).is_t()) return tree::get(tree::get(n).value);
+		while (tref hit = path_end(n)) n = hit;
+		const auto& t = tree::get(n);
+		trefs ch;
+		bool changed = false;
+		for (tref c : t.children())
+			if (tree::get(c).is_null()) changed = true;
+			else ch.push_back(c);
+		return changed ? tree::get(t.value, ch) : n;
+	};
+	return pre_order<pnode>(ref).apply(inliner);
 }
 template <typename C, typename T>
 tref parser<C, T>::result::inline_bintree_paths(tref ref) const {
@@ -104,7 +118,7 @@ tref parser<C, T>::result::inline_bintree_paths(tref ref) const {
 
 template <typename C, typename T>
 tref parser<C, T>::result::inline_bintree(tref ref,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	ref = inline_bintree_nodes(ref, opts);
 	// tree::get(ref).print(std::cout << "inlined tree nodes: ") << "\n\n";
@@ -117,25 +131,29 @@ tref parser<C, T>::result::inline_bintree(tref ref) const {
 
 template <typename C, typename T>
 tref parser<C, T>::result::trim_bintree_child_terminals(tref ref,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	if (!ref) return nullptr;
-	const auto& t = tree::get(ref);
-	if (t.is_t()) return ref;
-	bool trim = (opts.trim_terminals
-			&& opts.dont_trim_terminals_of.find(t.get_nt())
+	auto trim = [&opts](tref n) {
+		const auto& t = tree::get(n);
+		if (t.is_t()) return n;
+		const size_t nt = t.get_nt();
+		if (!((opts.trim_terminals
+				&& opts.dont_trim_terminals_of.find(nt)
 					== opts.dont_trim_terminals_of.end())
-		|| opts.to_trim_children_terminals.find(t.get_nt())
-				!= opts.to_trim_children_terminals.end();
-	trefs ch;
-	for (const auto& c : t.children()) {
-		auto& ct = tree::get(c);
-		if (ct.is_nt() || ct.is_null() || !trim) {
-			auto x = trim_bintree_child_terminals(c, opts);
-			if (x) ch.push_back(x);
+			|| opts.to_trim_children_terminals.find(nt)
+				!= opts.to_trim_children_terminals.end()))
+			return n;
+		trefs ch;
+		bool changed = false;
+		for (tref c : t.children()) {
+			const auto& ct = tree::get(c);
+			if (ct.is_nt() || ct.is_null()) ch.push_back(c);
+			else changed = true;
 		}
-	}
-	return tree::get(t.value, ch);
+		return changed ? tree::get(t.value, ch) : n;
+	};
+	return post_order<pnode>(ref).apply_unique(trim);
 }
 template <typename C, typename T>
 tref parser<C, T>::result::trim_bintree_child_terminals(tref ref) const {
@@ -164,7 +182,7 @@ tref parser<C, T>::result::shape_tree2_impl(tref t,
 
 template <typename C, typename T>
 tref parser<C, T>::result::get_shaped_bintree(tref t,
-	const shaping_options opts)
+	const shaping_options& opts)
 {
 	return shape_tree2_impl(t, opts);
 }
@@ -174,7 +192,7 @@ tref parser<C, T>::result::get_shaped_bintree(tref t)
 	return get_shaped_bintree(t, shaping);
 }
 template <typename C, typename T>
-tref parser<C, T>::result::get_shaped_bintree(const shaping_options opts) {
+tref parser<C, T>::result::get_shaped_bintree(const shaping_options& opts) {
 	return shape_tree2_impl(get_bintree(), opts);
 }
 template <typename C, typename T>
@@ -246,7 +264,7 @@ tref parser<C, T>::result::get_tree2(const pnode& n) {
 
 template <typename C, typename T>
 tref parser<C, T>::result::get_trimmed_tree2(tref ref,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	return get_trimmed_bintree(ref, opts);
 }
@@ -256,7 +274,7 @@ tref parser<C, T>::result::get_trimmed_tree2(tref ref) const {
 }
 template <typename C, typename T>
 tref parser<C, T>::result::inline_tree_nodes2(tref t,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	return inline_bintree_nodes(t, opts);
 }
@@ -266,7 +284,7 @@ tref parser<C, T>::result::inline_tree_nodes2(tref t) const {
 }
 template <typename C, typename T>
 tref parser<C, T>::result::inline_tree_paths2(tref t,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	return inline_bintree_paths(t, opts);
 }
@@ -276,7 +294,7 @@ tref parser<C, T>::result::inline_tree_paths2(tref t) const {
 }
 template <typename C, typename T>
 tref parser<C, T>::result::inline_tree2(tref t,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	return inline_bintree(t, opts);
 }
@@ -286,7 +304,7 @@ tref parser<C, T>::result::inline_tree2(tref t) const {
 }
 template <typename C, typename T>
 tref parser<C, T>::result::trim_children_terminals2(tref ref,
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	return trim_bintree_child_terminals(ref, opts);
 }
@@ -296,7 +314,7 @@ tref parser<C, T>::result::trim_children_terminals2(tref ref) const {
 }
 template <typename C, typename T>
 tref parser<C, T>::result::get_shaped_tree2(tref t,
-	const shaping_options opts)
+	const shaping_options& opts)
 {
 	return get_shaped_bintree(t, opts);
 }
@@ -305,7 +323,7 @@ tref parser<C, T>::result::get_shaped_tree2(tref t) {
 	return get_shaped_bintree(t);
 }
 template <typename C, typename T>
-tref parser<C, T>::result::get_shaped_tree2(const shaping_options opts) {
+tref parser<C, T>::result::get_shaped_tree2(const shaping_options& opts) {
 	return get_shaped_bintree(opts);
 }
 template <typename C, typename T>

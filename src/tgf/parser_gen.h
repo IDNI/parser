@@ -242,6 +242,25 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			}
 			os << "\n\t}";
 		}
+		auto quoted = [](const std::string& v) {
+			return "\"" + escapes::encode(v, escapes::c_like) + "\"";
+		};
+		// a host selects a profile by name, so the profiles go with the guards
+		if (g.opt().variants.size()) {
+			os << ",\n\t.variants = {";
+			size_t i = 0;
+			for (const auto& [name, guards] : g.opt().variants) {
+				os << (i++ ? "," : "") << "\n\t\t{ "
+					<< quoted(name) << ", { ";
+				size_t j = 0;
+				for (const auto& guard : guards)
+					os << (j++ ? ", " : "") << quoted(guard);
+				os << " } }";
+			}
+			os << "\n\t}";
+		}
+		if (g.opt().variant.size())
+			os << ",\n\t.variant = " << quoted(g.opt().variant);
 		os << "\n";
 		return os.str();
 	};
@@ -316,27 +335,47 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		"using terminal_type = " << opt.terminal_type << ";\n"
 		"\n"
 		"inline static constexpr size_t nt_bits = " << nt_bits << ";\n"
-		"inline const std::vector<std::string> symbol_names{"
+		"\n"
+		// function-local statics: a program that never calls one of these
+		// accessors links no initializer for its table
+		"inline const std::vector<std::string>& symbol_names() {\n"
+		"	static const std::vector<std::string> v{"
 			<< gen_nts() <<
 		"};\n"
+		"	return v;\n"
+		"}\n"
 		"\n"
-		"inline ::idni::nonterminals<char_type, terminal_type> nts{symbol_names};\n"
+		"inline ::idni::nonterminals<char_type, terminal_type>& nts() {\n"
+		"	static ::idni::nonterminals<char_type, terminal_type> v{\n"
+		"		symbol_names() };\n"
+		"	return v;\n"
+		"}\n"
 		"\n"
-		"inline std::vector<terminal_type> terminals{\n"
+		"inline std::vector<terminal_type>& terminals() {\n"
+		"	static std::vector<terminal_type> v{\n"
 			<< gen_ts() <<
 		"};\n"
+		"	return v;\n"
+		"}\n"
 		"\n"
-		"inline ::idni::char_class_fns<terminal_type> char_classes =\n"
+		"inline ::idni::char_class_fns<terminal_type>& char_classes() {\n"
+		"	static ::idni::char_class_fns<terminal_type> v =\n"
 		"	::idni::predefined_char_classes<char_type, terminal_type>({\n"
 			<< gen_cc_fns() <<
-		"	}, nts);\n"
+		"	}, nts());\n"
+		"	return v;\n"
+		"}\n"
 		"\n"
-		"inline struct ::idni::grammar<char_type, terminal_type>::options\n"
-		"	grammar_options\n"
+		"inline ::idni::grammar<char_type, terminal_type>::options&\n"
+		"	grammar_options()\n"
+		"{\n"
+		"	static struct ::idni::grammar<char_type, terminal_type>::options v\n"
 		"{\n"
 		"	.transform_negation = false,\n"
 			<< gen_grammar_opts() <<
 		"};\n"
+		"	return v;\n"
+		"}\n"
 		"\n"
 		"inline auto make_parser_options() {\n"
 		"\tauto o = ::idni::default_parser_options"
@@ -345,22 +384,30 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		"\treturn o;\n"
 		"}\n"
 		"\n"
-		"inline ::idni::prods<char_type, terminal_type> start_symbol{ nts("
+		"inline ::idni::prods<char_type, terminal_type>& start_symbol() {\n"
+		"	static ::idni::prods<char_type, terminal_type> v{ nts()("
 						<< gi.start().n() << ") };\n"
+		"	return v;\n"
+		"}\n"
 		"\n";
 
 	// grammar table; inline in the header it lands in every including TU
+	// a function-local static, so two threads never fill the table twice
 	const std::string productions_body =
-		"	static bool loaded = false;\n"
-		"	static idni::prods<char_type, terminal_type>\n"
+		"	static idni::prods<char_type, terminal_type> p = [] {\n"
+		"	idni::prods<char_type, terminal_type>\n"
 		"		p, nul(idni::lit<char_type, terminal_type>{});\n"
-		"	if (loaded) return p;\n"
-		"	#define  T(x) (idni::prods<char_type, terminal_type>{ terminals[x] })\n"
-		"	#define NT(x) (idni::prods<char_type, terminal_type>{ nts(x) })\n"
+		// one accessor call each, not one per literal
+		"	const auto& ts = terminals();\n"
+		"	auto& ns = nts();\n"
+		"	#define  T(x) (idni::prods<char_type, terminal_type>{ ts[x] })\n"
+		"	#define NT(x) (idni::prods<char_type, terminal_type>{ ns(x) })\n"
 		+ ps +
 		"	#undef T\n"
 		"	#undef NT\n"
-		"	return loaded = true, p;\n";
+		"	return p;\n"
+		"	}();\n"
+		"	return p;\n";
 
 	if (opt.header_only) os <<
 		"inline idni::prods<char_type, terminal_type>& productions() {\n"
@@ -376,8 +423,12 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		"#endif\n";
 
 	os <<	"\n"
-		"inline ::idni::grammar<char_type, terminal_type> grammar(\n"
-		"	nts, productions(), start_symbol, char_classes, grammar_options);\n"
+		"inline ::idni::grammar<char_type, terminal_type>& grammar() {\n"
+		"	static ::idni::grammar<char_type, terminal_type> v(nts(),\n"
+		"		productions(), start_symbol(), char_classes(),\n"
+		"		grammar_options());\n"
+		"	return v;\n"
+		"}\n"
 		"\n"
 		"} // namespace " << opt.name << "_data\n"
 		"\n"
@@ -400,16 +451,16 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		"		return inst;\n"
 		"	}\n"
 		"	" << opt.name << "() : idni::parser<char_type, terminal_type>(\n"
-		"		" << opt.name << "_data::grammar,\n"
+		"		" << opt.name << "_data::grammar(),\n"
 		"		" << opt.name << "_data::make_parser_options()) {}\n"
 		"	size_t id(const std::basic_string<char_type>& name) {\n"
-		"		return " << opt.name << "_data::nts.get(name);\n"
+		"		return " << opt.name << "_data::nts().get(name);\n"
 		"	}\n"
 		"	const std::basic_string<char_type>& name(size_t id) {\n"
-		"		return " << opt.name << "_data::nts.get(id);\n"
+		"		return " << opt.name << "_data::nts().get(id);\n"
 		"	}\n"
 		"	symbol_type literal(const nonterminal& nt) {\n"
-		"		return symbol_type(nt, &" << opt.name << "_data::nts);\n"
+		"		return symbol_type(nt, &" << opt.name << "_data::nts());\n"
 		"	}\n";
 	if (opt.treemr) os <<
 		"	auto matcher(std::string_view pattern) const {\n"

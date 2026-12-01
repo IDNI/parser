@@ -382,6 +382,8 @@ prods<C, T>::prods() : prods_t() { }
 template <typename C, typename T>
 prods<C, T>::prods(const lit<C, T>& l) : prods_t() { (*this)(l); }
 template <typename C, typename T>
+prods<C, T>::prods(T t) : prods(lit<C, T>(t)) { }
+template <typename C, typename T>
 prods<C, T>::prods(const std::basic_string<C>& s) : prods_t() { (*this)(s); }
 template <typename C, typename T>
 prods<C, T>::prods(const std::vector<T>& v) : prods_t() { (*this)(v); }
@@ -698,7 +700,7 @@ idni::diagnostics::result<void> grammar<C, T>::bind_options() {
 	if (options_repo_) return r;
 	// qualified, because grammar::options names the struct of the fields
 	options_repository& repo = idni::options();
-	if (!r.merge_ok(repo.declare(grammar_option_set))) return r;
+	if (!r.merge_ok(repo.declare(grammar_option_set()))) return r;
 	r.merge(bind_to(repo));
 	return r;
 }
@@ -710,14 +712,23 @@ idni::diagnostics::result<void> grammar<C, T>::bind_to(
 	using paths_codec = detail::nonterminal_paths_codec<C, T>;
 	idni::diagnostics::result<void> r;
 	options_repo_ = &repo;
+	// a grammar can outlive the repository, so it must forget it then
+	repo.add_detach(this, [this] { options_repo_ = nullptr; });
 	const ids_codec ids{ &nts };
 	const paths_codec paths{ &nts };
 	auto rebuild = [this] { set_enabled_productions(opt_.enabled_guards); };
 	// variant is written through its field, so its hook does not run again
 	auto match_variant = [this] {
+		// profiles may share guards, so the selected one keeps its name
+		if (auto it = opt_.variants.find(opt_.variant);
+			it != opt_.variants.end() && it->second == opt_.enabled_guards)
+			return;
 		opt_.variant.clear();
 		for (const auto& [name, guards] : opt_.variants)
-			if (guards == opt_.enabled_guards) opt_.variant = name;
+			if (guards == opt_.enabled_guards) {
+				opt_.variant = name;
+				break;
+			}
 	};
 	auto& sh = opt_.shaping;
 	r.merge(repo.bind("auto-disambiguate", opt_.auto_disambiguate));
@@ -766,8 +777,9 @@ idni::diagnostics::result<void> grammar<C, T>::bind_to(
 template <typename C, typename T>
 void grammar<C, T>::unbind_options() {
 	if (!options_repo_) return;
-	for (const auto& o : grammar_option_set.options)
+	for (const auto& o : grammar_option_set().options)
 		options_repo_->unbind(o.name);
+	options_repo_->remove_detach(this);
 	options_repo_ = nullptr;
 }
 template <typename C, typename T>
@@ -775,6 +787,26 @@ options_repository* grammar<C, T>::release_options() {
 	options_repository* repo = options_repo_;
 	unbind_options();
 	return repo;
+}
+// one call for a host that selects a profile by a name of its own language
+template <typename C, typename T>
+idni::diagnostics::result<void> grammar<C, T>::set_variant(
+	const std::string& name)
+{
+	namespace ps = idni::parser_strings;
+	idni::diagnostics::result<void> r;
+	auto it = opt_.variants.find(name);
+	if (it == opt_.variants.end())
+		return r.with_error(idni::diagnostics::code::not_found,
+			ps::messages::unknown_variant, { { ps::label::name, name } });
+	// a bound grammar writes through the repository, so its hooks run
+	if (options_repo_) {
+		r.merge(options_repo_->set("variant", option_value(name)));
+		return r;
+	}
+	set_enabled_productions(it->second);
+	opt_.variant = name;
+	return r.with_value();
 }
 template <typename C, typename T>
 void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
@@ -943,11 +975,11 @@ void grammar<C, T>::host_dynamic_values(const lit<C, T>& l,
 		for (const C& c : v) a.emplace_back(c);
 		G.emplace_back(l, std::vector<lits<C, T>>{ a });
 		size_t idx = G.size() - 1;
-		std::basic_string<T> value_t;
-		value_t.reserve(v.size());
-		for (const C& c : v) value_t.push_back(static_cast<T>(c));
+		terminal_string<T> terminals;
+		terminals.reserve(v.size());
+		for (const C& c : v) terminals.push_back(static_cast<T>(c));
 		dynamic_[idx] = dynamic_entry{ dynamic_entry::state::host, l, v,
-			value_t, {}, false };
+			terminals, {}, false };
 		idx_for_l[v] = idx;
 		link(idx);
 	}
@@ -1287,11 +1319,11 @@ std::optional<size_t> grammar<C, T>::add_dynamic_production_from(
 	// same conversion the production body above uses per character; kept
 	// alongside value so confirm_dynamic can match against what
 	// input::get_terminals resolves a span to, in the terminal alphabet
-	std::basic_string<T> value_t;
-	value_t.reserve(value.size());
-	for (const C& c : value) value_t.push_back(static_cast<T>(c));
+	terminal_string<T> terminals;
+	terminals.reserve(value.size());
+	for (const C& c : value) terminals.push_back(static_cast<T>(c));
 	dynamic_[idx] = dynamic_entry{ dynamic_entry::state::pending, l, value,
-		value_t, { pc }, false };
+		terminals, { pc }, false };
 	idx_for_l[value] = idx;
 	link(idx);
 	pending_.push_back(idx);
@@ -1362,11 +1394,11 @@ void grammar<C, T>::sync_dynamic_context(const dynamic_context<C>& ctx) {
 			for (const C& c : value) a.emplace_back(c);
 			G.emplace_back(l, std::vector<lits<C, T>>{ a });
 			size_t idx = G.size() - 1;
-			std::basic_string<T> value_t;
-			value_t.reserve(value.size());
-			for (const C& c : value) value_t.push_back(static_cast<T>(c));
+			terminal_string<T> terminals;
+			terminals.reserve(value.size());
+			for (const C& c : value) terminals.push_back(static_cast<T>(c));
 			dynamic_[idx] = dynamic_entry{ dynamic_entry::state::committed,
-				l, value, value_t, {}, false };
+				l, value, terminals, {}, false };
 			idx_for_l[value] = idx;
 			link(idx);
 		}
@@ -1374,11 +1406,11 @@ void grammar<C, T>::sync_dynamic_context(const dynamic_context<C>& ctx) {
 }
 template <typename C, typename T>
 void grammar<C, T>::confirm_dynamic(size_t parent, const lit<C, T>& l,
-	const std::basic_string<T>& value)
+	const terminal_string<T>& value)
 {
 	for (size_t idx : pending_) {
 		auto& e = dynamic_[idx];
-		if (e.value_t == value && (e.grown_by.count({ parent, l.n() }) ||
+		if (e.terminals == value && (e.grown_by.count({ parent, l.n() }) ||
 			e.grown_by.count({ static_cast<size_t>(-1), l.n() })))
 			e.confirmed = true;
 	}

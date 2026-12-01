@@ -178,6 +178,13 @@ void bintree<T>::dump() {
 	std::cout << "-----\n";
 }
 
+// the lock makes a pause wait for a running gc, and the gc sees it
+template <typename T>
+bintree<T>::gc_pause::gc_pause() {
+	std::shared_lock lock(mutex());
+	gc_pause_depth.fetch_add(1, std::memory_order_relaxed);
+}
+
 template <typename T>
 void bintree<T>::gc() {
 	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
@@ -189,23 +196,33 @@ template <typename T>
 void bintree<T>::gc(std::unordered_set<tref>& keep) {
 	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
 	std::unique_lock lock(mutex());
+	// a pause opens under the lock, so this check sees every open pause
+	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
 	// DBG(dump();)
 	//DBG(htree::dump();)
 
 	//mark all
 	std::unordered_set<tref> next;
-	auto mark = [&next](tref r, auto& mark) -> void {
-		if (!next.insert(r).second) return;
-		auto& bn = get(r);
-		if (bn.r != NULL) mark(bn.r, mark);
-		if (bn.l != NULL) mark(bn.l, mark);
+	// a hand stack, since a deep tree or a long sibling chain overflows
+	// the call stack
+	trefs todo;
+	auto mark = [&next, &todo](tref root) {
+		todo.push_back(root);
+		while (!todo.empty()) {
+			tref r = todo.back();
+			todo.pop_back();
+			if (!next.insert(r).second) continue;
+			auto& bn = get(r);
+			if (bn.r != NULL) todo.push_back(bn.r);
+			if (bn.l != NULL) todo.push_back(bn.l);
+		}
 	};
 	//check if any handle expired and needs to be garbaged
 	// otherwise mark all to be retained live
 
 	for (auto& x : M())
-		if (!x.second.expired()) mark(x.second.lock()->get(), mark);
-	for (auto& x : keep) mark(x, mark);
+		if (!x.second.expired()) mark(x.second.lock()->get());
+	for (auto& x : keep) mark(x);
 
 	// do not run gc, if no handle expired or empty.
 	if (!M().size() || (next.size() == M().size())) {
@@ -224,7 +241,7 @@ void bintree<T>::gc(std::unordered_set<tref>& keep) {
 		std::unordered_set<tref> to_mark;
 		for (const auto& cb : gc_expand_callbacks) cb(next, to_mark);
 		for (tref t : to_mark)
-			if (!next.contains(t)) mark(t, mark), grown = true;
+			if (!next.contains(t)) mark(t), grown = true;
 	}
 
 	/*
@@ -1033,11 +1050,16 @@ const lcrs_tree<T>& lcrs_tree<T>::only_child_tree() const {
 
 template <typename T>
 std::ostream& lcrs_tree<T>::print(std::ostream& os, size_t s) const {
-	for (size_t i = 0; i < s; i++) os << "\t";
-	os << this->value;
-	// DBG(os << " *" << get();)
-	os << "\n";
-	for (const auto& c : children()) get(c).print(os, s + 1);
+	size_t level = s;
+	auto on_enter = [&os, &level](tref n) {
+		for (size_t i = 0; i < level; i++) os << "\t";
+		os << get(n).value;
+		// DBG(os << " *" << n;)
+		os << "\n";
+		++level;
+	};
+	auto on_leave = [&level](tref) { --level; };
+	pre_order<T>(get()).visit(on_enter, all, on_leave);
 	return os;
 }
 

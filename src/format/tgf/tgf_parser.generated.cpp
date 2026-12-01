@@ -10,12 +10,13 @@ namespace tgf_parser_data {
 
 #ifndef TAU_PARSER_BUILD_HEADER_ONLY
 idni::prods<char_type, terminal_type>& productions() {
-	static bool loaded = false;
-	static idni::prods<char_type, terminal_type>
+	static idni::prods<char_type, terminal_type> p = [] {
+	idni::prods<char_type, terminal_type>
 		p, nul(idni::lit<char_type, terminal_type>{});
-	if (loaded) return p;
-	#define  T(x) (idni::prods<char_type, terminal_type>{ terminals[x] })
-	#define NT(x) (idni::prods<char_type, terminal_type>{ nts(x) })
+	const auto& ts = terminals();
+	auto& ns = nts();
+	#define  T(x) (idni::prods<char_type, terminal_type>{ ts[x] })
+	#define NT(x) (idni::prods<char_type, terminal_type>{ ns(x) })
 //G0:   __E_start_0(8)       => _(9) statement(10).
 	p(NT(8), (NT(9)+NT(10)));
 //G1:   __E_start_1(11)      => null.
@@ -414,7 +415,9 @@ idni::prods<char_type, terminal_type>& productions() {
 	p(NT(114), (T(39)+NT(116)+NT(117)));
 	#undef T
 	#undef NT
-	return loaded = true, p;
+	return p;
+	}();
+	return p;
 }
 #endif
 

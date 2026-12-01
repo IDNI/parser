@@ -10,6 +10,8 @@
 #include "testing.h"
 #include "format/json/json.h"
 
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 
 using namespace std;
@@ -396,6 +398,21 @@ TEST_SUITE("parser: basic") {
 		grammar<char, char32_t> g(nts);
 		CHECK(g.start_literal().nt());
 		CHECK(g.start_literal().n() == nts.get("start"));
+	}
+
+	TEST_CASE("prods takes a single terminal") {
+		const prods<char> nul('\0'), a('a');
+		CHECK(nul == prods<char>(lit<char>('\0')));
+		CHECK(a == prods<char>(lit<char>('a')));
+		for (const auto& [p, c] : { std::pair{ &nul, '\0' },
+				std::pair{ &a, 'a' } })
+		{
+			REQUIRE(p->size() == 1);
+			const lits<char>& body = *(*p)[0].second.begin()->begin();
+			REQUIRE(body.size() == 1);
+			CHECK_FALSE(body[0].nt());
+			CHECK(body[0].t() == c);
+		}
 	}
 }
 
@@ -1002,6 +1019,646 @@ TEST_SUITE("AMB wrapping with TGF shaping") {
 }
 
 // ---------------------------------------------------------------------------
+// The shaping keeps the root, also when @trim names the start symbol.
+// ---------------------------------------------------------------------------
+TEST_SUITE("forest shaping of a deep tree") {
+	// The children names of each node on the chain of the first
+	// nonterminal child, in a forest shaped tree.
+	static std::vector<string> forest_chain(const parser<char>::psptree& t) {
+		std::vector<string> out;
+		for (auto n = t; n; ) {
+			string names = n->value->first.to_std_string() + ":";
+			parser<char>::psptree next;
+			for (const auto& c : n->child) {
+				names += " " + c->value->first.to_std_string();
+				if (!next && c->value->first.nt()) next = c;
+			}
+			out.push_back(names);
+			n = next;
+		}
+		return out;
+	}
+
+	// The same chain in a bintree shaped tree.
+	static std::vector<string> bintree_chain(tref t) {
+		using tree = parser<char>::tree;
+		std::vector<string> out;
+		for (tref n = t; n; ) {
+			string names = tree::get(n).value.first.to_std_string() + ":";
+			tref next = nullptr;
+			for (tref c : tree::get(n).children()) {
+				const auto& l = tree::get(c).value.first;
+				names += " " + l.to_std_string();
+				if (!next && l.nt()) next = c;
+			}
+			out.push_back(names);
+			n = next;
+		}
+		return out;
+	}
+
+	TEST_CASE("a deep tree shapes on the forest path as on the bintree path") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@inline w.\n@trim s.\nstart => n.\n"
+			"n => '(' w ')' s | 'x'.\nw => n.\ns => ' '.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 20000;
+		string input;
+		for (size_t i = 0; i != depth; ++i) input += '(';
+		input += 'x';
+		for (size_t i = 0; i != depth; ++i) input += ") ";
+		parser<char> pf(g, make_parser_options());
+		auto rf = pf.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(rf.found);
+		parser<char> pb(g, make_parser_options());
+		auto rb = pb.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::bintree_path, .enable_gc = false });
+		REQUIRE(rb.found);
+		const auto shaped = rf.get_shaped_tree();
+		const auto chain = forest_chain(shaped);
+		CHECK(chain.size() > depth);
+		CHECK(chain == bintree_chain(rb.get_shaped_tree2()));
+		std::ostringstream os;
+		shaped->to_print(os);
+		const string printed = os.str();
+		CHECK(static_cast<size_t>(std::count(printed.begin(),
+			printed.end(), '\n')) > depth);
+	}
+}
+
+TEST_SUITE("@ambiguous on two groups of one rule") {
+	TEST_CASE("each group is lifted, so the node has every pair") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@ambiguous r.\nstart => r.\nr => (a | b) (a | b).\n"
+			"a => 'x'.\nb => 'x'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t r_nt = g.nt("r").n();
+		const string input = "xx";
+		using tree = parser<char>::tree;
+		parser<char> pb(g, make_parser_options());
+		auto rb = pb.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::bintree_path, .enable_gc = false });
+		REQUIRE(rb.found);
+		size_t ambs = 0, alts = 0;
+		auto count = [&](tref n) {
+			const auto& t = tree::get(n);
+			if (t.is_nt() && t.value.first.to_std_string() == "__AMB__") {
+				++ambs;
+				for (tref c : t.children())
+					if (tree::get(c).is(r_nt)) ++alts;
+			}
+			return true;
+		};
+		pre_order<parser<char>::pnode>(rb.get_bintree()).visit(count);
+		CHECK(ambs == 1);
+		CHECK(alts == 4);
+		parser<char> pf(g, make_parser_options());
+		auto rf = pf.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(rf.found);
+		size_t r_packs = 0, helpers = 0;
+		for (const auto& [n, packs] : rf.get_forest()->g) {
+			if (!n->first.nt()) continue;
+			if (n->first.n() == r_nt) {
+				r_packs = packs.size();
+				// each child of a lifted pack has its own node
+				for (const auto& pack : packs)
+					for (const auto& c : pack)
+						CHECK(rf.get_forest()->contains(c));
+			}
+			if (n->first.to_std_string().starts_with("__E_")) ++helpers;
+		}
+		CHECK(r_packs == 4);
+		CHECK(helpers == 0);
+	}
+}
+
+TEST_SUITE("forest trim of a deep tree") {
+	TEST_CASE("get_trimmed_forest_tree trims a forest 100000 levels deep") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@trim s.\nstart => n.\nn => '(' n ')' s | 'x'.\ns => ' '.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		string input(depth, '(');
+		input += 'x';
+		for (size_t i = 0; i != depth; ++i) input += ") ";
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(r.found);
+		auto t = r.get_trimmed_forest_tree(r.get_forest()->root());
+		REQUIRE(t);
+		REQUIRE(t->value->first == nts("start"));
+		REQUIRE(t->child.size() == 1);
+		// each n keeps '(' n ')' without its s, the last n keeps 'x'
+		auto level = [&nts](const parser<char>::ptree& n) {
+			return n.value->first == nts("n") && n.child.size() == 3
+				&& n.child[0]->value->first.t() == '('
+				&& n.child[2]->value->first.t() == ')';
+		};
+		size_t levels = 0;
+		auto n = t->child[0];
+		for (; level(*n); ++levels) n = n->child[1];
+		CHECK(levels == depth);
+		REQUIRE(n->child.size() == 1);
+		CHECK(n->child[0]->value->first.t() == 'x');
+	}
+}
+
+TEST_SUITE("forest inline of a deep tree") {
+	TEST_CASE("inline_forest_tree_nodes inlines a forest 100000 levels deep") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@inline w.\nstart => n.\nn => '(' w ')' | 'x'.\nw => n.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		string input(depth, '(');
+		input += 'x';
+		input += string(depth, ')');
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(r.found);
+		auto trimmed = r.get_trimmed_forest_tree(r.get_forest()->root());
+		REQUIRE(trimmed);
+		auto t = r.inline_forest_tree_nodes(trimmed, trimmed);
+		REQUIRE(t);
+		REQUIRE(t->value->first == nts("start"));
+		REQUIRE(t->child.size() == 1);
+		// each n keeps '(' n ')', the n of w takes the place of w
+		auto level = [&nts](const parser<char>::ptree& n) {
+			return n.value->first == nts("n") && n.child.size() == 3
+				&& n.child[0]->value->first.t() == '('
+				&& n.child[2]->value->first.t() == ')';
+		};
+		size_t levels = 0;
+		auto n = t->child[0];
+		for (; level(*n); ++levels) n = n->child[1];
+		CHECK(levels == depth);
+		REQUIRE(n->child.size() == 1);
+		CHECK(n->child[0]->value->first.t() == 'x');
+	}
+}
+
+TEST_SUITE("forest tree path inline of a deep tree") {
+	TEST_CASE("inline_forest_tree_paths inlines a forest 100000 levels deep") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@inline w > v.\nstart => n.\nn => '(' w ')' | 'x'.\n"
+			"w => v.\nv => n.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		string input(depth, '(');
+		input += 'x';
+		input += string(depth, ')');
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(r.found);
+		auto trimmed = r.get_trimmed_forest_tree(r.get_forest()->root());
+		REQUIRE(trimmed);
+		auto t = r.inline_forest_tree_paths(trimmed);
+		REQUIRE(t);
+		REQUIRE(t->value->first == nts("start"));
+		REQUIRE(t->child.size() == 1);
+		// each n keeps '(' v ')', the path end v replaces w
+		auto level = [&nts](const parser<char>::ptree& n) {
+			return n.value->first == nts("n") && n.child.size() == 3
+				&& n.child[0]->value->first.t() == '('
+				&& n.child[1]->value->first == nts("v")
+				&& n.child[1]->child.size() == 1
+				&& n.child[2]->value->first.t() == ')';
+		};
+		size_t levels = 0;
+		auto n = t->child[0];
+		for (; level(*n); ++levels) n = n->child[1]->child[0];
+		CHECK(levels == depth);
+		REQUIRE(n->child.size() == 1);
+		CHECK(n->child[0]->value->first.t() == 'x');
+	}
+}
+
+TEST_SUITE("forest trim of child terminals of a deep tree") {
+	TEST_CASE("trim_forest_tree_child_terminals trims a forest 100000 levels "
+		"deep")
+	{
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@trim all terminals.\nstart => n.\nn => '(' n ')' | 'x'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		string input(depth, '(');
+		input += 'x';
+		input += string(depth, ')');
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(r.found);
+		auto trimmed = r.get_trimmed_forest_tree(r.get_forest()->root());
+		REQUIRE(trimmed);
+		auto t = r.trim_forest_tree_child_terminals(trimmed);
+		REQUIRE(t);
+		REQUIRE(t->value->first == nts("start"));
+		REQUIRE(t->child.size() == 1);
+		// each n keeps only its child n, the last n keeps nothing of 'x'
+		auto level = [&nts](const parser<char>::ptree& n) {
+			return n.value->first == nts("n") && n.child.size() == 1
+				&& n.child[0]->value->first == nts("n");
+		};
+		size_t levels = 0;
+		auto n = t->child[0];
+		for (; level(*n); ++levels) n = n->child[0];
+		CHECK(levels == depth);
+		CHECK(n->value->first == nts("n"));
+		CHECK(n->child.empty());
+	}
+}
+
+TEST_SUITE("bintree trim of a deep tree") {
+	TEST_CASE("get_trimmed_bintree trims a tree 100000 levels deep") {
+		using tree = parser<char>::tree;
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@trim s.\nstart => n.\nn => '(' n ')' s | 'x'.\ns => ' '.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		string input(depth, '(');
+		input += 'x';
+		for (size_t i = 0; i != depth; ++i) input += ") ";
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::bintree_path, .enable_gc = false });
+		REQUIRE(r.found);
+		tref t = r.get_trimmed_bintree(r.get_bintree());
+		REQUIRE(t != nullptr);
+		REQUIRE(tree::get(t).value.first == nts("start"));
+		REQUIRE(tree::get(t).children_size() == 1);
+		// each n keeps '(' n ')' without its s, the last n keeps 'x'
+		auto level = [&nts](const tree& nt) {
+			return nt.value.first == nts("n") && nt.children_size() == 3
+				&& nt.first_tree().value.first.t() == '('
+				&& nt.third_tree().value.first.t() == ')';
+		};
+		size_t levels = 0;
+		tref n = tree::get(t).first();
+		for (; level(tree::get(n)); ++levels) n = tree::get(n).second();
+		CHECK(levels == depth);
+		REQUIRE(tree::get(n).children_size() == 1);
+		CHECK(tree::get(n).first_tree().value.first.t() == 'x');
+	}
+}
+
+TEST_SUITE("bintree tree path inline of a deep tree") {
+	TEST_CASE("inline_bintree_paths inlines a tree 100000 levels deep") {
+		using tree = parser<char>::tree;
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@inline w > v.\nstart => n.\nn => '(' w ')' | 'x'.\n"
+			"w => v.\nv => n.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		string input(depth, '(');
+		input += 'x';
+		input += string(depth, ')');
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::bintree_path, .enable_gc = false });
+		REQUIRE(r.found);
+		tref t = r.inline_bintree_paths(r.get_bintree());
+		REQUIRE(t != nullptr);
+		REQUIRE(tree::get(t).value.first == nts("start"));
+		REQUIRE(tree::get(t).children_size() == 1);
+		// each n keeps '(' v ')', the path end v replaces w
+		auto level = [&nts](const tree& nt) {
+			return nt.value.first == nts("n") && nt.children_size() == 3
+				&& nt.first_tree().value.first.t() == '('
+				&& nt.second_tree().value.first == nts("v")
+				&& nt.second_tree().children_size() == 1
+				&& nt.third_tree().value.first.t() == ')';
+		};
+		size_t levels = 0;
+		tref n = tree::get(t).first();
+		for (; level(tree::get(n)); ++levels)
+			n = tree::get(n).second_tree().first();
+		CHECK(levels == depth);
+		REQUIRE(tree::get(n).children_size() == 1);
+		CHECK(tree::get(n).first_tree().value.first.t() == 'x');
+	}
+}
+
+TEST_SUITE("bintree trim of child terminals of a deep tree") {
+	TEST_CASE("trim_bintree_child_terminals trims a tree 100000 levels deep") {
+		using tree = parser<char>::tree;
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@trim children terminals n.\nstart => n.\n"
+			"n => '(' n ')' | 'x'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		string input(depth, '(');
+		input += 'x';
+		input += string(depth, ')');
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::bintree_path, .enable_gc = false });
+		REQUIRE(r.found);
+		tref t = r.trim_bintree_child_terminals(r.get_bintree());
+		REQUIRE(t != nullptr);
+		REQUIRE(tree::get(t).value.first == nts("start"));
+		REQUIRE(tree::get(t).children_size() == 1);
+		// each n keeps only its child n, the last n keeps nothing of 'x'
+		auto level = [&nts](const tree& nt) {
+			return nt.value.first == nts("n") && nt.children_size() == 1
+				&& nt.first_tree().value.first == nts("n");
+		};
+		size_t levels = 0;
+		tref n = tree::get(t).first();
+		for (; level(tree::get(n)); ++levels) n = tree::get(n).first();
+		CHECK(levels == depth);
+		CHECK(tree::get(n).value.first == nts("n"));
+		CHECK(tree::get(n).children_size() == 0);
+	}
+}
+
+TEST_SUITE("forest graph of a deep tree") {
+	TEST_CASE("extract_tree2 builds a tree 100000 levels deep") {
+		using tree = parser<char>::tree;
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"start => n.\nn => '(' n ')' | 'x'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		string input(depth, '(');
+		input += 'x';
+		input += string(depth, ')');
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(r.found);
+		// the graph of the forest as it is, so no traversal runs before
+		auto f = r.get_forest();
+		REQUIRE(f);
+		parser<char>::pforest::graph fg;
+		static_cast<parser<char>::pforest::node_graph&>(fg) = f->g;
+		fg.root = f->root();
+		auto h = fg.extract_tree2();
+		REQUIRE(h);
+		tref t = h->get();
+		REQUIRE(tree::get(t).value.first == nts("start"));
+		REQUIRE(tree::get(t).children_size() == 1);
+		auto level = [&nts](const tree& nt) {
+			return nt.value.first == nts("n") && nt.children_size() == 3
+				&& nt.first_tree().value.first.t() == '('
+				&& nt.third_tree().value.first.t() == ')';
+		};
+		size_t levels = 0;
+		tref n = tree::get(t).first();
+		for (; level(tree::get(n)); ++levels) n = tree::get(n).second();
+		CHECK(levels == depth);
+		REQUIRE(tree::get(n).children_size() == 1);
+		CHECK(tree::get(n).first_tree().value.first.t() == 'x');
+	}
+}
+
+TEST_SUITE("forest traversal of a deep tree") {
+	TEST_CASE("traverse visits a forest 100000 levels deep in pre order") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"start => n.\nn => '(' n ')' | 'x'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		string input(depth, '(');
+		input += 'x';
+		input += string(depth, ')');
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(r.found);
+		auto* f = r.get_forest();
+		REQUIRE(f);
+		// an n enters from the outside in and exits from the inside out
+		const auto n_id = nts("n");
+		size_t entered = 0, exited = 0, n_in = 0, n_out = 0, bad = 0;
+		auto cb_enter = [&](const auto& n) {
+			++entered;
+			if (n->first.nt() && n->first == n_id)
+				if (n->second[0] != n_in++) ++bad;
+		};
+		auto cb_exit = [&](const auto& n, const auto&) {
+			++exited;
+			if (n->first.nt() && n->first == n_id)
+				if (n->second[0] != depth - n_out++) ++bad;
+		};
+		CHECK(f->traverse(cb_enter, cb_exit));
+		// start, depth + 1 times n, depth times '(' and ')', and 'x'
+		CHECK(entered == 3 * depth + 3);
+		CHECK(exited == entered);
+		CHECK(n_in == depth + 1);
+		CHECK(n_out == depth + 1);
+		CHECK(bad == 0);
+	}
+}
+
+TEST_SUITE("forest tree of a deep chain") {
+	using ptree = parser<char>::ptree;
+	using psptree = parser<char>::psptree;
+
+	// The root node of the forest of "x", the value of each chain node.
+	static parser<char>::pnode chain_value(nonterminals<char>& nts) {
+		auto gr = tgf<char>::from_string(nts, string("start => 'x'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g, make_parser_options());
+		auto r = p.parse("x", 1, { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(r.found);
+		return r.get_forest()->root();
+	}
+
+	// A chain of n nodes, each the only child of the node above.
+	static psptree chain(const parser<char>::pnode& v, size_t n,
+		std::vector<std::weak_ptr<ptree>>* keep = nullptr)
+	{
+		psptree root = std::make_shared<ptree>(v);
+		ptree* cur = root.get();
+		if (keep) keep->push_back(root);
+		for (size_t i = 1; i < n; ++i) {
+			cur->child.push_back(std::make_shared<ptree>(v));
+			if (keep) keep->push_back(cur->child.back());
+			cur = cur->child.back().get();
+		}
+		return root;
+	}
+
+	TEST_CASE("a chain 1000000 levels deep frees each node, and a held "
+		"subtree stays whole")
+	{
+		nonterminals<char> nts;
+		const auto v = chain_value(nts);
+		const size_t depth = 1000000;
+		std::vector<std::weak_ptr<ptree>> nodes;
+		psptree root = chain(v, depth, &nodes);
+		psptree mid = nodes[depth / 2].lock();
+		root.reset();
+		CHECK(nodes.front().expired());
+		CHECK(nodes[depth / 2 - 1].expired());
+		CHECK_FALSE(nodes[depth / 2 + 1].expired());
+		CHECK_FALSE(nodes.back().expired());
+		mid.reset();
+		size_t alive = 0;
+		for (const auto& w : nodes) if (!w.expired()) ++alive;
+		CHECK(alive == 0);
+	}
+
+	TEST_CASE("to_print prints a chain 10000 levels deep, each level on "
+		"its own line with one more tab")
+	{
+		nonterminals<char> nts;
+		const auto v = chain_value(nts);
+		const size_t depth = 10000;
+		psptree root = chain(v, depth);
+		std::ostringstream one;
+		std::make_shared<ptree>(v)->to_print(one);
+		const string line = one.str().substr(1);
+		std::ostringstream os;
+		root->to_print(os);
+		const string printed = os.str();
+		size_t lines = 0, bad = 0;
+		for (size_t pos = 0; pos < printed.size(); ++lines) {
+			size_t end = printed.find('\n', pos + 1);
+			if (end == string::npos) end = printed.size();
+			const string l = printed.substr(pos + 1, end - pos - 1);
+			const size_t tabs = l.find_first_not_of('\t');
+			if (tabs != lines || l.substr(tabs) != line) ++bad;
+			pos = end;
+		}
+		CHECK(lines == depth);
+		CHECK(bad == 0);
+	}
+}
+
+TEST_SUITE("shaping inlines a tree path") {
+	TEST_CASE("the path end replaces the path start on both tree paths") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@inline v > w > x.\nstart => v.\nv => y w.\n"
+			"y => 'a'.\nw => 'c' x.\nx => 'd'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const string input = "acd";
+		parser<char> pb(g, make_parser_options());
+		auto rb = pb.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::bintree_path, .enable_gc = false });
+		REQUIRE(rb.found);
+		using tree = parser<char>::tree;
+		const auto& b = tree::get(rb.get_shaped_tree2());
+		REQUIRE(b.children_size() == 1);
+		CHECK(b.first_tree().value.first == nts("x"));
+		parser<char> pf(g, make_parser_options());
+		auto rf = pf.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::forest_path, .enable_gc = false });
+		REQUIRE(rf.found);
+		auto f = rf.get_shaped_tree();
+		REQUIRE(f);
+		REQUIRE(f->child.size() == 1);
+		CHECK(f->child[0]->value->first == nts("x"));
+	}
+}
+
+TEST_SUITE("shaping keeps the root") {
+
+	using p_t = parser<char>;
+
+	// The shaped tree of @p input with the grammar @p tgf_src.
+	static htref shaped_tree(nonterminals<char>& nts, const char* tgf_src,
+		const std::string& input)
+	{
+		auto gr = tgf<char>::from_string(nts, string(tgf_src));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g);
+		auto r = p.parse(input.c_str(), input.size());
+		REQUIRE(r.found);
+		tref t = r.get_shaped_tree2();
+		return t ? p_t::tree::geth(t) : htref();
+	}
+
+	TEST_CASE("trim of the start symbol keeps the root") {
+		nonterminals<char> nts;
+		htref t = shaped_tree(nts, "@trim start.\nstart => 'a'.\n", "a");
+		REQUIRE(t != nullptr);
+		const auto& root = p_t::tree::get(t);
+		CHECK(root.value.first == nts("start"));
+		REQUIRE(root.children_size() == 1);
+		CHECK(root.first_tree().value.first.t() == 'a');
+	}
+
+	TEST_CASE("trim of the start symbol drops an inner start") {
+		nonterminals<char> nts;
+		htref t = shaped_tree(nts,
+			"@trim start.\nstart => 'a' | 'b' start.\n", "ba");
+		REQUIRE(t != nullptr);
+		const auto& root = p_t::tree::get(t);
+		CHECK(root.value.first == nts("start"));
+		REQUIRE(root.children_size() == 1);
+		CHECK(root.first_tree().value.first.t() == 'b');
+	}
+
+	// The root and the child symbols of the forest shaped tree of
+	// @p input with the grammar @p tgf_src. Empty without a tree.
+	static std::vector<lit<char>> forest_root_and_children(
+		nonterminals<char>& nts, const char* tgf_src,
+		const std::string& input)
+	{
+		auto gr = tgf<char>::from_string(nts, string(tgf_src));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g);
+		auto r = p.parse(input.c_str(), input.size());
+		REQUIRE(r.found);
+		auto t = r.get_shaped_tree();
+		std::vector<lit<char>> out;
+		if (!t) return out;
+		out.push_back(t->value->first);
+		for (const auto& c : t->child) out.push_back(c->value->first);
+		return out;
+	}
+
+	TEST_CASE("forest: trim of the start symbol keeps the root") {
+		nonterminals<char> nts;
+		auto t = forest_root_and_children(nts,
+			"@trim start.\nstart => 'a'.\n", "a");
+		REQUIRE(t.size() == 2);
+		CHECK(t[0] == nts("start"));
+		CHECK(t[1].t() == 'a');
+	}
+
+	TEST_CASE("forest: trim of the start symbol drops an inner start") {
+		nonterminals<char> nts;
+		auto t = forest_root_and_children(nts,
+			"@trim start.\nstart => 'a' | 'b' start.\n", "ba");
+		REQUIRE(t.size() == 2);
+		CHECK(t[0] == nts("start"));
+		CHECK(t[1].t() == 'b');
+	}
+}
+
+// ---------------------------------------------------------------------------
 // parse_tree_path - runtime selection between forest_path and bintree_path
 // ---------------------------------------------------------------------------
 TEST_SUITE("parse_tree_path") {
@@ -1577,7 +2234,7 @@ TEST_SUITE("forest_path: long input") {
 		string in = "\"";
 		in.append(64000, 'a');
 		in.push_back('\"');
-		auto& g = json_parser_data::grammar;
+		auto& g = json_parser_data::grammar();
 		jp_t p(g, json_parser_data::make_parser_options());
 		auto r = p.parse(in.data(), in.size(),
 			{ .tree_path = parse_tree_path::forest_path,
@@ -1608,5 +2265,205 @@ TEST_SUITE("chart item size") {
 		idni::diagnostics::report rep;
 		grammar<char> g(nts, ps, start, {}, {}, &rep);
 		CHECK(rep.has_error());
+	}
+}
+
+TEST_SUITE("parser: every input byte") {
+
+	using jp_t = parser<char, char32_t>;
+	enum class source { string, file, stream };
+	const source sources[] = { source::string, source::file,
+		source::stream };
+
+	// The facts of one failed or successful parse.
+	struct byte_parse {
+		bool found = false;
+		bool at_eof = false;
+		size_t loc = SIZE_MAX;
+		std::string msg;
+		bool invalid = false;
+		// loc and byte attributes of the invalid_utf8 report node
+		int64_t invalid_loc = -1;
+		int64_t invalid_byte = -1;
+	};
+
+	template <typename P>
+	static byte_parse facts(typename P::result& r) {
+		byte_parse b;
+		b.found = r.found;
+		b.at_eof = r.parse_error.at_eof();
+		b.loc = r.parse_error.loc;
+		b.msg = r.parse_error.to_str(P::error::info_lvl::INFO_BASIC);
+		const auto& rep = r.report();
+		for (const auto& n : rep.nodes()) {
+			if (n.tag != diagnostics::code::invalid_utf8) continue;
+			b.invalid = true;
+			for (uint8_t i = 0; i != n.attr_cnt; ++i) {
+				const auto& a = rep.attrs()[n.attr_off + i];
+				if (a.key == static_cast<int_t>(
+						parser_strings::label::loc))
+					b.invalid_loc = a.value;
+				if (a.key == static_cast<int_t>(
+						parser_strings::label::byte))
+					b.invalid_byte = a.value;
+			}
+		}
+		return b;
+	}
+
+	// Parse @p in with @p p from a string, a file or a stream.
+	template <typename P>
+	static byte_parse parse_bytes(P& p, const std::string& in, source s) {
+		if (s == source::string) {
+			auto r = p.parse(in.data(), in.size());
+			return facts<P>(r);
+		}
+		if (s == source::stream) {
+			std::istringstream is(in);
+			auto r = p.parse(is);
+			return facts<P>(r);
+		}
+		static size_t counter = 0;
+		const auto path = std::filesystem::temp_directory_path()
+			/ ("tau_parser_input_bytes_" + std::to_string(counter++));
+		{
+			std::ofstream f(path, std::ios::binary);
+			f.write(in.data(), static_cast<std::streamsize>(in.size()));
+		}
+		byte_parse b;
+		{
+			auto r = p.parse(path.string());
+			b = facts<P>(r);
+		}
+		std::error_code ec;
+		std::filesystem::remove(path, ec);
+		return b;
+	}
+
+	static byte_parse parse_json(const std::string& in, source s) {
+		jp_t p(json_parser_data::grammar(),
+			json_parser_data::make_parser_options());
+		return parse_bytes(p, in, s);
+	}
+
+	TEST_CASE("a 0xFF byte after a value is rejected at the byte") {
+		for (source s : sources) {
+			auto a = parse_json(std::string("[1] \xff"), s);
+			CHECK_FALSE(a.found);
+			CHECK(a.invalid);
+			CHECK(a.invalid_loc == 4);
+			CHECK(a.invalid_byte == 4);
+			CHECK(a.loc == 4);
+			auto f = parse_json(std::string("[1]\xff]"), s);
+			CHECK_FALSE(f.found);
+			CHECK(f.invalid);
+			CHECK(f.invalid_loc == 3);
+			CHECK(f.invalid_byte == 3);
+		}
+	}
+
+	TEST_CASE("an invalid byte in a string gives Invalid UTF-8 at the byte") {
+		CHECK(std::string(diagnostics::code_name(
+			diagnostics::code::invalid_utf8)) == "Invalid UTF-8.");
+		for (source s : sources) {
+			auto b = parse_json(std::string("[\"\xff\"]"), s);
+			CHECK_FALSE(b.found);
+			CHECK(b.invalid);
+			CHECK(b.invalid_loc == 2);
+			CHECK(b.invalid_byte == 2);
+			CHECK_FALSE(b.at_eof);
+			CHECK(b.msg.find("invalid UTF-8") != std::string::npos);
+			CHECK(b.msg.find("at 1:3 (3)") != std::string::npos);
+		}
+	}
+
+	TEST_CASE("after a multibyte character loc and byte differ") {
+		// the bad byte is terminal 3 and byte 4, after the 2 bytes of e acute
+		for (source s : sources) {
+			auto b = parse_json(std::string("[\"\xc3\xa9\xff\"]"), s);
+			CHECK_FALSE(b.found);
+			CHECK(b.invalid);
+			CHECK(b.loc == 3);
+			CHECK(b.invalid_loc == 3);
+			CHECK(b.invalid_byte == 4);
+			CHECK(b.msg.find("at 1:4 (4)") != std::string::npos);
+		}
+	}
+
+	TEST_CASE("a NUL is a syntax error at the NUL, not the end of file") {
+		const std::string inputs[] = {
+			std::string("[\"a\0b\"]", 7),
+			std::string("[1]\0", 4),
+			std::string("[\"a\0", 4) };
+		for (source s : sources)
+			for (const auto& in : inputs) {
+				auto r = parse_json(in, s);
+				CHECK_FALSE(r.found);
+				CHECK_FALSE(r.invalid);
+				CHECK_FALSE(r.at_eof);
+				CHECK(r.loc == 3);
+				CHECK(r.msg.find("end of file") == std::string::npos);
+			}
+	}
+
+	TEST_CASE("valid input parses and a cut input ends at the end of file") {
+		for (source s : sources) {
+			CHECK(parse_json("[\"a\"]", s).found);
+			auto cut = parse_json("[\"a", s);
+			CHECK_FALSE(cut.found);
+			CHECK(cut.at_eof);
+			CHECK(cut.loc == 3);
+			CHECK(cut.msg.find("end of file") != std::string::npos);
+		}
+	}
+
+	TEST_CASE("a byte parser reads 0xFF and NUL as plain bytes") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, ff('\xff'), nul('\0'), a('a');
+		ps(start, ff + nul + a);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		for (source s : sources) {
+			CHECK(parse_bytes(p, std::string("\xff\0a", 3), s).found);
+			auto cut = parse_bytes(p, std::string("\xff\0", 2), s);
+			CHECK_FALSE(cut.found);
+			CHECK(cut.at_eof);
+			auto bad = parse_bytes(p, std::string("\xff\xff", 2), s);
+			CHECK_FALSE(bad.found);
+			CHECK_FALSE(bad.at_eof);
+			CHECK(bad.loc == 1);
+			auto late = parse_bytes(p, std::string("\xff\0b", 3), s);
+			CHECK_FALSE(late.found);
+			CHECK(late.msg.find(": \\xff\\0b") != std::string::npos);
+		}
+	}
+
+	TEST_CASE("the eof char class matches only at the real end") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		char_class_fns<char> cc =
+			predefined_char_classes<char>({ "eof" }, nts);
+		prods<char> ps, a('a'), eof(nts("eof"));
+		ps(start, a + eof);
+		grammar<char> g(nts, ps, start, cc, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		for (source s : sources) {
+			CHECK(parse_bytes(p, "a", s).found);
+			auto r = parse_bytes(p, std::string("a\0", 2), s);
+			CHECK_FALSE(r.found);
+			CHECK_FALSE(r.at_eof);
+			CHECK(r.loc == 1);
+		}
+		nonterminals<char> nts2;
+		auto start2 = nts2("start");
+		char_class_fns<char> cc2 =
+			predefined_char_classes<char>({ "eof" }, nts2);
+		prods<char> ps2, a2('a'), nul2('\0'), eof2(nts2("eof"));
+		ps2(start2, a2 + nul2 + eof2);
+		grammar<char> g2(nts2, ps2, start2, cc2, make_grammar_options());
+		parser<char> p2(g2, make_parser_options());
+		for (source s : sources)
+			CHECK(parse_bytes(p2, std::string("a\0", 2), s).found);
 	}
 }

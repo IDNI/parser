@@ -147,7 +147,10 @@ public:
 		node value;
 		/// A vector of tree's children - shared pointers to subtrees.
 		std::vector<std::shared_ptr<struct tree>> child;
-		/// Prints the tree recursively to a stream os. l is used for indentation level.
+		/// Frees the subtrees with a manual stack, so a deep tree does
+		/// not overflow the call stack.
+		~tree();
+		/// Prints the tree to a stream os. l is used for indentation level.
 		std::ostream& to_print(std::ostream& os, size_t l = 0,
 			std::set<size_t> skip = {}, bool nulls = false) const;
 	};

@@ -192,6 +192,23 @@ inline options_repository::options_repository()
 	: cat_(std::make_shared<const detail::options_catalog>())
 {}
 
+inline options_repository::~options_repository() {
+	for (auto& [owner, detach] : std::exchange(detach_, {})) detach();
+}
+
+inline void options_repository::add_detach(const void* owner,
+	std::function<void()> detach)
+{
+	remove_detach(owner);
+	detach_.emplace_back(owner, std::move(detach));
+}
+
+inline void options_repository::remove_detach(const void* owner) {
+	std::erase_if(detach_, [owner](const auto& d) {
+		return d.first == owner;
+	});
+}
+
 inline option_value options_repository::effective(std::size_t i,
 	std::string_view command) const
 {
@@ -770,8 +787,15 @@ inline void options_repository::help(std::ostream& os,
 				<< (o.name.length() < 6 ? "\t\t" : "\t");
 			if (sf->short_name) os << '-' << sf->short_name;
 			os << "\t" << o.help;
-			const std::string def = detail::format_value(
-				effective(i, cmd));
+			// the declared default: --help is set while the help prints
+			const option_value* declared = &o.fallback;
+			if (!bindings_[i])
+				for (const auto& surf : o.surfaces)
+					if (surf.command == cmd && surf.fallback) {
+						declared = &*surf.fallback;
+						break;
+					}
+			const std::string def = detail::format_value(*declared);
 			if (!def.empty()) os << " (default: " << def << ")";
 			os << "\n";
 		}
@@ -792,11 +816,11 @@ inline void options_repository::help(std::ostream& os,
 	}
 	const auto rows = rows_of(cfg.global_surface);
 	os << header;
-	if (!rows.empty()) os << " [ options ] ";
+	if (!rows.empty()) os << " [ options ]";
 	if (!cat.commands.empty()) {
-		if (!cfg.default_command.empty()) os << "[ ";
-		os << "<command> [ <command options> ] ";
-		if (!cfg.default_command.empty()) os << "]";
+		const char* usage = "<command> [ <command options> ]";
+		if (cfg.default_command.empty()) os << " " << usage;
+		else os << " [ " << usage << " ]";
 	}
 	os << "\n";
 	if (!cfg.description.empty()) os << cfg.description << "\n";

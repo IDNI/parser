@@ -20,7 +20,13 @@ inline void report_parse_error(idni::diagnostics::report& r,
 	// error; a default error carries no syntax message.
 	if (err.ctxt.empty()) return;
 	auto msg = err.to_str(verbosity);
-	r.error(code::parse_error, msg,
+	// input that the decoder could not decode also carries its byte
+	if (err.invalid_input) r.error(code::invalid_utf8, msg,
+		{{label::loc,  err.loc},
+		 {label::line, err.line},
+		 {label::col,  err.col},
+		 {label::byte, err.input_pos}});
+	else r.error(code::parse_error, msg,
 		{{label::loc,  err.loc},
 		 {label::line, err.line},
 		 {label::col,  err.col}});
@@ -289,59 +295,57 @@ bool node_to_inline(const typename parser<C, T>::pnode& n,
 template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::get_trimmed_forest_tree(
-		const pnode& n, const shaping_options opts) const
+		const pnode& n0, const shaping_options& opts) const
 {
-	//std::cerr << "get_trimmed_tree for node: `" << n.first.to_std_string() << "`" << std::endl;
-	auto get_children_nodes = [&](const pnode& n,
-		const pnodes& nodes, std::vector<psptree>& output)
-	{
-		//std::cerr << "getting children for nodes of `" << n.first.to_std_string() << "`" << std::endl;
-		for (auto& c : nodes) {
-			//std::cerr << "getting child `" << c.first.to_std_string() << "` for node `" << n.first.to_std_string() << "`" << std::endl;
-			if (trimmable_child<C, T>(n, c, opts)) {
-				//std::cerr << "trimmable child: " << c.first.to_std_string();
-				//std::cerr << " in: " << n.first.to_std_string() << std::endl;
-				continue;
-			}
-			auto x = get_trimmed_forest_tree(c, opts);
-			if (x) output.push_back(x);
-		}
+	// a manual stack, since a deep forest overflows the call stack
+	struct job {
+		pnode parent;
+		const pnodes* nodes;
+		size_t i;
+		std::vector<psptree>* out;
 	};
-	psptree t = 0;
-	if (n.first.is_null()) return t;
-	if (trimmable_node<C, T>(n, opts)) {
-		//std::cerr << "\t is trimmable, skipping" << std::endl;
-		return t;
-	}
-	if (!n.first.nt()) {
-		//std::cerr << "\t terminal node, returning" << std::endl;
-		t = std::make_shared<ptree>(n);
-		return t;
-	}
+	std::vector<job> jobs;
 	auto pf = get_forest();
-	auto it = pf->g.find(n);
-	if (it == pf->g.end()) {
-		//std::cerr << "\t not existing node, skipping" << std::endl;
-		return t;
-	}
-	t = std::make_shared<ptree>(n);
-	pnodes_set pack = it->second;
-	if (pack.size() > 1) {
-		//std::cerr << "Ambigous node: `" << n.first.to_std_string() << "`" << std::endl;
-		// move ambiguous children sets each into its separate child
-		// copy them also a value of amb. node
-		// and replace value of amb. node with nt: __AMB_<ID>
-		pnode v = t->value;
-		pnode x(amb_node, v.second);
-		t = std::make_shared<ptree>(x);
-		//std::cout << "Ambigous node " << n.first.to_std_string() << std::endl;
-		for (auto& nodes : pack) {
-			psptree tc = std::make_shared<ptree>(n);
-			get_children_nodes(n, nodes, tc->child);
-			t->child.push_back(tc);
+	auto open = [&](const pnode& n) -> psptree {
+		if (n.first.is_null()) return nullptr;
+		if (!n.first.nt()) return std::make_shared<ptree>(n);
+		auto it = pf->g.find(n);
+		if (it == pf->g.end()) return nullptr;
+		const pnodes_set& pack = it->second;
+		std::vector<std::pair<const pnodes*, std::vector<psptree>*>> kids;
+		psptree t;
+		if (pack.size() > 1) {
+			// each pack of an ambiguous node is a child of an amb node
+			t = std::make_shared<ptree>(pnode(amb_node, n.second));
+			for (const auto& nodes : pack) {
+				auto tc = std::make_shared<ptree>(n);
+				t->child.push_back(tc);
+				kids.emplace_back(&nodes, &tc->child);
+			}
+		} else {
+			t = std::make_shared<ptree>(n);
+			for (const auto& nodes : pack)
+				kids.emplace_back(&nodes, &t->child);
 		}
-	} else for (auto& nodes : pack) get_children_nodes(n, nodes, t->child);
-	return t;
+		// the first pack goes on top, so it is built first
+		for (auto k = kids.rbegin(); k != kids.rend(); ++k)
+			jobs.push_back({ n, k->first, 0, k->second });
+		return t;
+	};
+	// the root stays also when trim names it, trimmable_child drops a child
+	psptree root = open(n0);
+	while (!jobs.empty()) {
+		job& j = jobs.back();
+		if (j.i == j.nodes->size()) {
+			jobs.pop_back();
+			continue;
+		}
+		const pnode& c = (*j.nodes)[j.i++];
+		if (trimmable_child<C, T>(j.parent, c, opts)) continue;
+		std::vector<psptree>* out = j.out;
+		if (psptree x = open(c); x) out->push_back(x);
+	}
+	return root;
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree
@@ -352,29 +356,40 @@ typename parser<C, T>::psptree
 
 template <typename C, typename T>
 typename parser<C, T>::psptree
-	parser<C, T>::result::inline_forest_tree_nodes(const psptree& t,
-		psptree& parent, const shaping_options opts) const
+	parser<C, T>::result::inline_forest_tree_nodes(const psptree& t0,
+		psptree& parent0, const shaping_options& opts) const
 {
-	psptree r = 0;
-	if (!t) return r;
-	auto& l = t->value->first;
-	if (l.is_null()) return r;
-	if (!l.nt()) return r = std::make_shared<ptree>(t->value), r;
-	//std::cerr << "inlining tree for node: `" << l.to_std_string() << "`" << std::endl;
-	bool do_inline = (t != parent) && node_to_inline<C, T>(t->value, opts);
-	//std::cerr << "do_inline: " << do_inline << std::endl;
-	if (!do_inline) r = std::make_shared<ptree>(t->value);
-	psptree& rf = do_inline ? parent : r;
-	for (auto& c : t->child) {
-		auto x = inline_forest_tree_nodes(c, rf, opts);
-		if (x) //{
-			//std::cerr << "inlining child: `" << c->value.first.to_std_string() << "`" << std::endl;
-			//std::cerr << (do_inline ? "- inlined\t" : "- passed\t") << " `"
-			//	<< x->value.first.to_std_string() << "`" << std::endl,
-			rf->child.push_back(x);
-		//} else std::cerr << "skipped\t" << c->value.first.to_std_string() << std::endl;
+	// out is the node that takes the children: the node itself, or the
+	// node it is inlined into
+	struct job {
+		psptree src;
+		psptree out;
+		size_t i;
+	};
+	std::vector<job> jobs;
+	auto open = [&](const psptree& t, const psptree& parent) -> psptree {
+		if (!t) return nullptr;
+		const auto& l = t->value->first;
+		if (l.is_null()) return nullptr;
+		if (!l.nt()) return std::make_shared<ptree>(t->value);
+		const bool do_inline = (t != parent)
+			&& node_to_inline<C, T>(t->value, opts);
+		psptree r = do_inline ? nullptr : std::make_shared<ptree>(t->value);
+		jobs.push_back({ t, do_inline ? parent : r, 0 });
+		return r;
+	};
+	psptree root = open(t0, parent0);
+	while (!jobs.empty()) {
+		job& j = jobs.back();
+		if (j.i == j.src->child.size()) {
+			jobs.pop_back();
+			continue;
+		}
+		psptree c = j.src->child[j.i++];
+		psptree out = j.out;
+		if (psptree x = open(c, out); x) out->child.push_back(x);
 	}
-	return r;
+	return root;
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree
@@ -386,40 +401,55 @@ typename parser<C, T>::psptree
 
 template <typename C, typename T>
 typename parser<C, T>::psptree
-	parser<C, T>::result::inline_forest_tree_paths(const psptree& t,
-		const shaping_options opts) const
+	parser<C, T>::result::inline_forest_tree_paths(const psptree& t0,
+		const shaping_options& opts) const
 {
-	psptree r = 0;
-	if (!t) return r;
-	auto& l = t->value->first;
-	if (l.is_null()) return r;
-	if (!l.nt()) return r = std::make_shared<ptree>(t->value), r;
-	//std::cerr << "inlining treepath for node: `" << l.to_std_string() << "`" << std::endl;
-	for (auto& tp : opts.to_inline) {
-		if (tp.size() < 2) continue;
-		std::function<const psptree(const psptree&, size_t)>
-			go = [&](const psptree& t, size_t i) -> const psptree
-		{
-			if (!t->value->first.nt()
-				|| t->value->first.n() != tp[i]) return 0;
-			//std::cerr << "treepath go " << i << ": `"
-			//	<< t->value.first.to_std_string() << "`" << std::endl;
-			if (i == tp.size() - 1) return t;
-			for (const auto& c : t->child) {
-				auto y = go(c, i + 1);
-				if (y) return y;
+	// The end of the first tree path of to_inline that starts at t, in
+	// pre order.
+	auto path_end = [&opts](const psptree& t) -> psptree {
+		for (const auto& tp : opts.to_inline) {
+			if (tp.size() < 2) continue;
+			std::vector<std::pair<psptree, size_t>> todo{ { t, 0 } };
+			while (!todo.empty()) {
+				auto [n, i] = todo.back();
+				todo.pop_back();
+				if (!n->value->first.nt()
+					|| n->value->first.n() != tp[i]) continue;
+				if (i == tp.size() - 1) return n;
+				for (auto c = n->child.rbegin(); c != n->child.rend(); ++c)
+					todo.emplace_back(*c, i + 1);
 			}
-			return 0;
-		};
-		const psptree hit = go(t, 0);
-		if (hit) return inline_forest_tree_paths(hit, opts);
+		}
+		return nullptr;
+	};
+	struct job {
+		psptree src;
+		psptree out;
+		size_t i;
+	};
+	std::vector<job> jobs;
+	auto open = [&](psptree t) -> psptree {
+		if (!t) return nullptr;
+		const auto& l = t->value->first;
+		if (l.is_null()) return nullptr;
+		if (!l.nt()) return std::make_shared<ptree>(t->value);
+		while (psptree hit = path_end(t)) t = hit;
+		psptree r = std::make_shared<ptree>(t->value);
+		jobs.push_back({ t, r, 0 });
+		return r;
+	};
+	psptree root = open(t0);
+	while (!jobs.empty()) {
+		job& j = jobs.back();
+		if (j.i == j.src->child.size()) {
+			jobs.pop_back();
+			continue;
+		}
+		psptree c = j.src->child[j.i++];
+		psptree out = j.out;
+		if (psptree x = open(c); x) out->child.push_back(x);
 	}
-	r = std::make_shared<ptree>(t->value);
-	for (auto& c : t->child) {
-		auto x = inline_forest_tree_paths(c, opts);
-		if (x) r->child.push_back(x);
-	}
-	return r;
+	return root;
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree
@@ -446,26 +476,42 @@ typename parser<C, T>::psptree
 template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::trim_forest_tree_child_terminals(
-		const psptree& t, const shaping_options opts) const
+		const psptree& t0, const shaping_options& opts) const
 {
-	psptree r = 0;
-	if (!t) return r;
-	auto& l = t->value->first;
-	if (!l.nt()) return r = t, r;
-	bool trim = (opts.trim_terminals
+	struct job {
+		psptree src;
+		psptree out;
+		bool trim;
+		size_t i;
+	};
+	std::vector<job> jobs;
+	auto open = [&](const psptree& t) -> psptree {
+		if (!t) return nullptr;
+		const auto& l = t->value->first;
+		if (!l.nt()) return t;
+		const bool trim = (opts.trim_terminals
 				&& opts.dont_trim_terminals_of.find(l.n())
 					== opts.dont_trim_terminals_of.end())
 			|| opts.to_trim_children_terminals.find(l.n())
 				!= opts.to_trim_children_terminals.end();
-	r = std::make_shared<ptree>(t->value);
-	for (auto& c : t->child) {
-		auto& cl = c->value->first;
-		if (cl.nt() || cl.is_null() || !trim) {
-			auto x = trim_forest_tree_child_terminals(c, opts);
-			if (x) r->child.push_back(x);
+		psptree r = std::make_shared<ptree>(t->value);
+		jobs.push_back({ t, r, trim, 0 });
+		return r;
+	};
+	psptree root = open(t0);
+	while (!jobs.empty()) {
+		job& j = jobs.back();
+		if (j.i == j.src->child.size()) {
+			jobs.pop_back();
+			continue;
 		}
+		psptree c = j.src->child[j.i++];
+		const auto& cl = c->value->first;
+		if (!cl.nt() && !cl.is_null() && j.trim) continue;
+		psptree out = j.out;
+		if (psptree x = open(c); x) out->child.push_back(x);
 	}
-	return r;
+	return root;
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree
@@ -624,7 +670,7 @@ typename parser<C, T>::psptree parser<C, T>::result::get_tree(
 }
 
 template <typename C, typename T>
-std::basic_string<T> parser<C, T>::result::get_terminals() const {
+terminal_string<T> parser<C, T>::result::get_terminals() const {
 	if (f) return in_->get_terminals(f->root()->second);
 	if (froot != 0)
 		return in_->get_terminals(tree::get(froot).value.second);
@@ -632,7 +678,7 @@ std::basic_string<T> parser<C, T>::result::get_terminals() const {
 }
 
 template <typename C, typename T>
-std::basic_string<T> parser<C, T>::result::get_terminals(const pnode& n) const {
+terminal_string<T> parser<C, T>::result::get_terminals(const pnode& n) const {
 	return in_->get_terminals(n.second);
 }
 

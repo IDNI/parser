@@ -1,29 +1,47 @@
 // To view the license please visit
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
+#include <deque>
 #include <optional>
 #include "forest.h"
 namespace idni {
 
 template <typename NodeT>
+forest<NodeT>::tree::~tree() {
+	std::vector<sptree> drop = std::move(child);
+	while (!drop.empty()) {
+		sptree t = std::move(drop.back());
+		drop.pop_back();
+		// a subtree that another owner holds stays whole
+		if (t.use_count() == 1)
+			for (auto& c : t->child) drop.push_back(std::move(c));
+	}
+}
+
+template <typename NodeT>
 std::ostream& forest<NodeT>::tree::to_print(std::ostream& os, size_t l,
 	std::set<size_t> skip, bool nulls) const
 {
-	const NodeT &v = this->value;
-	if (skip.size() && v.first.nt() &&
-		skip.find(v.first.n()) != skip.end())
-			return os;
-	if (!nulls && v.first.is_null()) return os;
-	os << "\n";
-	for (size_t t = 0; t < l; t++) os << "\t";
-	if (v.first.nt()) os << v.first
-		<< "(" << v.first.n() << ")";
-	else if (v.first.is_null()) os << "null";
-	else os << v.first;
-	os << "[" << v.second[0] << ", "
-		<< v.second[1] << "]";
-	for (auto& d : child)
-		d->to_print(os, l + 1, skip, nulls);
+	std::vector<std::pair<const tree*, size_t>> todo{ { this, l } };
+	while (!todo.empty()) {
+		auto [t, level] = todo.back();
+		todo.pop_back();
+		const NodeT &v = t->value;
+		if (skip.size() && v.first.nt() &&
+			skip.find(v.first.n()) != skip.end())
+				continue;
+		if (!nulls && v.first.is_null()) continue;
+		os << "\n";
+		for (size_t k = 0; k < level; k++) os << "\t";
+		if (v.first.nt()) os << v.first
+			<< "(" << v.first.n() << ")";
+		else if (v.first.is_null()) os << "null";
+		else os << v.first;
+		os << "[" << v.second[0] << ", "
+			<< v.second[1] << "]";
+		for (auto c = t->child.rbegin(); c != t->child.rend(); ++c)
+			todo.emplace_back(c->get(), level + 1);
+	}
 	return os;
 }
 
@@ -43,21 +61,29 @@ typename htree::sp forest<NodeT>::graph::_extract_tree2(
 	node& r) {
 
 	std::map<node,size_t> edgcount;
-   	auto post_trav = [&edgcount, this](const node& root, tref rchd,
-		auto &post_trav) -> tref
-	{
-		nodes_set pack;
-		auto &g = *this;
-		if (root->first.nt()) {
-			auto it = g.find(root);
-			if (it == g.end()) return nullptr;
-			pack = it->second;
-		}
-		else // leaf terminal
-			return bintree<NodeT>::get(root, 0, rchd);
-		//DBG( assert(! (pack.size()>1) ));
-		auto nodesit = pack.begin();
+	// A nonterminal in progress: its right sibling, the children of its
+	// chosen pack, the next child from the end and the tree of the
+	// children built so far.
+	struct frame {
+		node root;
+		tref rchd;
+		const nodes* kids;
+		size_t i;
 		tref crchd = nullptr;    // child's right child
+	};
+	std::vector<frame> open;
+	// The tree of a node that needs no children, or nothing when the node
+	// opens a frame. The children are built from right to left, so each
+	// gets the tree of its right sibling.
+	auto enter = [&edgcount, &open, this](const node& root, tref rchd)
+		-> std::optional<tref>
+	{
+		if (!root->first.nt()) // leaf terminal
+			return bintree<NodeT>::get(root, 0, rchd);
+		auto it = this->find(root);
+		if (it == this->end()) return tref(nullptr);
+		const nodes_set& pack = it->second;
+		//DBG( assert(! (pack.size()>1) ));
 		if (pack.size() >= 1) {
 			// select pack to traverse not already done;
 			if (edgcount[root] >= pack.size()) {
@@ -66,20 +92,32 @@ typename htree::sp forest<NodeT>::graph::_extract_tree2(
 				return bintree<NodeT>::get(root, nullptr, rchd);
 			}
 			//still an edge to children unexplored
+			auto nodesit = pack.begin();
 			for (size_t i = 0; i < edgcount[root]; i++)
 				++nodesit;
 			edgcount[root]++;
-			for (auto chdit = nodesit->rbegin();
-				chdit != nodesit->rend(); chdit++)
-			{
-				crchd = post_trav(*chdit, crchd, post_trav);
-			}
+			open.push_back({ root, rchd, &*nodesit, nodesit->size() });
+			return std::nullopt;
 		}
-
-		return bintree<NodeT>::get((NodeT)root, crchd, rchd);
-    };
+		return bintree<NodeT>::get((NodeT)root, nullptr, rchd);
+	};
 	//bintree<NodeT>::dump();
-	tref tid = post_trav(r, 0, post_trav);
+	tref tid = nullptr;
+	if (auto x = enter(r, nullptr); x) tid = *x;
+	while (!open.empty()) {
+		frame& f = open.back();
+		if (f.i == 0) {
+			tref x = bintree<NodeT>::get((NodeT)f.root, f.crchd,
+				f.rchd);
+			open.pop_back();
+			if (open.empty()) tid = x;
+			else open.back().crchd = x;
+			continue;
+		}
+		const node& c = (*f.kids)[--f.i];
+		const tref crchd = f.crchd;
+		if (auto x = enter(c, crchd); x) open.back().crchd = *x;
+	}
 	return bintree<NodeT>::geth(tid);
 }
 
@@ -408,51 +446,65 @@ bool forest<NodeT>::_traverse(const node_graph& g, const node& root,
 	std::set<node>& done, cb_enter_t cb_enter, cb_exit_t cb_exit,
 	cb_revisit_t cb_revisit, cb_ambig_t cb_ambig, bool post_ord) const
 {
+	// A node in progress: its chosen packs, the current pack, the next
+	// child in visit order and the result of its children. A deque keeps
+	// each frame in place, so the pack iterator stays valid.
+	struct frame {
+		node root;
+		nodes_set chosen;
+		typename nodes_set::const_iterator pack{};
+		size_t i = 0;
+		bool ret = true;
+	};
+	std::deque<frame> open;
+	// Open a node, or give false for a nonterminal outside the graph.
+	auto start = [&](const node& n) -> std::optional<bool> {
 //#define DEBUG_TRAVERSE
 #ifdef DEBUG_TRAVERSE
-	std::cout << "enter: \t\t" << root->first.to_std_string() << "\n";
-	std::cout << "\t" << (root->first.nt() ? "NT" : " T") << " ";
-	if (root->first.nt()) std::cout << "n: " << root->first.n()
-		<< " `" << root->first.to_std_string();
-	else std::cout << "t: `" << to_std_string(root->first.t()) << "`";
-	std::cout << "\n";
+		std::cout << "enter: \t\t" << n->first.to_std_string() << "\n";
+		std::cout << "\t" << (n->first.nt() ? "NT" : " T") << " ";
+		if (n->first.nt()) std::cout << "n: " << n->first.n()
+			<< " `" << n->first.to_std_string();
+		else std::cout << "t: `" << to_std_string(n->first.t()) << "`";
+		std::cout << "\n";
 #endif
-	bool ret = true;
-	nodes_set pack;
-	if (root->first.nt()) {
-		auto it = g.find(root);
-		if (it == g.end()) return false;
-		pack = it->second;
-	}
-	auto visit_root = [&](){
-		cb_enter(root);
-		done.insert(root);
+		nodes_set pack;
+		if (n->first.nt()) {
+			auto it = g.find(n);
+			if (it == g.end()) return false;
+			pack = it->second;
+		}
+		if (!post_ord) cb_enter(n), done.insert(n);
+		open.push_back({ n, pack.size() > 1 ? cb_ambig(n, pack) : pack });
+		open.back().pack = open.back().chosen.begin();
+		return std::nullopt;
 	};
-	if(!post_ord) visit_root();
-
-	nodes_set choosen_pack = pack.size() > 1
-		? cb_ambig(root, pack) : pack;
-	for (auto& nodes : choosen_pack) {
-		if (!post_ord) {
-			for (auto& chd : nodes)
-				if (done.find(chd) == done.end() || cb_revisit(chd))
-					ret &= _traverse(g, chd, done, cb_enter,
-						cb_exit, cb_revisit, cb_ambig, post_ord);
-		}
-		else {
-			for (auto chd = nodes.rbegin(); chd != nodes.rend(); chd++)
-				if (done.find(*chd) == done.end() || cb_revisit(*chd))
-					ret &= _traverse(g, *chd, done, cb_enter,
-						cb_exit, cb_revisit, cb_ambig, post_ord);
-
-		}
-
-	}
+	if (auto r = start(root); r) return *r;
+	bool ret = true;
+	while (!open.empty()) {
+		frame& f = open.back();
+		if (f.pack == f.chosen.end()) {
 #ifdef DEBUG_TRAVERSE
-	std::cout << "exit: \t" << root->first.to_std_string() << "\n";
+			std::cout << "exit: \t" << f.root->first.to_std_string() << "\n";
 #endif
-	if(post_ord) visit_root();
-	cb_exit(root, choosen_pack);
+			if (post_ord) cb_enter(f.root), done.insert(f.root);
+			cb_exit(f.root, f.chosen);
+			const bool r = f.ret;
+			open.pop_back();
+			if (open.empty()) ret = r;
+			else open.back().ret &= r;
+			continue;
+		}
+		const nodes& ns = *f.pack;
+		if (f.i == ns.size()) {
+			++f.pack, f.i = 0;
+			continue;
+		}
+		const node& chd = post_ord ? ns[ns.size() - 1 - f.i] : ns[f.i];
+		++f.i;
+		if (done.find(chd) == done.end() || cb_revisit(chd))
+			if (auto r = start(chd); r) open.back().ret &= *r;
+	}
 	return ret;
 }
 
