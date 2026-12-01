@@ -1191,6 +1191,12 @@ private:
 		const;
 	/// head -> its productions
 	using head_prods = std::vector<std::vector<size_t>>;
+	/// Each source production of each head, also a guarded production that
+	/// is off.
+	head_prods source_heads() const;
+	/// source_heads() of a terminal type with an invalid value, which
+	/// find_negation_prefixes() makes before its proofs.
+	head_prods source_heads_ = {};
 	/// True when a literal of ls, or a rule that it reaches through the
 	/// productions of heads, can read the invalid terminal.
 	bool reads_invalid_terminal(const std::vector<lit<C, T>>& ls,

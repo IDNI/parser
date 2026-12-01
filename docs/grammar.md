@@ -361,7 +361,7 @@ g.nt("hi") == nts("hi");
 ### Negation prefix tests
 
 The option `negation-prefix` tests a negated conjunct with a free tail once for each start. It is enabled by default.
-For `~(P R)`, where R accepts each valid string, no prefix of the span can match P.
+For `~(P R)`, where R accepts each valid string, no prefix of the span can match P. In a `char32_t` grammar, a guarded production of R counts also when its guard is off at the load. When such a production can read the invalid terminal, the conjunct keeps the old body.
 The option `conjunct-prefix` does the same for a positive conjunct `(P R)`: a prefix of the span must match P. It is enabled by default.
 A positive conjunct `(A | B R)`, where only some alternatives end in a free tail, gets the same test for those alternatives. The load splits `H => X & (A | B R)` into `H => X & S` with `S => A`, and a setup production `H => X & ~S & P` with the prefix test `P => B`. So one span gets one production, and the tree stays the same.
 An optional tail behind a lookahead, `P [>c R]`, counts as the two alternatives `P` and `P >c R`.

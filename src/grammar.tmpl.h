@@ -981,6 +981,7 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  suffix_index_(std::move(o.suffix_index_)),
 	  suffix_nt_(std::move(o.suffix_nt_)),
 	  suffix_list_(std::move(o.suffix_list_)),
+	  source_heads_(std::move(o.source_heads_)),
 	  prefix_prods_(std::move(o.prefix_prods_)),
 	  prefix_rule_prods_(std::move(o.prefix_rule_prods_)),
 	  prefixes_found_(o.prefixes_found_),
@@ -1537,6 +1538,19 @@ bool grammar<C, T>::accepts_each_string(size_t n) const {
 			}
 		}
 	}
+	// a variant can enable a production that reads the invalid value
+	if constexpr (terminal_traits<T>::has_invalid_value) {
+		for (size_t m : seen) if (m < source_heads_.size())
+			for (size_t p : source_heads_[m])
+				if (!ntsm_by_nt[m].contains(p))
+					for (const lits<C, T>& cj : G[p].second)
+						if (reads_invalid_terminal(cj, source_heads_))
+							return false;
+		// a derived class holds only the productions that are on now
+		for (size_t c : classes)
+			if (cc_fns.is_derived(c) && reads_invalid_terminal(
+				{ lit<C, T>(c, &nts) }, source_heads_)) return false;
+	}
 	auto& ri = regular(lit<C, T>(n, &nts));
 	// a class with no character in the store can still read a value above
 	// U+10FFFF, and then the store misses a string of the tail
@@ -1600,14 +1614,8 @@ void grammar<C, T>::find_negation_prefixes() {
 	for (const auto& [n, kp] : lookahead_prods_)
 		for (const lit<C, T>& l : G[kp.second].second[0])
 			if (l.nt()) look_args.insert(l.n());
-	// each source production of a head, under each guard set
-	head_prods heads;
-	if constexpr (terminal_traits<T>::has_invalid_value) {
-		heads.resize(nts.size());
-		for (size_t q = 0; q != runtime_base_; ++q)
-			if (is_source(q) && G[q].first.nt())
-				heads[G[q].first.n()].push_back(q);
-	}
+	if constexpr (terminal_traits<T>::has_invalid_value)
+		source_heads_ = source_heads();
 	size_t made = 0;
 	const size_t n_source = runtime_base_;
 	for (size_t p = 0; p != n_source; ++p) {
@@ -1642,7 +1650,8 @@ void grammar<C, T>::find_negation_prefixes() {
 			auto head_test = [&](const lits<C, T>& hb) {
 				if (!positive) return false;
 				auto h = strip_free_head(hb);
-				if (!h || reads_invalid_terminal(hb, heads)) return false;
+				if (!h || reads_invalid_terminal(hb, source_heads_))
+					return false;
 				for (const lit<C, T>& l : hb)
 					if (!l.is_null()) { note_rule(l.n()); break; }
 				return add_suffix_test(p, c, *h, body, std::move(uses), made);
@@ -1703,14 +1712,19 @@ void grammar<C, T>::drop_negation_prefixes_of(size_t n) {
 		return true;
 	});
 }
-// The uses of a test hold only the rules that the conjunct names, so the
-// drop of a deeper rule needs its reach.
 template <typename C, typename T>
-void grammar<C, T>::note_suffix_reach(size_t n) {
+typename grammar<C, T>::head_prods grammar<C, T>::source_heads() const {
 	head_prods heads(nts.size());
 	for (size_t q = 0; q != runtime_base_; ++q)
 		if (is_source(q) && G[q].first.nt())
 			heads[G[q].first.n()].push_back(q);
+	return heads;
+}
+// The uses of a test hold only the rules that the conjunct names, so the
+// drop of a deeper rule needs its reach.
+template <typename C, typename T>
+void grammar<C, T>::note_suffix_reach(size_t n) {
+	const head_prods& heads = source_heads_;
 	for (prefix_edit& e : prefix_edits_) {
 		if (!e.positive || !suffix_index_.contains(e.mark)) continue;
 		std::set<size_t> seen;
