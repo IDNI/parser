@@ -70,23 +70,14 @@ _dep_ftxui_field_block() {
 # live beside it, outside the package prefix, and are removed before success.
 _dep_ftxui_producer() {
 	local staging_prefix="$1"
-	local staging work build head
+	local staging work build
 	staging="$(dirname "$staging_prefix")"
 	work="${staging}/work"
 	build="${work}/build"
 	rm -rf "$work"
 	mkdir -p "$work" "$staging_prefix"
-	git init -q "$work" || { rm -rf "$work"; return 1; }
-	git -C "$work" remote add origin "$FTXUI_REPO" || { rm -rf "$work"; return 1; }
-	git -C "$work" fetch -q --depth 1 origin "$FTXUI_COMMIT" \
+	dep_fetch_commit dep-ftxui "$work" "$FTXUI_REPO" "$FTXUI_COMMIT" \
 		|| { rm -rf "$work"; return 1; }
-	git -C "$work" checkout -q FETCH_HEAD || { rm -rf "$work"; return 1; }
-	head="$(git -C "$work" rev-parse HEAD)"
-	if [ "$head" != "$FTXUI_COMMIT" ]; then
-		echo "dep-ftxui: checkout is ${head}, expected ${FTXUI_COMMIT}" >&2
-		rm -rf "$work"
-		return 1
-	fi
 	if ! (cd "$work" && "$DEP_FTXUI_CMAKE" -DPATCH="$FTXUI_SIGNAL_PATCH" \
 			-P "${__devrc_dir}/../cmake/ftxui-apply-patch.cmake"); then
 		echo "dep-ftxui: cannot apply ${FTXUI_SIGNAL_PATCH}" >&2
@@ -166,16 +157,7 @@ esac
 
 FTXUI_REPO="$(dep_var FTXUI_REPO "$FTXUI_DEFAULT_REPO")"
 FTXUI_COMMIT="$(dep_var FTXUI_COMMIT "$FTXUI_DEFAULT_COMMIT")"
-case "$FTXUI_COMMIT" in
-	*[!0-9a-f]*|"")
-		echo "dep-ftxui: FTXUI_COMMIT must be 40 lowercase hex characters, got '${FTXUI_COMMIT}'" >&2
-		exit 2
-		;;
-esac
-if [ "${#FTXUI_COMMIT}" -ne 40 ]; then
-	echo "dep-ftxui: FTXUI_COMMIT must be 40 lowercase hex characters, got '${FTXUI_COMMIT}'" >&2
-	exit 2
-fi
+dep_require_commit dep-ftxui FTXUI_COMMIT "$FTXUI_COMMIT" || exit 2
 FTXUI_JOBS="$(dep_jobs)"
 
 DEP_FTXUI_CMAKE="$(command -v "${CMAKE:-cmake}")" \

@@ -243,6 +243,57 @@ done <<< "$all_keys_before"
 source "$DEP_BUILD_ORIG" || fail "cannot restore dep-build from the baseline"
 __devrc_dir="$PARSER_ROOT/scripts"
 
+# dep_require_commit takes only a full lowercase commit id.
+_commit=0123456789abcdef0123456789abcdef01234567
+dep_require_commit dep-x X_COMMIT "$_commit" \
+	|| fail "dep_require_commit refused a full commit id"
+for _bad in "" "${_commit%?}" "${_commit}0" "${_commit%?}g" \
+		"0123456789ABCDEF0123456789ABCDEF01234567"; do
+	dep_require_commit dep-x X_COMMIT "$_bad" 2> /dev/null \
+		&& fail "dep_require_commit took '${_bad}'"
+done
+
+# dep_fetch_commit exports a local commit, and refuses a missing one.
+_src="$SCRATCH/fetch-src"
+git init -q "$_src" || fail "cannot make the fetch source"
+printf 'tree\n' > "$_src/a.txt"
+git -C "$_src" add a.txt || fail "cannot add to the fetch source"
+git -C "$_src" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
+	commit -q -m x || fail "cannot commit to the fetch source"
+_head="$(git -C "$_src" rev-parse HEAD)"
+dep_fetch_commit dep-x "$SCRATCH/fetch-out" unused "$_head" "$_src" \
+	|| fail "dep_fetch_commit failed on a local commit"
+cmp -s "$_src/a.txt" "$SCRATCH/fetch-out/a.txt" \
+	|| fail "dep_fetch_commit did not export the tree"
+[ ! -e "$SCRATCH/fetch-out/.git" ] || fail "dep_fetch_commit copied the git folder"
+dep_fetch_commit dep-x "$SCRATCH/fetch-none" unused "$_commit" "$_src" 2> /dev/null \
+	&& fail "dep_fetch_commit took a commit that the checkout does not have"
+
+# The tree keeps the committed bytes under the line-end config of Git for
+# Windows, also for a file with the text attribute.
+printf 'lf\n' > "$_src/b.txt"
+printf 'crlf\r\n' > "$_src/c.bin"
+printf 'b.txt text\nc.bin -text\n' > "$_src/.gitattributes"
+git -C "$_src" add b.txt c.bin .gitattributes || fail "cannot add the line-end files"
+git -C "$_src" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
+	commit -q -m y || fail "cannot commit the line-end files"
+_head="$(git -C "$_src" rev-parse HEAD)"
+printf '[core]\n\tautocrlf = true\n\teol = crlf\n' > "$SCRATCH/crlf.gitconfig"
+for _mode in local fetch; do
+	_out="$SCRATCH/fetch-crlf-${_mode}"
+	if [ "$_mode" = local ]; then
+		GIT_CONFIG_SYSTEM="$SCRATCH/crlf.gitconfig" \
+			dep_fetch_commit dep-x "$_out" unused "$_head" "$_src" 2> /dev/null
+	else
+		GIT_CONFIG_SYSTEM="$SCRATCH/crlf.gitconfig" \
+			dep_fetch_commit dep-x "$_out" "$_src" "$_head" 2> /dev/null
+	fi || fail "dep_fetch_commit (${_mode}) failed under core.autocrlf=true"
+	for _f in a.txt b.txt c.bin; do
+		cmp -s "$_src/${_f}" "${_out}/${_f}" \
+			|| fail "dep_fetch_commit (${_mode}) changed the bytes of ${_f}"
+	done
+done
+
 BLOCK_SEMI="$(printf 'dep=demo\nnote=a;b')"
 FAIL_BLOCK="$(printf 'dep=faildep\nsource=abc')"
 EXIT_BLOCK="$(printf 'dep=exitdep\nsource=abc')"
