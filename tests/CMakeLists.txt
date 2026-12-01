@@ -506,6 +506,15 @@ add_test(NAME tau_store_local
 		"${PROJECT_SOURCE_DIR}/cmake/tau-store.cmake"
 		"${CMAKE_CURRENT_BINARY_DIR}")
 
+# Who decides TAU_PARSER_BUILD_SERVE over a series of configures of a fixture
+# project: the rules, or a value the user gave.
+add_test(NAME serve_option
+	COMMAND ${CMAKE_COMMAND} -P
+		"${CMAKE_CURRENT_SOURCE_DIR}/serve-option-self-check.cmake"
+		"${PROJECT_SOURCE_DIR}/cmake/serve-option.cmake"
+		"${CMAKE_CURRENT_BINARY_DIR}"
+		"${CMAKE_GENERATOR}")
+
 # dep_ensure shell bridge: hermetic, fake producer, build-local scratch prefix.
 # Skipped only when bash is unavailable.
 find_program(TAU_TEST_BASH bash NO_CACHE)
