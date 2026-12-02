@@ -116,7 +116,7 @@ public:
 	std::string version;
 
 	line_tls_peer(const std::filesystem::path& certificate,
-		const std::filesystem::path& key)
+		const std::filesystem::path& key, bool ipv6 = false)
 	{
 		if (SSL_CTX_set_min_proto_version(context.native_handle(), TLS1_2_VERSION) != 1) {
 			error = ba::error::operation_not_supported;
@@ -127,9 +127,12 @@ public:
 		context.use_private_key_file(key.string(), ba::ssl::context::pem, error);
 		if (error) return;
 		ws.emplace(io, context);
-		acceptor.open(tcp::v4(), error);
+		acceptor.open(ipv6 ? tcp::v6() : tcp::v4(), error);
 		if (error) return;
-		acceptor.bind({ba::ip::address_v4::loopback(), 0}, error);
+		const ba::ip::address loopback = ipv6
+			? ba::ip::address(ba::ip::address_v6::loopback())
+			: ba::ip::address(ba::ip::address_v4::loopback());
+		acceptor.bind({loopback, 0}, error);
 		if (error) return;
 		acceptor.listen(ba::socket_base::max_listen_connections, error);
 		if (error) return;
