@@ -219,6 +219,13 @@ and then gets shorter by a backspace can lose bytes with no error. On BSD
 and macOS, lines that nobody read yet count for the limit too. So a line
 that the user typed before can make a shorter secret lose bytes.
 
+The REPL fronts ask for a secret with `ask_secret()`. Both fronts refuse a
+secret longer than `secret_max_size` bytes. When the system gives no page
+for the secret, both wipe the bytes, drop the later keys of the question
+and give `out_of_memory`. The FTXUI front reads a secret in a dialog. Each
+key comes as a `std::string` of an FTXUI event, and FTXUI does not wipe
+these strings.
+
 ## The duty of a consumer
 
 - Call `harden_process()` one time at the start, and print its warnings.
