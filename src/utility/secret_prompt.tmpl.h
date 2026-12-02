@@ -204,12 +204,13 @@ inline diagnostics::result<secret_bytes> read_secret(std::string_view prompt,
 	terminal = handle != INVALID_HANDLE_VALUE
 		&& GetConsoleMode(handle, &mode);
 	if (terminal) {
+		guard.emplace(handle, mode);
 		if (!SetConsoleMode(handle, mode & ~DWORD{ ENABLE_ECHO_INPUT })) {
+			guard.reset();
 			r.error(diagnostics::code::io_error,
-				"Cannot turn off the echo of the console");
+				messages::secret_console_echo);
 			return r;
 		}
-		guard.emplace(handle, mode);
 	}
 #else
 	terminal = isatty(STDIN_FILENO);
@@ -217,22 +218,24 @@ inline diagnostics::result<secret_bytes> read_secret(std::string_view prompt,
 		termios saved{};
 		if (tcgetattr(STDIN_FILENO, &saved) != 0) {
 			r.error(diagnostics::code::io_error,
-				"Cannot read the terminal attributes");
+				messages::secret_terminal_mode);
+			return r;
+		}
+		// The handlers come first, so a signal never leaves the echo off.
+		guard.emplace(saved);
+		if (!guard->ok) {
+			guard.reset();
+			r.error(diagnostics::code::io_error,
+				messages::secret_signals_unwatched);
 			return r;
 		}
 		// ICANON stays, so the terminal keeps its line editing.
 		termios quiet = saved;
 		quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
 		if (tcsetattr(STDIN_FILENO, TCSANOW, &quiet) != 0) {
-			r.error(diagnostics::code::io_error,
-				"Cannot turn off the echo of the terminal");
-			return r;
-		}
-		guard.emplace(saved);
-		if (!guard->ok) {
 			guard.reset();
 			r.error(diagnostics::code::io_error,
-				messages::secret_signals_unwatched);
+				messages::secret_terminal_echo);
 			return r;
 		}
 	}

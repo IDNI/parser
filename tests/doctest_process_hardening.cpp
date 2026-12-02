@@ -144,6 +144,7 @@ TEST_CASE("wasm locks no pages and blocks no memory reads") {
 	CHECK_FALSE(r.value().core_dumps_off);
 	CHECK_FALSE(r.value().memory_reads_blocked);
 	CHECK_FALSE(r.value().page_lock_supported);
+	CHECK_FALSE(r.value().dontdump_supported);
 }
 #else
 TEST_CASE("core dumps and memory reads are off") {

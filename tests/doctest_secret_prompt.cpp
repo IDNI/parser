@@ -147,6 +147,17 @@ TEST_SUITE("read_secret from a pipe") {
 		CHECK(again.value().view() == "next");
 	}
 
+	TEST_CASE("a pipe with no line end longer than the limit is an error") {
+		remove_input cleanup;
+		stdin_from(std::string(5000, 'x'));
+		auto r = read_secret("secret: ");
+		CHECK_FALSE(r.has_value());
+		std::ostringstream os;
+		r.report().print(os);
+		CHECK(os.str().find(parser_strings::messages::secret_too_long)
+			!= std::string::npos);
+	}
+
 #ifdef SECRET_PAGES_CAN_FAIL
 	TEST_CASE("no page for the first byte is an error and the line is read") {
 		remove_input cleanup;

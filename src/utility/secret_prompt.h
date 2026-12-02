@@ -17,9 +17,13 @@ namespace idni {
 /// the input. The prompt goes to stderr, then one line end after the
 /// input. A Windows console gives the secret as UTF-8.
 ///
-/// SIGINT, SIGTERM, SIGHUP or SIGQUIT during the read gives the echo
-/// back and the error answer_cancelled. Then the signal acts as the
-/// program set it, so a default action ends the process.
+/// On POSIX, SIGINT, SIGTERM, SIGHUP or SIGQUIT during the read gives the
+/// echo back and the error answer_cancelled. Then the signal acts as the
+/// program set it, so a default action ends the process. On Windows,
+/// Ctrl+C gives the echo back, then the console control handlers of the
+/// program run.
+///
+/// Call it from one thread at a time.
 ///
 /// A stdin that is no terminal is read through the stdio buffer, so the
 /// order with earlier reads stays. That buffer is not wiped, so give a
