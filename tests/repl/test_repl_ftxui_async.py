@@ -2,7 +2,12 @@
 """Exercise asynchronous evaluation in the FTXUI REPL."""
 
 import argparse
+import os
+import select
+import signal
+import subprocess
 import sys
+import termios
 import time
 
 import pexpect
@@ -49,8 +54,8 @@ def input_line(lines):
     return rows[-1] if rows else ""
 
 
-def start_tester(fixture_bin):
-    tester = ReplTester(fixture_bin, "unused", prompt=b"test>")
+def start_tester(fixture_bin, mode="unused"):
+    tester = ReplTester(fixture_bin, mode, prompt=b"test>")
     if not tester.wait_ready():
         tester.close()
         fail("initial prompt did not appear", tester)
@@ -82,6 +87,99 @@ def check_keys_kept(fixture_bin):
             "the keys typed during the evaluation are lost")
     finally:
         tester.close()
+
+
+def check_keys_before_secret_dropped(fixture_bin):
+    """Keys typed before the secret dialog opens reach neither the input
+    line nor the history."""
+    tester = start_tester(fixture_bin)
+    try:
+        start_eval(tester, "slow secret")
+        tester.send("hunter2")
+        if not wait_for(tester,
+                lambda lines: any("Secret:" in line for line in lines)):
+            fail("the secret dialog did not appear", tester)
+        tester.send_text("\x1b")
+        if not wait_for(tester,
+                lambda lines: any("secret: none" in line for line in lines)):
+            fail("the dialog took the keys typed before it", tester)
+        wait_input_line(tester, "test>",
+            "the keys typed before the dialog reached the input line")
+        tester._stabilize(0.3)
+        if any("hunter2" in line for line in tester.render()):
+            fail("the keys typed before the dialog ran as a statement",
+                tester)
+        tester.send_text("\x1b[A")
+        tester._stabilize(0.1)
+        if not tester.get_input_line().endswith("slow secret"):
+            fail("the keys typed before the dialog are in the history",
+                tester)
+    finally:
+        tester.close()
+
+
+def wait_secret_dialog(tester, command):
+    tester.send(command)
+    if not wait_for(tester,
+            lambda lines: any("Secret:" in line for line in lines)):
+        fail("the secret dialog did not appear", tester)
+
+
+def check_no_leaked_key(tester, command):
+    """No key of the dialog time is in the input line, in a statement or in
+    the history."""
+    wait_input_line(tester, "test>",
+        "a key of the dialog time reached the input line")
+    # a statement after the leaked one shows that the loop has no key left
+    tester.send("check")
+    if not wait_for(tester, lambda lines: any("stop: no" == line.strip()
+            for line in lines)):
+        fail("the REPL did not go on after the dialog", tester)
+    wait_input_line(tester, "test>", "the REPL did not come back")
+    if any("leaked" in line for line in tester.render()):
+        fail("a key of the dialog time ran as a statement", tester)
+    tester.send_text("\x1b[A")
+    wait_input_line(tester, "test> check", "Up did not recall the check")
+    tester.send_text("\x1b[A")
+    wait_input_line(tester, "test> " + command,
+        "a key of the dialog time is in the history")
+    # an empty line lets the close of the tester end the REPL
+    tester.send_ctrl("u")
+
+
+def check_queued_keys_dropped(fixture_bin):
+    """A line in the queue of the screen when the dialog opens is dropped."""
+    tester = start_tester(fixture_bin)
+    try:
+        wait_secret_dialog(tester, "queued secret")
+        tester.send_text("\x1b")
+        if not wait_for(tester,
+                lambda lines: any("secret: none" in line for line in lines)):
+            fail("the dialog took the queued keys", tester)
+        check_no_leaked_key(tester, "queued secret")
+    finally:
+        tester.close()
+
+
+def check_keys_after_secret_dropped(fixture_bin):
+    """The keys that came with the secret and its Enter are no part of the
+    secret and are dropped, also more keys than one read takes. With
+    --slow-keys the rest stays in the terminal when the dialog ends, so
+    only the drop at the end of the dialog removes it."""
+    runs = [("unused", "leaked\r"), ("unused", "leaked" * 100 + "\r")]
+    if sys.platform.startswith("linux"):
+        runs.append(("--slow-keys", "leaked" * 100 + "\r"))
+    for mode, rest in runs:
+        tester = start_tester(fixture_bin, mode)
+        try:
+            wait_secret_dialog(tester, "secret")
+            tester.send_text("hunter2\r" + rest)
+            if not wait_for(tester, lambda lines: any(
+                    "secret: 7 bytes, matches" in line for line in lines)):
+                fail("the keys after the Enter changed the secret", tester)
+            check_no_leaked_key(tester, "secret")
+        finally:
+            tester.close()
 
 
 def check_line_typed_during_eval(fixture_bin):
@@ -179,6 +277,117 @@ def check_stop_keeps_keys(fixture_bin):
         tester.close()
 
 
+def wait_stopped(pid):
+    _, status = os.waitpid(pid, os.WUNTRACED)
+    if not os.WIFSTOPPED(status):
+        print("the fixture did not stop", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def fail_plain(message, child):
+    print(message, file=sys.stderr)
+    print(child.before.decode(errors="replace"), file=sys.stderr)
+    raise SystemExit(1)
+
+
+def check_dialog_stop(fixture_bin):
+    """A stop and a continue close the secret dialog, and the keys typed
+    during the stop reach nothing. Guard: dialog_resumed of
+    run_screen_dialog."""
+    tester = start_tester(fixture_bin)
+    try:
+        wait_secret_dialog(tester, "secret")
+        os.kill(tester.child.pid, signal.SIGSTOP)
+        wait_stopped(tester.child.pid)
+        tester.send_text("leaked\r")
+        os.kill(tester.child.pid, signal.SIGCONT)
+        if not wait_for(tester,
+                lambda lines: any("secret: none" in line for line in lines)):
+            fail("a stop and a continue left the dialog open", tester)
+        check_no_leaked_key(tester, "secret")
+    finally:
+        tester.close()
+
+
+def check_dialog_job_stop(fixture_bin):
+    """SIGTSTP to the job of the dialog closes the dialog, because the stop
+    shows the keys typed in it. bash stops and continues the job as a
+    shell does. Guard: dialog_resumed of run_screen_dialog."""
+    child = pexpect.spawn("bash",
+        ["-c", 'set -m; "$0"; sleep 1; fg > /dev/null', fixture_bin],
+        timeout=10, dimensions=(24, 80))
+    try:
+        child.expect_exact(b"test>")
+        child.send(b"secret\r")
+        child.expect_exact(b"Secret:")
+        os.killpg(os.tcgetpgrp(child.child_fd), signal.SIGTSTP)
+        time.sleep(0.3)
+        child.send(b"leaked")
+        child.expect_exact(b"secret: none")
+        child.send(b"quit\r")
+        child.expect_exact(b"Quit.")
+        child.expect(pexpect.EOF)
+    except (pexpect.TIMEOUT, pexpect.EOF) as error:
+        fail_plain("dialog job stop: " + type(error).__name__, child)
+    finally:
+        if child.isalive():
+            child.kill(9)
+
+
+def check_sigterm_ends_repl(fixture_bin):
+    """SIGTERM ends the REPL, also when the evaluation asks after it and
+    when a dialog is open, and it loses no output. Guards: loop_ended_ of
+    post_and_wait and drain_output, and the Exit of the screen below in
+    run_screen_dialog."""
+    for command in ("slow secret", "secret"):
+        tester = start_tester(fixture_bin)
+        try:
+            if command == "secret":
+                wait_secret_dialog(tester, command)
+            else:
+                start_eval(tester, command)
+            os.kill(tester.child.pid, signal.SIGTERM)
+            try:
+                tester.child.expect(pexpect.EOF, timeout=5)
+            except pexpect.TIMEOUT:
+                fail("SIGTERM did not end the REPL: " + command, tester)
+            tester.child.close()
+            if tester.child.exitstatus != 0:
+                fail("SIGTERM broke the end of the REPL: " + command, tester)
+            if b"secret: none" not in tester.child.before:
+                fail("the last output is lost: " + command, tester)
+        finally:
+            tester.close()
+
+
+def check_secret_dialog_ctrl_d(fixture_bin):
+    """Ctrl-D cancels the secret dialog, as in the legacy front. Guard: the
+    CtrlD case of ask_secret_in_dialog."""
+    tester = start_tester(fixture_bin)
+    try:
+        wait_secret_dialog(tester, "secret")
+        tester.send_text("abc\x04")
+        if not wait_for(tester,
+                lambda lines: any("secret: none" in line for line in lines)):
+            fail("Ctrl-D in the secret dialog did not cancel", tester)
+    finally:
+        tester.close()
+
+
+def check_background_drop(fixture_bin):
+    """A background process drops no key and says so. Guard: the
+    in_foreground check of drop_unread_keys."""
+    child = pexpect.spawn(fixture_bin, ["--background-drop"], timeout=10)
+    try:
+        child.expect_exact(b"the keys can stay")
+    except (pexpect.TIMEOUT, pexpect.EOF) as error:
+        print("background drop: " + type(error).__name__, file=sys.stderr)
+        raise SystemExit(1)
+    finally:
+        if child.isalive():
+            child.kill(9)
+
+
 def check_plain_stop(fixture_bin):
     """Ctrl-C stops a loop of the plain REPL, which goes on."""
     child = pexpect.spawn(fixture_bin, ["--plain"], timeout=10,
@@ -239,7 +448,12 @@ def main():
 
     # each check of the keys of an evaluation runs, so a run shows all failures
     failed = []
-    for check in (check_keys_kept, check_line_typed_during_eval,
+    for check in (check_keys_kept, check_keys_before_secret_dropped,
+            check_queued_keys_dropped, check_keys_after_secret_dropped,
+            check_dialog_stop, check_dialog_job_stop,
+            check_sigterm_ends_repl, check_secret_dialog_ctrl_d,
+            check_background_drop,
+            check_line_typed_during_eval,
             check_two_lines_typed_during_eval, check_prompt_after_eval,
             check_stop_keeps_keys):
         try:

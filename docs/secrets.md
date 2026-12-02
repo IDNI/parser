@@ -217,9 +217,28 @@ and macOS, lines that nobody read yet count for the limit too. So a line
 that the user typed before can make a shorter secret lose bytes.
 
 The REPL fronts ask for a secret with `ask_secret()`. Both fronts refuse a
-secret longer than `secret_max_size` bytes. The FTXUI front reads a secret
-in a dialog. Each key comes as a `std::string` of an FTXUI event, and FTXUI
-does not wipe these strings.
+secret longer than `secret_max_size` bytes. On a terminal, the FTXUI front
+reads a secret in a dialog. Each key comes as a `std::string` of an FTXUI
+event. This library wipes its own copies of these strings, also the keys
+that it keeps during an evaluation. FTXUI does not wipe its copies.
+
+The keys typed before the dialog opens go to no statement, not to the
+input line and not to the history. The same holds for the keys behind the
+Enter that closes the dialog, when they came before the close. A key that
+comes before the dialog, and that nobody read yet, is part of the secret.
+A key that comes after the close goes to the input line. When the keys
+behind the Enter can stay, the report holds the warning
+`secret_rest_stays`, also with a value. A process that is not in the
+foreground drops no key, so the warning covers it. The screen can
+show the keys typed during a stop, so a stop and a continue close the
+dialog with `answer_cancelled` before the key that ends the question.
+The dialog catches SIGCONT for this, so a
+SIGCONT handler of the program does not run while the dialog is open.
+When a shell sets the echo on during a
+stop, FTXUI hides the keys again only after that check, so a key of the
+first 15 ms after the continue can show. FTXUI sets the old mode for a
+short time between two screens, so a key typed while a dialog opens or
+closes can show.
 
 ## The duty of a consumer
 

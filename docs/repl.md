@@ -23,4 +23,6 @@ namespace idni;
 
 ## The FTXUI front
 
-An interactive evaluation runs on a worker thread, so the FTXUI loop can show the progress and the live output. The keys typed during an evaluation go to the input line after it, in their order. In pipe mode, the evaluation runs on the thread of the caller.
+An interactive evaluation runs on a worker thread, so the FTXUI loop can show the progress and the live output. The keys typed during an evaluation go to the input line after it, in their order. A secret dialog drops them, and it also drops each key that came before its end and that is no part of the secret. In pipe mode, the evaluation runs on the thread of the caller.
+
+A signal that ends a dialog, for example SIGTERM, also ends the loop of the REPL. When the loop ends during an evaluation, the command gets a stop request, and each later question gives `answer_cancelled`. The REPL ends when the command ends.

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <streambuf>
@@ -157,6 +158,7 @@ private:
 	std::string gutter(size_t row);
 	void apply_eval_result(int result, const std::string& text,
 		int cursor, bool store, bool allow_incomplete);
+	void drop_typed_keys();
 
 	evaluator_t& re_;
 	repl_eval_widget<evaluator_t> eval_widget_;
@@ -170,8 +172,11 @@ private:
 
 	std::string input_text_;     ///< current edit buffer (may be multiline)
 	int         cursor_pos_ = 0; ///< cursor index within input_text_
-	/// The keys typed during an evaluation, for the input after it.
-	std::vector<ftxui::Event> typed_keys_;
+	/// The keys typed during an evaluation, for the input after it. A list
+	/// moves no string, so the wipe of an entry leaves no copy.
+	std::list<ftxui::Event> typed_keys_;
+	/// The loop drops each key around the secret dialog.
+	bool drop_keys_ = false;
 
 	ftxui::ScreenInteractive* screen_ = nullptr;
 };

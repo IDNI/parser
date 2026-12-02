@@ -33,6 +33,7 @@
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_options.hpp>
 #include <ftxui/component/event.hpp>
+#include <ftxui/component/loop.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
 
@@ -41,6 +42,36 @@
 #include "term.h"
 
 namespace idni {
+
+// FTXUI gives no write access to the text of an event.
+inline void wipe_key(const ftxui::Event& e) {
+	const std::string& s = e.input();
+	wipe(reinterpret_cast<std::byte*>(const_cast<char*>(s.data())),
+		s.size());
+}
+
+// Drops the keys that wait in the terminal. False when they can stay: a
+// background process drops none, because they can belong to another program.
+inline bool drop_unread_keys() {
+#if defined(_WIN32)
+	return ::FlushConsoleInputBuffer(::GetStdHandle(STD_INPUT_HANDLE)) != 0;
+#elif defined(__EMSCRIPTEN__)
+	return true;
+#else
+	if (!secret_prompt_detail::in_foreground()) return false;
+	int r;
+	do r = ::tcflush(STDIN_FILENO, TCIFLUSH);
+	while (r != 0 && errno == EINTR);
+	return r == 0;
+#endif
+}
+
+#ifndef _WIN32
+// A stop of FTXUI sets the echo on and off in one task, so a check between
+// two tasks needs the continue to see it.
+inline std::atomic<bool> dialog_resumed{ false };
+inline void on_dialog_resumed(int) { dialog_resumed = true; }
+#endif
 
 inline std::mutex& repl_stream_mutex() {
 	static std::mutex value;
@@ -422,18 +453,30 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 	// A replayed Enter can start the next evaluation, which then keeps the
 	// keys after it.
 	auto replay_typed_keys = [&] {
-		for (const Event& k : std::exchange(typed_keys_, {}))
+		for (const Event& k : std::exchange(typed_keys_, {})) {
 			root->OnEvent(k);
+			wipe_key(k);
+		}
 	};
+	drop_keys_ = false;
 	root = CatchEvent(line, [&](Event e) {
+		const bool typed = e != Event::Custom && !e.is_mouse()
+			&& !e.is_cursor_position() && !e.is_cursor_shape();
+		if (drop_keys_ && typed) {
+			if (e == Event::CtrlC) eval_widget_.request_stop();
+			wipe_key(e);
+			return true;
+		}
 		if (eval_widget_.active()) {
 			if (e == Event::Custom) {
 				eval_widget_.handle_custom_event();
 				if (!eval_widget_.active()) replay_typed_keys();
 			} else if (e == Event::CtrlC) eval_widget_.request_stop();
-			else if (!e.is_mouse() && !e.is_cursor_position()
-					&& !e.is_cursor_shape())
-				typed_keys_.push_back(std::move(e));
+			else if (typed) {
+				// a move leaves the bytes of a short string in e
+				typed_keys_.push_back(e);
+				wipe_key(e);
+			}
 			return true;
 		}
 		// Single-key hook: let the evaluator claim a keypress (e.g. a
@@ -528,6 +571,7 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 
 	screen.Loop(root);
 	eval_widget_.shutdown();
+	drop_typed_keys();
 	screen_ = nullptr;
 	diagnostics::result<int> res;
 	res.report().append(std::move(history_report_));
@@ -666,11 +710,16 @@ void repl_eval_widget<evaluator_t>::drain_output(bool flush_partial) {
 	if (flush_partial && ready.back().second.back() != '\n')
 		ready.back().second += '\n';
 	std::lock_guard<std::mutex> lock(screen_io_mutex_);
+	const auto print = [&] {
+		for (const auto& [is_err, run] : ready)
+			(is_err ? std::cerr : std::cout) << run << std::flush;
+	};
+	// The end of the loop restored the terminal, and a second restore throws.
+	if (loop_ended_) return print();
 	screen_->WithRestoredIO([&] {
 		// Clears rows the previous frame drew below the cursor, not just the current line.
 		std::cout << "\r\033[J";
-		for (const auto& [is_err, run] : ready)
-			(is_err ? std::cerr : std::cout) << run << std::flush;
+		print();
 		// Scrolls past the next frame's stale reset-cursor move so it lands below this text, not on it.
 		const int dimy = screen_->dimy();
 		const size_t dy = dimy > 0 ? static_cast<size_t>(dimy - 1) : 0;
@@ -783,9 +832,15 @@ void repl_ftxui<evaluator_t>::apply_eval_result(int result,
 		clear_input();
 	}
 	if (result == 1) {
-		typed_keys_.clear();
+		drop_typed_keys();
 		screen_->Exit();
 	} else if (screen_) screen_->PostEvent(ftxui::Event::Custom);
+}
+
+template <typename evaluator_t>
+void repl_ftxui<evaluator_t>::drop_typed_keys() {
+	for (const ftxui::Event& k : typed_keys_) wipe_key(k);
+	typed_keys_.clear();
 }
 
 template <typename evaluator_t>
@@ -827,23 +882,76 @@ void repl_ftxui<evaluator_t>::clear() {
 	screen_->WithRestoredIO([] { term::clear(); })();
 }
 
-// A modal dialog below the last output: @p content draws the inside of
-// the box, @p key takes every key and returns true to close. The box needs
-// no alternate screen, which some terminals lack, and its rows clear at the
-// end, so the prompt comes back to its row.
-inline void run_screen_dialog(const std::function<ftxui::Element()>& content,
-	const std::function<bool(const ftxui::Event&)>& key)
+// A modal dialog below the last output, with no alternate screen. @p key
+// returns true to close. With @p drop_rest, the keys that nobody read at
+// the end are dropped. False when they can stay.
+inline bool run_screen_dialog(const std::function<ftxui::Element()>& content,
+	const std::function<bool(const ftxui::Event&)>& key,
+	bool drop_rest = false)
 {
 	using namespace ftxui;
 	auto screen = ScreenInteractive::TerminalOutput();
 	screen.TrackMouse(false);
 	screen.ForceHandleCtrlC(false);
 	Component box = Renderer([&] { return content() | border | center; });
+#ifndef _WIN32
+	// The mode of the dialog.
+	termios held{};
+	struct sigaction resumed{}, old_resumed{};
+	resumed.sa_handler = on_dialog_resumed;
+	sigemptyset(&resumed.sa_mask);
+	resumed.sa_flags = SA_RESTART;
+	dialog_resumed = false;
+	const bool watched = drop_rest
+		&& ::sigaction(SIGCONT, &resumed, &old_resumed) == 0;
+#endif
+	bool closed = false;
+	const auto close = [&] {
+		closed = true;
+		screen.Exit();
+	};
+	// A stop can show the keys typed in it, and a shell can set the echo
+	// on. The dialog then closes with no answer.
+	const auto close_when_shown = [&] {
+#ifndef _WIN32
+		using namespace secret_prompt_detail;
+		if (!drop_rest || closed || (!dialog_resumed && !echo_shown()))
+			return;
+		if (in_foreground()) set_terminal_mode(held);
+		close();
+#endif
+	};
 	Component root = CatchEvent(box, [&](Event e) {
-		if (key(e)) screen.Exit();
+		close_when_shown();
+		// the queue can hold keys behind the key that closes
+		if (!closed && key(e)) close();
+		wipe_key(e);
 		return true;
 	});
-	screen.Loop(root);
+	{
+		Loop loop(&screen, root);
+#ifndef _WIN32
+		::tcgetattr(STDIN_FILENO, &held);
+#endif
+		// FTXUI posts a task each 15 ms, so the check runs without a key.
+		while (!loop.HasQuitted()) {
+			loop.RunOnceBlocking();
+			close_when_shown();
+		}
+	}
+#ifndef _WIN32
+	if (watched) ::sigaction(SIGCONT, &old_resumed, nullptr);
+#endif
+	ScreenInteractive* below = ScreenInteractive::Active();
+	bool dropped = true;
+	// The key thread of the screen below can hold keys that it read before
+	// the drop. Its end puts them into the queue.
+	if (drop_rest && below)
+		below->WithRestoredIO([&] { dropped = drop_unread_keys(); })();
+	else if (drop_rest) dropped = drop_unread_keys();
+	// A signal ended the dialog, so it ends the screen below too.
+	if (!closed && below) below->Exit();
+	return dropped;
 }
 
 template <typename evaluator_t>
@@ -874,7 +982,8 @@ inline diagnostics::result<bool> ask_yes_no_in_dialog(
 		if (e == Event::Character('n') || e == Event::Character('N'))
 			return answer = false, true;
 		if (e == Event::Return) return answer = yes_selected, true;
-		if (e == Event::Escape || e == Event::CtrlC) return true;
+		if (e == Event::Escape || e == Event::CtrlC || e == Event::CtrlD)
+			return true;
 		if (e == Event::ArrowLeft || e == Event::ArrowRight
 				|| e == Event::Tab || e == Event::TabReverse)
 			yes_selected = !yes_selected;
@@ -897,13 +1006,14 @@ inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
 	size_t chars = 0;
 	bool given = false;
 	bool too_long = false;
-	run_screen_dialog([&] {
+	const bool dropped = run_screen_dialog([&] {
 		return vbox({ text(prompt),
 			hbox({ text(std::string(chars, '*')),
 				text(" ") | focusCursorBarBlinking }) });
 	}, [&](const Event& e) {
 		if (e == Event::Return) return given = true, true;
-		if (e == Event::Escape || e == Event::CtrlC) return true;
+		if (e == Event::Escape || e == Event::CtrlC || e == Event::CtrlD)
+			return true;
 		if (too_long) return false;
 		if (e == Event::Backspace) {
 			if (secret.empty()) return false;
@@ -924,7 +1034,9 @@ inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
 			}
 		}
 		return false;
-	});
+	}, true);
+	if (!dropped)
+		r.warning(parser_strings::messages::secret_rest_stays);
 	if (!given) {
 		secret.clear();
 		return r.with_error(diagnostics::code::io_error,
@@ -942,7 +1054,16 @@ diagnostics::result<secret_bytes> repl_ftxui<evaluator_t>::ask_secret(
 {
 	if (!screen_) return read_secret(prompt);
 	diagnostics::result<secret_bytes> r;
-	auto ask = [&] { r = ask_secret_in_dialog(prompt); };
+	auto ask = [&] {
+		// Keys typed before the question are no answer, and a replay
+		// would put the secret into the input line and the history.
+		drop_typed_keys();
+		drop_keys_ = true;
+		r = ask_secret_in_dialog(prompt);
+		// The queue can hold keys from before the dialog, so the drop
+		// ends behind them.
+		screen_->Post([this] { drop_keys_ = false; });
+	};
 	// The nested loop of the dialog suspends this screen itself.
 	if (!eval_widget_.active()) ask();
 	else if (!eval_widget_.run_on_loop(ask))
