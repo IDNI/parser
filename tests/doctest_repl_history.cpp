@@ -593,6 +593,18 @@ TEST_SUITE("repl: ask_secret") {
 		}
 	}
 
+	TEST_CASE("a line longer than the limit is an error and is dropped") {
+		auto ev = run_secret_on("secret.\n"
+			+ std::string(idni::secret_max_size + 1, 'x')
+			+ "\nsecret.\nok\n");
+		REQUIRE(ev.secrets.size() == 2);
+		CHECK_FALSE(ev.secrets[0].has_value());
+		CHECK(ev.errors[0].find(parser_strings::messages::secret_too_long)
+			!= std::string::npos);
+		REQUIRE(ev.secrets[1].has_value());
+		CHECK(*ev.secrets[1] == "ok");
+	}
+
 #ifdef SECRET_PAGES_CAN_FAIL
 	// The line @p secret gives the error with no @p part of it, and the
 	// question after it gets its own line.
@@ -617,6 +629,8 @@ TEST_SUITE("repl: ask_secret") {
 
 	TEST_CASE("no pages for a growth is an error and the REPL goes on") {
 		const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+		// a page over the limit of a secret needs no growth
+		if (page > idni::secret_max_size) return;
 		check_no_pages(std::string(page + 100, 'q'), 2, "qqqq");
 	}
 #endif
