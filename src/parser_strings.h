@@ -255,6 +255,12 @@ struct messages {
 		"The question was closed without an answer";
 	static constexpr sv secret_read_failed     =
 		"Cannot read the secret from stdin";
+	static constexpr sv secret_console_echo    =
+		"Cannot turn off the echo of the console";
+	static constexpr sv secret_terminal_mode   =
+		"Cannot read the terminal attributes";
+	static constexpr sv secret_terminal_echo   =
+		"Cannot turn off the echo of the terminal";
 	static constexpr sv secret_too_long        =
 		"The secret is longer than the limit";
 	static constexpr sv json_int_too_long       =
