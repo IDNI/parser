@@ -261,6 +261,12 @@ struct messages {
 		"Cannot read the terminal attributes";
 	static constexpr sv secret_terminal_echo   =
 		"Cannot turn off the echo of the terminal";
+	static constexpr sv secret_rest_stays      =
+		"The next read can get typed bytes of the secret";
+	static constexpr sv secret_echo_stays      =
+		"The echo of the terminal can stay off";
+	static constexpr sv secret_echo_on         =
+		"The screen can show the secret, because the echo stays on";
 	static constexpr sv secret_too_long        =
 		"The secret is longer than the limit";
 	static constexpr sv json_int_too_long       =
