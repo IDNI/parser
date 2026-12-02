@@ -250,9 +250,12 @@ def check_secret_with_no_pages(fixture_bin):
     """A secret that gets no memory gives out_of_memory at Enter. The keys
     behind the failed one go nowhere, and the REPL goes on. A fixture that
     cannot refuse a page prints "not here"."""
-    long_secret = "k" * (os.sysconf("SC_PAGESIZE") + 1)
-    for command, keys in (("no page", "hunter2"),
-            ("no growth", long_secret + "\x7f\x7fkk")):
+    page = os.sysconf("SC_PAGESIZE")
+    runs = [("no page", "hunter2")]
+    if page <= 4096:
+        # a page over the limit of a secret needs no growth
+        runs.append(("no growth", "k" * (page + 1) + "\x7f\x7fkk"))
+    for command, keys in runs:
         tester = ReplTester(fixture_bin, "unused", prompt=b"test>")
         try:
             if not tester.wait_ready():

@@ -885,9 +885,9 @@ inline diagnostics::result<bool> ask_yes_no_in_dialog(
 	return r.with_value(*answer);
 }
 
-// The dialog of ask_secret. The bytes of each key event go into
-// secret_bytes, and the field shows one star for each character. With no
-// page, the dialog drops each later key, so none goes to the next input.
+// The dialog of ask_secret: one star for each character, the bytes of each
+// key event in secret_bytes. Over secret_max_size bytes, or with no page
+// for a byte, the dialog drops the secret and each later key.
 inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
 	const std::string& prompt)
 {
@@ -896,6 +896,7 @@ inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
 	secret_bytes secret;
 	size_t chars = 0;
 	bool given = false;
+	bool too_long = false;
 	bool no_memory = false;
 	run_screen_dialog([&] {
 		return vbox({ text(prompt),
@@ -904,7 +905,7 @@ inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
 	}, [&](const Event& e) {
 		if (e == Event::Return) return given = true, true;
 		if (e == Event::Escape || e == Event::CtrlC) return true;
-		if (no_memory) return false;
+		if (too_long || no_memory) return false;
 		if (e == Event::Backspace) {
 			if (secret.empty()) return false;
 			// one UTF-8 character: its continuation bytes, then its lead
@@ -922,6 +923,10 @@ inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
 				return false;
 			}
 			++chars;
+			if (secret.size() > secret_max_size) {
+				too_long = true;
+				secret.clear();
+			}
 		}
 		return false;
 	});
@@ -932,6 +937,9 @@ inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
 	}
 	if (no_memory) return r.with_error(diagnostics::code::out_of_memory,
 		parser_strings::messages::secret_out_of_memory);
+	if (too_long) return r.with_error(diagnostics::code::out_of_range,
+		parser_strings::messages::secret_too_long,
+		{ { parser_strings::label::limit, secret_max_size } });
 	return r.with_value(std::move(secret));
 }
 
