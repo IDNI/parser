@@ -118,6 +118,7 @@ const htref bintree<T>::geth(tref h) {
 	if (h == NULL) return htree::null();
 	MC(++geth_calls();)
 	auto lock = write_lock();
+	S().rebuild_marked_index();
 	auto& m = M();
 	auto res = m.find(reinterpret_cast<const bintree*>(h));
 	if (res == m.end()) {
@@ -162,6 +163,7 @@ tref bintree<T>::get(const T& v, tref l, tref r) {
 	// new copy is destroyed and the existing node is returned).
 	auto lock = write_lock();
 	auto& s = S();
+	s.rebuild_marked_index();
 	const bintree* p = s.make(bn);
 	// destroys the new node unless the index takes it, also when the insert
 	// throws (no try/catch: the wasm build has exceptions disabled)
@@ -170,7 +172,7 @@ tref bintree<T>::get(const T& v, tref l, tref r) {
 		const bintree* p;
 		~release() { if (p) s.destroy(p); }
 	} guard{ s, p };
-	auto res = s.index.try_emplace(p, htree::wp());
+	auto res = s.insert(p);
 	if (res.second) guard.p = nullptr;
 	MC(res.second ? ++get_misses() : ++get_hits();)
 	return reinterpret_cast<tref>(res.first->first);
@@ -210,6 +212,11 @@ void bintree<T>::gc(std::unordered_set<tref>& keep) {
 	auto lock = write_lock();
 	// a pause opens under the lock, so this check sees every open pause
 	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
+#ifdef __cpp_exceptions
+	// a gc skips its work while the memory is too low for the rebuild
+	try { S().rebuild_marked_index(); }
+	catch (const std::bad_alloc&) { return; }
+#endif
 	// DBG(dump();)
 	//DBG(htree::dump();)
 
@@ -294,12 +301,12 @@ void bintree<T>::gc(std::unordered_set<tref>& keep) {
 	// slot. Reachable nodes are not touched, so their trefs stay valid.
 	auto& s = S();
 	std::vector<const bintree*> garbage;
-	for (const auto& x : s.index)
+	for (const auto& x : *s.index)
 		if (next.count(x.first->get()) == 0) garbage.push_back(x.first);
 		else keep.insert(x.first->get());
 	s.free_slots.reserve(s.free_slots.size() + garbage.size());
 	for (const bintree* p : garbage) {
-		s.index.erase(p);
+		s.index->erase(p);
 		s.destroy(p);
 	}
 
@@ -420,7 +427,8 @@ std::vector<const bintree<T>*> bintree<T>::V;
 template <typename T>
 bintree<T>::storage::~storage() {
 	// destroy the nodes still alive, then release the blocks
-	for (const auto& x : index) x.first->~bintree();
+	for (const auto& x : *index) x.first->~bintree();
+	for (const auto& x : pending) x.first->~bintree();
 	std::allocator<bintree> a;
 	for (bintree* b : blocks) a.deallocate(b, block_nodes);
 }
@@ -429,9 +437,13 @@ template <typename T>
 const bintree<T>* bintree<T>::storage::make(const bintree& n) {
 	bintree* slot;
 	if (!free_slots.empty()) {
+		// the pop_back() leaves room for the push of destroy()
 		slot = free_slots.back();
 		free_slots.pop_back();
 	} else {
+		// room for the push of destroy() that a destructor of the insert calls
+		if (free_slots.size() == free_slots.capacity())
+			free_slots.reserve(2 * free_slots.size() + 1);
 		if (used_in_last == block_nodes) {
 			// reserve first, so the push_back below cannot throw and
 			// leak the new block
@@ -461,13 +473,62 @@ void bintree<T>::storage::destroy(const bintree* p) {
 }
 
 template <typename T>
+std::pair<typename bintree<T>::index_t::iterator, bool>
+	bintree<T>::storage::insert(const bintree* p)
+{
+#ifdef __cpp_exceptions
+	try {
+		return index->try_emplace(p, htree::wp());
+	} catch (const std::bad_alloc&) {
+		recover_index(p);
+		throw;
+	}
+#else
+	return index->try_emplace(p, htree::wp());
+#endif
+}
+
+// A growth in place frees the buckets before it allocates the new ones, so a
+// failed growth leaves the values with no buckets and p as the last value.
+template <typename T>
+void bintree<T>::storage::recover_index(const bintree* p) noexcept {
+	// a failed add of the value leaves the index valid
+	if (index->empty() || index->values().back().first != p) return;
+	auto values = std::move(*index).extract();
+	values.pop_back();
+#ifdef __cpp_exceptions
+	try {
+#endif
+		// the broken map keeps a bucket count, so only a new map rebuilds
+		auto rebuilt = std::make_unique<index_t>();
+		rebuilt->replace(std::move(values));
+		index.swap(rebuilt);
+#ifdef __cpp_exceptions
+	} catch (...) {
+		// the extracted map is empty, so a read finds nothing in it
+		pending = std::move(values);
+		index_marked = true;
+	}
+#endif
+}
+
+template <typename T>
+void bintree<T>::storage::rebuild_marked_index() {
+	if (!index_marked) return;
+	auto rebuilt = std::make_unique<index_t>();
+	rebuilt->replace(std::move(pending));
+	index.swap(rebuilt);
+	index_marked = false;
+}
+
+template <typename T>
 typename bintree<T>::storage& bintree<T>::S() {
 	static storage s;
 	return s;
 }
 
 template <typename T>
-typename bintree<T>::index_t& bintree<T>::M() { return S().index; }
+typename bintree<T>::index_t& bintree<T>::M() { return *S().index; }
 
 template <typename T>
 size_t& bintree<T>::get_hits() {
@@ -488,16 +549,16 @@ size_t& bintree<T>::geth_calls() {
 }
 
 template <typename T>
-size_t bintree<T>::node_count() { return M().size(); }
+size_t bintree<T>::node_count() { return S().node_count(); }
 
 template <typename T>
 typename bintree<T>::store_counts bintree<T>::store_stats() {
 	std::shared_lock lock(mutex());
 	const auto& s = S();
 	store_counts c;
-	c.entries = s.index.size();
-	c.buckets = s.index.bucket_count();
-	c.load_factor = s.index.load_factor();
+	c.entries = s.node_count();
+	c.buckets = s.index->bucket_count();
+	c.load_factor = s.index->load_factor();
 	c.chunks = s.blocks.size();
 	c.capacity = s.blocks.size() * storage::block_nodes;
 	c.free = s.free_slots.size();

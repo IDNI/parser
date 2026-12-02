@@ -4,6 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 
 #include "init_test.h"
+#include "failing_new.h"
 
 #include <atomic>
 #include <chrono>
@@ -1538,4 +1539,171 @@ TEST_SUITE("tree-lock option") {
 		CHECK( bound );
 	}
 #endif
+}
+
+// A node type of its own, so the index holds only the nodes of this case.
+enum class index_growth_node : uint32_t {};
+
+struct index_growth_store : bintree<index_growth_node> {
+	using bintree<index_growth_node>::M;
+};
+
+enum class index_border_node : uint32_t {};
+
+struct index_border_store : bintree<index_border_node> {
+	using bintree<index_border_node>::M;
+};
+
+enum class index_marked_node : uint32_t {};
+
+struct index_marked_store : bintree<index_marked_node> {
+	using bintree<index_marked_node>::M;
+	using bintree<index_marked_node>::S;
+};
+
+enum class slot_reuse_node : uint32_t {};
+
+struct slot_reuse_store : bintree<slot_reuse_node> {
+	using bintree<slot_reuse_node>::S;
+};
+
+TEST_SUITE("node index") {
+
+	TEST_CASE("a failed allocation in a node insert keeps the index usable") {
+		using N = index_growth_node;
+		using tree = lcrs_tree<N>;
+		const tref first = tree::get(N{ 0 });
+		size_t failures = 0;
+		for (uint32_t v = 1; v < 5000; ++v) {
+			INFO((std::string("node value ") + std::to_string(v)));
+			bool failed = false;
+			// fail the first, the second or the third allocation of the insert
+			for (std::size_t nth = 1; nth <= 3; ++nth) {
+				failed = false;
+				{
+					allocation_scope allocations(nth);
+					try { tree::get(N{ v }); }
+					catch (const std::bad_alloc&) { failed = true; }
+				}
+				if (!failed) break;
+				++failures;
+				// a node that the failed insert destroyed is not in the index
+				REQUIRE( bintree<N>::node_count() == v );
+				const auto& index = index_growth_store::M();
+				for (const auto& x : index)
+					REQUIRE( index.find(x.first) != index.end() );
+				REQUIRE( tree::get(N{ 0 }) == first );
+			}
+			tref t = tree::get(N{ v });
+			REQUIRE( tree::get(t).value == N{ v } );
+			REQUIRE( bintree<N>::node_count() == size_t{ v } + 1 );
+		}
+		CHECK( failures > 0 );
+	}
+
+	TEST_CASE("a failed allocation at the exact capacity of the index") {
+		using N = index_border_node;
+		using tree = lcrs_tree<N>;
+		const auto capacity = [] {
+			const auto& index = index_border_store::M();
+			return static_cast<size_t>(static_cast<float>(
+				index.bucket_count()) * index.max_load_factor());
+		};
+		uint32_t v = 0;
+		while (v < 1000 || index_border_store::M().size() < capacity())
+			tree::get(N{ v++ });
+		REQUIRE( index_border_store::M().size() == capacity() );
+		const tref first = tree::get(N{ 0 });
+		size_t failures = 0;
+		// fail each allocation of the next insert in turn, up to its success
+		for (std::size_t nth = 1; nth <= 16; ++nth) {
+			INFO((std::string("failed allocation ") + std::to_string(nth)));
+			bool failed = false;
+			{
+				allocation_scope allocations(nth);
+				try { tree::get(N{ v }); }
+				catch (const std::bad_alloc&) { failed = true; }
+			}
+			if (!failed) break;
+			++failures;
+			REQUIRE( bintree<N>::node_count() == v );
+			const auto& index = index_border_store::M();
+			for (const auto& x : index)
+				REQUIRE( index.find(x.first) != index.end() );
+			REQUIRE( tree::get(N{ 0 }) == first );
+		}
+		CHECK( failures > 0 );
+		tref t = tree::get(N{ v });
+		REQUIRE( tree::get(t).value == N{ v } );
+		REQUIRE( bintree<N>::node_count() == size_t{ v } + 1 );
+	}
+
+	TEST_CASE("a marked index gives its nodes to a read and to the next write") {
+		using N = index_marked_node;
+		using tree = lcrs_tree<N>;
+		auto& s = index_marked_store::S();
+		const auto capacity = [] {
+			const auto& index = index_marked_store::M();
+			return static_cast<size_t>(static_cast<float>(
+				index.bucket_count()) * index.max_load_factor());
+		};
+		uint32_t v = 0;
+		while (v < 1000 || index_marked_store::M().size() < capacity())
+			tree::get(N{ v++ });
+		const tref first = tree::get(N{ 0 });
+		// each allocation fails, so the growth and the rebuild of the
+		// index after it fail
+		bool failed = false;
+		fail_on_new = true;
+		try { tree::get(N{ v }); }
+		catch (const std::bad_alloc&) { failed = true; }
+		fail_on_new = false;
+		REQUIRE( failed );
+		REQUIRE( s.index_marked );
+		CHECK( index_marked_store::M().empty() );
+		CHECK( s.pending.size() == v );
+		CHECK( bintree<N>::node_count() == v );
+		// the rebuild of the next write can fail too, and the nodes stay
+		failed = false;
+		fail_on_new = true;
+		try { tree::get(N{ v }); }
+		catch (const std::bad_alloc&) { failed = true; }
+		fail_on_new = false;
+		REQUIRE( failed );
+		REQUIRE( s.index_marked );
+		CHECK( bintree<N>::node_count() == v );
+		// a read of a node finds the node of the store again
+		CHECK( tree::get(N{ 0 }) == first );
+		REQUIRE_FALSE( s.index_marked );
+		CHECK( s.pending.empty() );
+		const auto& index = index_marked_store::M();
+		CHECK( index.size() == v );
+		for (const auto& x : index)
+			REQUIRE( index.find(x.first) != index.end() );
+		// the next write adds a node
+		tref t = tree::get(N{ v });
+		REQUIRE( tree::get(t).value == N{ v } );
+		CHECK( bintree<N>::node_count() == size_t{ v } + 1 );
+	}
+
+	TEST_CASE("a reuse of a collected slot allocates nothing") {
+		using N = slot_reuse_node;
+		using tree = lcrs_tree<N>;
+		auto& s = slot_reuse_store::S();
+		tree::get(N{ 0 });
+		bintree<N>::gc();
+		REQUIRE( bintree<N>::node_count() == 0 );
+		REQUIRE( s.free_slots.size() == 1 );
+		REQUIRE( s.free_slots.size() == s.free_slots.capacity() );
+		bool failed = false;
+		tref t = nullptr;
+		fail_on_new = true;
+		try { t = tree::get(N{ 1 }); }
+		catch (const std::bad_alloc&) { failed = true; }
+		fail_on_new = false;
+		REQUIRE_FALSE( failed );
+		CHECK( tree::get(t).value == N{ 1 } );
+		CHECK( bintree<N>::node_count() == 1 );
+		CHECK( s.free_slots.empty() );
+	}
 }
