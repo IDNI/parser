@@ -35,8 +35,10 @@ These guards cover the copy in `secret_bytes` only:
 
 ## What it does not stop
 
-- root, and a debugger or a memory read by another process of the same
-  user when the program does not call `harden_process()`.
+- root.
+- a debugger or a memory read by another process of the same user, when
+  the program does not call `harden_process()` or when
+  `memory_reads_blocked` is false. On macOS it is always false.
 - hibernation. The system writes the locked pages to disk too.
 - each copy of the secret outside `secret_bytes`: the text that the caller
   gives to the constructor, the input buffers, the network buffers and the
