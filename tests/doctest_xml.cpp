@@ -1896,3 +1896,29 @@ TEST_SUITE("xml exclusive canonicalization") {
 		CHECK(exclusive_canonical(r, o) == "<r><?p data?></r>");
 	}
 }
+
+TEST_SUITE("xml read builds the shaped tree") {
+	// A read with no shaping in the build makes the raw tree and a shaped
+	// copy, as a parse and a shaping of a text of the same form do.
+	TEST_CASE("a read adds fewer store nodes than a parse and a shaping") {
+		using ptree = xml_parser::tree;
+		ptree::gc_pause pause;
+		auto entries = [] { return ptree::store_stats().entries; };
+		const std::string a =
+			"<qread x=\"1\">\n  <qitem>alpha beta</qitem>\n</qread>\n";
+		const std::string b =
+			"<zdone y=\"2\">\n  <zpart>gamma delt</zpart>\n</zdone>\n";
+		size_t before = entries();
+		REQUIRE(read(a).has_value());
+		const size_t by_read = entries() - before;
+		auto& p = xml_parser::instance();
+		before = entries();
+		auto r = p.parse(b.data(), b.size());
+		REQUIRE(r.found);
+		REQUIRE(r.get_shaped_tree2() != nullptr);
+		const size_t by_parse = entries() - before;
+		CAPTURE(by_read);
+		CAPTURE(by_parse);
+		CHECK(by_read < by_parse);
+	}
+}
