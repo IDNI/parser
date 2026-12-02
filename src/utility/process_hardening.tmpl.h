@@ -102,10 +102,14 @@ inline LONG WINAPI end_without_report(EXCEPTION_POINTERS* e) {
 
 // A fail-fast crash skips the exception filter, so its report holds no heap.
 inline bool turn_off_error_reports() {
-	::SetErrorMode(::GetErrorMode() | SEM_FAILCRITICALERRORS
-		| SEM_NOGPFAULTERRORBOX);
+	constexpr UINT no_boxes = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX;
+	// Both calls give the old value and no error, so a second call checks.
+	::SetErrorMode(::GetErrorMode() | no_boxes);
 	::SetUnhandledExceptionFilter(end_without_report);
-	return ::WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) == S_OK;
+	const bool set = (::GetErrorMode() & no_boxes) == no_boxes
+		&& ::SetUnhandledExceptionFilter(end_without_report)
+			== end_without_report;
+	return ::WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) == S_OK && set;
 }
 #endif
 
@@ -172,7 +176,8 @@ inline diagnostics::result<hardening_result> harden_process() {
 	h.core_dumps_off = h.core_dumps_off && h.memory_reads_blocked;
 #elif defined(__APPLE__)
 	// Stops a debugger attach only, so memory reads stay open.
-	if (!d::traced()) ::ptrace(PT_DENY_ATTACH, 0, nullptr, 0);
+	if (d::traced() || ::ptrace(PT_DENY_ATTACH, 0, nullptr, 0) != 0)
+		r.warning(messages::debugger_attach_stays_open);
 #endif
 #endif
 	d::probe_secret_pages(h);

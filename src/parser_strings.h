@@ -350,6 +350,8 @@ struct messages {
 		"Could not turn off core dumps";
 	static constexpr sv memory_reads_stay_open =
 		"Other processes can read the memory of this process";
+	static constexpr sv debugger_attach_stays_open =
+		"Could not refuse the attach of a debugger";
 	static constexpr sv page_lock_unsupported  =
 		"Could not lock the secret pages in memory";
 	static constexpr sv dontdump_unsupported   =
