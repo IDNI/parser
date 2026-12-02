@@ -11,9 +11,9 @@ namespace idni {
 /// What harden_process() did on this system. A false field means the
 /// system refused it or has no such call, so a program can warn.
 struct hardening_result {
-	/// No core dump of this process: RLIMIT_CORE 0 on POSIX. On Windows,
-	/// a crash ends the process before Windows Error Reporting runs, and
-	/// a report holds no heap. No setting outside the process changes.
+	/// No core dump of this process: RLIMIT_CORE 0 on POSIX. On Linux also
+	/// PR_SET_DUMPABLE 0, because the kernel does not apply RLIMIT_CORE to
+	/// a pipe in core_pattern. docs/secrets.md gives the Windows steps.
 	bool core_dumps_off = false;
 	/// Other processes of the same user cannot open the memory. Always
 	/// false on macOS, because PT_DENY_ATTACH stops only a debugger attach.

@@ -168,6 +168,8 @@ inline diagnostics::result<hardening_result> harden_process() {
 #endif
 #if defined(__linux__)
 	h.memory_reads_blocked = ::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0;
+	// A pipe in core_pattern ignores RLIMIT_CORE; only dumpable 0 stops it.
+	h.core_dumps_off = h.core_dumps_off && h.memory_reads_blocked;
 #elif defined(__APPLE__)
 	// Stops a debugger attach only, so memory reads stay open.
 	if (!d::traced()) ::ptrace(PT_DENY_ATTACH, 0, nullptr, 0);
