@@ -47,13 +47,17 @@ void* allocate(std::size_t n) noexcept {
 
 // A test log that ends in a hang names the last line. Call it with
 // count_new off: the line uses no operator new.
-void sweep_line(const char* what, std::size_t nth, std::size_t calls) {
+[[maybe_unused]] void sweep_line(const char* what, std::size_t nth,
+	std::size_t calls)
+{
 	std::fprintf(stderr, "%s: nth %zu, calls %zu\n", what, nth, calls);
 	std::fflush(stderr);
 }
 
 // A string literal in a doctest message prints as an address here.
-std::string sweep_stop(const char* what, std::size_t nth, std::size_t calls) {
+[[maybe_unused]] std::string sweep_stop(const char* what, std::size_t nth,
+	std::size_t calls)
+{
 	return std::string("no end of the ") + what + ": nth "
 		+ std::to_string(nth) + ", calls of the last run "
 		+ std::to_string(calls);
