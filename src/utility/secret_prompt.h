@@ -25,9 +25,14 @@ namespace idni {
 /// order with earlier reads stays. That buffer is not wiped, so give a
 /// secret through a terminal where the memory matters.
 ///
+/// A line longer than @p max_size bytes gives the error secret_too_long
+/// with the limit in label::limit. The rest of that line is read and
+/// dropped, so it does not reach the next read.
+///
 /// No page for the secret gives the error out_of_memory after the line
 /// end, with the bytes wiped.
-diagnostics::result<secret_bytes> read_secret(std::string_view prompt);
+diagnostics::result<secret_bytes> read_secret(std::string_view prompt,
+	size_t max_size = 4096);
 
 } // namespace idni
 
