@@ -74,8 +74,14 @@ bool core_dumps_and_reads_off() {
 
 bool one_warning_per_false_field() {
 	auto r = harden_process();
-	return r.has_value()
-		&& warning_count(r.report()) == false_fields(r.value());
+	if (!r.has_value()) return false;
+	const size_t more = warning_count(r.report()) - false_fields(r.value());
+#ifdef __APPLE__
+	// A traced process gets a warning for PT_DENY_ATTACH, with no field.
+	return more <= 1;
+#else
+	return more == 0;
+#endif
 }
 
 #ifdef _WIN32

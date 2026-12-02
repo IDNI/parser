@@ -7,25 +7,37 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <new>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 #include "utility/secret_prompt.h"
 
 #if defined(__linux__) || defined(__APPLE__)
+#	include <cerrno>
 #	include <csignal>
 #	include <cstdlib>
 #	include <fcntl.h>
 #	include <poll.h>
 #	include <sstream>
 #	include <sys/ioctl.h>
+#	include <sys/resource.h>
 #	include <pthread.h>
 #	include <sys/wait.h>
 #	include <termios.h>
 #	include <thread>
 #	include <unistd.h>
 #	define SECRET_PROMPT_PTY_TESTS 1
+#endif
+#ifdef __linux__
+#	include <cstddef>
+#	include <linux/filter.h>
+#	include <linux/seccomp.h>
+#	include <sys/prctl.h>
+#	include <sys/syscall.h>
 #endif
 
 using namespace idni;
@@ -124,6 +136,20 @@ TEST_SUITE("read_secret from a pipe") {
 		CHECK(again.value().view() == "next");
 	}
 
+	TEST_CASE("a local copy of a secret byte is wiped at its end") {
+		using copy = secret_prompt_detail::wiped<char[8]>;
+		alignas(copy) unsigned char storage[sizeof(copy)];
+		// volatile, so the writes and the reads stay around the end
+		volatile unsigned char* bytes = storage;
+		copy* c = ::new (static_cast<void*>(storage)) copy;
+		for (size_t i = 0; i != sizeof(copy); ++i) bytes[i] = 'S';
+		c->~copy();
+		bool zero = true;
+		for (size_t i = 0; i != sizeof(copy); ++i)
+			zero = zero && bytes[i] == 0;
+		CHECK(zero);
+	}
+
 	TEST_CASE("a pipe with no line end longer than the limit is an error") {
 		remove_input cleanup;
 		stdin_from(std::string(5000, 'x'));
@@ -218,6 +244,78 @@ bool cancelled(const diagnostics::result<secret_bytes>& r) {
 }
 
 volatile std::sig_atomic_t program_saw_sigint = 0;
+volatile std::sig_atomic_t program_saw_signal = 0;
+
+bool has_message(const diagnostics::result<secret_bytes>& r,
+	std::string_view message)
+{
+	std::ostringstream os;
+	r.report().print(os);
+	return os.str().find(message) != std::string::npos;
+}
+
+bool write_all(int fd, const std::string& text) {
+	for (size_t done = 0; done < text.size();) {
+		const ssize_t n = ::write(fd, text.data() + done,
+			text.size() - done);
+		if (n <= 0) return false;
+		done += static_cast<size_t>(n);
+	}
+	return true;
+}
+
+// The exit code of a child that reads a line of @p size bytes with the
+// limit @p max_size: 0 for the whole line, 1 for secret_too_long. The
+// terminal has the mode flags @p input_off and @p local_off off.
+int exit_code_of_line(size_t size, size_t max_size, tcflag_t input_off = 0,
+	tcflag_t local_off = 0, const std::string& end = "\n")
+{
+	pty_child c;
+	start_on_pty(c, [=] {
+		termios mode{};
+		if (::tcgetattr(STDIN_FILENO, &mode) != 0) return 4;
+		mode.c_iflag &= ~input_off;
+		mode.c_lflag &= ~local_off;
+		if (::tcsetattr(STDIN_FILENO, TCSANOW, &mode) != 0) return 5;
+		auto r = read_secret("secret: ", max_size);
+		if (r.has_value())
+			return r.value().view() == std::string(size, 'x') ? 0 : 2;
+		return has_message(r, parser_strings::messages::secret_too_long)
+			? 1 : 3;
+	});
+	REQUIRE(wait_for_echo_off(c.master));
+	REQUIRE(write_all(c.master, std::string(size, 'x') + end));
+	const int status = wait_for(c);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+#ifdef __linux__
+#ifdef __NR_fcntl64
+constexpr int fcntl_call = __NR_fcntl64;
+#else
+constexpr int fcntl_call = __NR_fcntl;
+#endif
+
+// From here on, the kernel refuses each system call @p call whose argument
+// @p index is @p value.
+bool refuse_call(int call, unsigned index, int value) {
+	const auto arg = static_cast<unsigned>(offsetof(seccomp_data, args))
+		+ index * 8;
+	sock_filter code[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
+			static_cast<unsigned>(call), 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
+			static_cast<unsigned>(value), 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	sock_fprog program{ static_cast<unsigned short>(std::size(code)), code };
+	return ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+		&& ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
+}
+#endif
 
 } // namespace
 
@@ -298,5 +396,108 @@ TEST_SUITE("read_secret from a terminal") {
 		CHECK(WTERMSIG(status) == SIGINT);
 		CHECK(echo_on(c.master));
 	}
+
+	TEST_CASE("SIGTERM, SIGHUP and SIGQUIT cancel and reach the program") {
+		for (int sig : { SIGTERM, SIGHUP, SIGQUIT }) {
+			CAPTURE(sig);
+			pty_child c;
+			start_on_pty(c, [sig] {
+				std::signal(sig, [](int s) { program_saw_signal = s; });
+				auto r = read_secret("secret: ");
+				return cancelled(r) && echo_on(STDIN_FILENO)
+					&& program_saw_signal == sig ? 0 : 1;
+			});
+			REQUIRE(wait_for_echo_off(c.master));
+			REQUIRE(::kill(c.pid, sig) == 0);
+			const int status = wait_for(c);
+			REQUIRE(WIFEXITED(status));
+			CHECK(WEXITSTATUS(status) == 0);
+		}
+	}
+
+	TEST_CASE("SIGTERM, SIGHUP and SIGQUIT end the process with the echo") {
+		for (int sig : { SIGTERM, SIGHUP, SIGQUIT }) {
+			CAPTURE(sig);
+			pty_child c;
+			start_on_pty(c, [sig] {
+				// SIGQUIT writes no core file here
+				const rlimit no_core{ 0, 0 };
+				if (::setrlimit(RLIMIT_CORE, &no_core) != 0) return 3;
+				std::signal(sig, SIG_DFL);
+				(void)read_secret("secret: ");
+				return 2;
+			});
+			REQUIRE(wait_for_echo_off(c.master));
+			REQUIRE(::kill(c.pid, sig) == 0);
+			const int status = wait_for(c);
+			REQUIRE(WIFSIGNALED(status));
+			CHECK(WTERMSIG(status) == sig);
+			CHECK(echo_on(c.master));
+		}
+	}
+
+	TEST_CASE("the limit of the caller stays when it is lower") {
+		CHECK(exit_code_of_line(100, 100) == 0);
+		CHECK(exit_code_of_line(101, 100) == 1);
+	}
+
+#ifdef __linux__
+	TEST_CASE("a line that the terminal can cut is an error") {
+		const size_t whole = 4094;
+		CHECK(exit_code_of_line(whole, 4096) == 0);
+		CHECK(exit_code_of_line(whole + 1, 4096) == 1);
+		CHECK(exit_code_of_line(4200, 4096) == 1);
+		// a CR that the terminal keeps is a byte of the line too
+		CHECK(exit_code_of_line(4093, 4096, ICRNL, 0, "\r\n") == 0);
+		CHECK(exit_code_of_line(4094, 4096, ICRNL, 0, "\r\n") == 1);
+	}
+
+	TEST_CASE("a terminal with no line mode cuts no line") {
+		CHECK(exit_code_of_line(4096, 4096, 0, ICANON) == 0);
+		CHECK(exit_code_of_line(4097, 4096, 0, ICANON) == 1);
+	}
+
+	TEST_CASE("a handler that cannot be set fails the read with the echo on") {
+		pty_child c;
+		start_on_pty(c, [] {
+			for (int sig : { SIGINT, SIGHUP }) std::signal(sig, SIG_IGN);
+			if (!refuse_call(__NR_rt_sigaction, 0, SIGTERM)) return 3;
+			auto r = read_secret("secret: ");
+			// SIGINT comes before the refused signal, SIGHUP after it
+			for (int sig : { SIGINT, SIGHUP }) {
+				struct sigaction now{};
+				if (::sigaction(sig, nullptr, &now) != 0) return 4;
+				if (now.sa_handler != SIG_IGN) return 5;
+			}
+			return !r.has_value() && has_message(r,
+					parser_strings::messages::secret_signals_unwatched)
+				&& echo_on(STDIN_FILENO) ? 0 : 1;
+		});
+		const int status = wait_for(c);
+		REQUIRE(WIFEXITED(status));
+		CHECK(WEXITSTATUS(status) == 0);
+	}
+
+	TEST_CASE("a wake pipe that cannot be made fails the read") {
+		for (int refused : { -1, F_GETFL, F_SETFD, F_SETFL }) {
+			CAPTURE(refused);
+			pty_child c;
+			start_on_pty(c, [refused] {
+				// -1: no new descriptor, so there is no pipe
+				const rlimit none{ 0, 0 };
+				if (refused < 0 ? ::setrlimit(RLIMIT_NOFILE, &none) != 0
+						: !refuse_call(fcntl_call, 1, refused))
+					return 3;
+				auto r = read_secret("secret: ");
+				return !r.has_value() && has_message(r,
+						parser_strings::messages::secret_signals_unwatched)
+					&& echo_on(STDIN_FILENO) ? 0 : 1;
+			});
+			const int status = wait_for(c);
+			REQUIRE(WIFEXITED(status));
+			CHECK(WEXITSTATUS(status) == 0);
+		}
+	}
+#endif
 }
 #endif

@@ -55,21 +55,24 @@ Windows the limit is the working set of the process.
 
 ## The process
 
-`harden_process()` (src/utility/process_hardening.h) turns core dumps off
-and blocks memory reads by other processes of the same user
-(`PR_SET_DUMPABLE` 0 on Linux, the access list on Windows). On macOS it
-stops only a debugger attach. The library gives the call, and a consumer
-calls it one time at its start and prints its warnings. The program `tgf`
-does not call `harden_process()`.
+`harden_process()` (src/utility/process_hardening.h) tries to turn core
+dumps off and to block memory reads by other processes of the same user
+(`PR_SET_DUMPABLE` 0 on Linux, the access list on Windows). Each step can
+fail. A field of the result is then false, and the report holds a warning.
+On Linux, a debugger that is attached before the call keeps its access.
+On macOS the call stops only a debugger attach. Each other POSIX system
+gets only `RLIMIT_CORE` 0. WebAssembly gets no guard. The library gives
+the call, and a consumer calls it one time at its start and prints its
+warnings. The program `tgf` does not call `harden_process()`.
 
 On Windows, a crash ends the process before Windows Error Reporting
-runs, and a report holds no heap. No setting outside the process
-changes. The access list of the process denies the read, write, thread,
-handle and access list rights, and the owner gets no implicit right to
-change the list. An administrator with the debug privilege can still
-read the memory. The call also replaces the unhandled exception filter
-of the whole program and adds two flags to its error mode. A filter that
-the program sets later takes the place of this one.
+runs. A fail-fast crash skips this step, but a report holds no heap. No
+setting outside the process changes. The access list of the process denies
+the read, write, thread, handle and access list rights, and the owner gets
+no implicit right to change the list. An administrator with the debug
+privilege can still read the memory. The call also replaces the unhandled
+exception filter of the whole program and adds two flags to its error
+mode. A filter that the program sets later takes the place of this one.
 
 On macOS, `PT_DENY_ATTACH` stops a debugger attach, not each read, so
 `memory_reads_blocked` is always false and the program warns. A process
@@ -83,24 +86,40 @@ terminal with the echo off, past the stdio buffer. A stdin that is no
 terminal is read through the stdio buffer, and that buffer is not wiped.
 The line buffer of the terminal driver in the kernel is not wiped either.
 
-A stdin that is no terminal reads one line as it is, so the order with
-earlier reads stays. Give a secret through a terminal where the memory
-matters. The line end is dropped, and the value is empty at the end of
-the input. The prompt goes to stderr, then one line end after the input.
-A Windows console gives the secret as UTF-8.
+A stdin that is no terminal reads one line, and the order with earlier
+reads stays. Give a secret through a terminal where the memory matters.
+LF ends the line. A CR right before the LF or before the end of the input
+is dropped too. Each other byte is part of the secret. The value is empty
+at the end of the input. The prompt goes to stderr, then one line end
+after the input. A Windows console gives the secret as UTF-8.
 
-On POSIX, SIGINT, SIGTERM, SIGHUP or SIGQUIT during the read gives the
-echo back and the error `answer_cancelled`. Then the signal acts as the
-program set it, so a default action ends the process. On Windows, Ctrl+C
-gives the echo back, then the console control handlers of the program
-run. The signal state is global, so call `read_secret()` from one thread
-at a time.
+On a POSIX terminal, SIGINT, SIGTERM, SIGHUP or SIGQUIT during the read
+gives the echo back and the error `answer_cancelled`. This is also true
+for a signal that the program ignores. Then the signal acts as the
+program set it, so a default action ends the process. A read of a pipe
+sets no signal handler. On Windows, Ctrl+C gives the echo back, then the
+console control handlers of the program run. When the process goes on,
+the read gives `answer_cancelled`. When a handler cannot be set, the read
+fails before the echo goes off. The signal state is global, so call
+`read_secret()` from one thread at a time.
 
 A line longer than the maximum length gives the error `secret_too_long`
 with the limit in `label::limit`. The rest of that line is read and
-dropped, so it does not reach the next read.
-`read_secret()` refuses a line longer than its maximum length, so a pipe
-with no line end cannot fill the locked memory.
+dropped, so it does not reach the next read. So a pipe with no line end
+cannot fill the locked memory.
+
+A terminal can cut a long line. So `read_secret()` also refuses each line
+that has the size of the system limit or more:
+
+| System | Limit | Source |
+|---|---|---|
+| Linux | 4095 bytes | termios(3) |
+| Other POSIX systems | `MAX_CANON` of the terminal, else 255 bytes | `fpathconf()` |
+| Windows console | 254 UTF-16 units | the line buffer of 256 units in the console host |
+
+The largest secret of a terminal is one byte or unit below the limit. The
+terminal edits the line before the read. A line that goes over the limit
+and then gets shorter by a backspace can lose bytes with no error.
 
 ## The duty of a consumer
 
