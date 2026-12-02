@@ -36,7 +36,7 @@ These guards cover the copy in `secret_bytes` only:
 ## What it does not stop
 
 - root, and a debugger or a memory read by another process of the same
-  user.
+  user when the program does not call `harden_process()`.
 - hibernation. The system writes the locked pages to disk too.
 - each copy of the secret outside `secret_bytes`: the text that the caller
   gives to the constructor, the input buffers, the network buffers and the
@@ -51,8 +51,41 @@ Each secret locks at least one page. A limit of 64 KiB (`RLIMIT_MEMLOCK`
 on some Linux systems) gives `locked()` false after about 16 secrets. On
 Windows the limit is the working set of the process.
 
+## The process
+
+`harden_process()` (src/utility/process_hardening.h) turns core dumps off
+and blocks memory reads by other processes of the same user
+(`PR_SET_DUMPABLE` 0 on Linux, the access list on Windows). On macOS it
+stops only a debugger attach. The library gives the call, and a consumer
+calls it one time at its start and prints its warnings. The program `tgf`
+does not call `harden_process()`.
+
+On Windows, a crash ends the process before Windows Error Reporting
+runs, and a report holds no heap. No setting outside the process
+changes. The access list of the process denies the read, write, thread,
+handle and access list rights, and the owner gets no implicit right to
+change the list. An administrator with the debug privilege can still
+read the memory. The call also replaces the unhandled exception filter
+of the whole program and adds two flags to its error mode. A filter that
+the program sets later takes the place of this one.
+
+On macOS, `PT_DENY_ATTACH` stops a debugger attach, not each read, so
+`memory_reads_blocked` is always false and the program warns. A process
+that already runs under a debugger skips `PT_DENY_ATTACH`, because the
+call ends it.
+
+## Reading a secret
+
+`read_secret()` (src/utility/secret_prompt.h) reads one line from the
+terminal with the echo off, past the stdio buffer. A stdin that is no
+terminal is read through the stdio buffer, and that buffer is not wiped.
+The line buffer of the terminal driver in the kernel is not wiped either.
+`read_secret()` refuses a line longer than its maximum length, so a pipe
+with no line end cannot fill the locked memory.
+
 ## The duty of a consumer
 
+- Call `harden_process()` one time at the start, and print its warnings.
 - Wipe the own copy of the text with `idni::wipe` after the constructor or
   `copy_of`.
 - Read `locked()` and `no_dump()`, and warn when one of them is false. A
