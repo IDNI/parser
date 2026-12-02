@@ -105,25 +105,9 @@ struct repl_key_action {
 	std::string line{};
 };
 
-/// FTXUI-based REPL.
-///
-/// Same api as `repl<evaluator_t>` (see repl.h):
-/// evaluator_t must provide `idni::diagnostics::result<int> eval(const std::string&)`,
-/// with a status code always carried as a value (0 = ok, 1 = exit,
-/// 2 = incomplete) and a valueless result meaning the command failed; and a
-/// `repl_front* front` or a `repl_ftxui<evaluator_t>* r_ftx` back-pointer
-/// (declare this struct a friend if it is private).
-///
-/// Optionally, evaluator_t may provide
-/// `repl_key_action on_repl_key(const std::string& key)`: when present it is
-/// consulted for each keypress before normal editing (key is "enter",
-/// "ctrl-c", "escape", or the character), enabling single-key prompts.
-///
-/// Should be in parity with `repl<>`: same key bindings, history
-/// behaviour and file format, multiline continuation and pipe-mode fallback.
-/// Interactive evaluation runs on a worker thread so the FTXUI loop can show
-/// progress and live output. The keys typed during an evaluation go to the
-/// input line after it, in their order. Pipe mode remains synchronous.
+/// The FTXUI front, with the API of repl<evaluator_t>. An interactive
+/// evaluation runs on a worker thread, so the FTXUI loop can show progress.
+/// docs/repl.md gives the contract of evaluator_t and the key order.
 template <typename evaluator_t>
 struct repl_ftxui : repl_front {
 	repl_ftxui(evaluator_t& re, std::string prompt = "> ",

@@ -178,18 +178,9 @@ inline diagnostics::result<bool> read_yes_no(std::string_view prompt) {
 	}
 }
 
-/// evaluator_t must be a class with:
-/// - a method idni::diagnostics::result<int> eval(const std::string&)
-///         which allows to plug own evaluation logic.
-///         A status code is always a value: 0 for normal operation, 1 if
-///         the repl should exit, 2 if the input was incomplete. A
-///         valueless result means the command failed. A pipe stops at an
-///         error report and returns it, an interactive front prints it.
-/// - optionally a method void print_report(const diagnostics::report&)
-///         const, which prints that report. Else it goes to stderr.
-/// - a member repl_front* front = nullptr, or a member
-///         repl<evaluator_t>* r = 0; accessible to this struct
-///         if it is private, add friend struct repl<evaluator_t>;
+/// The terminal front. evaluator_t gives
+/// diagnostics::result<int> eval(const std::string&) and a pointer back to
+/// the front. docs/repl.md gives the full contract of evaluator_t.
 template <typename evaluator_t>
 struct repl : repl_front {
 	repl(evaluator_t& re, std::string prompt = "> ",
