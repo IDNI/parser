@@ -12,8 +12,8 @@
 namespace idni {
 
 /// Read one line of a secret from the terminal into secret_bytes: no
-/// echo, no history. Call it from one thread at a time, because the
-/// signal state is global. docs/secrets.md gives the full behavior.
+/// echo, no history. Call it from one thread at a time. A terminal lowers
+/// @p max_size to the line it can give whole, see docs/secrets.md.
 diagnostics::result<secret_bytes> read_secret(std::string_view prompt,
 	size_t max_size = 4096);
 
