@@ -11,6 +11,15 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#else
+#include <ifaddrs.h>
+#include <net/if.h>
+#endif
+
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -18,11 +27,42 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 using namespace idni;
 using line_tls_test::line_tls_peer;
 
 namespace {
+
+// The index of the interface that holds the IPv6 loopback, or 0.
+unsigned loopback_v6_index() {
+#ifdef _WIN32
+	ULONG size = 16 * 1024;
+	std::vector<unsigned char> buffer;
+	ULONG rc = ERROR_BUFFER_OVERFLOW;
+	while (rc == ERROR_BUFFER_OVERFLOW) {
+		buffer.resize(size);
+		rc = GetAdaptersAddresses(AF_INET6, GAA_FLAG_SKIP_ANYCAST
+			| GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, nullptr,
+			reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()), &size);
+	}
+	if (rc != NO_ERROR) return 0;
+	for (auto* a = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+			a != nullptr; a = a->Next)
+		if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) return a->Ipv6IfIndex;
+	return 0;
+#else
+	ifaddrs* list = nullptr;
+	if (getifaddrs(&list) != 0) return 0;
+	unsigned index = 0;
+	for (ifaddrs* a = list; a != nullptr && index == 0; a = a->ifa_next)
+		if (a->ifa_addr != nullptr && a->ifa_addr->sa_family == AF_INET6
+				&& (a->ifa_flags & IFF_LOOPBACK) != 0)
+			index = if_nametoindex(a->ifa_name);
+	freeifaddrs(list);
+	return index;
+#endif
+}
 
 std::filesystem::path fixture(std::string_view name) {
 	return std::filesystem::path(LINE_TLS_FIXTURES) / name;
@@ -225,6 +265,23 @@ TEST_SUITE("line transport: tls") {
 		peer.wait();
 		CHECK(peer.error);
 		CHECK(peer.error != line_tls_test::ba::error::timed_out);
+	}
+
+	TEST_CASE("an IP address that the TLS library cannot read fails before the handshake") {
+		// Asio reads the scope id of an IPv6 address, and BoringSSL does not.
+		line_tls_peer peer(fixture("server.pem"), fixture("server-key.pem"), true);
+		if (peer.error) return; // no IPv6 loopback on this system
+		// a real interface index, so only the TLS library refuses the address
+		const unsigned scope = loopback_v6_index();
+		REQUIRE(scope != 0);
+		peer.start();
+		auto result = line_connect(
+			target(peer, "::1%" + std::to_string(scope)), trusted_limits());
+		check_failure(result, "The TLS handshake failed");
+		peer.wait();
+		CHECK(peer.error);
+		// the check comes before the TCP connect, so the peer accepts nothing
+		CHECK(peer.error == line_tls_test::ba::error::timed_out);
 	}
 
 	TEST_CASE("an unanswered TLS handshake ends at the connect time limit") {

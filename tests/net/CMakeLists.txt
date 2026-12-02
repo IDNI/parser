@@ -32,6 +32,9 @@ target_compile_definitions(doctest_tls_trust PRIVATE
 tau_parser_use_boringssl(doctest_tls_trust PRIVATE)
 
 tau_parser_use_boringssl(doctest_line_tls PRIVATE)
+if(WIN32)
+	target_link_libraries(doctest_line_tls PRIVATE iphlpapi)
+endif()
 target_compile_definitions(doctest_line_tls PRIVATE
 	LINE_TLS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tls")
 set_tests_properties(doctest_line_tls PROPERTIES TIMEOUT 120)

@@ -222,6 +222,34 @@ struct stream_line_transport final : line_transport {
 	}
 };
 
+// Sets the host check of TLS on @p ssl. line_connect calls it before the
+// TCP connect, so a host that the TLS library cannot take fails before any
+// network step.
+diagnostics::result<void> set_tls_host(SSL* ssl, const std::string& host) {
+	diagnostics::result<void> r;
+	if (is_ip_address(host)) {
+		// An IP is checked against the IP entries; no SNI for it.
+		if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl),
+				host.c_str()) != 1) {
+			r.error(diagnostics::code::io_error,
+				parser_strings::messages::net_tls_handshake_failed,
+				{ { parser_strings::label::value, host } });
+			return r;
+		}
+	} else {
+		if (SSL_set1_host(ssl, host.c_str()) != 1
+				|| SSL_set_tlsext_host_name(ssl, host.c_str()) != 1) {
+			r.error(diagnostics::code::io_error,
+				parser_strings::messages::net_tls_handshake_failed,
+				{ { parser_strings::label::value, host } });
+			return r;
+		}
+		// The common name of the subject is no host name.
+		SSL_set_hostflags(ssl, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
+	}
+	return r.with_value();
+}
+
 // One text message is one line.
 template <typename NextLayer>
 struct websocket_line_transport final : line_transport {
@@ -344,21 +372,6 @@ private:
 			const std::string& host) {
 		diagnostics::result<void> r;
 		SSL* ssl = layer.native_handle();
-		if (is_ip_address(host)) {
-			// An IP is checked against the IP entries; no SNI for it.
-			X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl),
-				host.c_str());
-		} else {
-			if (SSL_set1_host(ssl, host.c_str()) != 1
-					|| SSL_set_tlsext_host_name(ssl, host.c_str()) != 1) {
-				r.error(diagnostics::code::io_error,
-					parser_strings::messages::net_tls_handshake_failed,
-					{ { parser_strings::label::value, host } });
-				return r;
-			}
-			// The common name of the subject is no host name.
-			SSL_set_hostflags(ssl, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
-		}
 		size_t n = 0;
 		const auto ec = run_bounded(io, limits.connect_timeout_seconds,
 			[&layer](auto done) {
@@ -541,6 +554,9 @@ diagnostics::result<std::unique_ptr<line_transport>> line_connect(
 			auto t = std::make_unique<websocket_line_transport<
 				beast::ssl_stream<tcp::socket>>>(limits,
 					std::move(ctx));
+			if (!res.merge_ok(set_tls_host(
+					t->ws.next_layer().native_handle(), target.host)))
+				return res;
 			if (!tcp_open(t->io, beast::get_lowest_layer(t->ws),
 					target, limits.connect_timeout_seconds, res))
 				return res;
