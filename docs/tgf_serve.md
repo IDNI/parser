@@ -58,7 +58,7 @@ grammar and a `load` command installs one.
 | `--enabled-productions LIST`, `-G LIST` | none | Comma-separated production guards each session enables. |
 | `--tls` | off | Serve TLS on the port. It needs `--tls-cert` and `--tls-key`. |
 | `--tls-cert FILE` | none | PEM certificate chain of `--tls`. |
-| `--tls-key FILE` | none | PEM private key of `--tls-cert`. |
+| `--tls-key FILE` | none | PEM private key of `--tls-cert`. Limit: on POSIX each session child is a fork of the server, so it holds a copy of the private key. The child parses the grammar and the input of a client. |
 
 With `--tls` the server uses TLS 1.2 or later. A client that does not end
 the TLS handshake within 30 seconds is closed, and the first-line timeout
