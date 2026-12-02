@@ -35,6 +35,7 @@ struct block {
 	size_t capacity = 0;
 	bool locked = false;
 	bool no_dump = false;
+	bool wiped_on_fork = false;
 };
 
 inline size_t page_size() {
@@ -91,15 +92,15 @@ inline block try_allocate(size_t size) {
 		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (p == MAP_FAILED) return b;
 #	ifndef __EMSCRIPTEN__
-	// wasm memory is one linear buffer, with no pages to lock.
+	// wasm memory is one linear buffer, with no pages to lock or advise.
 	b.locked = mlock(p, capacity) == 0;
-#	endif
 #	ifdef MADV_DONTDUMP
 	b.no_dump = madvise(p, capacity, MADV_DONTDUMP) == 0;
 #	endif
 #	ifdef MADV_WIPEONFORK
 	// A child gets no lock, so it gets zero pages instead of the secret.
-	madvise(p, capacity, MADV_WIPEONFORK);
+	b.wiped_on_fork = madvise(p, capacity, MADV_WIPEONFORK) == 0;
+#	endif
 #	endif
 #endif
 	b.data = static_cast<std::byte*>(p);
@@ -141,6 +142,7 @@ inline secret_bytes::secret_bytes(std::string_view text) {
 	capacity_ = b.capacity;
 	locked_ = b.locked;
 	no_dump_ = b.no_dump;
+	wiped_on_fork_ = b.wiped_on_fork;
 }
 
 inline diagnostics::result<secret_bytes> secret_bytes::zeroed(size_t n) {
@@ -158,6 +160,7 @@ inline diagnostics::result<secret_bytes> secret_bytes::zeroed(size_t n) {
 	s.capacity_ = b.capacity;
 	s.locked_ = b.locked;
 	s.no_dump_ = b.no_dump;
+	s.wiped_on_fork_ = b.wiped_on_fork;
 	return r.with_value(std::move(s));
 }
 
@@ -176,11 +179,12 @@ inline secret_bytes::~secret_bytes() {
 
 inline secret_bytes::secret_bytes(secret_bytes&& that) noexcept
 	: data_(that.data_), size_(that.size_), capacity_(that.capacity_),
-	  locked_(that.locked_), no_dump_(that.no_dump_)
+	  locked_(that.locked_), no_dump_(that.no_dump_),
+	  wiped_on_fork_(that.wiped_on_fork_)
 {
 	that.data_ = nullptr;
 	that.size_ = that.capacity_ = 0;
-	that.locked_ = that.no_dump_ = false;
+	that.locked_ = that.no_dump_ = that.wiped_on_fork_ = false;
 }
 
 inline secret_bytes& secret_bytes::operator=(secret_bytes&& that) noexcept {
@@ -191,9 +195,10 @@ inline secret_bytes& secret_bytes::operator=(secret_bytes&& that) noexcept {
 	capacity_ = that.capacity_;
 	locked_ = that.locked_;
 	no_dump_ = that.no_dump_;
+	wiped_on_fork_ = that.wiped_on_fork_;
 	that.data_ = nullptr;
 	that.size_ = that.capacity_ = 0;
-	that.locked_ = that.no_dump_ = false;
+	that.locked_ = that.no_dump_ = that.wiped_on_fork_ = false;
 	return *this;
 }
 
@@ -206,6 +211,7 @@ inline void secret_bytes::push_back(char c) {
 		capacity_ = b.capacity;
 		locked_ = b.locked;
 		no_dump_ = b.no_dump;
+		wiped_on_fork_ = b.wiped_on_fork;
 	}
 	data_[size_++] = static_cast<std::byte>(c);
 }

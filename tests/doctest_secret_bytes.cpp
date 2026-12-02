@@ -18,6 +18,10 @@
 #	include <sys/wait.h>
 #	include <unistd.h>
 #endif
+#ifdef __linux__
+#	include <cstdio>
+#	include <sys/utsname.h>
+#endif
 
 #include "format/json/json.h"
 #include "utility/secret_bytes.h"
@@ -115,6 +119,15 @@ bool has_vm_flag(const std::byte* p, const std::string& flag) {
 				!= std::string::npos;
 	}
 	return false;
+}
+
+// MADV_WIPEONFORK came with Linux 4.14.
+bool kernel_wipes_on_fork() {
+	utsname u{};
+	if (::uname(&u) != 0) return false;
+	unsigned major = 0, minor = 0;
+	if (std::sscanf(u.release, "%u.%u", &major, &minor) != 2) return false;
+	return major > 4 || (major == 4 && minor >= 14);
 }
 #endif
 
@@ -268,6 +281,26 @@ TEST_CASE("the pages are locked and kept out of a core dump") {
 #if defined(MADV_WIPEONFORK) && !defined(__EMSCRIPTEN__)
 TEST_CASE("a forked child sees zero bytes") {
 	secret_bytes s("key");
+#ifdef __linux__
+	if (kernel_wipes_on_fork()) {
+		CHECK(s.wiped_on_fork());
+		CHECK(has_vm_flag(s.bytes().data(), "wf"));
+		auto zeroed = secret_bytes::zeroed(64);
+		REQUIRE(zeroed.has_value());
+		CHECK(zeroed->wiped_on_fork());
+		secret_bytes moved(std::move(s));
+		CHECK(moved.wiped_on_fork());
+		s = std::move(moved);
+		CHECK(s.wiped_on_fork());
+		secret_bytes grown;
+		for (size_t i = 0; i < 5000; ++i) grown.push_back('g');
+		CHECK(grown.wiped_on_fork());
+	}
+#endif
+	if (!s.wiped_on_fork()) {
+		MESSAGE("skipped: the kernel refuses MADV_WIPEONFORK");
+		return;
+	}
 	const pid_t pid = ::fork();
 	if (pid == 0) ::_exit(all_zero(s.bytes().data(), s.size()) ? 0 : 1);
 	REQUIRE(pid > 0);

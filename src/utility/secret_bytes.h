@@ -61,6 +61,10 @@ struct secret_bytes {
 	[[nodiscard]] bool locked() const noexcept { return locked_; }
 	/// False when the system cannot keep the pages out of a core dump.
 	[[nodiscard]] bool no_dump() const noexcept { return no_dump_; }
+	/// False when the system cannot give a forked child zero pages in
+	/// place of the secret, for example Linux before 4.14.
+	[[nodiscard]] bool wiped_on_fork() const noexcept
+		{ return wiped_on_fork_; }
 
 private:
 	/// Own pages: locked (mlock or VirtualLock), MADV_DONTDUMP and
@@ -71,6 +75,7 @@ private:
 	size_t capacity_ = 0;
 	bool locked_ = false;
 	bool no_dump_ = false;
+	bool wiped_on_fork_ = false;
 };
 
 /// True when @p a and @p b hold the same bytes. The time depends only on
