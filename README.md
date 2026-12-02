@@ -213,7 +213,7 @@ Click on the type name in the following list to see more detailed documentation 
 
 ### Classes and structs usable for building command line interfaces
 
-- repl - provides terminal (currently only Linux is supported) REPL UI
+- [repl](docs/repl.md) - provides terminal (currently only Linux is supported) REPL UI
 - term_colors - provides terminal color escape codes
 
 ### Functions
