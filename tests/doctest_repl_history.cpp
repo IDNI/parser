@@ -583,6 +583,18 @@ TEST_SUITE("repl: ask_secret") {
 				!= std::string::npos);
 		}
 	}
+
+	TEST_CASE("a line longer than the limit is an error and is dropped") {
+		auto ev = run_secret_on("secret.\n"
+			+ std::string(idni::secret_max_size + 1, 'x')
+			+ "\nsecret.\nok\n");
+		REQUIRE(ev.secrets.size() == 2);
+		CHECK_FALSE(ev.secrets[0].has_value());
+		CHECK(ev.errors[0].find(parser_strings::messages::secret_too_long)
+			!= std::string::npos);
+		REQUIRE(ev.secrets[1].has_value());
+		CHECK(*ev.secrets[1] == "ok");
+	}
 }
 
 TEST_SUITE("repl_front") {

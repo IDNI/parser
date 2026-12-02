@@ -353,9 +353,9 @@ struct repl : repl_front {
 		continuation_prompt_ = p;
 	}
 	void clear() override { if (!is_pipe_) term::clear(); }
-	/// The terminal is raw here, so the keys come one by one with no echo.
-	/// Ctrl-C or Ctrl-D gives the error answer_cancelled. An escape
-	/// sequence, such as an arrow key, is no part of the secret.
+	/// The terminal is raw, so keys come one by one with no echo. Ctrl-C or
+	/// Ctrl-D gives answer_cancelled. An escape sequence, such as an arrow
+	/// key, is no part of the secret. Over secret_max_size: secret_too_long.
 	diagnostics::result<secret_bytes> ask_secret(const std::string& prompt)
 		override
 	{
@@ -364,6 +364,7 @@ struct repl : repl_front {
 		repl_stop_signal::raw_keys keys;
 		std::cerr << prompt << std::flush;
 		secret_bytes s;
+		bool too_long = false;
 		for (char ch = 0;;) {
 			const std::ptrdiff_t read = term::in(ch);
 			if (read < 0) {
@@ -384,12 +385,21 @@ struct repl : repl_front {
 					messages::answer_cancelled);
 			}
 			if (ch == 10 || ch == 13) break;
+			if (too_long) continue;
 			if (ch == 27) skip_escape_sequence();
 			else if (ch == 8 || ch == 127) pop_utf8_char(s);
 			else s.push_back(ch);
 			ch = 0;
+			// A pipe with no line end must not grow the locked pages.
+			if (s.size() > secret_max_size) {
+				too_long = true;
+				s.clear();
+			}
 		}
 		std::cerr << '\n';
+		if (too_long) return r.with_error(diagnostics::code::out_of_range,
+			messages::secret_too_long,
+			{ { parser_strings::label::limit, secret_max_size } });
 		return r.with_value(std::move(s));
 	}
 	/// The terminal is raw here, so the keys come one by one and the
