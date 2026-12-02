@@ -8,6 +8,7 @@
 #include "utility/repl_history.h"
 #include "utility/repl_run.h"
 
+#include <algorithm>
 #include <csignal>
 #include <cstdio>
 #include <filesystem>
@@ -24,8 +25,15 @@
 #include <fcntl.h>
 #include <io.h>
 #include <share.h>
+#include <thread>
 #else
+#include <cstdlib>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <thread>
 #include <unistd.h>
 #endif
 
@@ -161,13 +169,20 @@ ask_run run_ask_on(const std::string& input, const std::string& history) {
 	return out;
 }
 
-// An evaluator that asks for a secret for the command "secret.".
+// An evaluator that asks for a secret for the command "secret.", for two
+// for "two." and for a yes before the secret for "yes secret.".
 struct secret_evaluator {
 	repl<secret_evaluator>* r = nullptr;
 	std::vector<std::optional<std::string>> secrets;
 	std::vector<std::string> errors;
+	std::vector<std::string> seen;
+	std::string stored;
 	diagnostics::result<int> eval(const std::string& s) {
-		if (s == "secret.") {
+		seen.push_back(s);
+		if (s == "yes secret.") CHECK(r->ask_yes_no("Sure? ").has_value());
+		const size_t asks = s == "two." ? 2
+			: s == "secret." || s == "yes secret." ? 1 : 0;
+		for (size_t i = 0; i != asks; ++i) {
 			auto a = r->ask_secret("Token: ");
 			secrets.push_back(a.has_value()
 				? std::optional<std::string>(std::string(
@@ -186,6 +201,7 @@ struct secret_evaluator {
 // Runs the plain REPL with @p input as its stdin file.
 secret_evaluator run_secret_on(const std::string& input) {
 	const std::string in_path = cleaned("doctest_repl_secret_input.tmp");
+	const std::string history = cleaned("doctest_repl_secret_history.tmp");
 	std::ofstream(in_path, std::ios::binary) << input;
 	const int saved = dup_fd(0);
 	const int in = open_read(in_path.c_str());
@@ -197,7 +213,7 @@ secret_evaluator run_secret_on(const std::string& input) {
 	std::ostringstream err;
 	auto old = std::cerr.rdbuf(err.rdbuf());
 	{
-		repl<secret_evaluator> r(ev, "> ", {});
+		repl<secret_evaluator> r(ev, "> ", { history });
 		r.echo = false;
 		r.run();
 	}
@@ -205,6 +221,11 @@ secret_evaluator run_secret_on(const std::string& input) {
 	dup2_fd(saved, 0);
 	close_fd(saved);
 	std::filesystem::remove(in_path);
+	std::ifstream f(history, std::ios::binary);
+	ev.stored.assign(std::istreambuf_iterator<char>(f),
+		std::istreambuf_iterator<char>());
+	f.close();
+	std::filesystem::remove(history);
 	return ev;
 }
 
@@ -237,6 +258,193 @@ size_t count_of(const std::string& text, const std::string& part) {
 			p = text.find(part, p + 1)) ++n;
 	return n;
 }
+
+#ifdef _WIN32
+INPUT_RECORD key_event(bool down, WORD vk, wchar_t w, DWORD state, WORD count)
+{
+	INPUT_RECORD r{};
+	r.EventType = KEY_EVENT;
+	r.Event.KeyEvent.bKeyDown = down;
+	r.Event.KeyEvent.wRepeatCount = count;
+	r.Event.KeyEvent.wVirtualKeyCode = vk;
+	r.Event.KeyEvent.uChar.UnicodeChar = w;
+	r.Event.KeyEvent.dwControlKeyState = state;
+	return r;
+}
+
+// Makes the console the stdin of the test, with a new console when the
+// process has none.
+struct console_keys {
+	console_keys() : own(::AllocConsole() != 0), saved(dup_fd(0)) {
+		const HANDLE h = ::CreateFileW(L"CONIN$",
+			GENERIC_READ | GENERIC_WRITE,
+			FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+			0, nullptr);
+		DWORD mode = 0;
+		if (h == INVALID_HANDLE_VALUE) return;
+		const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(h), 0);
+		ok = ::GetConsoleMode(h, &mode) && dup2_fd(fd, 0) == 0
+			&& term::is_tty(stdin);
+		close_fd(fd);
+		if (ok) term::hIn = reinterpret_cast<HANDLE>(::_get_osfhandle(0));
+	}
+	~console_keys() {
+		term::hIn = old_in;
+		if (saved >= 0) dup2_fd(saved, 0), close_fd(saved);
+		if (own) ::FreeConsole();
+	}
+	console_keys(const console_keys&) = delete;
+	console_keys& operator=(const console_keys&) = delete;
+	diagnostics::result<secret_bytes> ask(std::vector<INPUT_RECORD> keys) {
+		keys.push_back(key_event(true, VK_RETURN, L'\r', 0, 1));
+		DWORD written = 0;
+		::FlushConsoleInputBuffer(term::hIn);
+		::WriteConsoleInputW(term::hIn, keys.data(),
+			static_cast<DWORD>(keys.size()), &written);
+		secret_evaluator ev;
+		repl<secret_evaluator> r(ev, "> ", {});
+		return r.ask_secret("Token: ");
+	}
+	bool ok = false;
+private:
+	bool own;
+	int saved;
+	HANDLE old_in = term::hIn;
+};
+#endif
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// A child in its own session with a pseudo terminal as its stdin and its
+// stderr. The test writes the keys into the master side.
+struct pty_child {
+	int master = -1;
+	pid_t pid = -1;
+	~pty_child() {
+		if (pid > 0) { ::kill(pid, SIGKILL); ::waitpid(pid, nullptr, 0); }
+		if (master >= 0) ::close(master);
+	}
+};
+
+void start_on_pty(pty_child& c, const auto& body) {
+	c.master = ::posix_openpt(O_RDWR | O_NOCTTY);
+	REQUIRE(c.master >= 0);
+	REQUIRE(::grantpt(c.master) == 0);
+	REQUIRE(::unlockpt(c.master) == 0);
+	const std::string slave = ::ptsname(c.master);
+	c.pid = ::fork();
+	REQUIRE(c.pid >= 0);
+	if (c.pid != 0) return;
+	::setsid();
+	const int s = ::open(slave.c_str(), O_RDWR);
+	if (s < 0) ::_exit(90);
+#ifdef TIOCSCTTY
+	::ioctl(s, TIOCSCTTY, 0);
+#endif
+	::dup2(s, STDIN_FILENO);
+	::dup2(s, STDERR_FILENO);
+	::close(c.master);
+	// doctest can handle it
+	std::signal(SIGTERM, SIG_DFL);
+	// a hang of the child ends with the alarm
+	::alarm(20);
+	::_exit(body());
+}
+
+bool has_mode(int fd, tcflag_t flags) {
+	termios t{};
+	return ::tcgetattr(fd, &t) == 0 && (t.c_lflag & flags) == flags;
+}
+
+// The master side reads the mode of the slave side.
+bool wait_for_mode(int master, tcflag_t flags, bool on) {
+	for (int i = 0; i != 500; ++i) {
+		if (has_mode(master, flags) == on) return true;
+		::usleep(10000);
+	}
+	return false;
+}
+
+// The wait status of the child, or -1 when it runs past 5 seconds.
+int wait_for(pty_child& c) {
+	for (int i = 0; i != 500; ++i) {
+		int status = 0;
+		if (::waitpid(c.pid, &status, WNOHANG) == c.pid) {
+			c.pid = -1;
+			return status;
+		}
+		::usleep(10000);
+	}
+	return -1;
+}
+
+bool wait_for_text(int master, std::string_view text) {
+	std::string out;
+	for (int i = 0; i != 50; ++i) {
+		if (out.find(text) != std::string::npos) return true;
+		pollfd p{ master, POLLIN, 0 };
+		char buf[256];
+		if (::poll(&p, 1, 100) <= 0) continue;
+		const ssize_t n = ::read(master, buf, sizeof(buf));
+		if (n <= 0) return false;
+		out.append(buf, static_cast<size_t>(n));
+	}
+	return false;
+}
+
+#ifdef __linux__
+// The typed part with each byte one higher. No process of the test holds
+// the part itself in one piece.
+constexpr std::string_view hidden_part = "R[KXW";
+volatile char hidden_step = 1;
+char part_byte(size_t i) {
+	return static_cast<char>(hidden_part[i] - hidden_step);
+}
+
+// 1 when a writable area of this process holds the part, 0 when none does,
+// -1 on an error.
+int memory_holds_part() {
+	static char chunk[1 << 16];
+	FILE* maps = std::fopen("/proc/self/maps", "r");
+	const int mem = ::open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+	int found = maps && mem >= 0 ? 0 : -1;
+	char line[512];
+	while (found == 0 && std::fgets(line, sizeof(line), maps)) {
+		unsigned long from = 0, to = 0;
+		char mode[8];
+		if (std::sscanf(line, "%lx-%lx %7s", &from, &to, mode) != 3
+				|| mode[1] != 'w' || to - from > 1UL << 28)
+			continue; // the larger areas are the shadow of a sanitizer
+		// The chunks overlap, so none cuts the part.
+		for (; from < to && found == 0;
+				from += sizeof(chunk) - hidden_part.size()) {
+			const ssize_t n = ::pread(mem, chunk,
+				std::min<size_t>(to - from, sizeof(chunk)),
+				static_cast<off_t>(from));
+			for (ssize_t i = 0; i + ssize_t(hidden_part.size()) <= n; ++i) {
+				size_t k = 0;
+				while (k != hidden_part.size()
+					&& chunk[static_cast<size_t>(i) + k] == part_byte(k))
+					++k;
+				if (k == hidden_part.size()) found = 1;
+			}
+		}
+	}
+	wipe(reinterpret_cast<std::byte*>(chunk), sizeof(chunk));
+	if (maps) std::fclose(maps);
+	if (mem >= 0) ::close(mem);
+	return found;
+}
+
+volatile std::sig_atomic_t part_in_handler = -2;
+#endif
+
+int read_hunter2() {
+	secret_evaluator ev;
+	repl<secret_evaluator> r(ev, "> ", {});
+	const auto a = r.ask_secret("Token: ");
+	return a.has_value() && a.value().view() == "hunter2" ? 0 : 1;
+}
+#endif
 
 } // namespace
 
@@ -557,44 +765,374 @@ TEST_SUITE("repl_history: policy") {
 
 TEST_SUITE("repl: ask_secret") {
 
-	TEST_CASE("an escape sequence is no part of the secret") {
-		auto ev = run_secret_on("secret.\nab\x1b[D\x1bO" "Ac\x1b[1;5C\n");
-		REQUIRE(ev.secrets.size() == 1);
-		REQUIRE(ev.secrets[0].has_value());
-		CHECK(*ev.secrets[0] == "abc");
-	}
+	using lines = std::vector<std::string>;
 
-	TEST_CASE("backspace drops one whole UTF-8 character") {
-		auto ev = run_secret_on("secret.\nab\xc3\xa9\x7f\xe2\x82\xac"
-			"\x08" "d\n");
-		REQUIRE(ev.secrets.size() == 1);
-		REQUIRE(ev.secrets[0].has_value());
-		CHECK(*ev.secrets[0] == "abd");
-	}
-
-	TEST_CASE("Ctrl-C and Ctrl-D cancel with answer_cancelled") {
-		for (const char* key : { "\x03", "\x04" }) {
-			auto ev = run_secret_on(std::string("secret.\nab") + key
-				+ "\n");
+	TEST_CASE("a pipe gives each byte before the line end") {
+		for (const char* secret : { "ab\x1b[D\x1bOAc", "ab\x1b", "a\x7f\x08",
+				"a\rb", "a\x03" "b", "a\x04" "b", "\x03", "" }) {
+			CAPTURE(secret);
+			auto ev = run_secret_on("secret.\n" + std::string(secret)
+				+ "\nnext.\n");
 			REQUIRE(ev.secrets.size() == 1);
-			CHECK_FALSE(ev.secrets[0].has_value());
-			CHECK(ev.errors[0].find(
-				parser_strings::messages::answer_cancelled)
-				!= std::string::npos);
+			REQUIRE(ev.secrets[0].has_value());
+			CHECK(*ev.secrets[0] == secret);
+			CHECK(ev.seen == lines{ "secret.", "next." });
+			CHECK(ev.stored == "secret.\nnext.\n");
+		}
+	}
+
+	TEST_CASE("a CR LF line comes without both bytes") {
+		auto ev = run_secret_on("two.\r\nalpha\r\nbeta\r\n"
+			"secret.\r\n\r\nsecret.\r\ntail\r");
+		REQUIRE(ev.secrets.size() == 4);
+		const lines expected{ "alpha", "beta", "", "tail" };
+		for (size_t i = 0; i != expected.size(); ++i) {
+			REQUIRE(ev.secrets[i].has_value());
+			CHECK(*ev.secrets[i] == expected[i]);
+		}
+		CHECK(ev.seen == lines{ "two.", "secret.", "secret." });
+		// the history keeps an equal line one time
+		CHECK(ev.stored == "two.\nsecret.\n");
+	}
+
+	TEST_CASE("a CR LF answer before the secret gives no empty secret") {
+		for (const char* input : { "yes secret.\r\ny\r\nalpha\r\n",
+				"yes secret.\ry\ralpha\r" }) {
+			CAPTURE(input);
+			auto ev = run_secret_on(input);
+			REQUIRE(ev.secrets.size() == 1);
+			REQUIRE(ev.secrets[0].has_value());
+			CHECK(*ev.secrets[0] == "alpha");
+			CHECK(ev.seen == lines{ "yes secret." });
 		}
 	}
 
 	TEST_CASE("a line longer than the limit is an error and is dropped") {
-		auto ev = run_secret_on("secret.\n"
-			+ std::string(idni::secret_max_size + 1, 'x')
-			+ "\nsecret.\nok\n");
-		REQUIRE(ev.secrets.size() == 2);
-		CHECK_FALSE(ev.secrets[0].has_value());
-		CHECK(ev.errors[0].find(parser_strings::messages::secret_too_long)
-			!= std::string::npos);
-		REQUIRE(ev.secrets[1].has_value());
-		CHECK(*ev.secrets[1] == "ok");
+		const std::string x(idni::secret_max_size + 1, 'x');
+		for (const char* rest : { "", "\x03leaked", "\x04leaked",
+				"\rleaked", "\x1b" }) {
+			CAPTURE(rest);
+			auto ev = run_secret_on("secret.\n" + x + rest
+				+ "\nsecret.\nok\n");
+			REQUIRE(ev.secrets.size() == 2);
+			CHECK_FALSE(ev.secrets[0].has_value());
+			CHECK(ev.errors[0].find(
+				parser_strings::messages::secret_too_long)
+				!= std::string::npos);
+			REQUIRE(ev.secrets[1].has_value());
+			CHECK(*ev.secrets[1] == "ok");
+			CHECK(ev.seen == lines{ "secret.", "secret." });
+			CHECK(ev.stored == "secret.\n");
+		}
 	}
+
+#ifdef _WIN32
+	TEST_CASE("the keys of a console") {
+		console_keys console;
+		if (!console.ok) {
+			MESSAGE("no console, so the case does nothing");
+			return;
+		}
+		const auto press = [](WORD vk, wchar_t w, DWORD state = 0,
+			WORD count = 1) {
+			return key_event(true, vk, w, state, count);
+		};
+		const auto alt_up = [](wchar_t w) {
+			return key_event(false, VK_MENU, w, 0, 1);
+		};
+		const INPUT_RECORD esc = press(VK_ESCAPE, 27);
+		const INPUT_RECORD h = press('H', L'h'), n = press('N', L'n');
+		const DWORD alt = LEFT_ALT_PRESSED;
+		struct row { std::vector<INPUT_RECORD> keys; std::string want; };
+		const row rows[] = {
+			{ { esc, h, n }, "hn" },
+			{ { esc, esc, h, n }, "hn" },
+			{ { esc, press(VK_OEM_4, L'['), h, n }, "[hn" },
+			{ { press(VK_ESCAPE, 27, 0, 3), h, n }, "hn" },
+			{ { h, press(VK_LEFT, 0, 0, 2), n }, "hn" },
+			{ { h, press(VK_HOME, 0), press(VK_END, 0), n }, "hn" },
+			{ { h, press('Z', L'z', 0, 3), n }, "hzzzn" },
+			{ { h, press('Z', L'z', 0, 0), n }, "hzn" },
+			{ { h, key_event(false, 'Z', L'z', 0, 1), n }, "hn" },
+			{ { h, press(VK_MENU, 0, alt), press(VK_NUMPAD1, 0, alt),
+				alt_up(0x20AC), n }, "h\xE2\x82\xACn" },
+			{ { h, press(VK_MENU, 0, alt), press(VK_HOME, 0, alt),
+				alt_up(0xE9), n }, "h\xC3\xA9n" },
+			{ { h, press(VK_MENU, 0, alt), alt_up(0), n }, "hn" },
+			{ { press(0, 0xD83D), press(0, 0xDE00), n },
+				"\xF0\x9F\x98\x80n" },
+			{ { press(0, 0xD83D), press(0, 0xDE00, 0, 2), n },
+				"\xF0\x9F\x98\x80\xF0\x9F\x98\x80n" },
+			{ { alt_up(0xD83D), press(VK_MENU, 0, alt), alt_up(0xDE00), n },
+				"\xF0\x9F\x98\x80n" },
+			{ { h, press(0, 0xD83D), n }, "h\xEF\xBF\xBDn" },
+			{ { press(0, 0xD83D), press(0, 0xD83D), press(0, 0xDE00), n },
+				"\xEF\xBF\xBD\xF0\x9F\x98\x80n" },
+			{ { h, press(0, 0xDE00), n }, "h\xEF\xBF\xBDn" },
+		};
+		size_t i = 0;
+		for (const row& t : rows) {
+			CAPTURE(i);
+			++i;
+			const auto a = console.ask(t.keys);
+			REQUIRE(a.has_value());
+			CHECK(std::string(a.value().view()) == t.want);
+		}
+		const auto big = console.ask({ press('Z', L'z', 0, 0xFFFF) });
+		CHECK_FALSE(big.has_value());
+		CHECK(big.report().first_error_message()
+			== parser_strings::messages::secret_too_long);
+		CHECK(term::input_buffer.empty());
+		// keys that come after the Enter, in less than the pause
+		std::thread late([&] {
+			for (int i = 0; i != 10; ++i) {
+				::Sleep(40);
+				DWORD written = 0;
+				::WriteConsoleInputW(term::hIn, &n, 1, &written);
+			}
+		});
+		const auto a = console.ask({ h, n });
+		late.join();
+		REQUIRE(a.has_value());
+		CHECK(a.value().view() == "hn");
+		DWORD left = 1;
+		::GetNumberOfConsoleInputEvents(term::hIn, &left);
+		CHECK(left == 0);
+	}
+#endif
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+	TEST_CASE("a terminal that went away before the front gives no secret") {
+		const pid_t child = ::fork();
+		REQUIRE(child >= 0);
+		if (child == 0) {
+			const int m = ::posix_openpt(O_RDWR | O_NOCTTY);
+			if (m < 0 || ::grantpt(m) != 0 || ::unlockpt(m) != 0
+					|| ::setsid() < 0)
+				::_exit(2);
+			const int s =::open(::ptsname(m), O_RDWR);
+			if (s < 0 || ::dup2(s, STDIN_FILENO) < 0) ::_exit(3);
+			std::signal(SIGHUP, SIG_IGN);
+			// the end of the master side hangs the terminal up
+			::close(m);
+			::alarm(20);
+			secret_evaluator ev;
+			repl<secret_evaluator> r(ev, "> ", {});
+			const auto a = r.ask_secret("Token: ");
+			std::ostringstream os;
+			a.report().print(os);
+			::_exit(!a.has_value() && os.str().find(
+				parser_strings::messages::secret_read_failed)
+				!= std::string::npos ? 0 : 1);
+		}
+		int status = 0;
+		REQUIRE(::waitpid(child, &status, 0) == child);
+		REQUIRE(WIFEXITED(status));
+		CHECK(WEXITSTATUS(status) == 0);
+	}
+
+	TEST_CASE("a signal ends a question with a stopped output") {
+		// The output stops before the prompt, or before the prompt after a
+		// continue. The main thread takes the signal.
+		for (bool before : { true, false }) {
+			CAPTURE(before);
+			pty_child c;
+			start_on_pty(c, [before] {
+				std::signal(SIGUSR1, [](int) { ::tcflow(STDIN_FILENO, TCOOFF); });
+				secret_evaluator ev;
+				repl<secret_evaluator> r(ev, "> ", {});
+				if (before) std::raise(SIGUSR1);
+				std::thread([&r] { r.ask_secret("Token: "); }).join();
+				return 1;
+			});
+			REQUIRE(wait_for_mode(c.master, ICANON, false));
+			if (!before) {
+				REQUIRE(wait_for_text(c.master, "Token: "));
+				REQUIRE(::kill(c.pid, SIGUSR1) == 0);
+				::usleep(200000);
+				REQUIRE(::kill(c.pid, SIGSTOP) == 0);
+				REQUIRE(::kill(c.pid, SIGCONT) == 0);
+			}
+			// the time for the write of the prompt
+			::usleep(300000);
+			REQUIRE(::kill(c.pid, SIGTERM) == 0);
+			const int status = wait_for(c);
+			REQUIRE(status != -1);
+			REQUIRE(WIFSIGNALED(status));
+			CHECK(WTERMSIG(status) == SIGTERM);
+			CHECK(wait_for_mode(c.master, ICANON | ECHO, true));
+		}
+	}
+
+	TEST_CASE("a prompt that cannot be written leaves std::cerr as it is") {
+		for (bool throws : { false, true }) {
+			CAPTURE(throws);
+			pty_child c;
+			start_on_pty(c, [throws] {
+				const int null = ::open("/dev/null", O_RDONLY);
+				if (null < 0 || ::dup2(null, STDERR_FILENO) < 0) return 2;
+				if (throws) std::cerr.exceptions(std::ios_base::badbit);
+				const int rc = read_hunter2();
+				if (rc != 0) return rc;
+				return std::cerr.good() && !std::ferror(stderr) ? 0 : 3;
+			});
+			REQUIRE(wait_for_mode(c.master, ICANON, false));
+			REQUIRE(::write(c.master, "hunter2\r", 8) == 8);
+			CHECK(wait_for(c) == 0);
+		}
+	}
+
+	TEST_CASE("the output of the program comes before the question") {
+		pty_child c;
+		start_on_pty(c, [] {
+			struct late : std::stringbuf {
+				int sync() override {
+					struct sigaction now{};
+					// the flush comes before the handlers of the question
+					if (::sigaction(SIGTERM, nullptr, &now) == 0
+							&& now.sa_handler == SIG_DFL)
+						std::cerr.rdbuf()->sputn("first ", 6);
+					return 0;
+				}
+			} buf;
+			std::ostream tied(&buf);
+			std::cerr.tie(&tied);
+			const int rc = read_hunter2();
+			std::cerr.tie(nullptr);
+			return rc;
+		});
+		REQUIRE(wait_for_text(c.master, "first Token: "));
+		REQUIRE(::write(c.master, "hunter2\r", 8) == 8);
+		CHECK(wait_for(c) == 0);
+	}
+
+	TEST_CASE("Ctrl-C is a signal before the line end of a question") {
+		pty_child c;
+		start_on_pty(c, [] {
+			struct watch : std::stringbuf {
+				bool key_signals = false;
+				std::streamsize xsputn(const char* s,
+					std::streamsize n) override
+				{
+					if (n == 1 && *s == '\n')
+						key_signals = has_mode(STDIN_FILENO, ISIG);
+					return n;
+				}
+			} buf;
+			secret_evaluator ev;
+			repl<secret_evaluator> r(ev, "> ", {});
+			std::streambuf* old = std::cerr.rdbuf(&buf);
+			{
+				repl_stop_signal::scope stop;
+				r.ask_secret("Token: ");
+			}
+			std::cerr.rdbuf(old);
+			return buf.key_signals ? 0 : 1;
+		});
+		REQUIRE(wait_for_mode(c.master, ICANON, false));
+		REQUIRE(::write(c.master, "hunter2\r", 8) == 8);
+		CHECK(wait_for(c) == 0);
+	}
+
+	TEST_CASE("the line mode of a raw terminal ends a line at Enter") {
+		pty_child c;
+		start_on_pty(c, [] {
+			const auto icrnl = [] {
+				termios t{};
+				return ::tcgetattr(STDIN_FILENO, &t) == 0
+					&& (t.c_iflag & ICRNL) != 0;
+			};
+			if (!icrnl()) return 1;
+			{
+				secret_evaluator ev;
+				repl<secret_evaluator> r(ev, "> ", {});
+				if (icrnl()) return 2;
+				term::enable_getline_mode();
+				if (!icrnl()) return 3;
+				term::disable_getline_mode();
+				if (icrnl()) return 4;
+			}
+			return icrnl() ? 0 : 5;
+		});
+		const int status = wait_for(c);
+		REQUIRE(WIFEXITED(status));
+		CHECK(WEXITSTATUS(status) == 0);
+	}
+
+	TEST_CASE("a question after the end of another repl leaves no raw mode") {
+		pty_child c;
+		start_on_pty(c, [] {
+			secret_evaluator ev;
+			repl<secret_evaluator> r(ev, "> ", {});
+			{ repl<secret_evaluator> other(ev, "> ", {}); }
+			const auto a = r.ask_secret("Token: ");
+			if (!a.has_value() || a.value().view() != "hunter2") return 1;
+			return has_mode(STDIN_FILENO, ICANON | ECHO | ISIG) ? 0 : 2;
+		});
+		REQUIRE(wait_for_text(c.master, "Token: "));
+		REQUIRE(::write(c.master, "hunter2\n", 8) == 8);
+		CHECK(wait_for(c) == 0);
+	}
+
+#ifdef __linux__
+	TEST_CASE("a cancelled part is wiped when the program gets the signal") {
+		pty_child c;
+		start_on_pty(c, [] {
+			std::signal(SIGTERM, [](int) {
+				part_in_handler = memory_holds_part();
+			});
+			secret_evaluator ev;
+			repl<secret_evaluator> r(ev, "> ", {});
+			if (r.ask_secret("Token: ").has_value()) return 4;
+			if (part_in_handler != 0) return 5;
+			// the search finds a part that is there
+			secret_bytes held;
+			for (size_t i = 0; i != hidden_part.size(); ++i)
+				held.push_back(part_byte(i));
+			return memory_holds_part() == 1 ? 0 : 6;
+		});
+		REQUIRE(wait_for_text(c.master, "Token: "));
+		for (size_t i = 0; i != hidden_part.size(); ++i) {
+			const char key = part_byte(i);
+			REQUIRE(::write(c.master, &key, 1) == 1);
+		}
+		// The question takes the part before the signal.
+		::usleep(200000);
+		REQUIRE(::kill(c.pid, SIGTERM) == 0);
+		CHECK(wait_for(c) == 0);
+	}
+#endif
+
+	TEST_CASE("a question out of the foreground warns about the rest") {
+		pty_child c;
+		start_on_pty(c, [] {
+			std::signal(SIGTTOU, SIG_IGN);
+			const pid_t job = ::fork();
+			if (job < 0) return 2;
+			if (job == 0) {
+				::setpgid(0, 0);
+				::tcsetpgrp(STDIN_FILENO, ::getpid());
+				std::signal(SIGTERM, [](int) {});
+				secret_evaluator ev;
+				repl<secret_evaluator> r(ev, "> ", {});
+				const auto a = r.ask_secret("Token: ");
+				std::ostringstream os;
+				a.report().print(os);
+				::_exit(!a.has_value() && os.str().find(
+					parser_strings::messages::secret_rest_stays)
+					!= std::string::npos ? 0 : 1);
+			}
+			// the raw mode comes before the question
+			::usleep(300000);
+			::tcsetpgrp(STDIN_FILENO, ::getpgrp());
+			::kill(job, SIGTERM);
+			int status = 0;
+			if (::waitpid(job, &status, 0) != job) return 3;
+			return status == 0 ? 0 : 4;
+		});
+		CHECK(wait_for(c) == 0);
+	}
+#endif
 }
 
 TEST_SUITE("repl_front") {

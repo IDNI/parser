@@ -9,6 +9,7 @@
 #	include <termios.h>
 #	include <sys/ioctl.h>
 #else
+#	include <algorithm>
 #	include <io.h>
 #	include <map>
 #	include <deque>
@@ -54,20 +55,24 @@ inline bool open() {
 	tcgetattr(STDIN_FILENO, &orig_attrs);
 	raw_attrs = orig_attrs;
 	raw_attrs.c_lflag &= ~static_cast<tcflag_t>(ECHO | ICANON | ISIG);
-	raw_attrs.c_iflag &= ~static_cast<tcflag_t>(IXON);
+	// CR and LF stay two keys, so a CR LF is known as one line end
+	raw_attrs.c_iflag &= ~static_cast<tcflag_t>(
+		IXON | ICRNL | IGNCR | INLCR);
 	raw_attrs.c_cc[VMIN] = 0;
 	raw_attrs.c_cc[VTIME] = 1;
 	tcsetattr(STDIN_FILENO, TCSANOW, &raw_attrs);
 #else
+	if (!init()) return false;
 	// Get original console input mode
 	if (!GetConsoleMode(hIn, &orig_in_mode)) {
 		std::cerr << "Error getting console input mode\n";
 		return false;
 	}
-	// Disable echo input, line input, and enable window/mouse input
+	// Disable echo input, line input, and enable window/mouse input. A key
+	// then comes as one event, not as the bytes of a sequence.
 	raw_in_mode = orig_in_mode;
-	raw_in_mode &= ~static_cast<DWORD>(
-		ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT);
+	raw_in_mode &= ~static_cast<DWORD>(ENABLE_ECHO_INPUT
+		| ENABLE_LINE_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT);
 	raw_in_mode |= ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT;
 
 	if (!SetConsoleMode(hIn, raw_in_mode)) {
@@ -77,12 +82,14 @@ inline bool open() {
 	// Get original console output mode
 	if (!GetConsoleMode(hOut, &orig_out_mode)) {
 		std::cerr << "Error getting console output mode\n";
+		SetConsoleMode(hIn, orig_in_mode);
 		return false;
 	}
 	// Enable virtual terminal processing to support ANSI escape codes
 	raw_out_mode = orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
 	if (!SetConsoleMode(hOut, raw_out_mode)) {
 		std::cerr << "Error setting console output mode\n";
+		SetConsoleMode(hIn, orig_in_mode);
 		return false;
 	}
 #endif
@@ -110,6 +117,8 @@ inline void enable_getline_mode() {
 	tcgetattr(STDIN_FILENO, &attrs);
 	attrs.c_lflag |= ICANON;
 	attrs.c_lflag |= ECHO;
+	// a line of the terminal ends with an LF
+	attrs.c_iflag |= orig_attrs.c_iflag & (ICRNL | IGNCR | INLCR);
 	tcsetattr(STDIN_FILENO, TCSANOW, &attrs);
 #else
 	DWORD in_mode;
@@ -140,10 +149,29 @@ inline void clear() { [[maybe_unused]] int result = std::system(
 #ifdef _WIN32
 inline std::deque<char> input_buffer;
 inline HANDLE input_buffer_handle = INVALID_HANDLE_VALUE;
+// A byte can be a part of a secret, so it is wiped when it leaves.
+inline char pop_input() {
+	const char c = input_buffer.front();
+	::SecureZeroMemory(&input_buffer.front(), 1);
+	input_buffer.pop_front();
+	return c;
+}
+// Adds a UTF-16 unit, with the half before it when @p high is not 0. Half
+// of a pair gives U+FFFD.
+inline void push_input(wchar_t high, wchar_t w, WORD count) {
+	const wchar_t units[2] = { high, w };
+	char utf8[4];
+	const int n = WideCharToMultiByte(CP_UTF8, 0, high ? units : units + 1,
+		high ? 2 : 1, utf8, 4, NULL, NULL);
+	for (; count != 0; --count)
+		input_buffer.insert(input_buffer.end(), utf8,
+			utf8 + std::max(n, 0));
+	::SecureZeroMemory(utf8, sizeof(utf8));
+}
 inline std::vector<char> translate_virtual_key(WORD vk, DWORD controlState) {
 	static std::map<WORD, std::vector<char>> vk_map = {
-		{ VK_HOME,       { 1 } },
-		{ VK_END,        { 5 } },
+		{ VK_HOME,       { 27, 91, 72 } },
+		{ VK_END,        { 27, 91, 70 } },
 		{ VK_BACK,       { 8 } },
 		{ VK_RETURN,     { 10 } },
 		{ VK_DELETE,     { 27, 91, 51, 126 } },
@@ -178,44 +206,57 @@ inline std::ptrdiff_t in(char& c) {
 	if (os_handle == -1) return -1;
 	const HANDLE input = reinterpret_cast<HANDLE>(os_handle);
 	if (input != input_buffer_handle) {
-		input_buffer.clear();
+		while (!input_buffer.empty()) pop_input();
 		input_buffer_handle = input;
 	}
 	if (!input_buffer.empty()) {
-		c = input_buffer.front();
-		input_buffer.pop_front();
+		c = pop_input();
 		return 1;
 	}
-	if (!init()) return 0;
+	if (!init()) return -1;
 	DWORD read;
-	if (is_tty(stdin)) while (true) {
-		INPUT_RECORD record;
-		if (!ReadConsoleInput(input, &record, 1, &read) || read == 0)
-			return 0;
-		if (record.EventType == KEY_EVENT
-			&& record.Event.KeyEvent.bKeyDown)
-		{
-			c = record.Event.KeyEvent.uChar.AsciiChar;
-			if (c) return 1;
+	if (is_tty(stdin)) {
+		// a key above U+FFFF comes as two events, one for each surrogate
+		wchar_t high = 0;
+		while (true) {
+			INPUT_RECORD record;
+			if (!ReadConsoleInputW(input, &record, 1, &read) || read == 0)
+				return -1;
+			if (record.EventType != KEY_EVENT) continue;
+			const KEY_EVENT_RECORD& key = record.Event.KeyEvent;
+			// the keys are UTF-8 with each console code page
+			const wchar_t w = key.uChar.UnicodeChar;
+			// a character of Alt and the number pad comes when Alt goes up
+			if (!key.bKeyDown && (key.wVirtualKeyCode != VK_MENU || !w))
+				continue;
+			const WORD count = std::max<WORD>(key.wRepeatCount, 1);
 			// Special key without an ASCII representation
-			std::vector<char> seq = translate_virtual_key(
-					record.Event.KeyEvent.wVirtualKeyCode,
-					record.Event.KeyEvent.dwControlKeyState);
-			if (!seq.empty()) {
+			std::vector<char> seq;
+			if (!w) seq = translate_virtual_key(key.wVirtualKeyCode,
+				key.dwControlKeyState);
+			if (!w && seq.empty()) continue;
+			const bool pair = high && w >= 0xDC00 && w <= 0xDFFF;
+			if (high && !pair) push_input(0, high, 1);
+			if (!pair) high = 0;
+			if (w >= 0xD800 && w <= 0xDBFF) { high = w; continue; }
+			if (w) push_input(high, w, count);
+			else for (WORD i = 0; i != count; ++i)
 				input_buffer.insert(input_buffer.end(),
 					seq.begin(), seq.end());
-				c = input_buffer.front();
-				input_buffer.pop_front();
-				return 1;
-			}
+			high = 0;
+			if (input_buffer.empty()) continue;
+			c = pop_input();
+			return 1;
 		}
 	} else { // pipe or file input
 		char buffer[1024];
-		if (!ReadFile(input, buffer, sizeof(buffer) - 1, &read, NULL)
-			|| read == 0) return 0;
+		// the end of a pipe is ERROR_BROKEN_PIPE
+		if (!ReadFile(input, buffer, sizeof(buffer) - 1, &read, NULL))
+			return GetLastError() == ERROR_BROKEN_PIPE ? 0 : -1;
+		if (read == 0) return 0;
 		input_buffer.insert(input_buffer.end(), buffer, buffer + read);
-		c = input_buffer.front();
-		input_buffer.pop_front();
+		::SecureZeroMemory(buffer, read);
+		c = pop_input();
 		return 1;
 	}
 #endif

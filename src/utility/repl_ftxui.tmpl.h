@@ -323,16 +323,42 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run() {
 }
 
 template <typename evaluator_t>
+bool repl_ftxui<evaluator_t>::read_pipe_line(std::string& line) {
+	using traits = std::char_traits<char>;
+	line.clear();
+	for (int ch; (ch = std::cin.get()) != traits::eof();) {
+		if (std::exchange(cr_ended_, false) && ch == '\n') continue;
+		cr_ended_ = ch == '\r';
+		if (ch == '\n' || ch == '\r') return true;
+		line.push_back(traits::to_char_type(ch));
+	}
+	return !line.empty();
+}
+
+template <typename evaluator_t>
+void repl_ftxui<evaluator_t>::drop_line_feed() {
+	if (std::exchange(cr_ended_, false) && std::cin.peek() == '\n')
+		std::cin.get();
+}
+
+template <typename evaluator_t>
 diagnostics::result<int> repl_ftxui<evaluator_t>::run_pipe() {
 	using namespace std;
 	diagnostics::result<int> res;
+#ifdef _WIN32
+	// A text mode read of a statement would change the bytes of a secret
+	// that stands behind it in the stdio buffer.
+	secret_prompt_detail::binary_stdin binary;
+	if (!binary.ok()) return res.with_error(diagnostics::code::io_error,
+		parser_strings::messages::stdin_binary_failed);
+#endif
 	re_.reprompt(); // populate prompt_
 	string acc, line;
 	bool first_line = true;
 	cout << prompt_;
 	cout.flush();
 	while (true) {
-		if (!getline(cin, line)) {
+		if (!read_pipe_line(line)) {
 			cout << "\n";
 			break;
 		}
@@ -883,8 +909,8 @@ void repl_ftxui<evaluator_t>::clear() {
 }
 
 // A modal dialog below the last output, with no alternate screen. @p key
-// returns true to close. With @p drop_rest, the keys that nobody read at
-// the end are dropped. False when they can stay.
+// returns true to close. With @p drop_rest, the keys behind it are dropped
+// until none comes for secret_key_gap_ms. False when some can stay.
 inline bool run_screen_dialog(const std::function<ftxui::Element()>& content,
 	const std::function<bool(const ftxui::Event&)>& key,
 	bool drop_rest = false)
@@ -905,26 +931,34 @@ inline bool run_screen_dialog(const std::function<ftxui::Element()>& content,
 	const bool watched = drop_rest
 		&& ::sigaction(SIGCONT, &resumed, &old_resumed) == 0;
 #endif
-	bool closed = false;
+	using clock = std::chrono::steady_clock;
+	bool closed = false, leaving = false, ended = false;
+	clock::time_point last_key;
+	// A signal ends the screen before this task, so the task does not run.
+	const auto leave = [&] {
+		if (std::exchange(leaving, true)) return;
+		screen.Post([&] { ended = true, screen.Exit(); });
+	};
 	const auto close = [&] {
-		closed = true;
-		screen.Exit();
+		closed = true, last_key = clock::now();
+		if (!drop_rest) leave();
 	};
 	// A stop can show the keys typed in it, and a shell can set the echo
 	// on. The dialog then closes with no answer.
 	const auto close_when_shown = [&] {
 #ifndef _WIN32
 		using namespace secret_prompt_detail;
-		if (!drop_rest || closed || (!dialog_resumed && !echo_shown()))
-			return;
+		if (!drop_rest || (!dialog_resumed && !echo_shown())) return;
+		dialog_resumed = false;
 		if (in_foreground()) set_terminal_mode(held);
-		close();
+		if (!closed) close();
 #endif
 	};
 	Component root = CatchEvent(box, [&](Event e) {
 		close_when_shown();
-		// the queue can hold keys behind the key that closes
-		if (!closed && key(e)) close();
+		// the keys behind the key that closes are dropped
+		if (closed) last_key = clock::now();
+		else if (key(e)) close();
 		wipe_key(e);
 		return true;
 	});
@@ -937,6 +971,9 @@ inline bool run_screen_dialog(const std::function<ftxui::Element()>& content,
 		while (!loop.HasQuitted()) {
 			loop.RunOnceBlocking();
 			close_when_shown();
+			if (closed && clock::now() - last_key
+					>= std::chrono::milliseconds(secret_key_gap_ms))
+				leave();
 		}
 	}
 #ifndef _WIN32
@@ -950,7 +987,7 @@ inline bool run_screen_dialog(const std::function<ftxui::Element()>& content,
 		below->WithRestoredIO([&] { dropped = drop_unread_keys(); })();
 	else if (drop_rest) dropped = drop_unread_keys();
 	// A signal ended the dialog, so it ends the screen below too.
-	if (!closed && below) below->Exit();
+	if (!ended && below) below->Exit();
 	return dropped;
 }
 
@@ -1017,11 +1054,7 @@ inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
 		if (too_long) return false;
 		if (e == Event::Backspace) {
 			if (secret.empty()) return false;
-			// one UTF-8 character: its continuation bytes, then its lead
-			while (!secret.empty() && (static_cast<unsigned char>(
-					secret.view().back()) & 0xC0) == 0x80)
-				secret.pop_back();
-			secret.pop_back();
+			pop_utf8_char(secret);
 			--chars;
 			return false;
 		}
@@ -1052,7 +1085,10 @@ template <typename evaluator_t>
 diagnostics::result<secret_bytes> repl_ftxui<evaluator_t>::ask_secret(
 	const std::string& prompt)
 {
-	if (!screen_) return read_secret(prompt);
+	if (!screen_) {
+		drop_line_feed();
+		return read_secret(prompt);
+	}
 	diagnostics::result<secret_bytes> r;
 	auto ask = [&] {
 		// Keys typed before the question are no answer, and a replay
@@ -1076,7 +1112,10 @@ template <typename evaluator_t>
 diagnostics::result<bool> repl_ftxui<evaluator_t>::ask_yes_no(
 	const std::string& prompt)
 {
-	if (!screen_) return read_yes_no(prompt);
+	if (!screen_) {
+		drop_line_feed();
+		return read_yes_no(prompt);
+	}
 	diagnostics::result<bool> r;
 	auto ask = [&] { r = ask_yes_no_in_dialog(prompt); };
 	// The nested loop of the dialog suspends this screen itself, so the

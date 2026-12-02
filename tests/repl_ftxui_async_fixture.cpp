@@ -107,16 +107,19 @@ struct slow_evaluator {
 				<< (answer.value() ? "yes" : "no") << "\n";
 			result = 0;
 		} else if (text == "secret" || text == "slow secret"
-				|| text == "queued secret") {
+				|| text == "queued secret" || text == "two secrets") {
 			// a test types keys before the dialog of "slow secret" opens
 			if (text == "slow secret") std::this_thread::sleep_for(1s);
 			if (text == "queued secret" && injector) injector->arm();
-			auto secret = front->ask_secret("Secret: ");
-			if (!secret.has_value())
-				std::cout << "secret: none, stop: " << stop_text() << "\n";
-			else std::cout << "secret: " << secret.value().size()
-				<< " bytes, " << (secret.value().view() == "hunter2"
-					? "matches" : "differs") << "\n";
+			for (int i = text == "two secrets" ? 2 : 1; i != 0; --i) {
+				auto secret = front->ask_secret("Secret: ");
+				if (!secret.has_value())
+					std::cout << "secret: none, stop: " << stop_text()
+						<< "\n";
+				else std::cout << "secret: " << secret.value().size()
+					<< " bytes, " << (secret.value().view() == "hunter2"
+						? "matches" : "differs") << "\n";
+			}
 			result = 0;
 		} else if (text == "loop") {
 			// a step of 50 ms gives a test 5 s to stop it
