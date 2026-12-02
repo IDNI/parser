@@ -7,6 +7,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <streambuf>
@@ -29,7 +30,10 @@ struct repl_eval_widget {
 	using completion_fn = std::function<void(int, const std::string&, int,
 		bool, bool)>;
 
-	explicit repl_eval_widget(evaluator_t& evaluator);
+	/// Runs a function with the terminal of the screen restored.
+	using restore_fn = std::function<void(const std::function<void()>&)>;
+
+	repl_eval_widget(evaluator_t& evaluator, restore_fn restore);
 
 	bool active() const;
 	auto render() const;
@@ -61,6 +65,7 @@ private:
 	void drain_output(bool flush_partial);
 
 	evaluator_t& evaluator_;
+	restore_fn restore_;
 	ftxui::ScreenInteractive* screen_ = nullptr;
 	completion_fn completion_;
 	std::atomic<bool> active_{false};
@@ -158,6 +163,11 @@ private:
 	std::string gutter(size_t row);
 	void apply_eval_result(int result, const std::string& text,
 		int cursor, bool store, bool allow_incomplete);
+	void drop_typed_keys();
+	/// Ends the loop of the screen, also over a later restore.
+	void request_end();
+	/// Runs @p fn with the terminal of the screen restored.
+	void restore_io(const std::function<void()>& fn);
 
 	evaluator_t& re_;
 	repl_eval_widget<evaluator_t> eval_widget_;
@@ -171,10 +181,18 @@ private:
 
 	std::string input_text_;     ///< current edit buffer (may be multiline)
 	int         cursor_pos_ = 0; ///< cursor index within input_text_
-	/// The keys typed during an evaluation, for the input after it.
-	std::vector<ftxui::Event> typed_keys_;
+	/// The keys typed during an evaluation, for the input after it. A list
+	/// moves no string, so the wipe of an entry leaves no copy.
+	std::list<ftxui::Event> typed_keys_;
+	/// The loop drops each key around the secret dialog.
+	bool drop_keys_ = false;
 
 	ftxui::ScreenInteractive* screen_ = nullptr;
+	// The install of a restore clears the quit of the loop, so an end
+	// stays requested until the loop returns.
+	bool end_requested_ = false;
+	// A restore after the loop installs the screen with no loop to end it.
+	bool loop_running_ = false;
 };
 
 } // namespace idni

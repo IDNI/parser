@@ -331,7 +331,8 @@ endif()
 # PowerShell puts the byte order mark before piped text.
 if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 	find_package(Threads REQUIRED)
-	add_executable(repl_ftxui_async_fixture repl_ftxui_async_fixture.cpp)
+	add_executable(repl_ftxui_async_fixture repl_ftxui_async_fixture.cpp
+		repl_slow_keys.cpp)
 	tauparser_setup(repl_ftxui_async_fixture PRIVATE tauparser)
 	target_include_directories(repl_ftxui_async_fixture PRIVATE
 		"${PROJECT_SOURCE_DIR}/src")
