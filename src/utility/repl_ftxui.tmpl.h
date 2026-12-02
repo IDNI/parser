@@ -885,7 +885,7 @@ inline diagnostics::result<bool> ask_yes_no_in_dialog(
 	return r.with_value(*answer);
 }
 
-// The dialog of ask_secret. The bytes go from each key straight into
+// The dialog of ask_secret. The bytes of each key event go into
 // secret_bytes, and the field shows one star for each character.
 inline diagnostics::result<secret_bytes> ask_secret_in_dialog(
 	const std::string& prompt)
