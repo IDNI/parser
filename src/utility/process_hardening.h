@@ -15,9 +15,9 @@ struct hardening_result {
 	/// PR_SET_DUMPABLE 0, because the kernel does not apply RLIMIT_CORE to
 	/// a pipe in core_pattern. docs/secrets.md gives the Windows steps.
 	bool core_dumps_off = false;
-	/// Other processes of the same user cannot open the memory. Always
-	/// false on macOS, because PT_DENY_ATTACH stops only a debugger attach.
-	/// docs/secrets.md gives the steps of each system.
+	/// Linux: other processes of the same user cannot open the memory.
+	/// Windows: they get no handle of the process that reads or clones it,
+	/// but its threads stay open. Always false on macOS.
 	bool memory_reads_blocked = false;
 	/// The system takes MADV_DONTDUMP or an equal call, so secret_bytes
 	/// pages stay out of a dump.
