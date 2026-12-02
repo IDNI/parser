@@ -28,7 +28,7 @@
 namespace idni {
 
 // One definition for every translation unit, so no unnamed namespace.
-namespace detail {
+namespace secret_detail {
 
 struct block {
 	std::byte* data = nullptr;
@@ -131,11 +131,14 @@ inline void release(std::byte* data, size_t capacity,
 #endif
 }
 
-} // namespace detail
+} // namespace secret_detail
+
+// The public name of the wipe, for the own copies of a secret.
+using secret_detail::wipe;
 
 inline secret_bytes::secret_bytes(std::string_view text) {
 	if (text.empty()) return;
-	detail::block b = detail::allocate(text.size());
+	secret_detail::block b = secret_detail::allocate(text.size());
 	std::memcpy(b.data, text.data(), text.size());
 	data_ = b.data;
 	size_ = text.size();
@@ -151,7 +154,7 @@ inline diagnostics::result<secret_bytes> secret_bytes::zeroed(size_t n) {
 	secret_bytes s;
 	if (n == 0) return r.with_value(std::move(s));
 	// New pages from mmap and VirtualAlloc hold zero bytes.
-	const detail::block b = detail::try_allocate(n);
+	const secret_detail::block b = secret_detail::try_allocate(n);
 	if (!b.data) return r.with_error(diagnostics::code::out_of_memory,
 		parser_strings::messages::secret_out_of_memory,
 		{ { label::size, n } });
@@ -174,7 +177,7 @@ inline diagnostics::result<secret_bytes> secret_bytes::copy_of(
 }
 
 inline secret_bytes::~secret_bytes() {
-	detail::release(data_, capacity_, locked_);
+	secret_detail::release(data_, capacity_, locked_);
 }
 
 inline secret_bytes::secret_bytes(secret_bytes&& that) noexcept
@@ -189,7 +192,7 @@ inline secret_bytes::secret_bytes(secret_bytes&& that) noexcept
 
 inline secret_bytes& secret_bytes::operator=(secret_bytes&& that) noexcept {
 	if (this == &that) return *this;
-	detail::release(data_, capacity_, locked_);
+	secret_detail::release(data_, capacity_, locked_);
 	data_ = that.data_;
 	size_ = that.size_;
 	capacity_ = that.capacity_;
@@ -204,9 +207,10 @@ inline secret_bytes& secret_bytes::operator=(secret_bytes&& that) noexcept {
 
 inline void secret_bytes::push_back(char c) {
 	if (size_ == capacity_) {
-		detail::block b = detail::allocate(detail::grown(capacity_));
+		secret_detail::block b = secret_detail::allocate(
+			secret_detail::grown(capacity_));
 		if (size_) std::memcpy(b.data, data_, size_);
-		detail::release(data_, capacity_, locked_);
+		secret_detail::release(data_, capacity_, locked_);
 		data_ = b.data;
 		capacity_ = b.capacity;
 		locked_ = b.locked;
@@ -219,12 +223,12 @@ inline void secret_bytes::push_back(char c) {
 inline void secret_bytes::pop_back() noexcept {
 	if (size_ == 0) return;
 	--size_;
-	detail::wipe(data_ + size_, 1);
+	secret_detail::wipe(data_ + size_, 1);
 }
 
 inline void secret_bytes::clear() noexcept {
 	// a span that a caller keeps too long can write past the size
-	detail::wipe(data_, capacity_);
+	secret_detail::wipe(data_, capacity_);
 	size_ = 0;
 }
 

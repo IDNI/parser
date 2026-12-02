@@ -57,12 +57,14 @@ struct secret_bytes {
 	[[nodiscard]] size_t size() const noexcept { return size_; }
 	[[nodiscard]] bool empty() const noexcept { return size_ == 0; }
 	/// False when the system refused to lock the pages, so they can go to
-	/// swap. docs/secrets.md gives the limit of locked memory.
+	/// swap. A lock does not go to a forked child, so the value has no
+	/// meaning there. docs/secrets.md gives the limit of locked memory.
 	[[nodiscard]] bool locked() const noexcept { return locked_; }
 	/// False when the system cannot keep the pages out of a core dump.
 	[[nodiscard]] bool no_dump() const noexcept { return no_dump_; }
 	/// False when the system cannot give a forked child zero pages in
-	/// place of the secret, for example Linux before 4.14.
+	/// place of the secret, for example Linux before 4.14. A child reads
+	/// zero bytes with the old size, so a child must not use the secret.
 	[[nodiscard]] bool wiped_on_fork() const noexcept
 		{ return wiped_on_fork_; }
 
@@ -79,7 +81,8 @@ private:
 };
 
 /// True when @p a and @p b hold the same bytes. The time depends only on
-/// the sizes, so a token check gives no timing hint.
+/// the sizes, so a token check gives no timing hint. In a forked child,
+/// secrets of one size compare as equal, see wiped_on_fork().
 bool constant_time_equal(std::span<const std::byte> a,
 	std::span<const std::byte> b) noexcept;
 

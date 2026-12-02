@@ -54,7 +54,7 @@ static_assert(!std::is_convertible_v<const secret_bytes&, std::string_view>);
 // No size calculation wraps, also with a size of 32 bits.
 template <typename S>
 constexpr bool sizes_do_not_wrap() {
-	using namespace idni::detail;
+	using namespace idni::secret_detail;
 	constexpr S max = static_cast<S>(-1), half = max / 2 + 1;
 	constexpr S page = 4096, last = max - (page - 1);
 	return whole_pages<S>(0, page) == page
@@ -78,7 +78,7 @@ bool all_zero(const std::byte* p, size_t n) {
 	return true;
 }
 
-size_t page_bytes() { return idni::detail::page_size(); }
+size_t page_bytes() { return idni::secret_detail::page_size(); }
 
 // The system locks @p size more bytes now.
 bool lock_expected([[maybe_unused]] size_t size = page_bytes()) {
@@ -209,7 +209,7 @@ TEST_CASE("a release wipes the pages") {
 	std::memset(a, 'S', n);
 	const auto* seen = static_cast<const std::byte*>(b);
 	REQUIRE(seen[n - 1] == std::byte{ 'S' });
-	idni::detail::release(static_cast<std::byte*>(a), n, false);
+	idni::secret_detail::release(static_cast<std::byte*>(a), n, false);
 	CHECK(all_zero(seen, n));
 	::munmap(b, n);
 }
@@ -311,6 +311,44 @@ TEST_CASE("a forked child sees zero bytes") {
 	CHECK(s.view() == "key");
 }
 #endif
+
+// A process that may lock memory with no limit ignores RLIMIT_MEMLOCK.
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_CASE("a refused lock gives locked() false and keeps the bytes") {
+	const pid_t pid = ::fork();
+	if (pid == 0) {
+		const rlimit none{ 0, 0 };
+		if (::setrlimit(RLIMIT_MEMLOCK, &none) != 0) ::_exit(3);
+		const long page = ::sysconf(_SC_PAGESIZE);
+		if (page <= 0) ::_exit(4);
+		const size_t size = static_cast<size_t>(page);
+		void* probe = ::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (probe == MAP_FAILED) ::_exit(4);
+		const bool may_lock = ::mlock(probe, size) == 0;
+		::munmap(probe, size);
+		if (may_lock) ::_exit(2);
+		secret_bytes s("key");
+		if (s.locked()) ::_exit(5);
+		::_exit(s.view() == "key" ? 0 : 1);
+	}
+	REQUIRE(pid > 0);
+	int status = 0;
+	REQUIRE(::waitpid(pid, &status, 0) == pid);
+	REQUIRE(WIFEXITED(status));
+	if (WEXITSTATUS(status) == 2) {
+		MESSAGE("skipped: the process locks memory with no limit");
+		return;
+	}
+	CHECK(WEXITSTATUS(status) == 0);
+}
+#endif
+
+TEST_CASE("idni::wipe sets the bytes of a buffer to zero") {
+	char text[] = "s3cret";
+	idni::wipe(reinterpret_cast<std::byte*>(text), sizeof(text));
+	CHECK(all_zero(reinterpret_cast<const std::byte*>(text), sizeof(text)));
+}
 
 TEST_CASE("zeroed gives n zero bytes") {
 	const bool expected = lock_expected();
