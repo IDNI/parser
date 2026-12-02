@@ -189,7 +189,9 @@ inline int read_byte(bool terminal, char& c) {
 
 } // namespace secret_prompt_detail
 
-inline diagnostics::result<secret_bytes> read_secret(std::string_view prompt) {
+inline diagnostics::result<secret_bytes> read_secret(std::string_view prompt,
+	size_t max_size)
+{
 	using namespace secret_prompt_detail;
 	using messages = parser_strings::messages;
 	diagnostics::result<secret_bytes> r;
@@ -237,6 +239,7 @@ inline diagnostics::result<secret_bytes> read_secret(std::string_view prompt) {
 #endif
 	secret_bytes s;
 	bool cr = false;
+	bool too_long = false;
 #ifdef _WIN32
 	wchar_t pending = 0;
 #endif
@@ -268,6 +271,7 @@ inline diagnostics::result<secret_bytes> read_secret(std::string_view prompt) {
 			return r;
 		}
 		if (n == 0 || c == '\n') break;
+		if (too_long) continue;
 		if (cr) s.push_back('\r');
 		cr = c == '\r';
 		if (cr) continue;
@@ -279,8 +283,19 @@ inline diagnostics::result<secret_bytes> read_secret(std::string_view prompt) {
 			wipe(reinterpret_cast<std::byte*>(buf), sizeof(buf));
 		} else s.push_back(c);
 		cp = 0, c = 0;
+		// A pipe with no line end must not grow the locked pages.
+		if (s.size() > max_size) {
+			too_long = true;
+			s.clear();
+		}
 	}
 	std::cerr << '\n';
+	if (too_long) {
+		r.error(diagnostics::code::out_of_range,
+			messages::secret_too_long,
+			{ { parser_strings::label::limit, max_size } });
+		return r;
+	}
 	// Each return names r, so r is the returned object and no move of its
 	// optional value happens, which g++ reads as maybe uninitialized.
 	r.emplace(std::move(s));

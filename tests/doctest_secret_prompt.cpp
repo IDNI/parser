@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <type_traits>
 
@@ -104,6 +105,23 @@ TEST_SUITE("read_secret from a pipe") {
 		REQUIRE(r.has_value());
 		CHECK(r.value().empty());
 		CHECK_FALSE(r.report().has_error());
+	}
+
+	TEST_CASE("a line longer than the limit is an error and is dropped") {
+		remove_input cleanup;
+		stdin_from("abcd\nabcde\nnext\n");
+		auto fits = read_secret("secret: ", 4);
+		REQUIRE(fits.has_value());
+		CHECK(fits.value().view() == "abcd");
+		auto r = read_secret("secret: ", 4);
+		CHECK_FALSE(r.has_value());
+		std::ostringstream os;
+		r.report().print(os);
+		CHECK(os.str().find(parser_strings::messages::secret_too_long)
+			!= std::string::npos);
+		auto again = read_secret("secret: ", 4);
+		REQUIRE(again.has_value());
+		CHECK(again.value().view() == "next");
 	}
 }
 

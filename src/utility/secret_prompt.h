@@ -24,7 +24,12 @@ namespace idni {
 /// A stdin that is no terminal is read through the stdio buffer, so the
 /// order with earlier reads stays. That buffer is not wiped, so give a
 /// secret through a terminal where the memory matters.
-diagnostics::result<secret_bytes> read_secret(std::string_view prompt);
+///
+/// A line longer than @p max_size bytes gives the error secret_too_long
+/// with the limit in label::limit. The rest of that line is read and
+/// dropped, so it does not reach the next read.
+diagnostics::result<secret_bytes> read_secret(std::string_view prompt,
+	size_t max_size = 4096);
 
 } // namespace idni
 
