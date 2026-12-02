@@ -332,6 +332,7 @@ def no_icrnl():
 def check_plain_secret_cr_lf(fixture_bin):
     """A CR LF is one line end around a secret question of a raw terminal,
     also with a late LF, and a cancel drops each line behind it. Guards: the
+    ICRNL of term::open(), drop_lf, cr_ended_ and drop_paste() of
     read_secret_keys, and the LF that shows for a CR."""
     matches = b"secret: 7 bytes, matches"
     none = b"secret: none, stop: no"
@@ -392,73 +393,10 @@ def read_screen(child, seconds, stop=None):
     return seen
 
 
-# The REPL takes a paste as ended when no key comes for secret_key_gap_ms
-# (100 ms). A later write is typing then, so the margin covers the delivery.
-PASTE_GAP_NS = 80_000_000
-
-
-def write_gap_ns(trace):
-    """The longest gap between the writes behind the secret command."""
-    starts = [at for at, operation, _ in trace if operation == "write-start"]
-    dones = [at for at, operation, _ in trace if operation == "write-done"]
-    gaps = [starts[i + 1] - dones[i] for i in range(1, len(starts) - 1)
-        if i < len(dones)]
-    return max(gaps, default=0)
-
-
-def paste_after_secret(fixture_bin, args, keys, pause, rest, answer):
-    """One run of a paste behind a question. Gives None when it passes,
-    else the reason, the trace and the screen."""
-    child = pexpect.spawn(fixture_bin, args, timeout=10, dimensions=(40, 80))
-    # the 0.05 s of pexpect would come close to the pause
-    child.delaybeforesend = None
-    started = time.monotonic_ns()
-    trace = []
-
-    class ReadTrace:
-        def write(self, data):
-            trace.append((time.monotonic_ns() - started, "read", len(data)))
-
-        def flush(self):
-            pass
-
-    child.logfile_read = ReadTrace()
-
-    def send(data):
-        trace.append((time.monotonic_ns() - started, "write-start",
-            len(data)))
-        count = child.send(data)
-        trace.append((time.monotonic_ns() - started, "write-done", count))
-
-    try:
-        child.expect_exact(b"test> ")
-        send(b"secret\r")
-        child.expect_exact(b"Secret:")
-        read_screen(child, 0.3)
-        send(keys)
-        for part in rest:
-            # a sleep of macOS can take 0.1 s or more, which ends the paste
-            end = time.monotonic() + pause
-            while time.monotonic() < end:
-                pass
-            send(part)
-        seen = read_screen(child, 5, answer) + read_screen(child, 0.5)
-        if answer in seen and b"leaked" not in seen:
-            return None
-        reason = ("answer=" + str(answer in seen)
-            + " leaked=" + str(b"leaked" in seen))
-    except (pexpect.TIMEOUT, pexpect.EOF) as error:
-        reason, seen = type(error).__name__, child.before or b""
-    finally:
-        if child.isalive():
-            child.kill(9)
-    return reason, trace, seen
-
-
 def check_paste_after_secret(fixture_bin):
-    """A paste behind the key that ends a question, also in later writes, runs
-    no statement. Guards: drop_paste() and the pause of run_screen_dialog. A
-    leak with a gap of PASTE_GAP_NS or more runs again and then passes."""
+    """The lines of a paste behind the key that ends a question are no
+    statements, also in later writes. Guards: drop_paste() behind the Enter
+    and the cancel key, and the pause of run_screen_dialog."""
     lines = tuple(b"leaked%d\r" % i for i in range(40))
     for args in ([], ["--plain"]):
         for keys, pause, rest, answer in (
@@ -467,60 +405,37 @@ def check_paste_after_secret(fixture_bin):
                 (b"ab\x03", 0.03, (b"cd\r", b"leaked\r"), b"secret: none"),
                 (b"ab\x04", 0.005, lines, b"secret: none"),
                 (b"x" * 4097 + b"\r", 0.03, (b"leaked\r",), b"secret: none")):
-            for run in range(1, 6):
-                failure = paste_after_secret(fixture_bin, args, keys, pause,
-                    rest, answer)
-                if (failure is None
-                        or failure[0] != "answer=True leaked=True"
-                        or write_gap_ns(failure[1]) < PASTE_GAP_NS):
-                    break
-            if failure is None:
-                continue
-            if (failure[0] == "answer=True leaked=True"
-                    and write_gap_ns(failure[1]) >= PASTE_GAP_NS):
-                # each run typed the rest after the paste window
-                print("paste not checked: write_gap_ns="
-                    + str(write_gap_ns(failure[1])), file=sys.stderr)
-                continue
-            reason, trace, screen = failure
-            print("paste diagnostic: " + reason + " mode="
-                + ("plain" if args else "dialog")
-                + " key_bytes=" + str(len(keys))
-                + " end_key=" + str(keys[-1])
-                + " pause=" + str(pause) + " runs=" + str(run)
-                + " write_gap_ns=" + str(write_gap_ns(trace)), file=sys.stderr)
-            for elapsed, operation, length in trace:
-                print(f"paste ns={elapsed} {operation} bytes={length}",
-                    file=sys.stderr)
-            print(screen.replace(b"hunter2", b"<secret>").decode(
-                errors="replace"), file=sys.stderr)
-            raise SystemExit(1)
-
-
-# The REPL ends a question when no key comes for secret_key_gap_ms (100 ms).
-KEY_GAP_NS = 100_000_000
-
-
-def read_screen_clock(child, seconds):
-    """What @p child shows in @p seconds, read with no wait in select."""
-    seen = b""
-    # a sleep of macOS can take 0.1 s or more, which ends the question
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        try:
-            seen += child.read_nonblocking(65536, timeout=0)
-        except pexpect.TIMEOUT:
-            pass
-        except pexpect.EOF:
-            break
-    return seen
+            child = pexpect.spawn(fixture_bin, args, timeout=10,
+                dimensions=(40, 80))
+            # the 0.05 s of pexpect would come close to the pause
+            child.delaybeforesend = None
+            try:
+                child.expect_exact(b"test> ")
+                child.send(b"secret\r")
+                child.expect_exact(b"Secret:")
+                read_screen(child, 0.3)
+                child.send(keys)
+                for part in rest:
+                    time.sleep(pause)
+                    child.send(part)
+                seen = read_screen(child, 5, answer) + read_screen(child, 0.5)
+                if answer not in seen or b"leaked" in seen:
+                    print("a paste behind a secret: " + " ".join(args) + " "
+                        + repr((keys[:8], pause, rest[:2])), file=sys.stderr)
+                    print(seen.decode(errors="replace"), file=sys.stderr)
+                    raise SystemExit(1)
+            except (pexpect.TIMEOUT, pexpect.EOF) as error:
+                fail_plain("paste behind a secret: " + type(error).__name__,
+                    child)
+            finally:
+                if child.isalive():
+                    child.kill(9)
 
 
 def check_endless_keys(fixture_bin):
     """Keys with no pause keep a question open, and a signal ends it with
     the mode of the terminal. Guards: the pause starts again at each key,
-    and the ended flag of run_screen_dialog. A question that ends after a
-    key gap of KEY_GAP_NS or more is not checked."""
+    and the ended flag of run_screen_dialog."""
     for args in ([], ["--plain"]):
         for number in (signal.SIGTERM, signal.SIGINT):
             child = pexpect.spawn(fixture_bin, args, timeout=10,
@@ -535,34 +450,23 @@ def check_endless_keys(fixture_bin):
                 child.expect_exact(b"Secret:")
                 read_screen(child, 0.3)
                 child.send(b"hunter2\r")
-                sent = [time.monotonic_ns()]
                 seen = b""
-                checked = True
                 for step in range(300):
                     if step == 50:
-                        gap = max(b - a for a, b in zip(sent, sent[1:]))
-                        if b"bytes, matches" in seen and gap >= KEY_GAP_NS:
-                            print(f"keys not checked: key_gap_ns={gap}",
-                                file=sys.stderr)
-                            checked = False
-                            break
                         if b"bytes, matches" in seen:
-                            print("the question did not wait: " + what
-                                + f" key_gap_ns={gap}", file=sys.stderr)
+                            print("the question did not wait: " + what,
+                                file=sys.stderr)
                             raise SystemExit(1)
                         send_signal(child.pid, number)
                     try:
                         child.send(b"k")
                     except OSError:
                         break
-                    sent.append(time.monotonic_ns())
-                    seen += read_screen_clock(child, 0.02)
+                    seen += read_screen(child, 0.02)
                     if b"bytes, matches" in seen and not ends:
                         break
                     if not child.isalive():
                         break
-                if not checked:
-                    continue
                 seen += read_screen(child, 1)
                 if not ends:
                     child.send(b"\x03")
@@ -1218,6 +1122,28 @@ def check_background_drop(fixture_bin):
             child.kill(9)
 
 
+def check_dialog_keys(fixture_bin):
+    """The keys of the two dialogs. Guards: pop_utf8_char in the secret
+    dialog, the limit of the secret dialog, and the !closed check of
+    run_screen_dialog, which keeps the Enter behind a y from the answer."""
+    for command, keys, answer in (
+            ("secret", "hunté\x7fer2\r", "secret: 7 bytes, matches"),
+            ("secret", "x" * 4097 + "\r", "secret: none"),
+            ("ask", "y\r", "answer: yes")):
+        tester = start_tester(fixture_bin)
+        try:
+            tester.send(command)
+            if not wait_for(tester, lambda lines: any(
+                    "Secret:" in line or "[ Yes ]" in line for line in lines)):
+                fail("the dialog of " + command + " did not appear", tester)
+            tester.send_text(keys)
+            if not wait_for(tester,
+                    lambda lines: any(answer in line for line in lines)):
+                fail("the dialog did not give '" + answer + "'", tester)
+        finally:
+            tester.close()
+
+
 def check_plain_stop(fixture_bin):
     """Ctrl-C stops a loop of the plain REPL, which goes on."""
     child = pexpect.spawn(fixture_bin, ["--plain"], timeout=10,
@@ -1275,6 +1201,14 @@ def main():
 
     check_plain_stop(args.fixture_bin)
     check_plain_error(args.fixture_bin)
+    check_plain_secret_keys(args.fixture_bin)
+    check_plain_secret_cr_lf(args.fixture_bin)
+    check_paste_after_secret(args.fixture_bin)
+    check_endless_keys(args.fixture_bin)
+    check_plain_secret_stop(args.fixture_bin)
+    check_plain_secret_signals(args.fixture_bin)
+    check_pipe_secret_signal(args.fixture_bin)
+    check_pipe_line_ends(args.fixture_bin)
 
     # each check of the keys of an evaluation runs, so a run shows all failures
     failed = []
@@ -1285,7 +1219,7 @@ def main():
             check_sigterm_ends_repl, check_secret_dialog_ctrl_d,
             check_background_drop, check_sigterm_near_dialog_end,
             check_sigterm_after_dialog_resume, check_ctrl_d_ends_repl,
-            check_ctrl_c_ends_repl,
+            check_ctrl_c_ends_repl, check_dialog_keys,
             check_line_typed_during_eval,
             check_two_lines_typed_during_eval, check_prompt_after_eval,
             check_stop_keeps_keys):
@@ -1400,8 +1334,9 @@ def main():
                 lambda lines: any("Secret:" in line for line in lines)):
             fail("the third secret dialog did not appear", tester)
         tester.send_ctrl("c")
-        if not wait_for(tester, lambda lines: any(
-                "secret: none, stop: no" in line for line in lines)):
+        # the Esc before gave the same line
+        if not wait_for(tester, lambda lines: sum(
+                "secret: none, stop: no" in line for line in lines) == 2):
             fail("Ctrl-C in the dialog was a stop of the command", tester)
         tester.send("loop")
         # the output of a command shows only at its end, so the spinner

@@ -8,7 +8,7 @@
 namespace idni;
 ```
 
-`repl<evaluator_t>` is the terminal front. `repl_ftxui<evaluator_t>` is the FTXUI front. Both fronts have the same API. They must also have the same key bindings, the same history behavior and file format, the same multiline continuation and the same fallback to a pipe.
+`repl<evaluator_t>` is the terminal front. `repl_ftxui<evaluator_t>` is the FTXUI front. Both fronts have the same API. They must also have the same key bindings, the same history behavior and file format, the same multiline continuation and the same fallback to a pipe. In pipe mode, an LF, a CR or a CR LF ends a statement line. `ask_secret()` of both fronts reads one line with the line rules of `read_secret()`. [secrets.md](secrets.md) gives these rules.
 
 
 ## The evaluator

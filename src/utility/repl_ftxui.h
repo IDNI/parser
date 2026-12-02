@@ -168,6 +168,12 @@ private:
 	void request_end();
 	/// Runs @p fn with the terminal of the screen restored.
 	void restore_io(const std::function<void()>& fn);
+	/// The next line of a pipe. An LF, a CR or a CR LF ends it, as in the
+	/// legacy front. False at the end of the input.
+	bool read_pipe_line(std::string& line);
+	/// Drops the LF of a CR LF that ended the statement, so a question
+	/// reads no empty line.
+	void drop_line_feed();
 
 	evaluator_t& re_;
 	repl_eval_widget<evaluator_t> eval_widget_;
@@ -186,6 +192,8 @@ private:
 	std::list<ftxui::Event> typed_keys_;
 	/// The loop drops each key around the secret dialog.
 	bool drop_keys_ = false;
+	/// The last line of a pipe ended with a CR.
+	bool cr_ended_ = false;
 
 	ftxui::ScreenInteractive* screen_ = nullptr;
 	// The install of a restore clears the quit of the loop, so an end
