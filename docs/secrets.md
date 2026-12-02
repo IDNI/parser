@@ -82,6 +82,23 @@ call ends it.
 terminal with the echo off, past the stdio buffer. A stdin that is no
 terminal is read through the stdio buffer, and that buffer is not wiped.
 The line buffer of the terminal driver in the kernel is not wiped either.
+
+A stdin that is no terminal reads one line as it is, so the order with
+earlier reads stays. Give a secret through a terminal where the memory
+matters. The line end is dropped, and the value is empty at the end of
+the input. The prompt goes to stderr, then one line end after the input.
+A Windows console gives the secret as UTF-8.
+
+On POSIX, SIGINT, SIGTERM, SIGHUP or SIGQUIT during the read gives the
+echo back and the error `answer_cancelled`. Then the signal acts as the
+program set it, so a default action ends the process. On Windows, Ctrl+C
+gives the echo back, then the console control handlers of the program
+run. The signal state is global, so call `read_secret()` from one thread
+at a time.
+
+A line longer than the maximum length gives the error `secret_too_long`
+with the limit in `label::limit`. The rest of that line is read and
+dropped, so it does not reach the next read.
 `read_secret()` refuses a line longer than its maximum length, so a pipe
 with no line end cannot fill the locked memory.
 
