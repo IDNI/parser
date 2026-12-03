@@ -58,6 +58,8 @@ set(TAU_PARSER_HEADERS
 	utility/repl_json.tmpl.h
 	utility/repl_result.h
 	utility/repl_run.h
+	utility/secret_bytes.h
+	utility/secret_bytes.tmpl.h
 	utility/temp_file.h
 	utility/temp_file.tmpl.h
 	utility/term.h

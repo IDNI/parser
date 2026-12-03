@@ -164,7 +164,7 @@ endif()
 # The JSON document tree on the tree library.
 list(APPEND DOCTESTS json_tree)
 
-list(APPEND DOCTESTS filesystem)
+list(APPEND DOCTESTS secret_bytes filesystem)
 
 foreach(X IN LISTS DOCTESTS)
 	# The highlight and char class tests read host grammar files

@@ -63,6 +63,7 @@ enum class code : uint16_t {
 	no_grammar               = 18,
 	server_path              = 19,
 	invalid_utf8             = 20,
+	out_of_memory            = 21,
 
 	// 01 band — warnings
 	/// A warning message.
