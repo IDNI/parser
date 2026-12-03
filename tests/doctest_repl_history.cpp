@@ -68,11 +68,17 @@ int open_read(const char* p) {
 int dup_fd(int fd) { return ::_dup(fd); }
 int dup2_fd(int from, int to) { return ::_dup2(from, to); }
 int close_fd(int fd) { return ::_close(fd); }
+std::string stdin_handle() {
+	std::ostringstream s;
+	s << "stdin handle " << reinterpret_cast<void*>(::_get_osfhandle(0));
+	return s.str();
+}
 #else
 int open_read(const char* p) { return ::open(p, O_RDONLY); }
 int dup_fd(int fd) { return ::dup(fd); }
 int dup2_fd(int from, int to) { return ::dup2(from, to); }
 int close_fd(int fd) { return ::close(fd); }
+std::string stdin_handle() { return "stdin fd 0"; }
 #endif
 
 // Runs the plain REPL with @p input as its stdin, which is a file, so the
@@ -216,6 +222,33 @@ TEST_SUITE("repl: ask_yes_no") {
 			cleaned("doctest_repl_ask_end.tmp"));
 		REQUIRE(run.answers.size() == 1);
 		CHECK_FALSE(run.answers[0].has_value());
+	}
+}
+
+TEST_SUITE("term::in") {
+
+	TEST_CASE("a second redirect of stdin is read, with no byte of the first") {
+		const std::string first = cleaned("doctest_term_in_first.tmp");
+		const std::string second = cleaned("doctest_term_in_second.tmp");
+		std::ofstream(first, std::ios::binary) << "ab";
+		std::ofstream(second, std::ios::binary) << "x";
+		const int saved = dup_fd(0);
+		REQUIRE(saved >= 0);
+		char c = 0;
+		for (const auto& [path, want] : { std::pair{ first, 'a' },
+				std::pair{ second, 'x' } }) {
+			const int in = open_read(path.c_str());
+			REQUIRE(in >= 0);
+			REQUIRE(dup2_fd(in, 0) == 0);
+			close_fd(in);
+			CHECK_MESSAGE(term::in(c) == 1, stdin_handle());
+			CHECK_MESSAGE(c == want, stdin_handle());
+		}
+		CHECK_MESSAGE(term::in(c) == 0, stdin_handle());
+		dup2_fd(saved, 0);
+		close_fd(saved);
+		std::filesystem::remove(first);
+		std::filesystem::remove(second);
 	}
 }
 
