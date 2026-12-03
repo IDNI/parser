@@ -364,6 +364,8 @@ struct report {
 	void info(code c, std::string_view msg,
 	    std::initializer_list<attr_in> extra);
 
+	/// Appends the nodes of @p other. A report that appends itself, also as
+	/// an rvalue, keeps its nodes and adds a copy of them.
 	void append(const report& other);
 	void append(report&& other);
 
