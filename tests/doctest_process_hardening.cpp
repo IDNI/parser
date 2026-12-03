@@ -15,6 +15,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 #else
@@ -43,23 +45,90 @@ size_t false_fields(const hardening_result& h) {
 }
 
 #if !defined(__EMSCRIPTEN__)
+#ifdef _WIN32
+struct named_right { DWORD right; const char* name; };
+constexpr named_right denied_rights[] = {
+	{ PROCESS_VM_READ, "PROCESS_VM_READ" },
+	{ PROCESS_VM_WRITE, "PROCESS_VM_WRITE" },
+	{ PROCESS_VM_OPERATION, "PROCESS_VM_OPERATION" },
+	{ PROCESS_CREATE_THREAD, "PROCESS_CREATE_THREAD" },
+	{ PROCESS_CREATE_PROCESS, "PROCESS_CREATE_PROCESS" },
+	{ PROCESS_DUP_HANDLE, "PROCESS_DUP_HANDLE" },
+	{ PROCESS_SUSPEND_RESUME, "PROCESS_SUSPEND_RESUME" },
+	{ PROCESS_SET_INFORMATION, "PROCESS_SET_INFORMATION" },
+	{ WRITE_OWNER, "WRITE_OWNER" },
+	{ WRITE_DAC, "WRITE_DAC" } };
+
+// The exit code of the child has one bit for each failed check, so the
+// parent can name each check that fails on a machine it cannot see.
+constexpr int no_value_bit = 1, core_dumps_on_bit = 2, reads_open_bit = 4,
+	first_right_bit = 8;
+
+int failed_check_bits() {
+	auto r = harden_process();
+	if (!r.has_value()) return no_value_bit;
+	int bits = 0;
+	if (!r.value().core_dumps_off) bits |= core_dumps_on_bit;
+	if (!r.value().memory_reads_blocked) bits |= reads_open_bit;
+	// Without the debug privilege, the access list refuses this process too.
+	const DWORD pid = ::GetCurrentProcessId();
+	for (size_t i = 0; i < std::size(denied_rights); ++i) {
+		HANDLE h = ::OpenProcess(denied_rights[i].right, FALSE, pid);
+		if (h != nullptr) {
+			::CloseHandle(h);
+			bits |= first_right_bit << i;
+		}
+	}
+	return bits;
+}
+
+// The child gets a copy of this token, so this state is the state there.
+const char* debug_privilege_state() {
+	HANDLE token = nullptr;
+	if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+		return "unknown";
+	const char* state = "unknown";
+	LUID debug{};
+	DWORD size = 0;
+	::GetTokenInformation(token, TokenPrivileges, nullptr, 0, &size);
+	std::vector<BYTE> buf(size);
+	if (size != 0 && ::LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege",
+			&debug) && ::GetTokenInformation(token, TokenPrivileges,
+			buf.data(), size, &size)) {
+		state = "absent";
+		const auto* p = reinterpret_cast<const TOKEN_PRIVILEGES*>(buf.data());
+		for (DWORD i = 0; i < p->PrivilegeCount; ++i) {
+			const LUID& l = p->Privileges[i].Luid;
+			if (l.LowPart == debug.LowPart && l.HighPart == debug.HighPart)
+				state = (p->Privileges[i].Attributes & SE_PRIVILEGE_ENABLED)
+					? "on" : "off";
+		}
+	}
+	::CloseHandle(token);
+	return state;
+}
+
+std::string failed_checks_text(int code) {
+	std::ostringstream s;
+	s << "SeDebugPrivilege " << debug_privilege_state()
+		<< ", exit code of the child " << code;
+	if (code < 0 || code >= (first_right_bit << std::size(denied_rights)))
+		return s.str() + ", the child ran no check";
+	if (code & no_value_bit) return s.str() + ", no hardening result";
+	s << ", core_dumps_off " << ((code & core_dumps_on_bit) ? "no" : "yes")
+		<< ", memory_reads_blocked "
+		<< ((code & reads_open_bit) ? "no" : "yes") << ", rights that open:";
+	bool any = false;
+	for (size_t i = 0; i < std::size(denied_rights); ++i)
+		if (code & (first_right_bit << i))
+			s << ' ' << denied_rights[i].name, any = true;
+	if (!any) s << " none";
+	return s.str();
+}
+#else
 bool core_dumps_and_reads_off() {
 	auto r = harden_process();
 	if (!r.has_value() || !r.value().core_dumps_off) return false;
-#ifdef _WIN32
-	if (!r.value().memory_reads_blocked) return false;
-	// Without the debug privilege, the access list refuses this process too.
-	const DWORD pid = ::GetCurrentProcessId();
-	for (DWORD right : { DWORD{ PROCESS_VM_READ }, DWORD{ PROCESS_VM_WRITE },
-			DWORD{ PROCESS_VM_OPERATION }, DWORD{ PROCESS_CREATE_THREAD },
-			DWORD{ PROCESS_CREATE_PROCESS }, DWORD{ PROCESS_DUP_HANDLE },
-			DWORD{ PROCESS_SUSPEND_RESUME },
-			DWORD{ PROCESS_SET_INFORMATION }, DWORD{ WRITE_OWNER },
-			DWORD{ WRITE_DAC } }) {
-		HANDLE h = ::OpenProcess(right, FALSE, pid);
-		if (h != nullptr) { ::CloseHandle(h); return false; }
-	}
-#else
 	rlimit core{};
 	if (::getrlimit(RLIMIT_CORE, &core) != 0
 			|| core.rlim_cur != 0 || core.rlim_max != 0)
@@ -68,9 +137,9 @@ bool core_dumps_and_reads_off() {
 	if (!r.value().memory_reads_blocked) return false;
 	if (::prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 0) return false;
 #endif
-#endif
 	return true;
 }
+#endif
 
 bool one_warning_per_false_field() {
 	auto r = harden_process();
@@ -154,7 +223,12 @@ TEST_CASE("wasm locks no pages and blocks no memory reads") {
 }
 #else
 TEST_CASE("core dumps and memory reads are off") {
+#ifdef _WIN32
+	const int code = exit_code_of_child(L"core_dumps_and_reads_off");
+	CHECK_MESSAGE(code == 0, failed_checks_text(code));
+#else
 	CHECK(HARDENING_CHILD(core_dumps_and_reads_off) == 0);
+#endif
 }
 #endif
 
@@ -174,9 +248,10 @@ TEST_CASE("child") {
 	wchar_t check[64] = {};
 	if (!::GetEnvironmentVariableW(child_check_variable, check, 64)) return;
 	const std::wstring name = check;
+	if (name == L"core_dumps_and_reads_off")
+		::ExitProcess(static_cast<UINT>(failed_check_bits()));
 	bool ok = false;
-	if (name == L"core_dumps_and_reads_off") ok = core_dumps_and_reads_off();
-	else if (name == L"one_warning_per_false_field")
+	if (name == L"one_warning_per_false_field")
 		ok = one_warning_per_false_field();
 	::ExitProcess(ok ? 0 : 1);
 }
