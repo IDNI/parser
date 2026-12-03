@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -78,6 +79,15 @@ using boost::system::error_code;
 using jt = format::json::tree;
 using format::json::string_member;
 using ws_stream = beast::websocket::stream<tcp::socket>;
+
+// A close with unread input sends a reset, which on Windows drops the
+// unread message at the client. So after a last message the server ends
+// its writes and drops input up to a limit.
+constexpr auto linger_time = std::chrono::seconds(1);
+constexpr size_t linger_bytes = 64 * 1024;
+// A lingering connection or upgrade counts toward no other limit, so this
+// bound keeps a flood of silent refused clients from holding a socket each.
+constexpr size_t max_lingering = 64;
 
 #ifdef _WIN32
 using conn_socket = std::variant<tcp::socket, ba::windows::stream_handle,
@@ -203,6 +213,9 @@ struct server_connection : std::enable_shared_from_this<server_connection> {
 	fs::file_ostream log;
 	bool log_ok = false;
 	connection_sink sink{ *this };
+	// true after a last message, while the server drops what still comes
+	bool lingering = false;
+	size_t drained = 0;
 
 	void start();
 	void read_some();
@@ -226,6 +239,10 @@ struct server_connection : std::enable_shared_from_this<server_connection> {
 		std::initializer_list<diagnostics::attr_in> attrs = {});
 	void write_next();
 	void close();
+	void start_linger();
+	void drain();
+	void on_drain(error_code ec, size_t n);
+	void end_linger();
 	void close_after_flush();
 	void arm_write_timer();
 	void update_read_state();
@@ -274,11 +291,17 @@ struct ws_upgrade : std::enable_shared_from_this<ws_upgrade> {
 	bool counted = true;
 	// the origin is refused, and the refusal goes after the upgrade
 	bool refused_origin = false;
+	// true after an HTTP answer, while the server drops what still comes
+	bool lingering = false;
+	size_t drained = 0;
+	std::array<char, 4096> drain_buf{};
 
 	void uncount();
 	void start();
 	void on_read(error_code ec);
 	void answer(http::status status, std::string_view text);
+	void drain();
+	void end_linger();
 	void upgrade();
 	void send_refusal();
 };
@@ -341,6 +364,12 @@ struct line_server {
 	bool idle_tick_running = false;
 	// websocket upgrades in flight
 	size_t upgrades = 0;
+	// The connections after a last message. A stop closes them at once.
+	std::set<std::shared_ptr<server_connection>> lingering;
+	std::set<std::shared_ptr<ws_upgrade>> lingering_upgrades;
+	bool linger_room() const {
+		return lingering.size() + lingering_upgrades.size() < max_lingering;
+	}
 
 	// The failed logins of one transport kind.
 	struct failure_window {
@@ -384,7 +413,7 @@ void server_connection::read_some() {
 
 void server_connection::on_read(error_code ec, size_t n) {
 	reading = false;
-	if (closed) return;
+	if (closed) return on_drain(ec, n);
 	if (srv->opt.eof_ends_line && input_ended(ec)) {
 		if (!dropping && !line.empty()) {
 			handle_line(line);
@@ -664,8 +693,14 @@ void server_connection::close() {
 			lowest.close(ec);
 		} else {
 			if constexpr (requires {
-					s.shutdown(socket_t::shutdown_both, ec); })
+					s.shutdown(socket_t::shutdown_both, ec); }) {
+				if (close_when_drained && !srv->stopping
+						&& srv->linger_room()) {
+					s.shutdown(socket_t::shutdown_send, ec);
+					if (!ec) { lingering = true; return; }
+				}
 				s.shutdown(socket_t::shutdown_both, ec);
+			}
 			s.close(ec);
 		}
 	}, socket);
@@ -677,6 +712,50 @@ void server_connection::close() {
 	// the map can hold the last reference
 	auto keep = shared_from_this();
 	srv->connections.erase(session.id);
+	if (lingering) start_linger();
+}
+
+void server_connection::start_linger() {
+	auto self = shared_from_this();
+	srv->lingering.insert(self);
+	write_timer.expires_after(linger_time);
+	write_timer.async_wait([self](error_code ec) {
+		if (!ec) self->end_linger();
+	});
+	// A read in flight goes on as the drain, see on_read. Else the post
+	// waits for feed_lines, which can still read from read_buf.
+	if (!reading) ba::post(srv->io, [self] {
+		if (self->lingering) self->drain();
+	});
+}
+
+void server_connection::drain() {
+	auto self = shared_from_this();
+	std::visit([this, self](auto& s) {
+		if constexpr (!is_ws_v<std::decay_t<decltype(s)>>)
+			s.async_read_some(ba::buffer(read_buf),
+				[self](error_code ec, size_t n) { self->on_read(ec, n); });
+	}, socket);
+}
+
+void server_connection::on_drain(error_code ec, size_t n) {
+	if (!lingering) return;
+	drained += n;
+	if (ec || drained >= linger_bytes || srv->stopping) return end_linger();
+	drain();
+}
+
+void server_connection::end_linger() {
+	if (!lingering) return;
+	lingering = false;
+	write_timer.cancel();
+	std::visit([](auto& s) {
+		if constexpr (!is_ws_v<std::decay_t<decltype(s)>>) {
+			error_code ec;
+			s.close(ec);
+		}
+	}, socket);
+	srv->lingering.erase(shared_from_this());
 }
 
 void connection_sink::write(tref reply) { c.send_line(reply); }
@@ -1132,12 +1211,46 @@ void ws_upgrade::answer(http::status status, std::string_view text) {
 	res.body() = std::string(text) + "\n";
 	res.prepare_payload();
 	auto self = shared_from_this();
-	http::async_write(sock, res, [self](error_code, size_t) {
+	http::async_write(sock, res, [self](error_code ec, size_t) {
 		self->timer.cancel();
 		error_code e;
+		if (!ec && !self->srv->stopping && self->srv->linger_room()) {
+			self->sock.shutdown(tcp::socket::shutdown_send, e);
+			if (!e) {
+				self->uncount();
+				self->lingering = true;
+				self->srv->lingering_upgrades.insert(self);
+				self->timer.expires_after(linger_time);
+				self->timer.async_wait([self](error_code t) {
+					if (!t) self->end_linger();
+				});
+				return self->drain();
+			}
+		}
 		self->sock.shutdown(tcp::socket::shutdown_both, e);
 		self->sock.close(e);
 	});
+}
+
+void ws_upgrade::drain() {
+	auto self = shared_from_this();
+	sock.async_read_some(ba::buffer(drain_buf),
+		[self](error_code ec, size_t n) {
+			if (!self->lingering) return;
+			self->drained += n;
+			if (ec || self->drained >= linger_bytes || self->srv->stopping)
+				return self->end_linger();
+			self->drain();
+		});
+}
+
+void ws_upgrade::end_linger() {
+	if (!lingering) return;
+	lingering = false;
+	timer.cancel();
+	error_code e;
+	sock.close(e);
+	srv->lingering_upgrades.erase(shared_from_this());
 }
 
 void ws_upgrade::upgrade() {
@@ -1312,6 +1425,12 @@ void line_server::close_all() {
 	std::vector<std::shared_ptr<server_connection>> live;
 	for (auto& kv : connections) live.push_back(kv.second);
 	for (auto& c : live) c->close();
+	std::vector<std::shared_ptr<server_connection>> held(lingering.begin(),
+		lingering.end());
+	for (auto& c : held) c->end_linger();
+	std::vector<std::shared_ptr<ws_upgrade>> held_upgrades(
+		lingering_upgrades.begin(), lingering_upgrades.end());
+	for (auto& u : held_upgrades) u->end_linger();
 	if (opt.on_stop) opt.on_stop();
 	error_code ec;
 	for (auto& l : tcp_listeners) l.acceptor->close(ec);

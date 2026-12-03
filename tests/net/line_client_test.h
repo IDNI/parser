@@ -18,6 +18,11 @@
 
 #include <boost/asio.hpp>
 
+#ifdef __linux__
+#include <poll.h>
+#include <sys/socket.h>
+#endif
+
 namespace line_client_test {
 
 namespace ba = boost::asio;
@@ -112,15 +117,59 @@ struct basic_client {
 					std::chrono::milliseconds(2));
 				continue;
 			}
+			last_error = ec;
 			eof_seen = true;
 			return false;
 		}
 	}
 
+	// All bytes up to the close of the peer.
+	std::string read_to_end(int timeout_ms = 10000) {
+		auto deadline = std::chrono::steady_clock::now()
+			+ std::chrono::milliseconds(timeout_ms);
+		while (read_until(deadline)) {}
+		return in_buf;
+	}
+
+	// True when the read ended in an orderly close, not in a reset.
+	bool ended_cleanly() const {
+		return eof_seen && last_error == ba::error::eof;
+	}
+
+	// The last read error with its number, so a log of each platform
+	// tells a reset (104, or 10054 on Windows) from an end.
+	std::string last_error_text() const {
+		return "last read error " + std::to_string(last_error.value())
+			+ ": " + last_error.message();
+	}
+
+#ifdef __linux__
+	// Waits with no read until the peer closed its end, so a later read
+	// sees what a client sees that reads late.
+	bool wait_peer_closed(int timeout_ms = 10000) {
+		pollfd p{ sock.native_handle(), POLLRDHUP, 0 };
+		return ::poll(&p, 1, timeout_ms) == 1
+			&& (p.revents & (POLLRDHUP | POLLHUP | POLLERR)) != 0;
+	}
+
+	// The error that a reset leaves after the end of the reads, or 0 when
+	// no reset comes before @p timeout_ms. Linux reports a reset after a
+	// FIN only here, with EPIPE.
+	int reset_error(int timeout_ms = 300) {
+		pollfd p{ sock.native_handle(), 0, 0 };
+		::poll(&p, 1, timeout_ms);
+		int err = 0;
+		socklen_t len = sizeof(err);
+		::getsockopt(sock.native_handle(), SOL_SOCKET, SO_ERROR, &err, &len);
+		return err;
+	}
+#endif
+
 	ba::io_context io;
 	typename Protocol::socket sock{ io };
 	std::string in_buf;
 	bool eof_seen = false;
+	error_code last_error;
 };
 
 using tcp_client = basic_client<ba::ip::tcp>;
