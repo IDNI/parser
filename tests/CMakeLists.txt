@@ -266,6 +266,13 @@ foreach(X IN LISTS DOCTESTS)
 		find_package(Threads REQUIRED)
 		target_link_libraries(${N} PRIVATE Threads::Threads)
 	endif()
+	# The fsync of a worker waits for the event loop of the main thread,
+	# so main runs in a worker and the main thread keeps its event loop.
+	if(${N} STREQUAL "doctest_filesystem" AND EMSCRIPTEN
+			AND TAU_PARSER_WASM_PTHREADS)
+		target_link_options(${N} PRIVATE
+			"SHELL:-s PROXY_TO_PTHREAD" "SHELL:-s EXIT_RUNTIME=1")
+	endif()
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 	if(${N} STREQUAL "doctest_tgf_serve"
 			OR ${N} STREQUAL "doctest_tgf_connect")
