@@ -51,14 +51,15 @@ jobs:
     name: Require a green test run
     steps:
       # The nightly packages a commit only after its own Test Release run
-      # passed. A commit with no completed run does not qualify.
+      # passed. A commit with no completed run does not qualify. A pull
+      # request run of a branch that the push run tests skips its jobs.
       - name: Read the Test Release result for this commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           conclusion=$(gh api \
             "repos/${{ github.repository }}/actions/workflows/test-release.yml/runs?head_sha=${{ github.sha }}&status=completed" \
-            --jq '.workflow_runs[0].conclusion // "none"')
+            --jq '[.workflow_runs[] | select(.conclusion != "skipped")][0].conclusion // "none"')
           echo "Test Release conclusion for ${{ github.sha }}: ${conclusion}"
           if [ "${conclusion}" != "success" ]; then
             echo "::error::Test Release did not pass for this commit (${conclusion})"
