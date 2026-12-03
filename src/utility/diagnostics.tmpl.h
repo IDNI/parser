@@ -479,6 +479,12 @@ inline void report::info(code c, std::string_view msg,
 template <typename Other>
 void report::append_impl(Other&& other) {
 	constexpr bool is_rvalue = std::is_rvalue_reference_v<Other&&>;
+	// the vectors below grow while they read the other report
+	if (&other == this) {
+		const report copy(*this);
+		append_impl(copy);
+		return;
+	}
 	// a recorded out_of_memory has no node, so it goes on before the check.
 	// Its line counts as printed when each side that holds it printed it.
 	const bool oom_printed = (!out_of_memory_ || out_of_memory_printed_)

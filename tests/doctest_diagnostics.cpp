@@ -1415,6 +1415,88 @@ TEST_SUITE("diagnostics: append() interns one id per text") {
 	}
 }
 
+namespace {
+
+// A command error with two causes, and a second error.
+report make_nested_report() {
+	report r;
+	const auto cmd = r.intern("command");
+	r.push_node(code::invalid_argument, r.intern("bad command"), 0,
+		{ { cmd, std::string_view("getgovernance") } });
+	r.error(code::io_error, "first cause",
+		{ { cmd, std::string_view("first text") } });
+	r.error(code::parse_error, "second cause",
+		{ { cmd, std::string_view("second text") } });
+	r.pop_node();
+	r.error(code::runtime_error, "last error",
+		{ { cmd, std::string_view("last text") } });
+	return r;
+}
+
+void check_doubled(report& r, const report& once) {
+	const size_t n = once.nodes().size();
+	REQUIRE(n == 4);
+	REQUIRE(r.nodes().size() == 2 * n);
+	REQUIRE(r.attrs().size() == 2 * once.attrs().size());
+	const auto cmd = r.intern("command");
+	for (size_t i = 0; i != 2 * n; ++i) {
+		CAPTURE(i);
+		CHECK(r.nodes()[i].tag == once.nodes()[i % n].tag);
+		CHECK(r.format_message(i) == once.format_message(i % n));
+		CHECK(r.text_attr(i, cmd).has_value());
+	}
+	for (size_t i = 0; i != n; ++i) {
+		CAPTURE(i);
+		const int32_t parent = once.nodes()[i].parent;
+		CHECK(r.nodes()[i].parent == parent);
+		CHECK(r.nodes()[n + i].parent
+			== (parent < 0 ? parent : parent + static_cast<int32_t>(n)));
+	}
+	CHECK(r.has_error());
+}
+
+} // namespace
+
+TEST_SUITE("diagnostics: a report appends itself") {
+
+	TEST_CASE("an lvalue self append doubles the nodes") {
+		const report once = make_nested_report();
+		report r = make_nested_report();
+		r.append(r);
+		check_doubled(r, once);
+	}
+
+	TEST_CASE("an rvalue self append keeps the nodes and adds a copy") {
+		const report once = make_nested_report();
+		report r = make_nested_report();
+		report& same = r;
+		r.append(std::move(same));
+		check_doubled(r, once);
+	}
+
+	TEST_CASE("a result merges itself") {
+		const report once = make_nested_report();
+		idni::diagnostics::result<int> res(make_nested_report());
+		auto& same = res;
+		res.merge(std::move(same));
+		check_doubled(res.report(), once);
+	}
+
+	TEST_CASE("an empty report that appends itself stays empty") {
+		report r;
+		r.append(r);
+		CHECK(r.empty());
+	}
+
+	TEST_CASE("a self append keeps a recorded out_of_memory") {
+		report r;
+		r.set_out_of_memory();
+		r.append(r);
+		CHECK(r.out_of_memory());
+		CHECK(r.nodes().empty());
+	}
+}
+
 TEST_SUITE("diagnostics: an empty text under a text label") {
 
 	TEST_CASE("an empty value is interned and rendered") {
