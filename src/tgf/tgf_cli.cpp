@@ -430,7 +430,7 @@ tref tgf_repl_evaluator::parse(const char* input, size_t size) {
 	return parsed(res);
 }
 
-tref tgf_repl_evaluator::parse(istream& instream) {
+tref tgf_repl_evaluator::parse(std::istream& instream) {
 	if (!require_grammar()) return jt::build_object({});
 	if (!good()) return jt::build_object({});
 	auto res = p().parse(instream);
