@@ -143,7 +143,7 @@ for (const auto& input : args.inputs) std::cout << input << "\n";
 - `args.inputs` holds `-`, the files and the URLs.
 - `args.values` holds the options of argv, in argv order. A program writes them again after it loads a grammar.
 
-Nothing is stored on an error. The report of the error carries the help of the program.
+Nothing is stored on an error. The report of most errors carries the help of the program.
 
 The program writes its sources in order. A later write replaces the value, so the command line wins over the environment:
 
