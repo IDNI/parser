@@ -524,14 +524,29 @@ endif()
 
 # Documentation
 if(TAU_PARSER_BUILD_DOC)
-	find_package(Doxygen)
+	find_package(Doxygen OPTIONAL_COMPONENTS dot)
 	if(DOXYGEN_FOUND)
 		message("Doxygen build started")
+		# The Doxyfile fails on a warning, as in the Pages workflow with
+		# Doxygen 1.18 and dot. An older Doxygen or no dot gives warnings that
+		# the pages do not have, so the copy then only shows them.
+		if(TARGET Doxygen::dot)
+			set(_tau_doxygen_dot YES)
+		else()
+			set(_tau_doxygen_dot NO)
+		endif()
+		if(DOXYGEN_VERSION VERSION_GREATER_EQUAL 1.18 AND _tau_doxygen_dot)
+			set(_tau_doxygen_warn FAIL_ON_WARNINGS)
+		else()
+			set(_tau_doxygen_warn NO)
+		endif()
 		# The Doxyfile paths are relative to the source root, as for the Pages
 		# workflow. A configure copy sends the pages to the build folder.
 		file(READ "${CMAKE_CURRENT_SOURCE_DIR}/Doxyfile" _tau_doxyfile)
 		file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile"
-			"${_tau_doxyfile}\nOUTPUT_DIRECTORY = ${CMAKE_CURRENT_BINARY_DIR}/_site\n")
+			"${_tau_doxyfile}\nOUTPUT_DIRECTORY = ${CMAKE_CURRENT_BINARY_DIR}/_site\n"
+			"WARN_AS_ERROR = ${_tau_doxygen_warn}\n"
+			"HAVE_DOT = ${_tau_doxygen_dot}\n")
 		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS Doxyfile)
 		# note the option ALL which allows to build the docs together with the application
 		add_custom_target(documentation ALL
@@ -548,7 +563,7 @@ if(TAU_PARSER_BUILD_DOC)
 				OPTIONAL)
 		endif()
 	else()
-		message(ERROR " Doxygen need to be installed to generate the doxygen documentation")
+		message(WARNING "Doxygen is not found, so the documentation is not built")
 	endif()
 endif()
 
