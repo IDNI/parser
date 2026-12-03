@@ -6,7 +6,7 @@
 namespace idni::fs;
 ```
 
-`idni::fs` is a thin portable layer over the platform file API. It hides the difference between the POSIX calls and the Windows calls behind one set of functions. Every call that can fail returns a `diagnostics::result<T>`, aliased in this namespace as `fs::result<T>`. On failure, the error names the failing path in `label::path` and the operating system error code in `label::exit_code`.
+`idni::fs` is a thin portable layer over the platform file API. It hides the difference between the POSIX calls and the Windows calls behind one set of functions. Every call that can fail returns a `diagnostics::result<T>`, aliased in this namespace as `fs::result<T>`. An error of a call that takes a path names the path in `label::path`. Most errors of a system call give the system error number in `label::error_number`.
 
 The module lives in `src/utility/filesystem.h` (the portable API), `src/utility/temp_file.h` (the RAII temporary file), and `src/utility/memory_map.h` (the mapped-file object). Each header carries its `.tmpl.h` twin with the platform-specific definitions.
 
@@ -158,7 +158,7 @@ result<bool>         unmap(mapping& r);
 
 A `file_handle` is a raw handle, not an owning type. The caller that opens or creates one closes it with `close`. `invalid_file_handle` is the value that never names an open file.
 
-`open` opens an existing file. `create` creates a file, or opens it if it already exists. `create` differs from `open` only on POSIX. On Windows, `create` calls the same `CreateFileW`, because its `OPEN_ALWAYS` flag already creates a missing file.
+`open` opens an existing file on POSIX. On Windows, `open` with `MMAP_READ` opens an existing file, and `open` with another mode also creates a missing file. `create` creates a file, or opens it if it already exists. It always opens the file for reading and writing. On Windows, `create` is `open` with `MMAP_WRITE` when the mode is `MMAP_READ`.
 
 `size`, `resize`, and `write` act on an already open handle. `write` on a handle never checks for a short write. The caller compares the returned count against the size of `content` itself, unlike `write(const path&, ...)`, which does check.
 
@@ -228,7 +228,7 @@ Limits:
 | `UNMAPPED` | The file is open, not mapped. | A successful `open`. |
 | `MAPPED` | The file is open and mapped. | A successful `map`. |
 
-`open` needs the `CLOSED` state. `map` needs the `UNMAPPED` state. `unlink` needs the `CLOSED` state. `unmap` needs the `MAPPED` state. A call outside that state is not a failure, but a redundant call. `close` unmaps first when the object is `MAPPED`, then closes the handle, and moves to `CLOSED` from any state.
+`open` needs the `CLOSED` state. `map` needs the `UNMAPPED` state. `unlink` needs the `CLOSED` state. `unmap` needs the `MAPPED` state. An `open`, a `map` or an `unlink` outside its state is an error with `code::invalid_state`. An `unmap` outside its state is a redundant call. `close` unmaps first when the object is `MAPPED`, then closes the handle, and moves to `CLOSED`. An error of the sync or of the unmap ends `close` early, and the handle stays open. After a failed unmap, the state stays `MAPPED`.
 
 `data()` answers null unless the state is `MAPPED`.
 
