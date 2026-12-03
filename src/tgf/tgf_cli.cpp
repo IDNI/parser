@@ -344,6 +344,7 @@ void tgf_repl_evaluator::bind_repl_options() {
 	auto colors = [this] { set_colors(); };
 	bind(opts.bind("colors", opt.colors, colors));
 	bind(opts.bind("json", opt.json, colors));
+	bind(opts.bind("stop-on-error", opt.stop_on_error));
 }
 
 void tgf_repl_evaluator::reset_parse_options() {
@@ -1011,8 +1012,6 @@ void tgf_repl_evaluator::on_parsed(tgf_repl_parser::result& res) {
 cmd_result tgf_repl_evaluator::run_statement(const trv& s) {
 	cmd_result r = run(s);
 	render_text(r, cout);
-	report.append(std::move(r.report));
-	flush_report();
 	return r;
 }
 
@@ -1449,7 +1448,10 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 		};
 		if (eval.size())
 			return with_report_flush([&] {
-				return re.eval(eval).value_or(0);
+				auto ran = re.eval(eval);
+				if (ran.report().has_error())
+					re.print_report(ran.report());
+				return ran.has_value() ? ran.value() : 1;
 			});
 		return with_report_flush([&] {
 			auto run = run_repl(re, opts.get<bool>("legacy-repl"),
@@ -1556,7 +1558,7 @@ int tgf_specialized_run(int argc, char** argv,
 		return tgf_repl_evaluator_base::print_report(r.report(), false,
 			tgf_report_colors()), 1;
 	tgf_tool tool;
-	if (!tool.report.nodes().empty())
+	if (!tool.report.empty())
 		tgf_repl_evaluator_base::print_report(tool.report, false,
 			tgf_report_colors());
 	if (tool.report.has_error()) return 1;
@@ -1575,7 +1577,7 @@ int tgf_run(int argc, char** argv) {
 		return tgf_repl_evaluator_base::print_report(r.report(), false,
 			tgf_report_colors()), 1;
 	tgf_tool tool;
-	if (!tool.report.nodes().empty())
+	if (!tool.report.empty())
 		tgf_repl_evaluator_base::print_report(tool.report, false,
 			tgf_report_colors());
 	if (tool.report.has_error()) return 1;

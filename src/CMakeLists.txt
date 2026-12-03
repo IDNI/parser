@@ -33,8 +33,11 @@ set(TAU_PARSER_HEADERS
 	utility/unicode_properties.h
 	utility/unicode_properties.generated.h
 	utility/python_charclasses.h
+	utility/decimal.h
+	utility/decimal.tmpl.h
 	utility/diagnostics.h
 	utility/diagnostics.tmpl.h
+	utility/environment.h
 	utility/filesystem.h
 	utility/filesystem.tmpl.h
 	utility/measure.h

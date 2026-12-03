@@ -153,37 +153,51 @@ sink_colors output_colors(color_mode m);
 int64_t checked_i64(size_t v);
 int64_t saturating_i64(size_t v);
 
+/// The kind of the value of an attr.
+enum class attr_kind : uint8_t {
+	i64,  ///< a signed integer
+	u64,  ///< an unsigned integer above INT64_MAX, its bits in value
+	f64,  ///< a double, its bits in value
+	text, ///< the id of a text that the report interned
+};
+
+/// The value of a label. value holds the bits of a number or the text id,
+/// and kind tells which, so each 64-bit integer and each double is exact.
 struct attr {
-	int_t   key   = 0;
-	int64_t value = 0;
+	int_t     key   = 0;
+	attr_kind kind  = attr_kind::i64;
+	int64_t   value = 0;
 
 	attr() = default;
-	attr(int_t key, int_t value) : key(key), value(value) {}
-	attr(int_t key, size_t value) : key(key), value(saturating_i64(value)) {}
+	/// i64, or u64 for an unsigned value above INT64_MAX.
+	template <typename U>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	attr(int_t key, U value);
+	attr(int_t key, double value);
 };
+
+// The report keeps its attrs in one array and copies them as bytes.
+static_assert(sizeof(attr) == 16);
+static_assert(std::is_trivially_copyable_v<attr>);
 
 /// An attribute as written at a call site. The report interns a text
 /// value when it records the node, so a caller never interns one by hand.
-/// resolve() tells text from a number by the label alone
-/// (idni::parser_strings::is_text_label(key)), not by text.data() !=
-/// nullptr, so a default-constructed string_view records the number 0
-/// under a label that is not a text label. A text value therefore
-/// requires a static text label: a runtime-interned label key is
-/// negative and is_text_label answers false for it.
+/// Any label, also a runtime label, takes a value of any kind.
 struct attr_in {
 	int_t            key;
+	attr_kind        kind = attr_kind::i64;
 	int64_t          num = 0;
 	std::string_view text;
 
-	/// @p k must not be a text label (idni::parser_strings::is_text_label) —
-	/// a text label needs the text.
-	attr_in(int_t k, int_t v) : key(k), num(v) {}
-	/// @p k must not be a text label (idni::parser_strings::is_text_label) —
-	/// a text label needs the text.
-	attr_in(int_t k, size_t v) : key(k), num(saturating_i64(v)) {}
+	template <typename U>
+		requires std::is_integral_v<U> || std::is_enum_v<U>
+	attr_in(int_t k, U v);
+	attr_in(int_t k, double v) : attr_in(attr(k, v)) {}
 	/// The report interns @p v when it records the node.
-	attr_in(int_t k, std::string_view v) : key(k), text(v) {}
-	attr_in(const attr& a) : key(a.key), num(a.value) {}
+	attr_in(int_t k, std::string_view v)
+		: key(k), kind(attr_kind::text), text(v) {}
+	/// @p a holds a number. A text id belongs to the report of @p a.
+	attr_in(const attr& a) : key(a.key), kind(a.kind), num(a.value) {}
 };
 
 struct node {
@@ -348,12 +362,31 @@ struct report {
 	void append(const report& other);
 	void append(report&& other);
 
+	/// True when the report holds no node and no recorded out_of_memory,
+	/// so it has nothing to print or to append.
+	[[nodiscard]] bool empty() const noexcept;
 	/// True when the report holds an error node.
 	[[nodiscard]] bool has_error() const;
 
-	/// The value of the first attribute @p k on an error node, or nullopt
-	/// when no error node has it.
+	/// The integer value of the first attribute @p k on an error node, or
+	/// nullopt when no error node has it. A text, a double or a u64 attr
+	/// gives no value.
 	[[nodiscard]] std::optional<int64_t> error_attr(key k) const;
+	/// The text of the first attribute @p k of kind text on an error node,
+	/// or nullopt when no error node has one. The view is valid while the
+	/// report does not change.
+	[[nodiscard]] std::optional<std::string_view> error_text_attr(key k)
+		const;
+	/// The integer value of the first attribute @p k of the node
+	/// nodes()[@p node_index], read as @ref error_attr does, or nullopt
+	/// when the node has none or the index is out of range.
+	[[nodiscard]] std::optional<int64_t> num_attr(size_t node_index, key k)
+		const;
+	/// The text of the first text attribute @p k of nodes()[@p node_index],
+	/// or nullopt when the node has none or the index is out of range. The
+	/// view is valid while the report does not change.
+	[[nodiscard]] std::optional<std::string_view> text_attr(
+		size_t node_index, key k) const;
 
 	/// The index in @c nodes() of the first error node, or nullopt when
 	/// no node is an error. @c format_message gives the message
@@ -362,13 +395,20 @@ struct report {
 	/// The message of the first error node in the order of @c nodes(),
 	/// or "" when no node is an error.
 	[[nodiscard]] std::string_view first_error_message() const;
-	/// The code of the first error node, or code::unknown.
+	/// The code of the first error node, or code::out_of_memory after
+	/// @ref set_out_of_memory, or code::unknown.
 	[[nodiscard]] code first_error_code() const;
 
-	/// Rewrite every error-tagged node to @ref code::warning in place,
-	/// keeping its message and attrs, and clear @ref has_error() to
-	/// false. Used to keep failure history visible after a recovery
-	/// that no longer wants the report to read as failed.
+	/// Records a failed allocation with no allocation of its own, for a
+	/// report that cannot add a node. @ref has_error() is then true, and a
+	/// print writes the label of code::out_of_memory after the nodes.
+	void set_out_of_memory() noexcept;
+	/// True after @ref set_out_of_memory, also through an append.
+	[[nodiscard]] bool out_of_memory() const noexcept;
+
+	/// Rewrite each error node, also a recorded out_of_memory, to a
+	/// @ref code::warning node with the same message and attrs, and clear
+	/// @ref has_error(), so a recovery keeps the failure history visible.
 	void demote_errors_to_warnings();
 
 	std::string format_message(size_t node_idx) const;
@@ -437,11 +477,15 @@ private:
 	std::vector<std::string> dyn_strings_;
 	// Side index for intern_dynamic: maps string content → its negative
 	// key. Keeps interning O(1); str(key) still indexes into dyn_strings_.
-	std::unordered_map<std::string, int_t> dyn_strings_index_;
+	// Made at its first use, because MSVC allocates an empty unordered_map.
+	std::optional<std::unordered_map<std::string, int_t>> dyn_strings_index_;
 	std::vector<int32_t> scope_stack_;
 	// Set by push_tagged when a node with an error tag is added. Lets
 	// has_error() return in O(1). Reset by clear() / reset() / append().
 	bool has_error_ = false;
+	// a fixed field, so a report records a failed allocation without one
+	bool out_of_memory_ = false;
+	mutable bool out_of_memory_printed_ = false;
 
 	int32_t current_parent() const;
 
@@ -464,6 +508,10 @@ private:
 	// Interns a text attribute at the point it is recorded, so a caller
 	// never interns one by hand.
 	attr resolve(const attr_in& a);
+
+	// The first attribute @p k of the node, of kind text or else of an
+	// integer kind, or nullptr.
+	const attr* find_attr(size_t node_index, key k, bool text) const;
 
 	// Shared body for append(const&) and append(&&). The rvalue overload
 	// passes an rvalue reference so this template can move dynamic
@@ -489,10 +537,8 @@ private:
 	// µs/ms/s and memory (stored as KB) to kb/mb/gb/tb.
 	static std::string format_value(int64_t v, code c);
 
-	// Render an attribute's value for display. A negative value is an
-	// interned string key resolved back to text via str(); a non-negative
-	// value prints as a plain number.
-	std::string format_attr_value(key k, int64_t v) const;
+	// The interned text of a text attr, else the exact number.
+	std::string format_attr_value(const attr& a) const;
 
 	struct value_columns {
 		size_t num_w  = 0;
@@ -512,6 +558,10 @@ private:
 		const std::vector<std::vector<size_t>>& children, size_t idx,
 		size_t level, size_t label_w, value_columns cols,
 		const sink_colors& tc, bool again) const;
+
+	// Write the line of a recorded out_of_memory and mark it.
+	void print_out_of_memory(const sinks& s, const sink_colors& tc,
+		bool again) const;
 
 	// Write the line of the error or warning node @p idx and mark it.
 	void print_message(const sinks& s, size_t idx,
@@ -858,6 +908,13 @@ template <typename T>
 T exit_on_fail(result<T>&& r,
 	int exit_code = 1,
 	std::ostream& os = std::cerr);
+
+/// Runs @p fn, which returns a result<T>, and gives its result. No
+/// exception leaves this call. docs/diagnostics.md gives the error of each
+/// thrown value, a build with no exceptions, and the Emscripten flags.
+template <typename T, typename F>
+[[nodiscard]] result<T> guarded(F&& fn, code c,
+	std::string_view message) noexcept;
 
 } // namespace idni::diagnostics
 

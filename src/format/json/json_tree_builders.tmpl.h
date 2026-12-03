@@ -4,7 +4,6 @@
 #ifndef __IDNI__PARSER__FORMAT__JSON_TREE_BUILDERS_TMPL_H__
 #define __IDNI__PARSER__FORMAT__JSON_TREE_BUILDERS_TMPL_H__
 
-#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -13,6 +12,7 @@
 #include <unordered_map>
 
 #include "json.h"
+#include "../../utility/decimal.h"
 
 namespace idni::format::json {
 
@@ -54,19 +54,12 @@ inline diagnostics::result<tref> tree::build_integer(
 	std::string_view decimal)
 {
 	diagnostics::result<tref> r;
-	const std::string_view digits = decimal.starts_with('-')
-		? decimal.substr(1) : decimal;
-	const bool canonical = !digits.empty()
-		&& std::all_of(digits.begin(), digits.end(),
-			[](char c) { return c >= '0' && c <= '9'; })
-		&& (digits[0] != '0' || (digits == decimal && digits.size() == 1));
-	if (!canonical) {
-		std::string shown(decimal.substr(0, 32));
-		if (decimal.size() > 32) shown += "...";
+	// the rules of check_decimal_text, with the message of the JSON tree
+	if (idni::detail::broken_decimal_rule(decimal, true))
 		return r.with_error(code::invalid_argument,
 			parser_strings::messages::json_integer_text,
-			{ { label::value, shown } });
-	}
+			{ { label::value,
+				idni::detail::shown_decimal_text(decimal) } });
 	const std::string text(decimal);
 	return r.with_value(get(node(json_parser::number,
 		std::bit_cast<uint64_t>(parse_number_saturating(text)), text)));
@@ -114,6 +107,19 @@ inline tref tree::build_report(const diagnostics::report& r, bool names) {
 	for (size_t i = 0; i < nodes.size(); ++i)
 		if (nodes[i].parent < 0)
 			roots.push_back(build_report_node(r, i, kids, names));
+	// a recorded out_of_memory has no node, so it gets the fields of one
+	if (r.out_of_memory()) {
+		const auto c = diagnostics::code::out_of_memory;
+		trefs f{ build_pair("tag", build_integer(
+			static_cast<uint16_t>(c))) };
+		if (names) f.push_back(build_pair("message",
+			build_string(diagnostics::code_name(c))));
+		f.push_back(build_pair("key",
+			build_string(diagnostics::code_name(c))));
+		f.push_back(build_pair("value", build_integer(int64_t{ 0 })));
+		f.push_back(build_pair("attrs", build_array({})));
+		roots.push_back(build_object(f));
+	}
 	return build_object({ build_pair("nodes", build_array(roots)) });
 }
 
@@ -134,10 +140,26 @@ inline tref tree::build_report_node(const diagnostics::report& r, size_t i,
 		trefs attrs;
 		for (uint8_t a = 0; a < nd.attr_cnt; ++a) {
 			const auto& at = r.attrs()[nd.attr_off + a];
-			// a text label stores an interned string key in value
-			tref av = parser_strings::is_text_label(at.key)
-				? build_string(r.str(static_cast<int_t>(at.value)))
-				: build_integer(at.value);
+			tref av = nullptr;
+			switch (at.kind) {
+			case diagnostics::attr_kind::i64:
+				av = build_integer(at.value);
+				break;
+			case diagnostics::attr_kind::u64:
+				// the decimal of a uint64_t is canonical, so no error
+				av = build_integer(std::to_string(
+					std::bit_cast<uint64_t>(at.value))).value();
+				break;
+			case diagnostics::attr_kind::f64: {
+				// JSON has no text for an infinity or a NaN
+				const double d = std::bit_cast<double>(at.value);
+				av = std::isfinite(d) ? build_float(d) : _null();
+				break;
+			}
+			case diagnostics::attr_kind::text:
+				av = build_string(r.str(static_cast<int_t>(at.value)));
+				break;
+			}
 			attrs.push_back(build_object({
 				build_pair("key", build_string(r.str(at.key))),
 				build_pair("value", av) }));
@@ -210,7 +232,8 @@ inline void report_node_of(diagnostics::report& r, tref n) {
 				if (!ak) continue;
 				diagnostics::report::key akey = r.intern(*ak);
 				tref av = at.find("value");
-				if (av && tree::get(av).is_string())
+				if (!av) continue;
+				if (tree::get(av).is_string())
 					attrs.emplace_back(akey, std::string_view(
 						tree::get(av).get_string()));
 				else if (auto v = integer(av)) {
@@ -218,7 +241,12 @@ inline void report_node_of(diagnostics::report& r, tref n) {
 					num.key = akey;
 					num.value = *v;
 					attrs.emplace_back(num);
-				}
+				} else if (auto big = tree::get(av).get_unsigned_integer())
+					// integer() stops at INT64_MAX
+					attrs.emplace_back(diagnostics::attr(akey, *big));
+				else if (tree::get(av).is_number())
+					attrs.emplace_back(diagnostics::attr(akey,
+						tree::get(av).get_number()));
 			}
 		r.push_node(tag, key, node_value, attrs);
 	};

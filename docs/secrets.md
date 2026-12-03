@@ -216,6 +216,66 @@ and then gets shorter by a backspace can lose bytes with no error. On BSD
 and macOS, lines that nobody read yet count for the limit too. So a line
 that the user typed before can make a shorter secret lose bytes.
 
+The REPL fronts ask for a secret with `ask_secret()`. Both fronts refuse a
+secret longer than `secret_max_size` bytes. In pipe mode, the line rules of
+`read_secret()` apply in both fronts: no byte is a control key, and the
+rest of a long line is dropped.
+
+On a terminal, the key that ends a question drops all keys behind it in both
+fronts, also the next lines of a paste. This drop ends when no key comes for
+0.1 s. So a key typed in that time is lost, and a line of a paste that comes
+after a longer pause is a statement. An input with no pause keeps the
+question open until a signal. In the FTXUI front, a very fast input can hold
+that signal back.
+
+On a terminal, the legacy front reads the keys in raw mode. Ctrl-C or
+Ctrl-D gives `answer_cancelled`. The LF of a CR LF that ended the line before
+the question is no part of the secret. A terminal that turns the CR into an
+LF before the REPL reads it gives two line ends, for example for keys typed
+before the start of the REPL. The question then gets an empty secret. An
+escape sequence is no part of the secret, and a lone Escape does nothing.
+Each other control byte is a byte of the secret, also Ctrl+Z. On
+POSIX, the rules of `read_secret()` for signals, a stop and a continue
+apply, and also its rules for the prompt, the line end and the warning
+`secret_rest_stays`. The report can hold that warning with a value too.
+During the question, Ctrl-C is a key, so it does not end a wait for the
+output. When the end of another `repl` gave the terminal back, the front
+reads the line with `read_secret()`. On Windows, the keys are UTF-8 with
+each code page of the console, also a character of Alt and the number pad.
+Half of a surrogate pair gives U+FFFD. The front wipes the bytes that it
+reads.
+A pipe read of the FTXUI front on Windows uses binary mode, so byte 0x1A
+does not end the input.
+
+On a terminal, the FTXUI front reads a secret in a dialog. Escape, Ctrl-C
+or Ctrl-D gives `answer_cancelled`. The dialog keeps only the keys of
+characters, so Ctrl+Z and the other control keys are no part of the
+secret. Each key comes as a `std::string` of an FTXUI event. This library
+wipes its own copies of these strings in the dialog. It also wipes the
+keys that it keeps during an evaluation, when a question or the end of the
+REPL drops them. FTXUI does not wipe its copies. A signal that FTXUI does
+not catch, for example SIGHUP, and a SIGTSTP reach the handler of the
+program before the dialog wipes its part of the secret.
+
+The keys typed before the dialog opens go to no statement, not to the
+input line and not to the history. The same holds for the keys that the end
+of the dialog drops. A key that comes before the dialog, and that nobody
+read yet, is part of the secret. A key that comes after the close goes to
+the input line. When the keys behind the Enter can stay, the report holds
+the warning
+`secret_rest_stays`, also with a value. A process that is not in the
+foreground drops no key, so the warning covers it. The screen can
+show the keys typed during a stop, so a stop and a continue close the
+dialog with `answer_cancelled` before the key that ends the question.
+In the 0.1 s behind that key, a stop and a continue keep the answer, and the
+dialog drops the keys of that stop. The dialog catches SIGCONT for this, so a
+SIGCONT handler of the program does not run while the dialog is open.
+When a shell sets the echo on during a
+stop, FTXUI hides the keys again only after that check, so a key of the
+first 15 ms after the continue can show. FTXUI sets the old mode for a
+short time between two screens, so a key typed while a dialog opens or
+closes can show.
+
 ## The duty of a consumer
 
 - Call `harden_process()` one time at the start, and print its warnings.

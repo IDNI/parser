@@ -39,7 +39,7 @@ static std::string refused(const std::string& text,
 }
 
 static std::string home() {
-	auto h = expand_home("~");
+	auto h = fs::expand_home("~");
 	REQUIRE(h.has_value());
 	return h.value();
 }

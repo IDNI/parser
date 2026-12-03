@@ -1,14 +1,21 @@
 // To view the license please visit
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <iostream>
+#include <streambuf>
 #include <string>
+#include <string_view>
 #include <thread>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 #include "utility/diagnostics.h"
@@ -16,10 +23,54 @@
 
 using namespace std::chrono_literals;
 
+#ifdef __linux__
+// repl_slow_keys.cpp
+extern "C" int fixture_slow_keys;
+#endif
+
+// The stdout of the screen. From arm() until the dialog draws, each write
+// of the loop thread posts a typed line. FTXUI writes between the start of
+// the dialog and the stop of its key thread, so a line stands in the queue.
+struct key_injector : std::streambuf {
+	explicit key_injector(std::streambuf* out)
+		: out_(out), loop_(std::this_thread::get_id()) {}
+	void arm() {
+		screen_ = ftxui::ScreenInteractive::Active();
+		armed_.store(screen_ != nullptr, std::memory_order_release);
+	}
+protected:
+	int_type overflow(int_type c) override {
+		return traits_type::eq_int_type(c, traits_type::eof())
+			? out_->pubsync(), traits_type::not_eof(c)
+			: out_->sputc(traits_type::to_char_type(c));
+	}
+	std::streamsize xsputn(const char* s, std::streamsize n) override {
+		const std::streamsize written = out_->sputn(s, n);
+		if (std::this_thread::get_id() == loop_
+				&& armed_.load(std::memory_order_acquire)) {
+			if (std::string_view(s, static_cast<size_t>(n)).find("Secret:")
+					!= std::string_view::npos)
+				armed_.store(false, std::memory_order_release);
+			else {
+				screen_->PostEvent(ftxui::Event::Character("leaked"));
+				screen_->PostEvent(ftxui::Event::Return);
+			}
+		}
+		return written;
+	}
+	int sync() override { return out_->pubsync(); }
+private:
+	std::streambuf* out_;
+	std::thread::id loop_;
+	ftxui::ScreenInteractive* screen_ = nullptr;
+	std::atomic<bool> armed_{ false };
+};
+
 struct slow_evaluator {
 	idni::repl_front* front = nullptr;
 	// the number of the question, so a test tells two equal answers apart
 	int asks = 0;
+	key_injector* injector = nullptr;
 
 	void reprompt() {
 		front->set_prompt("test> ");
@@ -27,6 +78,10 @@ struct slow_evaluator {
 	}
 
 	const char* stop_text() { return front->stop_requested() ? "yes" : "no"; }
+
+	void print_report(const idni::diagnostics::report& rep) const {
+		rep.print(std::cerr, idni::term::colors(false));
+	}
 
 	idni::diagnostics::result<int> eval(const std::string& text) {
 		idni::diagnostics::result<int> result;
@@ -36,6 +91,12 @@ struct slow_evaluator {
 			std::cout << "partial output";
 			std::this_thread::sleep_for(200ms);
 			result = 0;
+		} else if (text == "late") {
+			// a new prompt before the end, as an evaluator that reprompts
+			std::cout << "late output\n";
+			front->set_prompt("late> ");
+			std::this_thread::sleep_for(300ms);
+			result = 0;
 		} else if (text == "ask") {
 			auto answer = front->ask_yes_no("Sure? ");
 			++asks;
@@ -44,6 +105,21 @@ struct slow_evaluator {
 					<< ", ask " << asks << "\n";
 			else std::cout << "answer: "
 				<< (answer.value() ? "yes" : "no") << "\n";
+			result = 0;
+		} else if (text == "secret" || text == "slow secret"
+				|| text == "queued secret" || text == "two secrets") {
+			// a test types keys before the dialog of "slow secret" opens
+			if (text == "slow secret") std::this_thread::sleep_for(1s);
+			if (text == "queued secret" && injector) injector->arm();
+			for (int i = text == "two secrets" ? 2 : 1; i != 0; --i) {
+				auto secret = front->ask_secret("Secret: ");
+				if (!secret.has_value())
+					std::cout << "secret: none, stop: " << stop_text()
+						<< "\n";
+				else std::cout << "secret: " << secret.value().size()
+					<< " bytes, " << (secret.value().view() == "hunter2"
+						? "matches" : "differs") << "\n";
+			}
 			result = 0;
 		} else if (text == "loop") {
 			// a step of 50 ms gives a test 5 s to stop it
@@ -59,6 +135,11 @@ struct slow_evaluator {
 		} else if (text == "check") {
 			std::cout << "stop: " << stop_text() << "\n";
 			result = 0;
+		} else if (text == "fail") {
+			// a failed statement of an evaluator with stop_on_error
+			std::cout << "failed: " << text << "\n";
+			result.error(idni::diagnostics::code::runtime_error,
+				"the statement fail failed");
 		} else if (text == "incomplete") result = 2;
 		else if (text == "quit") {
 			std::cout << "Quit.\n";
@@ -89,18 +170,54 @@ int print_stdin_hex() {
 	return 0;
 }
 
+#ifndef _WIN32
+// Drops the unread keys in a process that is not in the foreground.
+int drop_in_background() {
+	const pid_t job = ::fork();
+	if (job == 0) {
+		::setpgid(0, 0);
+		::_exit(idni::drop_unread_keys() ? 1 : 0);
+	}
+	int status = 0;
+	if (job < 0 || ::waitpid(job, &status, 0) != job) return 1;
+	std::cout << (status == 0 ? "the keys can stay\n" : "no keys stay\n");
+	return 0;
+}
+#endif
+
 int main(int argc, char** argv) {
 	if (argc > 1 && std::string(argv[1]) == "--hex")
 		return print_stdin_hex();
+#ifndef _WIN32
+	// SIGUSR1 has no SA_RESTART, so it interrupts a read of a pipe.
+	struct sigaction wake{};
+	wake.sa_handler = [](int) {};
+	sigemptyset(&wake.sa_mask);
+	::sigaction(SIGUSR1, &wake, nullptr);
+#endif
+#ifdef __linux__
+	if (argc > 1 && std::string(argv[1]) == "--slow-keys")
+		fixture_slow_keys = 1;
+#endif
+#ifndef _WIN32
+	if (argc > 1 && std::string(argv[1]) == "--background-drop")
+		return drop_in_background();
+#endif
 	slow_evaluator evaluator;
 	if (argc > 1 && std::string(argv[1]) == "--plain") {
 		idni::repl<slow_evaluator> repl(evaluator, "test> ", {});
 		evaluator.reprompt();
 		auto run = repl.run();
+		if (run.report().has_error())
+			run.report().print(std::cerr, idni::term::colors(false));
 		return run.has_value() ? run.value() : 1;
 	}
+	key_injector injector(std::cout.rdbuf());
+	evaluator.injector = &injector;
+	std::streambuf* out = std::cout.rdbuf(&injector);
 	idni::repl_ftxui repl(evaluator, "test> ", {});
 	auto run = repl.run();
+	std::cout.rdbuf(out);
 	if (run.report().has_error())
 		run.report().print(std::cerr, idni::term::colors(false));
 	return run.has_value() ? run.value() : 1;

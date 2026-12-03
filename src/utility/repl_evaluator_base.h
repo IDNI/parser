@@ -30,6 +30,9 @@ struct repl_base_options {
 	bool colors          = true;
 	/// Print and read JSON: no colors, no text on cout or cerr.
 	bool json            = false;
+	/// A failed statement ends the rest of its text. eval() then gives
+	/// the report of that statement unprinted, and no value.
+	bool stop_on_error   = false;
 };
 
 /// Layer 1: the link of an evaluator to the front end that runs it. It
@@ -65,9 +68,9 @@ struct repl_evaluator_base : repl_front_link {
 
 	repl_evaluator_base(options_t o, repl_history_policy h);
 
-	/// The evaluator interface of repl<> and repl_ftxui<>: run each
-	/// statement of @p src. The value is 0 for a done text, 1 for a quit
-	/// and 2 for a text that needs more lines.
+	/// Run each statement of @p src for repl<> and repl_ftxui<>: 0 for a
+	/// done text, 1 for a quit, 2 for more lines. With stop_on_error, a
+	/// failed statement gives no value and an error report with no print.
 	diagnostics::result<int> eval(const std::string& src);
 	/// Move the pending report out and clear it.
 	diagnostics::report take_report();

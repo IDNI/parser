@@ -45,6 +45,7 @@ result<bool> write(const path& p, std::string_view content);
 result<bool> replace(const path& p, std::string_view content);
 result<path> temp_dir();
 result<path> temp_filename(const std::string& prefix);
+result<std::string> expand_home(std::string_view p);
 ```
 
 `exists` answers a plain `bool`, not a `result<bool>`. A missing file is not an error, so the caller needs no error branch to ask the question.
@@ -56,6 +57,8 @@ result<path> temp_filename(const std::string& prefix);
 `temp_dir` finds the directory for temporary files. It asks `std::filesystem` first. On Windows it then falls back to a native temporary-path lookup, which can still fail. On POSIX it falls back to `/tmp` and never fails.
 
 `temp_filename` reserves a fresh, uniquely named temporary file and creates it. It does not only choose a name: once the call returns a value, the file exists on disk and is empty. It validates the prefix as UTF-8 first. On Windows, it keeps only the first three UTF-16 units of the prefix, and records a warning when it must cut the prefix. On POSIX, it rejects a prefix that holds a path separator or a NUL.
+
+`expand_home` replaces a leading `~` or `~/` of a UTF-8 path by the home folder: `HOME`, or `USERPROFILE` on Windows. A path without a leading `~` stays as it is. `~<user>` is an error with `code::invalid_argument` and the path in `label::path`. An unset or empty home variable is an error with `code::runtime_error` and the name of the variable in `label::name`.
 
 
 ## the handle and mapping operations

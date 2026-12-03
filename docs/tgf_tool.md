@@ -64,6 +64,7 @@ tgf <tgf file> [ repl ] [ <options> ]
         --print-tml-rules          print the forest as TML rules (default: false)
         --session                  session id of a tgf serve session
         --start            -s      starting literal (default: start)
+        --stop-on-error            stop a text at its first failed statement (default: false)
         --trim                     nonterminals to trim from the tree
         --trim-children            nonterminals whose children are trimmed
         --trim-children-terminals

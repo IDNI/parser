@@ -118,6 +118,8 @@ enable_testing()
 
 set(DOCTESTS
 	diagnostics
+	decimal
+	guarded
 	program_codes
 	dynamic_grow
 	escapes
@@ -193,6 +195,11 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	if(EMSCRIPTEN)
 		tauparser_emcc_setup(${N})
+		# emcc catches no exception by default, and a throw ends the program
+		if(X STREQUAL "guarded")
+			target_compile_options(${N} PRIVATE -fexceptions)
+			target_link_options(${N} PRIVATE -fexceptions)
+		endif()
 	elseif(X STREQUAL "tgf_connect_core")
 		tauparser_setup(${N} PRIVATE tgf_connect_core)
 	elseif(X STREQUAL "tgf_json_api")
@@ -329,7 +336,8 @@ endif()
 # PowerShell puts the byte order mark before piped text.
 if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 	find_package(Threads REQUIRED)
-	add_executable(repl_ftxui_async_fixture repl_ftxui_async_fixture.cpp)
+	add_executable(repl_ftxui_async_fixture repl_ftxui_async_fixture.cpp
+		repl_slow_keys.cpp)
 	tauparser_setup(repl_ftxui_async_fixture PRIVATE tauparser)
 	target_include_directories(repl_ftxui_async_fixture PRIVATE
 		"${PROJECT_SOURCE_DIR}/src")
@@ -356,6 +364,10 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 				$<TARGET_FILE:repl_ftxui_async_fixture>)
 		add_test(NAME plain_repl_pipe_order
 			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/plain_repl_pipe_order.sh"
+				${CMAKE_CROSSCOMPILING_EMULATOR}
+				$<TARGET_FILE:repl_ftxui_async_fixture>)
+		add_test(NAME repl_pipe_stop_on_error
+			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/repl_pipe_stop_on_error.sh"
 				${CMAKE_CROSSCOMPILING_EMULATOR}
 				$<TARGET_FILE:repl_ftxui_async_fixture>)
 	endif()

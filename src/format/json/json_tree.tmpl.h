@@ -149,6 +149,16 @@ inline std::optional<int64_t> tree::get_integer() const {
 	return n;
 }
 
+inline std::optional<uint64_t> tree::get_unsigned_integer() const {
+	if (!is_number() || value.str.empty()) return std::nullopt;
+	const char* b = value.str.data();
+	const char* e = b + value.str.size();
+	uint64_t n = 0;
+	auto r = std::from_chars(b, e, n);
+	if (r.ec != std::errc{} || r.ptr != e) return std::nullopt;
+	return n;
+}
+
 // only an integer number node keeps a text, and that text is canonical
 inline std::optional<std::string_view> tree::get_integer_text() const {
 	if (!is_number() || value.str.empty()) return std::nullopt;

@@ -100,7 +100,7 @@ def main():
     parser.add_argument("grammar")
     args = parser.parse_args()
 
-    tester = ReplTester(args.tgf_bin, args.grammar)
+    tester = ReplTester.in_temp_dir(args.tgf_bin, args.grammar)
     try:
         if not tester.wait_ready():
             fail("initial prompt did not appear", tester)

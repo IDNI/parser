@@ -7,6 +7,10 @@
 #include "format/ast.json/ast_json.h"
 #include "parser.h"
 
+#include <bit>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -40,6 +44,39 @@ TEST_SUITE("json: value kinds") {
 		const jt& t = jt::get(parsed("42"));
 		CHECK(t.is_number());
 		CHECK(t.get_number() == 42);
+	}
+	TEST_CASE("unsigned integer from 0 to UINT64_MAX") {
+		struct row {
+			std::string text;
+			bool keep_float_form;
+			std::optional<uint64_t> value;
+		};
+		constexpr uint64_t above_int64 =
+			uint64_t(std::numeric_limits<int64_t>::max()) + 1;
+		const row rows[] = {
+			{ "0", false, 0u },
+			{ "9223372036854775808", false, above_int64 },
+			{ "18446744073709551615", false,
+				std::numeric_limits<uint64_t>::max() },
+			{ "-1", false, std::nullopt },
+			{ "18446744073709551616", false, std::nullopt },
+			{ "1.5", false, std::nullopt },
+			// the default reader makes a whole float an integer node
+			{ "1.0", false, 1u },
+			{ "1e2", false, 100u },
+			{ "1.0", true, std::nullopt },
+			{ "1e2", true, std::nullopt },
+			{ "\"1\"", false, std::nullopt },
+			{ "null", false, std::nullopt },
+		};
+		for (const auto& [text, keep_float_form, value] : rows) {
+			CAPTURE(text);
+			CAPTURE(keep_float_form);
+			auto r = jt::get(text,
+				read_options{ .keep_float_form = keep_float_form });
+			REQUIRE(r.has_value());
+			CHECK(jt::get(r.value()).get_unsigned_integer() == value);
+		}
 	}
 	TEST_CASE("negative fractional exponent number") {
 		CHECK(jt::get(parsed("-1.5e2")).get_number() == -150);
@@ -401,6 +438,19 @@ TEST_SUITE("json: report print and report nodes") {
 		CHECK(printed(report{}, true) == "{\"nodes\":[]}");
 	}
 
+	TEST_CASE("a recorded out_of_memory is an error node of the JSON report") {
+		report r;
+		r.set_out_of_memory();
+		CHECK(printed(r, true) == "{\"nodes\":[{\"tag\":21,"
+			"\"message\":\"Out of memory.\",\"key\":\"Out of memory.\","
+			"\"value\":0,\"attrs\":[]}]}");
+		CHECK(printed(r, false) == "{\"nodes\":[{\"tag\":21,"
+			"\"key\":\"Out of memory.\",\"value\":0,\"attrs\":[]}]}");
+		report back = report_of(jt::build_report(r, true));
+		CHECK(back.first_error_code() == code::out_of_memory);
+		CHECK(back.first_error_message() == "Out of memory.");
+	}
+
 	TEST_CASE("build_report_node gives one root of build_report") {
 		report r = sample();
 		std::vector<std::vector<size_t>> kids(r.nodes().size());
@@ -438,7 +488,7 @@ TEST_SUITE("json: report print and report nodes") {
 		CHECK(printed(back, true) == named);
 	}
 
-	TEST_CASE("report_of reads no number that does not fit") {
+	TEST_CASE("report_of reads no node number that does not fit") {
 		report back = report_of(parsed(R"({"nodes":[)"
 			R"({"tag":70000,"key":"a","value":1e300,"attrs":[)"
 			R"({"key":"port","value":-1e300}]},)"
@@ -449,7 +499,11 @@ TEST_SUITE("json: report print and report nodes") {
 			CHECK(n.tag == code::unknown);
 			CHECK(n.value == 0);
 		}
-		CHECK(back.nodes()[0].attr_cnt == 0);
+		// an attr takes any number, so -1e300 is a double
+		REQUIRE(back.nodes()[0].attr_cnt == 1);
+		const auto& a = back.attrs()[back.nodes()[0].attr_off];
+		CHECK(a.kind == diagnostics::attr_kind::f64);
+		CHECK(std::bit_cast<double>(a.value) == -1e300);
 	}
 
 	TEST_CASE("a report value above 2^53 keeps its digits") {
@@ -468,6 +522,70 @@ TEST_SUITE("json: report print and report nodes") {
 		CHECK(back.attrs()[back.nodes()[0].attr_off].value == big);
 		CHECK(back.nodes()[1].value == big);
 		CHECK(printed(back, false) == text);
+	}
+
+	TEST_CASE("a label above INT64_MAX keeps its exact value") {
+		constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
+		report r;
+		r.error(code::invalid_argument, "big", { { label::limit, top } });
+		const std::string text = printed(r, false);
+		CHECK(text.find(R"("value":18446744073709551615)")
+			!= std::string::npos);
+		report back = report_of(parsed(text));
+		REQUIRE(back.nodes().size() == 1);
+		REQUIRE(back.nodes()[0].attr_cnt == 1);
+		const auto& a = back.attrs()[back.nodes()[0].attr_off];
+		CHECK(a.kind == diagnostics::attr_kind::u64);
+		CHECK(std::bit_cast<uint64_t>(a.value) == top);
+		CHECK(printed(back, false) == text);
+	}
+
+	TEST_CASE("each attr kind keeps its kind and value in the JSON form") {
+		using diagnostics::attr_kind;
+		report r;
+		const auto mine = r.intern("mine");
+		r.error(code::invalid_argument, "kinds",
+			{ { label::actual, int64_t{ -5 } },
+			  { label::limit, std::numeric_limits<uint64_t>::max() },
+			  { label::width, 1.5 },
+			  { label::name, std::string_view("alpha") },
+			  { mine, std::string_view("runtime") },
+			  { label::port, std::string_view("eighty") } });
+		const std::string text = printed(r, false);
+		CHECK(text.find(R"("value":-5)") != std::string::npos);
+		CHECK(text.find(R"("value":18446744073709551615)")
+			!= std::string::npos);
+		CHECK(text.find(R"("value":1.5)") != std::string::npos);
+		CHECK(text.find(R"({"key":"mine","value":"runtime"})")
+			!= std::string::npos);
+		CHECK(text.find(R"({"key":"port","value":"eighty"})")
+			!= std::string::npos);
+		report back = report_of(parsed(text));
+		REQUIRE(back.nodes().size() == 1);
+		REQUIRE(back.nodes()[0].attr_cnt == 6);
+		const auto* a = &back.attrs()[back.nodes()[0].attr_off];
+		CHECK(a[0].kind == attr_kind::i64);
+		CHECK(a[0].value == -5);
+		CHECK(a[1].kind == attr_kind::u64);
+		CHECK(std::bit_cast<uint64_t>(a[1].value)
+			== std::numeric_limits<uint64_t>::max());
+		CHECK(a[2].kind == attr_kind::f64);
+		CHECK(std::bit_cast<double>(a[2].value) == 1.5);
+		for (size_t i = 3; i != 6; ++i) CHECK(a[i].kind == attr_kind::text);
+		CHECK(back.format_message(0) == r.format_message(0));
+		CHECK(printed(back, false) == text);
+	}
+
+	TEST_CASE("a double that JSON cannot write is null") {
+		report r;
+		r.error(code::invalid_argument, "nonfinite",
+			{ { label::width, std::numeric_limits<double>::infinity() } });
+		const std::string text = printed(r, false);
+		CHECK(text.find(R"({"key":"width","value":null})")
+			!= std::string::npos);
+		report back = report_of(parsed(text));
+		REQUIRE(back.nodes().size() == 1);
+		CHECK(back.nodes()[0].attr_cnt == 0);
 	}
 }
 

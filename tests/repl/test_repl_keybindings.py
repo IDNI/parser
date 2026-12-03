@@ -23,10 +23,11 @@ LOAD_TIMEOUT = 180
 class KeyTester:
     """Drives one REPL session and reads its buffer via the pyte screen."""
 
-    def __init__(self, tgf_bin, grammar_file, ftxui):
+    def __init__(self, tgf_bin, grammar_file, ftxui, cols=120):
         self.ftxui = ftxui
-        self.t = ReplTester(tgf_bin, grammar_file,
-                            timeout=LOAD_TIMEOUT, legacy=not ftxui)
+        self.t = ReplTester.in_temp_dir(tgf_bin, grammar_file,
+                                        timeout=LOAD_TIMEOUT,
+                                        legacy=not ftxui, cols=cols)
 
     def ready(self):
         return self.t.wait_ready(timeout=LOAD_TIMEOUT)
@@ -138,6 +139,61 @@ def run_tests(tgf_bin, grammar_file, ftxui):
     return passed, failed
 
 
+# The prompt '[ "tau.tgf" start ] tgf> ' fills 25 of the 28 columns, so the
+# input wraps and Ctrl+A goes back to a row with a larger column.
+WRAP_COLS = 28
+WRAP_PROMPT = '[ "tau.tgf" start ] tgf> '
+
+
+def run_wrap_tests(tgf_bin, grammar_file, cols=WRAP_COLS):
+    """Legacy editor: keys on an input line that wraps. With 20 columns
+    the prompt itself takes two rows."""
+    kt = KeyTester(tgf_bin, grammar_file, ftxui=False, cols=cols)
+    if not kt.ready():
+        print("error: REPL did not show prompt", file=sys.stderr)
+        kt.close()
+        return 0, 1
+
+    def state():
+        """The input line over its rows, and the cursor row and column."""
+        kt.buffer()
+        # a row keeps its last space, which can be a part of the prompt
+        rows = kt.t.screen.display
+        top = max(i for i, r in enumerate(rows)
+                  if r.startswith(WRAP_PROMPT[:cols]))
+        line = "".join(rows[top:]).rstrip()
+        cur = kt.t.screen.cursor
+        return line, cur.y - top, cur.x
+
+    passed = failed = 0
+
+    def check(name, got, want):
+        nonlocal passed, failed
+        ok = got == want
+        print(f"  {'PASS' if ok else 'FAIL'} [legacy wrap] {name}: "
+              f"{'' if ok else f'expected {want!r}, '}got {got!r}")
+        if ok:
+            passed += 1
+        else:
+            failed += 1
+
+    print(f"Key binding tests [legacy wrap, {cols} columns]:")
+    kt.t.send_text("abcdef")
+    kt.t.send_ctrl("a")
+    kt.t.send_text("X")
+    home = len(WRAP_PROMPT) + 1
+    check("Ctrl+A on a wrapped line", state(),
+          (WRAP_PROMPT + "Xabcdef", home // cols, home % cols))
+    kt.t.send_ctrl("e")
+    kt.t.send_text("Y")
+    end = len(WRAP_PROMPT) + len("XabcdefY")
+    check("Ctrl+E on a wrapped line", state(),
+          (WRAP_PROMPT + "XabcdefY", end // cols, end % cols))
+
+    kt.close()
+    return passed, failed
+
+
 def main():
     p = argparse.ArgumentParser(description="Test key bindings in TGF REPL")
     p.add_argument("tgf_bin")
@@ -147,6 +203,10 @@ def main():
     passed, failed = 0, 0
     for ftxui in (False, True):
         pp, ff = run_tests(args.tgf_bin, args.grammar, ftxui=ftxui)
+        passed += pp
+        failed += ff
+    for cols in (WRAP_COLS, 20):
+        pp, ff = run_wrap_tests(args.tgf_bin, args.grammar, cols)
         passed += pp
         failed += ff
 

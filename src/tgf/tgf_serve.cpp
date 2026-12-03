@@ -374,7 +374,7 @@ tgf_serve_state::tgf_serve_state(const serve_options& o) : opt(o) {
 #endif
 	if (opt.no_log) return;
 	if (!opt.log_dir.empty()) { log_dir = opt.log_dir; return; }
-	auto home = expand_home("~/.tau/tgf/logs");
+	auto home = fs::expand_home("~/.tau/tgf/logs");
 	if (home.has_value()) log_dir = std::move(home).value();
 	else report.append(home.report());
 	// The line server makes the folder and owns server.log, before the

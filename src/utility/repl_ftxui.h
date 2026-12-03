@@ -5,7 +5,9 @@
 #define __IDNI__PARSER__UTILITY__REPL_FTXUI_H__
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <streambuf>
@@ -17,7 +19,7 @@
 #include "repl.h"
 #include "repl_history.h"
 
-namespace ftxui { class ScreenInteractive; }
+namespace ftxui { class ScreenInteractive; struct Event; }
 
 namespace idni {
 
@@ -40,8 +42,8 @@ struct repl_eval_widget {
 	void shutdown();
 	/// Run @p fn on the loop thread after the output so far is printed,
 	/// and wait for it. @p fn may run a nested FTXUI loop, which suspends
-	/// this screen itself.
-	void run_on_loop(const std::function<void()>& fn);
+	/// this screen itself. False when the loop ended before @p fn ran.
+	bool run_on_loop(const std::function<void()>& fn);
 	/// Ask @p screen to draw again. Any thread may call it.
 	void request_redraw(ftxui::ScreenInteractive* screen);
 	/// Ask the evaluation that runs now to stop. The next one starts
@@ -52,7 +54,8 @@ struct repl_eval_widget {
 private:
 	void finish();
 	/// Post @p task to the loop thread with the ticker paused, and wait.
-	void post_and_wait(const std::function<void()>& task);
+	/// False when the loop ended before @p task ran.
+	bool post_and_wait(const std::function<void()>& task);
 	void post_event(ftxui::ScreenInteractive* screen,
 		bool from_ticker = false);
 	/// Print what the worker wrote, with the terminal restored.
@@ -71,6 +74,10 @@ private:
 	// Held around each post from another thread and each restore of the
 	// terminal, because Uninstall resets the sender that a post reads.
 	std::mutex screen_io_mutex_;
+	// The screen drops each post after the end of its loop, so the end
+	// also ends a wait. Both change under screen_io_mutex_.
+	std::condition_variable loop_cv_;
+	bool loop_ended_ = false;
 	std::thread worker_;
 	std::thread ticker_;
 	int result_ = 0;
@@ -99,24 +106,9 @@ struct repl_key_action {
 	std::string line{};
 };
 
-/// FTXUI-based REPL.
-///
-/// Same api as `repl<evaluator_t>` (see repl.h):
-/// evaluator_t must provide `idni::diagnostics::result<int> eval(const std::string&)`,
-/// with a status code always carried as a value (0 = ok, 1 = exit,
-/// 2 = incomplete) and a valueless result meaning the command failed; and a
-/// `repl_front* front` or a `repl_ftxui<evaluator_t>* r_ftx` back-pointer
-/// (declare this struct a friend if it is private).
-///
-/// Optionally, evaluator_t may provide
-/// `repl_key_action on_repl_key(const std::string& key)`: when present it is
-/// consulted for each keypress before normal editing (key is "enter",
-/// "ctrl-c", "escape", or the character), enabling single-key prompts.
-///
-/// Should be in parity with `repl<>`: same key bindings, history
-/// behaviour and file format, multiline continuation and pipe-mode fallback.
-/// Interactive evaluation runs on a worker thread so the FTXUI loop can show
-/// progress and live output. Pipe mode remains synchronous.
+/// The FTXUI front, with the API of repl<evaluator_t>. An interactive
+/// evaluation runs on a worker thread, so the FTXUI loop can show progress.
+/// docs/repl.md gives the contract of evaluator_t and the key order.
 template <typename evaluator_t>
 struct repl_ftxui : repl_front {
 	repl_ftxui(evaluator_t& re, std::string prompt = "> ",
@@ -135,9 +127,13 @@ struct repl_ftxui : repl_front {
 	/// Clears the terminal while the interactive screen is temporarily restored.
 	void clear() override;
 
-	/// Asks in a dialog on the alternate screen, which gives the original
-	/// screen back after the answer, or reads a line with read_yes_no() in
-	/// pipe mode.
+	/// Asks in a dialog below the last output that shows a star for each
+	/// character, or reads a line with read_secret() in pipe mode.
+	diagnostics::result<secret_bytes> ask_secret(const std::string& prompt)
+		override;
+
+	/// Asks in a dialog below the last output, or reads a line with
+	/// read_yes_no() in pipe mode.
 	diagnostics::result<bool> ask_yes_no(const std::string& prompt) override;
 
 	/// Ctrl-C during the current command, or a SIGINT in pipe mode.
@@ -162,6 +158,13 @@ private:
 	std::string gutter(size_t row);
 	void apply_eval_result(int result, const std::string& text,
 		int cursor, bool store, bool allow_incomplete);
+	void drop_typed_keys();
+	/// The next line of a pipe. An LF, a CR or a CR LF ends it, as in the
+	/// legacy front. False at the end of the input.
+	bool read_pipe_line(std::string& line);
+	/// Drops the LF of a CR LF that ended the statement, so a question
+	/// reads no empty line.
+	void drop_line_feed();
 
 	evaluator_t& re_;
 	repl_eval_widget<evaluator_t> eval_widget_;
@@ -175,6 +178,13 @@ private:
 
 	std::string input_text_;     ///< current edit buffer (may be multiline)
 	int         cursor_pos_ = 0; ///< cursor index within input_text_
+	/// The keys typed during an evaluation, for the input after it. A list
+	/// moves no string, so the wipe of an entry leaves no copy.
+	std::list<ftxui::Event> typed_keys_;
+	/// The loop drops each key around the secret dialog.
+	bool drop_keys_ = false;
+	/// The last line of a pipe ended with a CR.
+	bool cr_ended_ = false;
 
 	ftxui::ScreenInteractive* screen_ = nullptr;
 };

@@ -2,11 +2,16 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <exception>
 #include <limits>
+#include <new>
 #include <utility>
 
 #include "diagnostics.h"
@@ -90,6 +95,46 @@ inline int64_t checked_i64(size_t v) {
 		std::numeric_limits<int64_t>::max()));)
 	return saturating_i64(v);
 }
+
+namespace detail {
+
+struct integer_number_value {
+	int64_t value;
+	attr_kind kind;
+};
+
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+integer_number_value integer_number(U value) {
+	if constexpr (std::is_enum_v<U>) {
+		return integer_number(static_cast<std::underlying_type_t<U>>(value));
+	} else if constexpr (std::is_signed_v<U>) {
+		return { static_cast<int64_t>(value), attr_kind::i64 };
+	} else {
+		const auto bits = static_cast<uint64_t>(value);
+		return { std::bit_cast<int64_t>(bits),
+			bits > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())
+				? attr_kind::u64 : attr_kind::i64 };
+	}
+}
+
+} // namespace detail
+
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline attr::attr(int_t key, U value) : key(key) {
+	const auto n = detail::integer_number(value);
+	kind = n.kind;
+	this->value = n.value;
+}
+
+inline attr::attr(int_t key, double value)
+	: key(key), kind(attr_kind::f64),
+	  value(std::bit_cast<int64_t>(value)) {}
+
+template <typename U>
+	requires std::is_integral_v<U> || std::is_enum_v<U>
+inline attr_in::attr_in(int_t k, U v) : attr_in(attr(k, v)) {}
 
 inline report::scope_guard::scope_guard(report& r, key name,
 	code tag, int_t initial_value)
@@ -205,6 +250,8 @@ inline void report::reset(key root) {
 	attrs_.clear();
 	scope_stack_.clear();
 	has_error_ = false;
+	out_of_memory_ = false;
+	out_of_memory_printed_ = false;
 	push_scope(root, code::info_scope);
 }
 
@@ -212,9 +259,11 @@ inline void report::clear() {
 	nodes_.clear();
 	attrs_.clear();
 	dyn_strings_.clear();
-	dyn_strings_index_.clear();
+	dyn_strings_index_.reset();
 	scope_stack_.clear();
 	has_error_ = false;
+	out_of_memory_ = false;
+	out_of_memory_printed_ = false;
 }
 
 inline report::key report::intern(const char* s) {
@@ -233,25 +282,20 @@ inline report::key report::intern(std::string_view s) {
 // gets a key like any other string.
 inline report::key report::intern_dynamic(std::string_view s) {
 	std::string key_str(s);
-	auto it = dyn_strings_index_.find(key_str);
-	if (it != dyn_strings_index_.end()) return it->second;
+	if (!dyn_strings_index_) dyn_strings_index_.emplace();
+	auto it = dyn_strings_index_->find(key_str);
+	if (it != dyn_strings_index_->end()) return it->second;
 	dyn_strings_.emplace_back(s);
 	key id = -static_cast<key>(dyn_strings_.size());
-	dyn_strings_index_.emplace(std::move(key_str), id);
+	dyn_strings_index_->emplace(std::move(key_str), id);
 	return id;
 }
 
 inline attr report::resolve(const attr_in& a) {
 	attr r;
 	r.key = a.key;
-	// The label decides whether the value is text, not text.data().
-	DBG(assert(bool(a.text.data()) == idni::parser_strings::is_text_label(a.key));)
-	// A release build has no DBG assert, so a wrong call site (a number
-	// under a text label) must still name itself in the rendered output
-	// instead of printing an empty string.
-	r.value = idni::parser_strings::is_text_label(a.key)
-		? intern_dynamic(a.text.data() ? a.text : "<missing text>")
-		: a.num;
+	r.kind = a.kind;
+	r.value = a.kind == attr_kind::text ? intern_dynamic(a.text) : a.num;
 	return r;
 }
 
@@ -264,10 +308,21 @@ inline std::string_view report::str(key id) const {
 	return {};
 }
 
-inline std::string report::format_attr_value(key k, int64_t v) const {
-	if (idni::parser_strings::is_text_label(k))
-		return std::string(str(static_cast<key>(v)));
-	return std::to_string(v);
+inline std::string report::format_attr_value(const attr& a) const {
+	switch (a.kind) {
+	case attr_kind::i64: return std::to_string(a.value);
+	case attr_kind::u64:
+		return std::to_string(std::bit_cast<uint64_t>(a.value));
+	case attr_kind::f64: {
+		// the shortest text that reads back as the same double
+		std::array<char, 32> buf;
+		const auto r = std::to_chars(buf.data(), buf.data() + buf.size(),
+			std::bit_cast<double>(a.value));
+		return std::string(buf.data(), r.ptr);
+	}
+	case attr_kind::text: return std::string(str(static_cast<key>(a.value)));
+	}
+	return {};
 }
 
 inline void report::count(key name, int_t v) {
@@ -488,8 +543,14 @@ inline void report::info(code c, std::string_view msg,
 template <typename Other>
 void report::append_impl(Other&& other) {
 	constexpr bool is_rvalue = std::is_rvalue_reference_v<Other&&>;
-	if (other.nodes_.empty()) return;
+	// a recorded out_of_memory has no node, so it goes on before the check.
+	// Its line counts as printed when each side that holds it printed it.
+	const bool oom_printed = (!out_of_memory_ || out_of_memory_printed_)
+		&& (!other.out_of_memory_ || other.out_of_memory_printed_);
+	out_of_memory_ = out_of_memory_ || other.out_of_memory_;
+	out_of_memory_printed_ = out_of_memory_ && oom_printed;
 	has_error_ = has_error_ || other.has_error_;
+	if (other.nodes_.empty()) return;
 	size_t base      = nodes_.size();
 	size_t attr_base = attrs_.size();
 	int32_t attach_parent = current_parent();
@@ -506,9 +567,11 @@ void report::append_impl(Other&& other) {
 			other.dyn_strings_.end());
 	}
 	// Rebuild the side index for the newly-appended dynamic strings.
+	if (!other.dyn_strings_.empty() && !dyn_strings_index_)
+		dyn_strings_index_.emplace();
 	for (size_t i = 0; i < other.dyn_strings_.size(); ++i) {
 		int_t new_id = -static_cast<int_t>(dyn_base + i + 1);
-		dyn_strings_index_.emplace(dyn_strings_[dyn_base + i], new_id);
+		dyn_strings_index_->emplace(dyn_strings_[dyn_base + i], new_id);
 	}
 	auto remap_key = [&](int_t k) -> int_t {
 		if (k >= 0) return k;
@@ -546,7 +609,7 @@ void report::append_impl(Other&& other) {
 		other.attrs_.begin(), other.attrs_.end());
 	for (size_t i = attr_dst; i < attrs_.size(); ++i) {
 		attrs_[i].key = remap_key(attrs_[i].key);
-		if (idni::parser_strings::is_text_label(attrs_[i].key))
+		if (attrs_[i].kind == attr_kind::text)
 			attrs_[i].value = remap_value(attrs_[i].value);
 	}
 }
@@ -559,16 +622,64 @@ inline void report::append(report&& other) {
 	append_impl(std::move(other));
 }
 
+inline bool report::empty() const noexcept {
+	return nodes_.empty() && !out_of_memory_;
+}
+
 inline bool report::has_error() const {
-	return has_error_;
+	return has_error_ || out_of_memory_;
+}
+
+inline void report::set_out_of_memory() noexcept {
+	out_of_memory_ = true;
+	has_error_ = true;
+}
+
+inline bool report::out_of_memory() const noexcept {
+	return out_of_memory_;
+}
+
+inline const attr* report::find_attr(size_t node_index, key k, bool text)
+	const
+{
+	if (node_index >= nodes_.size()) return nullptr;
+	const node& n = nodes_[node_index];
+	for (uint8_t i = 0; i < n.attr_cnt; ++i) {
+		const attr& a = attrs_[n.attr_off + i];
+		if (a.key != k) continue;
+		// a u64 does not fit the int64_t of the caller
+		if (a.kind == (text ? attr_kind::text : attr_kind::i64)) return &a;
+	}
+	return nullptr;
+}
+
+inline std::optional<int64_t> report::num_attr(size_t node_index, key k)
+	const
+{
+	if (const attr* a = find_attr(node_index, k, false)) return a->value;
+	return std::nullopt;
+}
+
+inline std::optional<std::string_view> report::text_attr(size_t node_index,
+	key k) const
+{
+	if (const attr* a = find_attr(node_index, k, true))
+		return str(static_cast<key>(a->value));
+	return std::nullopt;
 }
 
 inline std::optional<int64_t> report::error_attr(key k) const {
-	for (const auto& n : nodes_) {
-		if (!is_error(n.tag)) continue;
-		for (uint8_t i = 0; i < n.attr_cnt; ++i)
-			if (attrs_[n.attr_off + i].key == k)
-				return attrs_[n.attr_off + i].value;
+	for (size_t i = 0; i != nodes_.size(); ++i) {
+		if (!is_error(nodes_[i].tag)) continue;
+		if (auto v = num_attr(i, k)) return v;
+	}
+	return std::nullopt;
+}
+
+inline std::optional<std::string_view> report::error_text_attr(key k) const {
+	for (size_t i = 0; i != nodes_.size(); ++i) {
+		if (!is_error(nodes_[i].tag)) continue;
+		if (auto v = text_attr(i, k)) return v;
 	}
 	return std::nullopt;
 }
@@ -581,17 +692,27 @@ inline std::optional<size_t> report::first_error_index() const {
 
 inline std::string_view report::first_error_message() const {
 	const auto i = first_error_index();
-	return i ? str(nodes_[*i].key) : std::string_view{};
+	if (i) return str(nodes_[*i].key);
+	return out_of_memory_ ? code_name(code::out_of_memory)
+		: std::string_view{};
 }
 
 inline code report::first_error_code() const {
 	const auto i = first_error_index();
-	return i ? nodes_[*i].tag : code::unknown;
+	if (i) return nodes_[*i].tag;
+	return out_of_memory_ ? code::out_of_memory : code::unknown;
 }
 
 inline void report::demote_errors_to_warnings() {
 	for (auto& n : nodes_)
 		if (is_error(n.tag)) n.tag = code::warning;
+	if (out_of_memory_) {
+		out_of_memory_ = false;
+		warning(std::string_view(code_name(code::out_of_memory)));
+		// a printed line is not printed again as a warning
+		nodes_.back().printed = out_of_memory_printed_;
+	}
+	out_of_memory_printed_ = false;
 	has_error_ = false;
 }
 
@@ -612,7 +733,7 @@ inline std::string report::format_message(size_t node_idx) const {
 	for (uint8_t i = 0; i < n.attr_cnt; ++i) {
 		const auto& a = attrs_[n.attr_off + i];
 		append_extra(std::string(str(a.key)) + '='
-			+ format_attr_value(a.key, a.value));
+			+ format_attr_value(a));
 	}
 	// A producer that knows where the error is attaches label::loc, and
 	// the attr loop above prints it. `value` holds whatever the producer
@@ -632,7 +753,7 @@ inline void report::print_tree(const sinks& s, const sink_colors& tc,
 	DBG(for (int32_t idx : scope_stack_)
 		assert(nodes_[static_cast<size_t>(idx)].tag != code::info_micros
 			&& "printing a report with an open timed scope");)
-	if (nodes_.empty()) return;
+	if (nodes_.empty()) return print_out_of_memory(s, tc, again);
 	// Three passes over nodes_ — children index, label-width pass, value-
 	// column pass — kept separate for clarity. Reports stay small enough
 	// that fusing them is not worth the complexity.
@@ -652,6 +773,7 @@ inline void report::print_tree(const sinks& s, const sink_colors& tc,
 		for (auto c = children[idx].rbegin(); c != children[idx].rend(); ++c)
 			todo.emplace_back(*c, level + 1);
 	}
+	print_out_of_memory(s, tc, again);
 }
 
 inline void report::print(const sinks& s, const term::colors& tc) const {
@@ -693,6 +815,7 @@ inline void report::print_pending(const sinks& s,
 		if (!n.printed && (is_error(n.tag) || is_warning(n.tag)))
 			print_message(s, i, { tc, tc, tc });
 	}
+	print_out_of_memory(s, { tc, tc, tc }, false);
 }
 
 inline void report::print_pending(std::ostream& os,
@@ -799,9 +922,9 @@ inline int32_t report::push_tagged_impl(code tag, key name, int64_t v,
 		n.attr_cnt = static_cast<decltype(n.attr_cnt)>(extra_count);
 		for (size_t i = 0; i != extra_count; ++i) {
 			attr resolved = resolve(extra[i]);
-			// Catches a text label whose value is not a genuine
+			// Catches a text attr whose value is not a genuine
 			// interned string key for this report.
-			DBG(assert(!idni::parser_strings::is_text_label(resolved.key)
+			DBG(assert(resolved.kind != attr_kind::text
 				|| (resolved.value < 0 && static_cast<size_t>(
 					-(resolved.value + 1)) < dyn_strings_.size()));)
 			attrs_.push_back(resolved);
@@ -976,12 +1099,21 @@ inline std::string report::color_info_line(const node& n, size_t level,
 			if (i) line += ' ';
 			line += std::string(str(a.key));
 			line += '=';
-			line += format_attr_value(a.key, a.value);
+			line += format_attr_value(a);
 		}
 		line += ')';
 		line += tc.CLEAR();
 	}
 	return line;
+}
+
+inline void report::print_out_of_memory(const sinks& s,
+	const sink_colors& tc, bool again) const
+{
+	if (!out_of_memory_ || (out_of_memory_printed_ && !again)) return;
+	s.error(tc.error.RED() + code_name(code::out_of_memory)
+		+ tc.error.CLEAR());
+	out_of_memory_printed_ = true;
 }
 
 inline void report::print_message(const sinks& s, size_t idx,
@@ -1326,22 +1458,22 @@ bool result<T>::has_error() const {
 
 template <typename T>
 void result<T>::print(std::ostream& os) const {
-	if (!diag_rep_.nodes().empty()) diag_rep_.print(os);
+	if (!diag_rep_.empty()) diag_rep_.print(os);
 }
 
 template <typename T>
 void result<T>::print(const sink& s) const {
-	if (!diag_rep_.nodes().empty()) diag_rep_.print(s);
+	if (!diag_rep_.empty()) diag_rep_.print(s);
 }
 
 template <typename T>
 void result<T>::print(const sinks& s) const {
-	if (!diag_rep_.nodes().empty()) diag_rep_.print(s);
+	if (!diag_rep_.empty()) diag_rep_.print(s);
 }
 
 template <typename T>
 void result<T>::print() const {
-	if (!diag_rep_.nodes().empty()) diag_rep_.print();
+	if (!diag_rep_.empty()) diag_rep_.print();
 }
 
 template <typename T>
@@ -1366,22 +1498,22 @@ void result<T>::print_pending() const {
 
 template <typename T>
 void result<T>::reprint(std::ostream& os) const {
-	if (!diag_rep_.nodes().empty()) diag_rep_.reprint(os);
+	if (!diag_rep_.empty()) diag_rep_.reprint(os);
 }
 
 template <typename T>
 void result<T>::reprint(const sink& s) const {
-	if (!diag_rep_.nodes().empty()) diag_rep_.reprint(s);
+	if (!diag_rep_.empty()) diag_rep_.reprint(s);
 }
 
 template <typename T>
 void result<T>::reprint(const sinks& s) const {
-	if (!diag_rep_.nodes().empty()) diag_rep_.reprint(s);
+	if (!diag_rep_.empty()) diag_rep_.reprint(s);
 }
 
 template <typename T>
 void result<T>::reprint() const {
-	if (!diag_rep_.nodes().empty()) diag_rep_.reprint();
+	if (!diag_rep_.empty()) diag_rep_.reprint();
 }
 
 template <typename T>
@@ -1674,6 +1806,55 @@ T exit_on_fail(result<T>&& r, int exit_code, std::ostream& os)
 	// success state.
 	if constexpr (std::is_void_v<T>) return;
 	else return std::move(r).value();
+}
+
+#ifdef __cpp_exceptions
+namespace detail {
+
+// A failed allocation can leave a part of a node, so the error goes into a
+// report of its own first. A default result allocates nothing (not so with
+// MSVC iterator debug), so the fixed field takes the failure.
+template <typename T>
+result<T> guarded_error(code c, std::string_view message,
+	const char* what) noexcept
+{
+	using label = idni::parser_strings::label;
+	try {
+		report rep;
+		if (what) rep.error(c, message,
+			{ { label::reason, std::string_view(what) } });
+		else rep.error(c, message);
+		return result<T>(std::move(rep));
+	} catch (...) {}
+	result<T> r;
+	r.report().set_out_of_memory();
+	return r;
+}
+
+} // namespace detail
+#endif // __cpp_exceptions
+
+template <typename T, typename F>
+result<T> guarded(F&& fn, [[maybe_unused]] code c,
+	[[maybe_unused]] std::string_view message) noexcept
+{
+	static_assert(std::is_same_v<std::invoke_result_t<F>, result<T>>,
+		"fn returns the result<T> of guarded<T>");
+#ifdef __cpp_exceptions
+	try {
+		return std::invoke(std::forward<F>(fn));
+	} catch (const std::bad_alloc&) {
+		return detail::guarded_error<T>(code::out_of_memory,
+			code_name(code::out_of_memory), nullptr);
+	} catch (const std::exception& e) {
+		return detail::guarded_error<T>(c, message, e.what());
+	} catch (...) {
+		return detail::guarded_error<T>(c, message, nullptr);
+	}
+#else
+	// -fno-exceptions rejects try, and a throw in fn ends the program.
+	return std::invoke(std::forward<F>(fn));
+#endif
 }
 
 } // namespace idni::diagnostics

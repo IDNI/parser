@@ -103,17 +103,9 @@ using id_t = idni::int_t;
 	X(error_number,       "errno") \
 	X(depth,              "depth") \
 	X(digits,             "digits") \
-	X(index,              "index")
-
-// The labels whose attr value holds interned text, not a number. A
-// separate list, so LABELS keeps its two-argument shape and every
-// existing X-macro user over it keeps compiling unchanged.
-#define TEXT_LABELS(X) \
-	X(name) \
-	X(value) \
-	X(type_name) \
-	X(path) \
-	X(expected)
+	X(index,              "index") \
+	X(reason,             "reason") \
+	X(rule,               "rule")
 
 // Human-readable labels for idni::diagnostics::code values.
 // Sentence form: capital first word, trailing period.
@@ -155,17 +147,6 @@ struct label {
 		count };
 };
 
-// Whether the attr value for label k holds interned text (see
-// report::resolve). Decided by the label, not by the sign of the
-// value.
-constexpr bool is_text_label(id_t k) {
-	switch (k) {
-#define X(nm) case label::nm: return true;
-	TEXT_LABELS(X)
-#undef X
-	default: return false; // a dynamic label (negative key) carries a number
-	}
-}
 
 struct code_label {
 	enum : id_t { none = 0,
@@ -207,6 +188,8 @@ struct messages {
 	using sv = std::string_view;
 	static constexpr sv cannot_open_file            = "Cannot open file";
 	static constexpr sv cannot_write_file           = "Cannot write file";
+	static constexpr sv home_of_user_unsupported    =
+		"Only ~ and ~/ name the home folder, not ~<user>";
 	static constexpr sv loading_grammars_unavailable =
 		"Loading grammars is not available in a specialized REPL";
 	static constexpr sv unproductive_nonterminal = "Unproductive nonterminal";
@@ -246,6 +229,7 @@ struct messages {
 		"Conjunct has too many literals";
 	// REPL command errors
 	static constexpr sv unknown_command        = "Unknown command";
+	static constexpr sv statement_failed       = "The statement failed";
 	// a yes or no question of the REPL front
 	static constexpr sv answer_read_failed     =
 		"Cannot read the answer from stdin";
@@ -269,6 +253,10 @@ struct messages {
 		"The screen can show the secret, because the echo stays on";
 	static constexpr sv secret_too_long        =
 		"The secret is longer than the limit";
+	static constexpr sv input_read_failed      =
+		"Cannot read the input from stdin";
+	static constexpr sv stdin_binary_failed    =
+		"Cannot read stdin in binary mode";
 	static constexpr sv json_int_too_long       =
 		"A JSON integer has more digits than the limit";
 	static constexpr sv json_too_deep           =
@@ -279,6 +267,13 @@ struct messages {
 		"A JSON number is NaN or an infinity";
 	static constexpr sv json_integer_text       =
 		"The text is no canonical decimal integer";
+	// decimal integer text errors
+	static constexpr sv decimal_text            =
+		"The text is no decimal integer";
+	static constexpr sv decimal_range           =
+		"The decimal integer is out of the range";
+	static constexpr sv decimal_limits          =
+		"The lowest value is above the highest value";
 	static constexpr sv secret_signals_unwatched =
 		"Cannot watch the signals of the terminal";
 	// a REPL text that goes on in the next line
@@ -419,6 +414,17 @@ struct messages {
 	static constexpr sv code_registered_twice =
 		"The code is registered twice";
 	static constexpr sv code_without_label = "The code has no label";
+};
+
+// The rules of decimal integer text, as the label rule names them.
+struct decimal_rule {
+	using sv = std::string_view;
+	static constexpr sv empty         = "empty";
+	static constexpr sv not_digit     = "not a digit";
+	static constexpr sv leading_zero  = "leading zero";
+	static constexpr sv negative_zero = "negative zero";
+	static constexpr sv below_lowest  = "below the lowest value";
+	static constexpr sv above_highest = "above the highest value";
 };
 
 struct counters {

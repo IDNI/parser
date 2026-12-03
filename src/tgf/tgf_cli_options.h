@@ -193,6 +193,8 @@ inline const option_set& tgf_repl_option_set() {
 			"print the input", {} },
 		{ "colors", "ui", tgf_repl_options{}.colors, "use terminal colors", {} },
 		{ "json", "cli", tgf_repl_options{}.json, "print and read JSON", {} },
+		{ "stop-on-error", "cli", tgf_repl_options{}.stop_on_error,
+			"stop a text at its first failed statement", {} },
 	} };
 	return v;
 }
@@ -252,6 +254,7 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "colors", { "grammar", "parse", "repl", "connect" }, 'c' },
 		{ "json", { "grammar", "parse", "gen", "repl", "serve", "connect",
 			"test" }, 'J' },
+		{ "stop-on-error", { "repl" } },
 	};
 	return v;
 }

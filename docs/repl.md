@@ -1,0 +1,28 @@
+[back to index](../README.md#classes-and-structs-usable-for-building-command-line-interfaces)
+
+# repl
+
+```
+#include "utility/repl.h"
+#include "utility/repl_ftxui.h"
+namespace idni;
+```
+
+`repl<evaluator_t>` is the terminal front. `repl_ftxui<evaluator_t>` is the FTXUI front. Both fronts have the same API. They must also have the same key bindings, the same history behavior and file format, the same multiline continuation and the same fallback to a pipe. In pipe mode, an LF, a CR or a CR LF ends a statement line. `ask_secret()` of both fronts reads one line with the line rules of `read_secret()`. [secrets.md](secrets.md) gives these rules.
+
+
+## The evaluator
+
+`evaluator_t` is a class with these members:
+
+- `idni::diagnostics::result<int> eval(const std::string&)`. It runs the own evaluation logic of the program. A status code is always a value: 0 for normal operation, 1 when the REPL must exit, 2 when the input is incomplete. A result with no value means that the command failed. A result with an error report also failed, also when it has a value. A pipe front stops at the error report and returns it. When a result with no value has no error, the report gets the error `statement_failed`. An interactive front prints the report.
+- Optional: `void print_report(const diagnostics::report&) const`. It prints the report of a failed command. Without it, the report goes to stderr.
+- A member `repl_front* front = nullptr`, or a pointer back to the front: `repl<evaluator_t>* r = 0` for `repl`, `repl_ftxui<evaluator_t>* r_ftx` for `repl_ftxui`. When the member is private, declare the front a friend, for example `friend struct repl<evaluator_t>;`.
+- Optional, for `repl_ftxui`: `repl_key_action on_repl_key(const std::string& key)`. The front calls it for each key before the normal editing. The key is `"enter"`, `"ctrl-c"`, `"escape"` or the character. With it, a program can ask a question with one key.
+
+
+## The FTXUI front
+
+An interactive evaluation runs on a worker thread, so the FTXUI loop can show the progress and the live output. The keys typed during an evaluation go to the input line after it, in their order. A secret dialog drops them, and it also drops each key that came before its end and that is no part of the secret. In pipe mode, the evaluation runs on the thread of the caller.
+
+A signal that ends a dialog, for example SIGTERM, also ends the loop of the REPL. When the loop ends during an evaluation, the command gets a stop request, and each later question gives `answer_cancelled`. The REPL ends when the command ends.

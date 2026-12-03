@@ -70,12 +70,12 @@ struct tgf {
 				auto _p = R.open_if(measure, label::tgf_parse);
 				pr.emplace(p.parse(s.c_str(), s.size(), po));
 				if (!pr->found) {
-					if (!pr->report().nodes().empty())
+					if (!pr->report().empty())
 						R.append(std::move(pr->report()));
 					return R;
 				}
 				n = pr->get_shaped_tree2();
-				if (!pr->report().nodes().empty())
+				if (!pr->report().empty())
 					R.append(std::move(pr->report()));
 			}
 			{

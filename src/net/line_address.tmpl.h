@@ -5,14 +5,13 @@
 #define __IDNI__PARSER__NET__LINE_ADDRESS_TMPL_H__
 
 #include <cctype>
-#include <cstdlib>
-#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "line_address.h"
 #include "parser_strings.h"
+#include "../utility/filesystem.h"
 
 namespace idni {
 
@@ -85,44 +84,6 @@ inline bool parse_host_port(std::string_view rest, connect_target& t) {
 
 } // namespace line_address_detail
 
-/// @p path with a leading "~" or "~/" replaced by the home folder:
-/// HOME, or USERPROFILE on Windows. "~<user>" is an error.
-inline diagnostics::result<std::string> expand_home(std::string_view path) {
-	diagnostics::result<std::string> res;
-	if (path.empty() || path.front() != '~')
-		return res.with_value(std::string(path));
-	if (path.size() > 1 && path[1] != '/' && path[1] != '\\') {
-		res.error(diagnostics::code::invalid_argument,
-			parser_strings::messages::net_bad_address,
-			{ { parser_strings::label::value, std::string(path) } });
-		return res;
-	}
-#ifdef _WIN32
-	constexpr const char* home_var = "USERPROFILE";
-#else
-	constexpr const char* home_var = "HOME";
-#endif
-#ifdef _MSC_VER
-	// the MSVC CRT marks getenv unsafe and asks for _dupenv_s
-	char* raw = nullptr;
-	std::size_t raw_size = 0;
-	const bool read = _dupenv_s(&raw, &raw_size, home_var) == 0;
-	const std::unique_ptr<char, decltype(&std::free)> owned(raw,
-		&std::free);
-	const char* home = read ? owned.get() : nullptr;
-#else
-	const char* home = std::getenv(home_var);
-#endif
-	if (!home || !*home) {
-		res.error(diagnostics::code::runtime_error,
-			parser_strings::messages::option_env_read_failed,
-			{ { parser_strings::label::name, std::string(home_var) } });
-		return res;
-	}
-	return res.with_value(std::string(home)
-		+ std::string(path.substr(1)));
-}
-
 inline diagnostics::result<connect_target> parse_connect_address(
 	std::string_view text, const connect_address_rules& rules)
 {
@@ -132,7 +93,7 @@ inline diagnostics::result<connect_target> parse_connect_address(
 	t.port = rules.default_port;
 	auto local = [&res, &t, text](std::string_view path) {
 		if (path.empty()) return bad(res, text);
-		auto p = res.merge_take(expand_home(path));
+		auto p = res.merge_take(fs::expand_home(path));
 		if (!p) return std::move(res);
 		t.kind = line_transport_kind::local_socket;
 		t.path = std::move(*p);

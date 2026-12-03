@@ -251,6 +251,29 @@ parser p(g);
 ```
 
 
+### result\<T\> guarded(F&& fn, code c, std::string_view message) noexcept;
+
+Runs `fn`, which returns a `result<T>`, and returns its result. No exception leaves `guarded`. `T` can be `void`.
+
+| `fn` throws | the result has |
+|---|---|
+| nothing | the result of `fn`, unchanged |
+| `std::bad_alloc` | `code::out_of_memory` with the label of that code |
+| another `std::exception` | `c` and `message`, with `what()` in `label::reason` |
+| any other value | `c` and `message` |
+
+The error report needs memory. When it cannot get memory, the result has no value, and its report records `code::out_of_memory` with `report::set_out_of_memory()`.
+
+A build with no exceptions only runs `fn`, and does not use `c` and `message`.
+
+An Emscripten build catches an exception only with `-fexceptions` or `-fwasm-exceptions`. Without one of these flags, a throw in `fn` ends the program.
+
+```
+auto r = diagnostics::guarded<wallet>([&] { return load_wallet(path); },
+    code::io_error, "Cannot load the wallet");
+```
+
+
 ## report
 
 ```
@@ -364,7 +387,18 @@ Merges another report into this one under the current scope. Parent links and at
 
 ### bool has_error() const;
 
-`true` if any error node is present.
+`true` if any error node is present, or after `set_out_of_memory()`.
+
+
+### void set_out_of_memory() noexcept;
+### bool out_of_memory() const noexcept;
+
+Records a failed allocation in a fixed field of the report, with no allocation. Use it when the report cannot add a node. Then `has_error()` is `true`. `first_error_code()` gives `code::out_of_memory` and `first_error_message()` gives its label, when no error node comes first. A print writes the label after the nodes, and `print_pending` writes it once. `append` and `merge` keep the field. `reset` and `clear` clear it. `demote_errors_to_warnings` turns it into a warning node. The JSON report gives it as an error node with the code and its label.
+
+
+### bool empty() const noexcept;
+
+`true` when the report has no node and no recorded out_of_memory. Use it to skip a report with nothing to print or to append. A default report allocates no memory. The exception is MSVC with iterator debug (`_ITERATOR_DEBUG_LEVEL` above 0), where each default container allocates.
 
 
 ### std::string format_message(size_t node_idx) const;
@@ -508,7 +542,8 @@ constexpr bool is_metric(code c);      // info_micros / info_kb / info_count
 ## attr
 
 ```
-struct attr { int_t key = 0; int64_t value = 0; };
+enum class attr_kind : uint8_t { i64, u64, f64, text };
+struct attr { int_t key = 0; attr_kind kind = attr_kind::i64; int64_t value = 0; };
 ```
 
 Key-value attribute carried alongside a message node. `key` is an interned name in the same table as scope/message names. `int_t` is the project-wide signed integer type defined in [`defs.h`](../src/defs.h).
@@ -517,11 +552,22 @@ The `LABELS` macro in `parser_strings.h` declares a set of well-known labels for
 
 Every `extra` list above takes `attr_in`, not `attr`. `attr_in` also accepts a `std::string_view` value and interns it when the report records the node, so a caller never interns a text value by hand.
 
-A fixed subset of labels carries text instead of a number: `name`, `value`, `type_name`, `path`, and `expected`. This subset has a name, `parser_strings::is_text_label`. `report::format_attr_value`, `report::append_impl`, and `report::resolve` all ask it, not the sign of the value, to tell text from a number. The `resolve` function enforces the rule. It interns the value as text when the label is a text label. It keeps the value as a number otherwise. A genuine negative number and an interned string key otherwise look the same. A label outside the subset always carries a number.
+Each attribute carries its own kind, so any label takes any kind of value, also a label that a caller interns at run time:
 
-A text value therefore needs a static text label. A label a caller interns at run time carries a negative key. The `is_text_label` predicate answers false for a negative key, so the value under it is a number. A debug build asserts when a call site passes text under a numeric label, or a number under a text label. A release build has no assert, so `resolve` renders a text label with no text as `<missing text>`. The rendered attribute therefore names the wrong call site in every build.
+- `i64`: a signed integer, or an unsigned integer up to `INT64_MAX`.
+- `u64`: an unsigned integer above `INT64_MAX`. `value` holds its bits.
+- `f64`: a `double`. `value` holds its bits.
+- `text`: the id of a text that the report interned. `report::append` moves the id into the table of the target report.
 
-`actual` is a numeric label, even though its name pairs with `expected`. Every use of `label::actual` in this project carries a count, next to `label::limit`.
+The constructor of `attr` and `attr_in` sets the kind from the type of the value. An integer type or an enum gives `i64` or `u64`. A `double` gives `f64`, and a `std::string_view` gives `text`. A printed attribute shows the text, the exact decimal integer, or the shortest text that reads back as the same `double`. A whole `double`, for example `2.0`, comes back from the JSON text of a report with the kind `i64`, because the JSON read makes a whole number an integer.
+
+`error_attr(key)` gives the integer value of the first error attribute of the key. It gives no value for a text, a `double` or a `u64` attribute, because a `u64` does not fit the `int64_t` result.
+`error_text_attr(key)` gives the text of the first error attribute of the key with the kind `text`. It gives no value for a number attribute. The view is valid while the report does not change.
+`text_attr(node_index, key)` and `num_attr(node_index, key)` read one node, `nodes()[node_index]`, in the same way. They give no value when the node has no such attribute or the index is out of range. Use them when the node is known, for example the cause node with `label::rule`.
+
+The size of `attr` is 16 bytes, and the type is trivially copyable.
+
+In the JSON form of a report, a text attribute is a JSON string, an integer is a JSON integer, and a `double` is a JSON number. A `double` that is an infinity or a NaN is `null`, because JSON has no text for it. The reader takes a string as text, an integer as `i64` or `u64`, and any other number as `f64`.
 
 
 ## parser-specific helpers
