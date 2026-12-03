@@ -68,9 +68,10 @@ option(TAU_PARSER_BUILD_TGF            "Build tgf tool"                     OFF)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/serve-option.cmake")
 tau_parser_serve_note_user_choice()
 option(TAU_PARSER_BUILD_SERVE          "Build tgf serve and tgf connect (needs the Boost headers)" OFF)
-set(TAU_BOOST_INCLUDE_DIR "" CACHE PATH
-	"Boost headers for TAU_PARSER_BUILD_SERVE (empty tries the store, then the system)")
+option(TAU_PARSER_BUILD_NET            "Build the line server and client library (needs the Boost headers)" OFF)
 option(TAU_PARSER_BUILD_FUZZ           "Build the libFuzzer targets (clang only)" OFF)
+set(TAU_BOOST_INCLUDE_DIR "" CACHE PATH
+	"Boost headers for TAU_PARSER_BUILD_SERVE and TAU_PARSER_BUILD_NET (empty tries the store, then the system)")
 option(TAU_RUN_GRAMMAR_TESTS           "Run the .tgf.test grammar suites"   OFF)
 option(TAU_PARSER_TEST_PYTHON_REQUIRED "Fail the configure when the REPL and schema tests get no Python venv" OFF)
 option(TAU_PARSER_BUILD_BROWSER_TESTS  "Run WASM tests in headless Chrome (Emscripten only)" OFF)
@@ -121,6 +122,7 @@ set_property(CACHE TAU_PARSER_BUILD_TESTS           PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_EXAMPLES        PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_TGF             PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_SERVE           PROPERTY STRINGS "OFF" "ON")
+set_property(CACHE TAU_PARSER_BUILD_NET             PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_FUZZ            PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_RUN_GRAMMAR_TESTS            PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_TEST_PYTHON_REQUIRED  PROPERTY STRINGS "OFF" "ON")
@@ -190,6 +192,12 @@ endif()
 # runs after the final TAU_PARSER_BUILD_TGF value and before parser-deps.
 tau_parser_decide_serve()
 message(STATUS "TAU_PARSER_BUILD_SERVE: ${TAU_PARSER_BUILD_SERVE}")
+# Emscripten has no sockets.
+if(TAU_PARSER_BUILD_EMSCRIPTEN)
+	set(TAU_PARSER_BUILD_NET OFF
+		CACHE BOOL "Build the line server and client library (needs the Boost headers)" FORCE)
+endif()
+message(STATUS "TAU_PARSER_BUILD_NET: ${TAU_PARSER_BUILD_NET}")
 message(STATUS "TAU_PARSER_BUILD_FUZZ: ${TAU_PARSER_BUILD_FUZZ}")
 
 if(TAU_PARSER_BUILD_HEADER_ONLY AND (TAU_PARSER_BUILD_STATIC_LIBRARY OR TAU_PARSER_BUILD_SHARED_LIBRARY))
@@ -405,11 +413,11 @@ endfunction()
 # system-package / FetchContent fallbacks.
 include(parser-deps)
 
-# Resolve the Boost include directory for the serve targets. The store prefix
+# Resolve the Boost include directory for the serve and net targets. The store prefix
 # wins over a system package, because a store build must use the headers it
 # resolved. The check fails early with a fix instead of a compiler error.
 set(TAU_BOOST_INCLUDE_DIR_RESOLVED "")
-if(TAU_PARSER_BUILD_SERVE)
+if(TAU_PARSER_BUILD_SERVE OR TAU_PARSER_BUILD_NET)
 	if(TAU_BOOST_INCLUDE_DIR)
 		set(TAU_BOOST_INCLUDE_DIR_RESOLVED "${TAU_BOOST_INCLUDE_DIR}")
 	elseif(TAU_PARSER_DEPS_FROM_STORE AND TAU_PARSER_BOOST_HEADERS_PREFIX)
@@ -423,7 +431,8 @@ if(TAU_PARSER_BUILD_SERVE)
 	endif()
 	if(NOT EXISTS "${TAU_BOOST_INCLUDE_DIR_RESOLVED}/boost/version.hpp")
 		message(FATAL_ERROR
-			"TAU_PARSER_BUILD_SERVE needs the Boost headers, but no "
+			"TAU_PARSER_BUILD_SERVE and "
+			"TAU_PARSER_BUILD_NET need the Boost headers, but no "
 			"boost/version.hpp was found. Set -DTAU_BOOST_INCLUDE_DIR=<dir>, "
 			"enable -DTAU_PARSER_DEPS_FROM_STORE=ON, or install Boost 1.86.")
 	endif()

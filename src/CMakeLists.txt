@@ -67,6 +67,13 @@ set(TAU_PARSER_HEADERS
 	utility/tree.h
 	utility/tree.tmpl.h
 	utility/utf8char_traits.h
+	net/line_address.h
+	net/line_address.tmpl.h
+	net/line_transport.h
+	net/line_client.h
+	net/line_reader.h
+	net/line_server.h
+	net/line_support.h
 	CACHE STRING "Tau Parser headers files"
 )
 
@@ -132,6 +139,10 @@ else()
 	elseif(TAU_PARSER_BUILD_SHARED_LIBRARY)
 		add_library(tauparser ALIAS tauparser_shared)
 	endif()
+endif()
+
+if(TAU_PARSER_BUILD_NET)
+	add_subdirectory(net)
 endif()
 
 # install targets

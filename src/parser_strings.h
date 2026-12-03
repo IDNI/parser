@@ -287,6 +287,7 @@ struct messages {
 		"Invalid listen address";
 	static constexpr sv bind_failed            =
 		"Could not bind the listen port";
+	static constexpr sv port_in_use            = "Port is in use";
 	static constexpr sv listen_failed          =
 		"Could not listen on the port";
 	static constexpr sv log_write_failed       =
@@ -298,6 +299,38 @@ struct messages {
 	// client errors
 	static constexpr sv connect_failed         =
 		"Could not connect to the session";
+	static constexpr sv connect_resolve_failed =
+		"Could not resolve the server host";
+	static constexpr sv connect_idn_unsupported =
+		"This system cannot resolve a non-ASCII host name";
+	static constexpr sv connect_server_failed  =
+		"Could not connect to the server";
+	// line net
+	static constexpr sv net_bad_address        =
+		"Invalid server address, use <scheme>://<host>[:<port>], "
+		"<host>[:<port>], [<ipv6>][:<port>], <scheme>+unix://<path>, "
+		"a socket path or ws://<host>[:<port>][/<path>]";
+	static constexpr sv net_path_too_long      =
+		"The socket path is over the system limit";
+	static constexpr sv net_bind_failed        =
+		"Could not bind the listen address";
+	static constexpr sv net_peer_refused       =
+		"The peer user is not the server user";
+	static constexpr sv net_origin_refused     =
+		"The WebSocket origin is not allowed";
+	static constexpr sv net_login_refused      =
+		"Login refused";
+	static constexpr sv net_login_wait         =
+		"Too many failed logins, try again later";
+	static constexpr sv net_raw_lines_authenticate =
+		"raw_lines and authenticate do not go together, "
+		"a raw line server has no login line";
+	static constexpr sv net_line_too_long      =
+		"The line is over the limit";
+	static constexpr sv net_connection_lost    =
+		"The connection is gone";
+	static constexpr sv net_read_timeout       =
+		"No line arrived before the read timeout";
 	// load and reload command results
 	static constexpr sv reload_succeeded       = "Grammar reloaded";
 	static constexpr sv reload_failed          = "Grammar reload failed";
