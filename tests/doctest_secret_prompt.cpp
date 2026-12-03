@@ -1575,6 +1575,8 @@ TEST_SUITE("read_secret from a terminal") {
 			::dup2(STDIN_FILENO, STDOUT_FILENO);
 			::setenv("LC_ALL", "C", 1);
 			::setenv("HISTFILE", "", 1);
+			// the default prompt of root ends in "# "
+			::setenv("PS1", "$ ", 1);
 			::setenv("IDNI_SECRET_JOB", "1", 1);
 			::execl(bash, bash, "--norc", "--noprofile", "-i",
 				static_cast<char*>(nullptr));
