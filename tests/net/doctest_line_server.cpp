@@ -548,8 +548,12 @@ TEST_SUITE("line server: tcp") {
 			CHECK(c.read_line() == "{\"status\":\"ok\"}");
 		}
 		s.stop();
-		std::ifstream is(dir / "server.log");
-		const std::string log((std::istreambuf_iterator<char>(is)), {});
+		// Windows deletes no file that a stream holds open.
+		std::string log;
+		{
+			std::ifstream is(dir / "server.log");
+			log.assign(std::istreambuf_iterator<char>(is), {});
+		}
 		CHECK(has(log, "\"event\":\"new\""));
 		CHECK(has(log, "\"event\":\"handler-event\""));
 		CHECK(has(s.out.text(), "handler-event"));
@@ -2073,8 +2077,12 @@ TEST_SUITE("line server: line_server_log") {
 			CHECK(c.read_line() == "{\"status\":\"ok\"}");
 		}
 		s.stop();
-		std::ifstream is(dir / "server.log");
-		const std::string log((std::istreambuf_iterator<char>(is)), {});
+		// Windows deletes no file that a stream holds open.
+		std::string log;
+		{
+			std::ifstream is(dir / "server.log");
+			log.assign(std::istreambuf_iterator<char>(is), {});
+		}
 		CHECK(has(log, "\"event\":\"new\""));
 		CHECK(has(log, "\"event\":\"handler-event\""));
 		CHECK(has(s.out.text(), "handler-event"));
