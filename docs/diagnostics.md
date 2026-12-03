@@ -266,6 +266,8 @@ The error report needs memory. When it cannot get memory, the result has no valu
 
 A build with no exceptions only runs `fn`, and does not use `c` and `message`.
 
+An Emscripten build catches an exception only with `-fexceptions` or `-fwasm-exceptions`. Without one of these flags, a throw in `fn` ends the program.
+
 ```
 auto r = diagnostics::guarded<wallet>([&] { return load_wallet(path); },
     code::io_error, "Cannot load the wallet");
