@@ -911,7 +911,7 @@ T exit_on_fail(result<T>&& r,
 
 /// Runs @p fn, which returns a result<T>, and gives its result. No
 /// exception leaves this call. docs/diagnostics.md gives the error of each
-/// thrown value, and the behavior of a build with no exceptions.
+/// thrown value, a build with no exceptions, and the Emscripten flags.
 template <typename T, typename F>
 [[nodiscard]] result<T> guarded(F&& fn, code c,
 	std::string_view message) noexcept;
