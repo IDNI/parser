@@ -16,8 +16,8 @@ struct hardening_result {
 	/// a pipe in core_pattern. docs/secrets.md gives the Windows steps.
 	bool core_dumps_off = false;
 	/// Linux: other processes of the same user cannot open the memory.
-	/// Windows: they get no handle of the process that reads or clones it,
-	/// but its threads stay open. Always false on macOS.
+	/// Windows: they get no handle that reads or clones it, but its threads
+	/// stay open, and the debug privilege opens each. False on macOS.
 	bool memory_reads_blocked = false;
 	/// The system takes MADV_DONTDUMP or an equal call, so secret_bytes
 	/// pages stay out of a dump.
