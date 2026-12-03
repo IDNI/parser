@@ -101,6 +101,8 @@ using id_t = idni::int_t;
 	X(byte,               "byte") \
 	X(port,               "port") \
 	X(error_number,       "errno") \
+	X(depth,              "depth") \
+	X(digits,             "digits") \
 	X(index,              "index")
 
 // The labels whose attr value holds interned text, not a number. A
@@ -243,6 +245,16 @@ struct messages {
 		"Conjunct has too many literals";
 	// REPL command errors
 	static constexpr sv unknown_command        = "Unknown command";
+	static constexpr sv json_int_too_long       =
+		"A JSON integer has more digits than the limit";
+	static constexpr sv json_too_deep           =
+		"A JSON value nests deeper than the limit";
+	static constexpr sv json_lone_surrogate     =
+		"A JSON string holds a lone surrogate";
+	static constexpr sv json_nonfinite          =
+		"A JSON number is NaN or an infinity";
+	static constexpr sv json_integer_text       =
+		"The text is no canonical decimal integer";
 	static constexpr sv no_grammar_loaded      =
 		"no grammar loaded, use load";
 	static constexpr sv server_path_forbidden  =

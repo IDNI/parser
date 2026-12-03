@@ -78,10 +78,48 @@ inline bool emit_escaped_value(std::string& out, unsigned v, const profile& p) {
 	return false;
 }
 
+// A code point from U+0080 up as \uXXXX, or above U+FFFF as a UTF-16 pair,
+// or as \UXXXXXXXX when the profile has it and no utf16 escapes.
+inline void emit_ascii_escape(std::string& out, char32_t cp, const profile& p) {
+	char tmp[16];
+	auto u4 = [&](unsigned v) {
+		out += p.prefix;
+		std::snprintf(tmp, sizeof tmp, "u%04x", v);
+		out += tmp;
+	};
+	if (cp <= 0xFFFF) return u4((unsigned)cp);
+	if (p.hex_U8 && p.hex_u4 != hex_u4_mode::utf16) {
+		out += p.prefix;
+		std::snprintf(tmp, sizeof tmp, "U%08X", (unsigned)cp);
+		out += tmp;
+		return;
+	}
+	const unsigned v = (unsigned)cp - 0x10000;
+	u4(0xD800 + (v >> 10));
+	u4(0xDC00 + (v & 0x3FF));
+}
+
+inline size_t peek_wtf8_surrogate(const utf8char* s, size_t n, char32_t& cp) {
+	if (n < 3 || s[0] != 0xED || s[1] < 0xA0 || s[1] > 0xBF
+			|| s[2] < 0x80 || s[2] > 0xBF)
+		return 0;
+	cp = 0xD000 | (char32_t)((s[1] & 0x3F) << 6) | (char32_t)(s[2] & 0x3F);
+	return 3;
+}
+
+inline size_t wtf8_surrogate_offset(std::string_view bytes) {
+	const auto* src = reinterpret_cast<const utf8char*>(bytes.data());
+	char32_t cp = 0;
+	for (size_t i = 0; i < bytes.size(); ++i)
+		if (peek_wtf8_surrogate(src + i, bytes.size() - i, cp)) return i;
+	return std::string_view::npos;
+}
+
 // Codepoint-domain output sink: collects char32_t scalars.
 struct u32sink {
 	std::u32string out;
 	void unicode(char32_t cp) { out.push_back(cp); }
+	void surrogate(char32_t cp) { out.push_back(cp); }
 	void hexbyte(unsigned b)  { out.push_back((char32_t)b); }
 	std::string_view octal(unsigned v) {
 		if (!idni::is_valid_codepoint((char32_t)v))
@@ -107,6 +145,8 @@ struct utf8sink {
 		size_t n = idni::emit_codepoint(cp, buf);
 		out.append(reinterpret_cast<const char*>(buf), n);
 	}
+	// emit_codepoint writes the three bytes of a surrogate too
+	void surrogate(char32_t cp) { unicode(cp); }
 	void hexbyte(unsigned b) { out.push_back((char)(unsigned char)b); }
 	std::string_view octal(unsigned v) {
 		if (v > 0xFF)
@@ -173,10 +213,27 @@ inline bool decode_core(std::string_view body, const profile& p, Sink& sink,
 		return true;
 	};
 
+	// A \uXXXX escape of a low surrogate at src[at..], read without a move.
+	auto low_escape_at = [&](size_t at) -> bool {
+		if (at + 6 > len || src[at] != (unsigned char)p.prefix
+				|| src[at + 1] != 'u')
+			return false;
+		char32_t v = 0;
+		for (size_t k = at + 2; k != at + 6; ++k) {
+			if (!isxdigit((char)src[k])) return false;
+			v = (v << 4) | hex_val((char)src[k]);
+		}
+		return v >= 0xDC00 && v <= 0xDFFF;
+	};
+
 	auto parse_hex_u4 = [&](size_t es) -> bool {
 		char32_t cp = 0;
 		if (!read_nhex(cp, 4)) return fail(es, ps::escape_u4_need_4);
 		if (p.hex_u4 == hex_u4_mode::utf16 && cp >= 0xD800 && cp <= 0xDBFF) {
+			if (p.wtf8_surrogates && !low_escape_at(i)) {
+				sink.surrogate(cp);
+				return true;
+			}
 			if (i + 6 > len || src[i] != (unsigned char)p.prefix || src[i + 1] != 'u')
 				return fail(es, ps::escape_u4_high_no_low);
 			i += 2;
@@ -186,8 +243,11 @@ inline bool decode_core(std::string_view body, const profile& p, Sink& sink,
 			sink.unicode(0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00));
 			return true;
 		}
-		if (p.hex_u4 == hex_u4_mode::utf16 && cp >= 0xDC00 && cp <= 0xDFFF)
-			return fail(es, ps::escape_u4_lone_low);
+		if (p.hex_u4 == hex_u4_mode::utf16 && cp >= 0xDC00 && cp <= 0xDFFF) {
+			if (!p.wtf8_surrogates) return fail(es, ps::escape_u4_lone_low);
+			sink.surrogate(cp);
+			return true;
+		}
 		if (!idni::is_valid_codepoint(cp)) return fail(es, ps::escape_u4_invalid);
 		sink.unicode(cp);
 		return true;
@@ -303,10 +363,17 @@ inline std::string encode_(const std::basic_string<C>& units,
 				continue;
 			}
 		}
-		if (cp < 0x20 || cp == 0x7F) {
+		if (cp < 0x20 || (cp == 0x7F && p.escape_delete)) {
 			if (!has_prefix || !emit_escaped_value(out,
 				(unsigned)cp, p))
 				append_unit(cp);
+			continue;
+		}
+		// the byte path decodes the UTF-8 first, so a unit here is a code point
+		const bool surrogate = cp >= 0xD800 && cp <= 0xDFFF;
+		if (!is_byte && has_prefix && ((p.ascii_only && cp >= 0x80)
+				|| (p.wtf8_surrogates && surrogate))) {
+			emit_ascii_escape(out, cp, p);
 			continue;
 		}
 		append_unit(cp);
@@ -346,7 +413,28 @@ inline decoded utf8encode(std::string_view utf8, const profile& p) {
 }
 
 inline std::string encode(std::string_view bytes, const profile& p) {
-	return encode_<char>(std::string(bytes), p);
+	if (!p.ascii_only && !p.wtf8_surrogates)
+		return encode_<char>(std::string(bytes), p);
+	// an invalid byte stays as it is, between runs of valid code points
+	const auto* src = reinterpret_cast<const idni::utf8char*>(bytes.data());
+	const size_t len = bytes.size();
+	std::string out;
+	std::u32string run;
+	for (size_t i = 0; i < len; ) {
+		char32_t cp = 0;
+		size_t n = idni::peek_codepoint(src + i, len - i, cp);
+		if ((n == (size_t)-1 || n == 0) && p.wtf8_surrogates)
+			n = peek_wtf8_surrogate(src + i, len - i, cp);
+		if (n == (size_t)-1 || n == 0) {
+			out += encode_<char32_t>(run, p);
+			run.clear();
+			out += bytes[i++];
+			continue;
+		}
+		run.push_back(cp);
+		i += n;
+	}
+	return out + encode_<char32_t>(run, p);
 }
 
 } // namespace idni::escapes

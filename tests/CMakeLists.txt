@@ -155,6 +155,9 @@ if(TAU_PARSER_BUILD_SERVE AND NOT EMSCRIPTEN AND TARGET tgf)
 	list(APPEND DOCTESTS tgf_serve tgf_connect)
 endif()
 
+# The JSON document tree on the tree library.
+list(APPEND DOCTESTS json_tree)
+
 list(APPEND DOCTESTS filesystem)
 
 foreach(X IN LISTS DOCTESTS)
@@ -215,6 +218,7 @@ foreach(X IN LISTS DOCTESTS)
 	)
 	if((N STREQUAL "doctest_highlight"
 			OR N STREQUAL "doctest_char_classes"
+			OR N STREQUAL "doctest_json_tree"
 			OR N STREQUAL "doctest_tgf_cli") AND NOT EMSCRIPTEN)
 		target_compile_definitions(${N} PRIVATE
 			PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
@@ -573,6 +577,10 @@ if(TAU_TEST_BASH)
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh")
+endif()
+
+if(TAU_PARSER_BUILD_FUZZ)
+	add_subdirectory(fuzz)
 endif()
 
 include(ctest-test-defaults)

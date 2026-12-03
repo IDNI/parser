@@ -133,6 +133,107 @@ TEST_SUITE("hex_u4_mode::utf16 (json)") {
 }
 
 // ---------------------------------------------------------------------------
+TEST_SUITE("wtf8_surrogates (json_wtf8)") {
+
+	TEST_CASE("a pair still makes one code point") {
+		CHECK(dec("\\ud83d\\ude00", json_wtf8) == "\xF0\x9F\x98\x80");
+		CHECK(dcp("\\ud83d\\ude00", json_wtf8) == U"\U0001F600");
+	}
+	TEST_CASE("a lone high escape gives its three bytes") {
+		CHECK(dec("\\ud800", json_wtf8) == "\xED\xA0\x80");
+		CHECK(dec("\\udbff", json_wtf8) == "\xED\xAF\xBF");
+		CHECK(dcp("\\ud800", json_wtf8) == std::u32string(1, 0xD800));
+	}
+	TEST_CASE("a lone low escape gives its three bytes") {
+		CHECK(dec("\\udfff", json_wtf8) == "\xED\xBF\xBF");
+		CHECK(dcp("\\udc00", json_wtf8) == std::u32string(1, 0xDC00));
+	}
+	TEST_CASE("a high escape leaves the text after it") {
+		CHECK(dec("\\ud83dA", json_wtf8) == "\xED\xA0\xBD" "A");
+		CHECK(dec("\\ud83d\\u0041", json_wtf8) == "\xED\xA0\xBD" "A");
+		CHECK(dec("\\ud83d\\ud83d", json_wtf8)
+			== "\xED\xA0\xBD\xED\xA0\xBD");
+		CHECK(dec("\\ud83d\\n", json_wtf8) == "\xED\xA0\xBD\n");
+	}
+	TEST_CASE("a reversed pair gives two lone surrogates") {
+		CHECK(dec("\\ude00\\ud83d", json_wtf8)
+			== "\xED\xB8\x80\xED\xA0\xBD");
+	}
+	TEST_CASE("a bad escape after a high escape is still an error") {
+		CHECK_FALSE(ok("\\ud83d\\u00", json_wtf8));
+		CHECK_FALSE(ok("\\ud83d\\x", json_wtf8));
+	}
+	TEST_CASE("raw surrogate bytes stay invalid UTF-8") {
+		CHECK_FALSE(cpok("\xED\xA0\x80", json_wtf8));
+	}
+	TEST_CASE("the json profile still refuses a lone surrogate") {
+		CHECK_FALSE(ok("\\ud800", json));
+		CHECK_FALSE(ok("\\udfff", json));
+		CHECK_FALSE(ok("\\ud83dA", json));
+		CHECK_FALSE(ok("\\ud800", json_ascii));
+	}
+}
+
+// ---------------------------------------------------------------------------
+TEST_SUITE("escape_delete") {
+
+	TEST_CASE("the default escapes U+007F") {
+		CHECK(encode(std::string_view("a\x7f" "b"), json) == "a\\u007fb");
+	}
+	TEST_CASE("off writes U+007F raw and keeps the other escapes") {
+		profile p = json;
+		p.escape_delete = false;
+		CHECK(encode(std::string_view("a\x7f" "b"), p) == "a\x7f" "b");
+		CHECK(encode(std::string_view("\x1f\x7f"), p) == "\\u001f\x7f");
+		CHECK(encode(std::u32string_view(U"\x7f"), p) == "\x7f");
+	}
+}
+
+// ---------------------------------------------------------------------------
+TEST_SUITE("wtf8_surrogates on encode") {
+
+	TEST_CASE("the three bytes of a surrogate give an escape") {
+		CHECK(encode(std::string_view("a\xED\xA0\x80" "b"), json_wtf8)
+			== "a\\ud800b");
+		CHECK(encode(std::string_view("\xED\xBF\xBF\xC3\xA9"), json_wtf8)
+			== "\\udfff\xC3\xA9");
+		profile p = json_ascii;
+		p.wtf8_surrogates = true;
+		CHECK(encode(std::string_view("\xED\xB8\x80\xED\xA0\xBD\xC3\xA9"), p)
+			== "\\ude00\\ud83d\\u00e9");
+	}
+	TEST_CASE("without the flag the bytes stay") {
+		CHECK(encode(std::string_view("\xED\xA0\x80"), json)
+			== "\xED\xA0\x80");
+		CHECK(encode(std::string_view("\xED\xA0\x80"), json_ascii)
+			== "\xED\xA0\x80");
+	}
+	TEST_CASE("a short or a bad surrogate stays a byte") {
+		CHECK(encode(std::string_view("\xED\xA0"), json_wtf8) == "\xED\xA0");
+		CHECK(encode(std::string_view("\xED\x9F\xBF"), json_wtf8)
+			== "\xED\x9F\xBF");
+	}
+	TEST_CASE("peek_wtf8_surrogate reads the three bytes of one surrogate") {
+		const idni::utf8char high[] = { 0xED, 0xA0, 0x80, 'a' };
+		const idni::utf8char low[] = { 0xED, 0xBF, 0xBF };
+		const idni::utf8char bmp[] = { 0xED, 0x9F, 0xBF };
+		char32_t cp = 0;
+		CHECK(peek_wtf8_surrogate(high, sizeof high, cp) == 3);
+		CHECK(cp == 0xD800);
+		CHECK(peek_wtf8_surrogate(low, sizeof low, cp) == 3);
+		CHECK(cp == 0xDFFF);
+		CHECK(peek_wtf8_surrogate(bmp, sizeof bmp, cp) == 0);
+		CHECK(peek_wtf8_surrogate(high, 2, cp) == 0);
+		CHECK(peek_wtf8_surrogate(high + 3, 1, cp) == 0);
+	}
+	TEST_CASE("wtf8_surrogate_offset finds the first one") {
+		CHECK(wtf8_surrogate_offset("ab\xED\xA0\x80") == 2);
+		CHECK(wtf8_surrogate_offset("\xF0\x9F\x98\x80\xED\x9F\xBF")
+			== std::string_view::npos);
+	}
+}
+
+// ---------------------------------------------------------------------------
 TEST_SUITE("built-in profile spot-checks") {
 
 	TEST_CASE("JSON rejects \\x") {
@@ -273,5 +374,25 @@ TEST_SUITE("encode: 8-bit / multibyte passthrough (cp1250, UTF-8)") {
 			CHECK(enc != raw);
 			CHECK(dec(enc, tgf_string) == raw);
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+TEST_SUITE("ascii_only (json_ascii)") {
+
+	TEST_CASE("json_ascii escapes from U+0080 up, with a pair above U+FFFF") {
+		CHECK(encode("\xc3\xa9", json_ascii) == "\\u00e9");
+		CHECK(encode("\xf0\x9f\x98\x80", json_ascii) == "\\ud83d\\ude00");
+		CHECK(encode(U"é\U0001F600", json_ascii)
+			== "\\u00e9\\ud83d\\ude00");
+		CHECK(encode("a\"\n\x7f", json_ascii) == "a\\\"\\n\\u007f");
+	}
+	TEST_CASE("json_ascii keeps an invalid byte as it is") {
+		CHECK(encode(std::string_view("a\xff" "b", 3), json_ascii)
+			== std::string("a\xff" "b"));
+	}
+	TEST_CASE("json keeps the raw UTF-8 bytes") {
+		CHECK(encode("\xc3\xa9\xf0\x9f\x98\x80", json)
+			== "\xc3\xa9\xf0\x9f\x98\x80");
 	}
 }
