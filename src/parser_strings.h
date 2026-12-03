@@ -253,6 +253,22 @@ struct messages {
 		"The input ended before an answer";
 	static constexpr sv answer_cancelled       =
 		"The question was closed without an answer";
+	static constexpr sv secret_read_failed     =
+		"Cannot read the secret from stdin";
+	static constexpr sv secret_console_echo    =
+		"Cannot turn off the echo of the console";
+	static constexpr sv secret_terminal_mode   =
+		"Cannot read the terminal attributes";
+	static constexpr sv secret_terminal_echo   =
+		"Cannot turn off the echo of the terminal";
+	static constexpr sv secret_rest_stays      =
+		"The next read can get typed bytes of the secret";
+	static constexpr sv secret_echo_stays      =
+		"The echo of the terminal can stay off";
+	static constexpr sv secret_echo_on         =
+		"The screen can show the secret, because the echo stays on";
+	static constexpr sv secret_too_long        =
+		"The secret is longer than the limit";
 	static constexpr sv json_int_too_long       =
 		"A JSON integer has more digits than the limit";
 	static constexpr sv json_too_deep           =
@@ -263,6 +279,8 @@ struct messages {
 		"A JSON number is NaN or an infinity";
 	static constexpr sv json_integer_text       =
 		"The text is no canonical decimal integer";
+	static constexpr sv secret_signals_unwatched =
+		"Cannot watch the signals of the terminal";
 	// a REPL text that goes on in the next line
 	static constexpr sv incomplete_input       = "incomplete input";
 	static constexpr sv no_grammar_loaded      =
@@ -334,6 +352,16 @@ struct messages {
 		"The connection is gone";
 	static constexpr sv net_read_timeout       =
 		"No line arrived before the read timeout";
+	static constexpr sv core_dumps_stay_on     =
+		"Could not turn off core dumps";
+	static constexpr sv memory_reads_stay_open =
+		"Other processes can read the memory of this process";
+	static constexpr sv debugger_attach_stays_open =
+		"Could not refuse the attach of a debugger";
+	static constexpr sv page_lock_unsupported  =
+		"Could not lock the secret pages in memory";
+	static constexpr sv dontdump_unsupported   =
+		"Could not keep the secret pages out of a core dump";
 	// load and reload command results
 	static constexpr sv reload_succeeded       = "Grammar reloaded";
 	static constexpr sv reload_failed          = "Grammar reload failed";
