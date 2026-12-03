@@ -80,6 +80,16 @@ size_t tgf_repl_evaluator_base::help_argument_of(std::string_view name) {
 	return nonterminal_with(name, "_sym");
 }
 
+tref tgf_repl_evaluator_base::error_response(tref id,
+	const diagnostics::report& rep)
+{
+	return jt::build_object({
+		jt::build_pair(tp::id, id),
+		jt::build_pair(tp::status,
+			jt::build_string(status_name(cmd_status::error))),
+		jt::build_pair(tp::report, jt::build_report(rep, true)) });
+}
+
 string tgf_repl_evaluator_base::option_name(const trv& s) {
 	auto n = s | tgf_repl_parser::option_name;
 	return n.has_value() ? n | trv::terminals : string();
@@ -137,7 +147,6 @@ static void print_text_source(ostream& os, const string& src) {
 }
 
 // The text of the grammar command, with one blank line after the last line.
-// The local REPL and the client of `tgf serve` both print it.
 static void print_grammar_source(ostream& os, const string& src) {
 	os << "grammar:\n";
 	std::ostringstream norm;
@@ -277,14 +286,19 @@ static void render_data_grammar(const cmd_result& r, std::ostream& os) {
 
 // The production list of internal-grammar and unreachable, from data.
 // Split a production body on spaces. The internal grammar writes one
-// literal per token and every literal is a name or a quoted character, so
-// no literal carries a space; '&', '~(' and ')' are the only other tokens.
+// literal per token: a name or a quoted character, which can be a space.
+// '&', '~(' and ')' are the only other tokens.
 static std::vector<std::string> split_production_body(const std::string& s) {
 	std::vector<std::string> out;
 	size_t i = 0;
 	while (i != s.size()) {
 		while (i != s.size() && s[i] == ' ') ++i;
 		size_t b = i;
+		if (i != s.size() && s[i] == '\'') {
+			for (++i; i != s.size() && s[i] != '\''; ++i)
+				if (s[i] == '\\' && i + 1 != s.size()) ++i;
+			if (i != s.size()) ++i;
+		}
 		while (i != s.size() && s[i] != ' ') ++i;
 		if (i != b) out.push_back(s.substr(b, i - b));
 	}
@@ -430,17 +444,25 @@ static void render_data_productions(const cmd_result& r, std::ostream& os,
 	}
 }
 
-void render_command_text(const cmd_result& r, std::ostream& os,
-	const term::colors& TC, const std::set<size_t>* char_classes)
+void tgf_repl_evaluator_base::render_text(const cmd_result& r,
+	std::ostream& os) const
 {
-	const size_t nt = tgf_repl_evaluator_base::command_of(r.cmd);
+	const size_t nt = command_of(r.cmd);
 	if (nt == rp::parse_cmd || nt == rp::parse_file_cmd) {
 		render_data_parse(r, os, TC);
 		return;
 	}
 	if (nt == rp::grammar_cmd) { render_data_grammar(r, os); return; }
 	if (nt == rp::igrammar_cmd || nt == rp::unreachable_cmd) {
-		render_data_productions(r, os, TC, char_classes);
+		// A character class nonterminal takes its own color.
+		std::set<size_t> char_classes;
+		auto cc = jtt(state()) | jtt::member(tp::char_classes);
+		if (cc.is(json_parser::arr))
+			for (tref n : (cc | jtt::children | jtt::refs))
+				if (jt::get(n).is_number()) char_classes.insert(
+					static_cast<size_t>(
+						jt::get(n).get_number()));
+		render_data_productions(r, os, TC, &char_classes);
 		return;
 	}
 	if (nt == rp::quit_cmd) { os << "Quit.\n"; return; }
@@ -497,23 +519,6 @@ void render_command_text(const cmd_result& r, std::ostream& os,
 				<< "\n";
 		return;
 	}
-}
-
-void tgf_repl_evaluator_base::render_text(const cmd_result& res,
-	std::ostream& os) const
-{
-	// A character class nonterminal takes its own color.
-	std::set<size_t> char_classes;
-	const size_t nt = command_of(res.cmd);
-	if (nt == rp::igrammar_cmd || nt == rp::unreachable_cmd) {
-		auto cc = jtt(state()) | jtt::member(tp::char_classes);
-		if (cc.is(json_parser::arr))
-			for (tref n : (cc | jtt::children | jtt::refs))
-				if (jt::get(n).is_number()) char_classes.insert(
-					static_cast<size_t>(
-						jt::get(n).get_number()));
-	}
-	render_command_text(res, os, TC, &char_classes);
 }
 #ifdef _MSC_VER
 #	pragma warning(pop)

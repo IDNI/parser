@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__TGF__TGF_CLI_H__
 
 #include <functional>
+#include <istream>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -30,21 +31,6 @@ int tgf_run(int argc, char** argv);
 /// reads the arguments from the command line of the process.
 int tgf_main(int argc, char** argv);
 
-/// The options of tgf_repl_evaluator::options.
-inline const option_set tgf_repl_option_set = { .options = {
-	{ "print-terminals", "repl", true, "print the parsed terminals", {} },
-	{ "status", "repl", true, "print status after each command", {} },
-	{ "print-ambiguity", "repl", true, "print ambiguous nodes", {} },
-	{ "print-graphs", "repl", true, "print the parsed graph", {} },
-	{ "print-tml-rules", "repl", false,
-		"print the forest as TML rules", {} },
-	{ "print-tml-facts", "repl", false,
-		"print the forest as TML facts", {} },
-	{ "print-input", "repl", false, "print the input", {} },
-	{ "colors", "ui", true, "use terminal colors", {} },
-	{ "json", "cli", false, "print and read JSON", {} },
-} };
-
 /// The evaluator of repl<> and repl_ftxui<> that runs each statement on a
 /// grammar it loads itself.
 struct tgf_repl_evaluator : tgf_repl_evaluator_base {
@@ -68,7 +54,7 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 		std::string grammar_source,
 		options opt);
 	/// Unbinds the grammar options, also of a grammar it does not own,
-	/// and the options of tgf_repl_option_set.
+	/// and the options of tgf_repl_option_set().
 	~tgf_repl_evaluator();
 	tgf_repl_evaluator(const tgf_repl_evaluator&) = delete;
 	tgf_repl_evaluator& operator=(const tgf_repl_evaluator&) = delete;
@@ -124,8 +110,10 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// Data of the load command from source text: {"grammar", "loaded"}.
 	tref load_source_data(const std::string& name,
 		const std::string& text);
-	/// Data of the reload command for a grammar loaded from source text.
-	tref reload_source_data();
+	/// Data of the reload command: reload the stored text of a
+	/// source-backed grammar, else the file @p filename. No data when a
+	/// fixed grammar or the path rule refuses it.
+	tref reload_data(const std::string& filename);
 
 	/// Run one statement and return its data. Writes nothing to cout or
 	/// cerr; errors and warnings go into the returned report.
@@ -137,6 +125,7 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// of the declaration.
 	tref option_values() const;
 
+	/// Data of parse: the parts of @p r that the print options select.
 	tref parsed(parser_type::result& r);
 	tref parse(const char* input, size_t size);
 	tref parse(std::istream& instream);
@@ -173,7 +162,7 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	void bind_grammar_options();
 	/// Write a grammar option through options(). An error goes to report.
 	void set_grammar_option(std::string_view name, idni::option_value v);
-	/// Declare tgf_repl_option_set and bind it to the fields of opt.
+	/// Declare tgf_repl_option_set() and bind it to the fields of opt.
 	void bind_repl_options();
 	/// Declare parser_option_set() and give each parse option its default,
 	/// before the first parser of the evaluator binds.
@@ -202,7 +191,7 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 private:
 	bool fixed_grammar = false;
 	bool grammar_loaded = false;
-	/// True when the options of tgf_repl_option_set are bound to opt.
+	/// True when the options of tgf_repl_option_set() are bound to opt.
 	bool repl_options_bound = false;
 	/// True when the grammar came from stored text, not a file.
 	bool grammar_from_source = false;
@@ -219,10 +208,16 @@ private:
 	/// Load a grammar file and adopt it, without printing. On success
 	/// tgf_filename names @p filename.
 	bool load_file(const std::string& filename);
+	/// Build the grammar of @p text and adopt it under the name @p name.
+	/// A source-backed grammar reloads from its text, else from its file.
+	bool adopt_grammar(const std::string& name, std::string text,
+		bool from_source);
 	/// Report "server path" and return false when paths are forbidden.
 	bool paths_allowed();
-	/// Data of the load and reload commands: {"grammar", "loaded"}.
-	tref reload_data(const std::string& new_tgf_file);
+	/// Data of the load command for a file: {"grammar", "loaded"}.
+	tref load_file_data(const std::string& filename);
+	/// Warn and return false when the grammar is fixed.
+	bool loads_allowed();
 	/// The {"grammar", "loaded"} data of a load of @p name.
 	tref load_answer(bool loaded,
 		const std::string& name) const;
@@ -248,16 +243,8 @@ int tgf_json_loop(tgf_repl_evaluator& re, std::istream& in,
 	bool init_stdin = false,
 	diagnostics::report extra = diagnostics::report{});
 
-/// Write @p v as one JSON line and flush.
-void json_write_line(std::ostream& os, const format::json::value& v);
-
 /// The {"grammar","start"} state object that every response carries.
 tref state_value(const tgf_repl_evaluator& re);
-
-/// One structured JSON request for one parsed REPL statement. A `load`
-/// carries the field `file` and a `parse file` keeps that command name;
-/// the client of `tgf serve` reads the file and rewrites both.
-tref statement_request(const tgf_repl_evaluator::trv& n);
 
 /// The JSON form of an option value: a bool, a number, a string or an
 /// array of strings.

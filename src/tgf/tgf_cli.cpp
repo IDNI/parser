@@ -23,6 +23,7 @@
 #include "tgf_serve.h"
 #include "tgf_connect.h"
 #endif
+#include "utility/filesystem.h"
 #include "utility/repl_run.h"
 #include "utility/win_args.h"
 #include "format/tgf.test/tgf_test.h"
@@ -40,7 +41,6 @@ using tp = tgf_protocol;
 
 using tt = tgf_repl_parser::tree::traverser;
 using jt = format::json::tree;
-using jtt = format::json::tt;
 
 static tref range_value(const std::array<size_t, 2>& range) {
 	return jt::build_array({
@@ -185,14 +185,6 @@ static tref bintree_process_totals_value() {
 			jt::build_array(sample_arr)) });
 }
 
-static void print_version() {
-	std::cout << tauparser::full_version << "\n";
-}
-
-static void print_license() {
-	std::cout << tauparser::license << "\n";
-}
-
 const std::string& tgf_repl_evaluator::filename() const noexcept {
 	return tgf_filename;
 }
@@ -214,15 +206,12 @@ void tgf_repl_evaluator::make_grammar_source_backed() {
 }
 
 bool tgf_repl_evaluator::load_file_source(const std::string& filename) {
-	ifstream f(filename, ios::binary);
-	if (!f) {
-		report.error(diagnostics::code::io_error,
-			parser_strings::messages::cannot_open_file);
+	auto text = fs::read(fs::to_path(filename));
+	if (!text.has_value()) {
+		report.append(text.report());
 		return false;
 	}
-	std::string text((istreambuf_iterator<char>(f)),
-		istreambuf_iterator<char>());
-	return load_source(filename, text);
+	return load_source(filename, text.value());
 }
 
 std::string tgf_repl_evaluator::start_symbol() const {
@@ -257,47 +246,25 @@ void tgf_repl_evaluator::begin_server_session(const std::string& id) {
 	set_colors();
 }
 
-// The text stays, so a session and a source-backed reload use the bytes of
-// this load. A file-backed reload reads the file again.
 bool tgf_repl_evaluator::load_file(const std::string& filename) {
-	ifstream f(filename, ios::binary);
-	if (!f) {
-		report.error(diagnostics::code::io_error,
-			parser_strings::messages::cannot_open_file,
-			{ { parser_strings::label::path, filename } });
+	auto text = fs::read(fs::to_path(filename));
+	if (!text.has_value()) {
+		report.append(text.report());
 		return false;
 	}
-	std::string text((istreambuf_iterator<char>(f)),
-		istreambuf_iterator<char>());
-	auto next_nts = make_unique<nonterminals_type>();
-	auto gr = tgf<char_type, terminal_type>::from_string(*next_nts, text,
-		idni::options().get<bool>("measure"));
-	if (!gr.has_value()) {
-		report.append(std::move(gr).report());
-		return false;
-	}
-	auto next_grammar = make_unique<grammar_type>(std::move(gr).value());
-	auto next_parser = make_unique<parser_type>(*next_grammar,
-		default_parser_options<char_type, terminal_type>());
-	report.append(std::move(gr).report());
-
-	// the unbind of the old parser and grammar reads the old nonterminals
-	owned_p       = std::move(next_parser);
-	owned_g       = std::move(next_grammar);
-	owned_nts     = std::move(next_nts);
-	p_            = owned_p.get();
-	bind_grammar_options();
-	report.append(p().bind_options().report());
-	write_argv_values();
-	tgf_filename = filename;
-	grammar_source = std::move(text);
-	grammar_from_source = false;
-	grammar_loaded = true;
-	return true;
+	return adopt_grammar(filename, std::move(text).value(), false);
 }
 
 bool tgf_repl_evaluator::load_source(const std::string& name,
 	const std::string& text)
+{
+	return adopt_grammar(name, text, true);
+}
+
+// The text stays, so a session and a source-backed reload use the bytes of
+// this load. A file-backed reload reads the file again.
+bool tgf_repl_evaluator::adopt_grammar(const std::string& name,
+	std::string text, bool from_source)
 {
 	auto next_nts = make_unique<nonterminals_type>();
 	auto gr = tgf<char_type, terminal_type>::from_string(*next_nts, text,
@@ -320,8 +287,8 @@ bool tgf_repl_evaluator::load_source(const std::string& name,
 	report.append(p().bind_options().report());
 	write_argv_values();
 	tgf_filename        = name;
-	grammar_source      = text;
-	grammar_from_source = true;
+	grammar_source      = std::move(text);
+	grammar_from_source = from_source;
 	grammar_loaded      = true;
 	return true;
 }
@@ -358,7 +325,7 @@ void tgf_repl_evaluator::set_grammar_option(std::string_view name,
 
 void tgf_repl_evaluator::bind_repl_options() {
 	auto& opts = idni::options();
-	auto declared = opts.declare(tgf_repl_option_set);
+	auto declared = opts.declare(tgf_repl_option_set());
 	const bool ok = !declared.has_error();
 	report.append(declared.report());
 	if (!ok) return;
@@ -537,35 +504,26 @@ tref tgf_repl_evaluator::productions_value(const char* key,
 }
 
 bool tgf_repl_evaluator::reload(const string& new_tgf_file) {
-	if (fixed_grammar) {
-		report.warning(parser_strings::messages::loading_grammars_unavailable);
-		return false;
-	}
-
-	// A grammar loaded from text has no file to read; reload the stored
-	// text instead. @p new_tgf_file is ignored in that case.
-	if (grammar_from_source) {
-		std::string name = tgf_filename;
-		std::string text = grammar_source;
-		if (!load_source(name, text)) {
-			report.error(diagnostics::code::io_error,
-				parser_strings::messages::reload_failed,
-				{{parser_strings::label::path, name}});
-			return false;
-		}
-		report.info(parser_strings::messages::reload_succeeded,
-			{{parser_strings::label::path, tgf_filename}});
-		return true;
-	}
-	if (!load_file(new_tgf_file)) {
+	bintree<format::json::node>::gc_pause pause;
+	const tref v = reload_data(new_tgf_file);
+	const tref loaded = jt::get(v).find(tp::loaded);
+	if (!loaded) return false;
+	const std::string& name = *format::json::string_member(v, tp::grammar);
+	if (!jt::get(loaded).get_bool()) {
 		report.error(diagnostics::code::io_error,
 			parser_strings::messages::reload_failed,
-			{{parser_strings::label::path, new_tgf_file}});
+			{{parser_strings::label::path, name}});
 		return false;
 	}
 	report.info(parser_strings::messages::reload_succeeded,
-		{{parser_strings::label::path, tgf_filename}});
+		{{parser_strings::label::path, name}});
 	return true;
+}
+
+bool tgf_repl_evaluator::loads_allowed() {
+	if (!fixed_grammar) return true;
+	report.warning(parser_strings::messages::loading_grammars_unavailable);
+	return false;
 }
 
 tref tgf_repl_evaluator::load_answer(bool loaded,
@@ -576,29 +534,27 @@ tref tgf_repl_evaluator::load_answer(bool loaded,
 		jt::build_pair(tp::loaded, jt::build_bool(loaded)) });
 }
 
-// Data of the load and reload commands. @p new_tgf_file is the file to
-// load; on success tgf_filename names it. The caller checked fixed_grammar.
-tref tgf_repl_evaluator::reload_data(const std::string& new_tgf_file) {
-	if (!load_file(new_tgf_file)) return load_answer(false, new_tgf_file);
-	return load_answer(true, tgf_filename);
+tref tgf_repl_evaluator::load_file_data(const std::string& filename) {
+	return load_answer(load_file(filename), filename);
 }
 
 tref tgf_repl_evaluator::load_source_data(const std::string& name,
 	const std::string& text)
 {
-	if (fixed_grammar) {
-		report.warning(parser_strings::messages::loading_grammars_unavailable);
-		return load_answer(false, name);
-	}
-	if (!load_source(name, text)) return load_answer(false, name);
-	return load_answer(true, tgf_filename);
+	if (!loads_allowed()) return load_answer(false, name);
+	return load_answer(load_source(name, text), name);
 }
 
-tref tgf_repl_evaluator::reload_source_data() {
-	std::string name = tgf_filename;
-	std::string text = grammar_source;
-	if (!load_source(name, text)) return load_answer(false, name);
-	return load_answer(true, tgf_filename);
+tref tgf_repl_evaluator::reload_data(const std::string& filename) {
+	if (!loads_allowed()) return jt::build_object({});
+	// A grammar loaded from text has no file to read, so it reloads the
+	// stored text and ignores @p filename.
+	if (grammar_from_source) {
+		const std::string name = tgf_filename;
+		return load_answer(load_source(name, grammar_source), name);
+	}
+	if (!paths_allowed()) return jt::build_object({});
+	return load_file_data(filename);
 }
 
 tref tgf_repl_evaluator::get_cmd(std::string_view name) {
@@ -707,7 +663,9 @@ tref tgf_repl_evaluator::flag_cmd(std::string_view name,
 	if (!option_of_kind(name, option_kind::flag))
 		return jt::build_object({});
 	auto& opts = idni::options();
-	opts.set(name, update(opts.get<bool>(name)));
+	// a value of the user, so `enable colors` forces colors like `set`
+	report.append(opts.set(name,
+		option_value{ update(opts.get<bool>(name)) }).report());
 	return get_cmd(name);
 }
 
@@ -944,29 +902,15 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 				option_text(s), false);
 			break;
 		case p::reload_cmd:
-			if (fixed_grammar) {
-				report.warning(parser_strings::messages::
-					loading_grammars_unavailable);
-				break;
-			}
 			if (!require_grammar()) break;
-			// A file-backed grammar needs a path; a source-backed one
-			// reloads from the text it was loaded from.
-			if (!grammar_from_source && !paths_allowed()) break;
-			data = grammar_from_source
-				? reload_source_data() : reload_data(tgf_filename);
+			data = reload_data(tgf_filename);
 			break;
 		case p::load_cmd: {
-			if (fixed_grammar) {
-				report.warning(parser_strings::messages::
-					loading_grammars_unavailable);
-				break;
-			}
-			if (!paths_allowed()) break;
+			if (!loads_allowed() || !paths_allowed()) break;
 			auto n = s | p::filename;
 			auto filename = unquote(n | tt::terminals, report);
 			if (report.has_error()) break;
-			data = reload_data(filename);
+			data = load_file_data(filename);
 			break;
 		}
 		case p::start_cmd: {
@@ -1080,71 +1024,6 @@ tref tgf_repl_evaluator::state() const {
 	return state_value(*this);
 }
 
-tref statement_request(const tgf_repl_evaluator::trv& n) {
-	using p = tgf_repl_parser;
-	using base = tgf_repl_evaluator_base;
-	const auto nt = n | tt::nonterminal;
-	trefs req{ jt::build_pair(tp::cmd, jt::build_string(base::name_of(nt))) };
-	auto add = [&req](const char* key, std::string_view v) {
-		req.push_back(jt::build_pair(key, jt::build_string(v)));
-	};
-	switch (nt) {
-	case p::parse_cmd: {
-		auto i = n | p::parse_input;
-		std::string input;
-		if (auto seq = i | p::parse_input_char_seq; seq.has_value())
-			input = seq | tt::terminals;
-		else if (auto qs = i | p::quoted_string; qs.has_value()) {
-			diagnostics::report rep;
-			input = base::unquote(qs | tt::terminals, rep);
-		}
-		add(tp::input, input);
-		break;
-	}
-	case p::parse_file_cmd:
-	case p::load_cmd: {
-		auto fn = n | p::filename;
-		diagnostics::report rep;
-		add(tp::file, base::unquote(fn | tt::terminals, rep));
-		break;
-	}
-	case p::start_cmd:
-	case p::igrammar_cmd:
-	case p::unreachable_cmd: {
-		auto sym = n | p::symbol;
-		if (sym.has_value()) add(tp::symbol, sym | tt::terminals);
-		break;
-	}
-	case p::help_cmd: {
-		auto h = n | p::help_arg;
-		if (h.has_value()) add(tp::command, base::name_of(
-			h | tt::only_child | tt::nonterminal));
-		break;
-	}
-	case p::get_cmd:
-		if (auto name = base::option_name(n); !name.empty())
-			add(tp::option, name);
-		break;
-	// The client knows no option kind, so the server reads the text.
-	case p::set_cmd:
-	case p::add_cmd:
-	case p::del_cmd:
-		add(tp::option, base::option_name(n));
-		add(tp::text, base::option_text(n));
-		break;
-	case p::toggle_cmd:
-	case p::enable_cmd:
-	case p::disable_cmd:
-		add(tp::option, base::option_name(n));
-		break;
-	default:
-		// grammar, reload, version, license, quit and clear carry no
-		// field beyond cmd.
-		break;
-	}
-	return jt::build_object(req);
-}
-
 tgf_repl_evaluator::tgf_repl_evaluator(std::string tgf_file)
 	: tgf_repl_evaluator(std::move(tgf_file), options{})
 {
@@ -1207,7 +1086,7 @@ tgf_repl_evaluator::~tgf_repl_evaluator() {
 		p().unbind_options();
 	}
 	if (repl_options_bound)
-		for (const auto& o : tgf_repl_option_set.options)
+		for (const auto& o : tgf_repl_option_set().options)
 			idni::options().unbind(o.name);
 }
 
@@ -1269,6 +1148,8 @@ static int run_tests(tgf_repl_evaluator& re, const vector<string>& files,
 // to the options of one run of the tool.
 struct tgf_tool {
 	parser_gen_options gen;
+	/// The grammar file of the command line, empty without one.
+	string grammar_file;
 #ifdef TAU_PARSER_BUILD_SERVE
 	serve_options serve;
 #endif
@@ -1309,18 +1190,21 @@ tgf_tool::tgf_tool() {
 	bind("session-memory", serve.session_memory_mb);
 	bind("max-line", serve.max_line);
 	bind("write-timeout", serve.write_timeout_seconds);
+	bind("first-line-timeout", serve.first_line_timeout_seconds);
+	bind("max-pending", serve.max_pending);
+	bind("max-open-requests", serve.max_open_requests);
+	bind("max-answer", serve.max_answer);
+	bind("max-stderr-line", serve.max_stderr_line);
+	bind("detached-buffer", serve.detached_buffer);
+	bind("end-timeout", serve.end_timeout_seconds);
 	bind("log-dir", serve.log_dir);
 	bind("no-log", serve.no_log);
+	bind("debug-sessions", serve.debug_sessions);
 #endif
 }
 
 tgf_tool::~tgf_tool() {
 	for (const auto& name : bound) idni::options().unbind(name);
-}
-
-static int command_line_error(string_view msg) {
-	cerr << msg << "\n";
-	return 1;
 }
 
 static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
@@ -1331,7 +1215,8 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 			cmd_status::error,
 			tgf_command_spec(tgf_command::gen).name,
 			jt::build_object({}), state_value(re), rep), cout);
-		else tgf_repl_evaluator_base::print_report(rep, false, TC);
+		else tgf_repl_evaluator_base::print_report(rep, false,
+			tgf_report_colors());
 		return 1;
 	};
 	if (!re.require_grammar()) return fail(re.take_report());
@@ -1372,7 +1257,8 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 			state_value(re), rep), cout);
 		return st == cmd_status::error ? 1 : 0;
 	}
-	tgf_repl_evaluator_base::print_report(rep, false, TC);
+	tgf_repl_evaluator_base::print_report(rep, false,
+		tgf_report_colors());
 	return gr.has_value() ? 0 : 1;
 }
 
@@ -1470,56 +1356,43 @@ static int serve_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 		return command_line_error("--max-sessions must be at least 1");
 	if (opt.max_line < 1)
 		return command_line_error("--max-line must be at least 1");
+	if (opt.max_pending < 1)
+		return command_line_error("--max-pending must be at least 1");
+	if (opt.max_open_requests < 1)
+		return command_line_error(
+			"--max-open-requests must be at least 1");
+	if (opt.max_answer < 1)
+		return command_line_error("--max-answer must be at least 1");
 	opt.evaluator = &re;
+	opt.json = idni::options().get<bool>("json");
 	auto r = tgf_serve_run(opt);
+	// The line server marks a busy port with a port attribute and names no option.
+	if (r.report().error_attr(parser_strings::label::port))
+		r.report().info("Use -p <port> for another port, "
+			"or -p 0 for a free port");
 	// A warning (for example the Windows session memory note) is not an
 	// error, so print the report even on a clean stop.
-	tgf_repl_evaluator_base::print_report(r.report(), false, TC);
+	tgf_repl_evaluator_base::print_report(r.report(), opt.json,
+		tgf_report_colors());
 	return r.has_value() ? r.value() : 1;
 #endif
 }
 
-#ifdef TAU_PARSER_BUILD_SERVE
-// Parse "<host>:<port>". IPv6 is out of scope: the server binds an IPv4
-// loopback address only.
-static bool connect_parse_host_port(const string& s, string& host,
-	uint16_t& port)
+static int connect_command(const parsed_args& args, const tgf_tool& tool)
 {
-	auto pos = s.rfind(':');
-	if (pos == string::npos || pos == 0 || pos + 1 >= s.size())
-		return false;
-	host = s.substr(0, pos);
-	unsigned long p = 0;
-	for (size_t i = pos + 1; i != s.size(); ++i) {
-		char c = s[i];
-		if (c < '0' || c > '9') return false;
-		p = p * 10 + static_cast<unsigned long>(c - '0');
-		if (p > 65535) return false;
-	}
-	port = static_cast<uint16_t>(p);
-	return true;
-}
-#endif
-
-static int connect_command(const vector<string>& inputs) {
 #ifndef TAU_PARSER_BUILD_SERVE
-	(void)inputs;
+	(void)args;
+	(void)tool;
 	return command_line_error("tgf connect was not built: configure with "
 		"-DTAU_PARSER_BUILD_SERVE=ON");
 #else
-	if (inputs.size() != 1) return command_line_error(
-		"connect needs one <host>:<port> argument");
-	connect_options opt;
-	if (!connect_parse_host_port(inputs.front(), opt.host, opt.port))
-		return command_line_error("invalid <host>:<port> argument");
-	opt.session = idni::options().get<string>("session");
-	opt.legacy_repl = idni::options().get<bool>("legacy-repl");
-	auto r = tgf_connect_run(opt);
-	if (!r.has_value()) {
-		tgf_repl_evaluator_base::print_report(r.report(), false, TC);
+	if (args.inputs.size() > 1) {
+		command_line_error(tgf_one_address);
+		idni::options().help(cerr,
+			tgf_command_spec(tgf_command::connect).name);
 		return 1;
 	}
-	return r.value();
+	return tgf_connect_command(args, tool.grammar_file);
 #endif
 }
 
@@ -1532,15 +1405,17 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 		return args.command == tgf_command_spec(c).name;
 	};
 	// A session child runs the JSON API for `tgf serve`, so it sets
-	// no_server_paths itself and refuses a path a client sends.
-	if (string sid = opts.get<string>("session"); !sid.empty())
+	// no_server_paths itself and refuses a path a client sends. The
+	// --session of connect names the session to attach to instead.
+	if (string sid = opts.get<string>("session");
+			!sid.empty() && is(tgf_command::repl))
 		re.begin_server_session(sid);
 
 	if (is(tgf_command::grammar)) return show_command(re);
 
 	if (is(tgf_command::serve)) return serve_command(tool, re);
 
-	if (is(tgf_command::connect)) return connect_command(args.inputs);
+	if (is(tgf_command::connect)) return connect_command(args, tool);
 
 	if (is(tgf_command::gen)) return gen_command(tool, re);
 
@@ -1593,11 +1468,18 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 			return command_line_error("multiple inputs specified, "
 				"use either --input or --input-expression, not "
 				"both");
+		// The internal grammar prints first, and before the parse adds
+		// to the report.
+		if (!json && opts.get<bool>("grammar")) re.eval("i");
+		cmd_result parse_result;
+		parse_result.cmd = tgf_repl_evaluator_base::name_of(
+			tgf_repl_parser::parse_cmd);
+		tref data = nullptr;
+		if (infile == "-") data = re.parse(cin);
+		else if (infile.size()) data = re.parse(infile);
+		else data = re.parse(inexp.c_str(), inexp.size());
+		parse_result.data = jt::geth(data);
 		if (json) {
-			tref data = nullptr;
-			if (infile == "-") data = re.parse(cin);
-			else if (infile.size()) data = re.parse(infile);
-			else data = re.parse(inexp.c_str(), inexp.size());
 			if (opts.get<bool>("grammar")) {
 				string start = re.start_symbol();
 				auto prods = re.g().reachable_productions(
@@ -1609,26 +1491,17 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 				data = jt::set_member(data, "bintree_totals",
 					bintree_process_totals_value());
 			auto rep = re.take_report();
-			cmd_status st = rep.has_error()
-				? cmd_status::error : cmd_status::ok;
+			cmd_status st = tgf_repl_evaluator_base::report_status(rep);
 			format::json::write_line(json_result_response(st,
-				tgf_command_spec(tgf_command::parse).name, data,
-				state_value(re), rep), cout);
+				parse_result.cmd, data, state_value(re), rep),
+				cout);
 			return st == cmd_status::error ? 1 : 0;
 		}
-		if (opts.get<bool>("grammar")) re.eval("i");
-		cmd_result parse_result;
-		parse_result.cmd = tgf_repl_evaluator_base::name_of(
-			tgf_repl_parser::parse_cmd);
-		tref data = nullptr;
-		if (infile == "-") data = re.parse(cin);
-		else if (infile.size()) data = re.parse(infile);
-		else data = re.parse(inexp.c_str(), inexp.size());
-		parse_result.data = jt::geth(data);
 		re.render_text(parse_result, cout);
 		// A failed parse leaves its error in the report, as in --json.
 		auto rep = re.take_report();
-		tgf_repl_evaluator_base::print_report(rep, false, TC);
+		tgf_repl_evaluator_base::print_report(rep, false,
+			tgf_report_colors());
 		if (opts.get<bool>("measure")) print_bintree_process_totals();
 		return rep.has_error() || !re.has_grammar() ? 1 : 0;
 	}
@@ -1641,10 +1514,10 @@ static diagnostics::result<void> declare_tgf_options(
 	options_repository& repo)
 {
 	diagnostics::result<void> r;
-	for (const auto* set : { &tgf_option_set, &grammar_option_set(),
-		&parser_option_set(), &tgf_repl_option_set })
+	for (const auto* set : { &tgf_option_set(), &grammar_option_set(),
+		&parser_option_set(), &tgf_repl_option_set() })
 			if (!r.merge_ok(repo.declare(*set))) return r;
-	for (const auto& [name, surface] : tgf_surfaces)
+	for (const auto& [name, surface] : tgf_surfaces())
 		r.merge(repo.add_surface(name, surface));
 	return r;
 }
@@ -1657,25 +1530,10 @@ static int run_tool(int argc, char** argv, const args_config& cfg,
 	tgf_tool& tool, tgf_repl_evaluator& re, bool grammar_input)
 {
 	if (!re.good()) return re.flush_report(), 1;
-	auto& opts = idni::options();
-	diagnostics::report rep;
-	auto env = opts.load_env("TGF_");
-	const bool env_ok = !env.has_error();
-	rep.append(env.report());
-	auto parsed = env_ok ? opts.parse_args(argc, argv, cfg)
-		: diagnostics::result<parsed_args>{};
-	if (env_ok) rep.append(parsed.report());
-	if (!rep.nodes().empty())
-		tgf_repl_evaluator_base::print_report(rep, false, TC);
-	if (!env_ok || !parsed.has_value()) return 1;
-	parsed_args args = std::move(parsed).value();
-
-	bool quit = false;
-	if (opts.get<bool>("version")) quit = true, print_version();
-	if (opts.get<bool>("license")) quit = true, print_license();
-	if (opts.get<bool>("help")) quit = true, opts.help(cout,
-		args.command_given ? args.command : string());
-	if (quit) return 0;
+	int code = 0;
+	auto read = tgf_read_args(argc, argv, cfg, code);
+	if (!read) return code;
+	parsed_args args = std::move(*read);
 
 	re.set_argv_values(args.values);
 	if (grammar_input && !args.inputs.empty())
@@ -1696,13 +1554,14 @@ int tgf_specialized_run(int argc, char** argv,
 	const string tgf_label = display_name ? display_name : "<compiled>";
 	if (auto r = declare_tgf_options(idni::options()); r.has_error())
 		return tgf_repl_evaluator_base::print_report(r.report(), false,
-			TC), 1;
+			tgf_report_colors()), 1;
 	tgf_tool tool;
 	if (!tool.report.nodes().empty())
-		tgf_repl_evaluator_base::print_report(tool.report, false, TC);
+		tgf_repl_evaluator_base::print_report(tool.report, false,
+			tgf_report_colors());
 	if (tool.report.has_error()) return 1;
 
-	args_config cfg = tgf_args_config;
+	args_config cfg = tgf_args_config();
 	cfg.name = tgf_label;
 	cfg.help_header = tgf_label;
 	cfg.description = "Tau Grammar Format (TGF) specialized grammar tool";
@@ -1714,27 +1573,29 @@ int tgf_specialized_run(int argc, char** argv,
 int tgf_run(int argc, char** argv) {
 	if (auto r = declare_tgf_options(idni::options()); r.has_error())
 		return tgf_repl_evaluator_base::print_report(r.report(), false,
-			TC), 1;
+			tgf_report_colors()), 1;
 	tgf_tool tool;
 	if (!tool.report.nodes().empty())
-		tgf_repl_evaluator_base::print_report(tool.report, false, TC);
+		tgf_repl_evaluator_base::print_report(tool.report, false,
+			tgf_report_colors());
 	if (tool.report.has_error()) return 1;
 
 	// The first argument names the grammar file unless it is a command
 	// or an option.
 	string tgf_file;
 	if (argc > 1 && argv[1][0] != '-' && ranges::none_of(
-		tgf_option_set.commands, [&](const command_spec& c) {
+		tgf_option_set().commands, [&](const command_spec& c) {
 			return c.name == argv[1]; }))
 				tgf_file = argv[1];
 	if (tgf_file.empty()) {
 		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
-		return run_tool(argc, argv, tgf_args_config, tool, re, false);
+		return run_tool(argc, argv, tgf_args_config(), tool, re, false);
 	}
 	if (!ifstream(tgf_file).good())
-		return command_line_error("TGF file does not exist");
+		return command_line_error(tgf_missing_grammar_file);
 	tgf_repl_evaluator re(tgf_file);
-	return run_tool(argc, argv, tgf_args_config, tool, re, true);
+	tool.grammar_file = tgf_file;
+	return run_tool(argc, argv, tgf_args_config(), tool, re, true);
 }
 
 int tgf_main(int argc, char** argv) {

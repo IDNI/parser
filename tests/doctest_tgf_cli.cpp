@@ -12,10 +12,12 @@
 #include "test_env.h"
 #include "tgf_run_capture.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iostream>
 #include <iterator>
 #include <sstream>
 #include <streambuf>
@@ -33,10 +35,10 @@ using namespace idni;
 struct tgf_options_fixture {
 	options_repository repo;
 	tgf_options_fixture() {
-		for (const auto* set : { &tgf_option_set, &grammar_option_set(),
-			&parser_option_set(), &tgf_repl_option_set })
+		for (const auto* set : { &tgf_option_set(), &grammar_option_set(),
+			&parser_option_set(), &tgf_repl_option_set() })
 				REQUIRE(repo.declare(*set).has_value());
-		for (const auto& [name, surface] : tgf_surfaces)
+		for (const auto& [name, surface] : tgf_surfaces())
 			REQUIRE(repo.add_surface(name, surface).has_value());
 	}
 	diagnostics::result<parsed_args> parse(
@@ -46,9 +48,46 @@ struct tgf_options_fixture {
 		vector<char*> argv;
 		for (auto& a : store) argv.push_back(a.data());
 		return repo.parse_args(static_cast<int>(argv.size()),
-			argv.data(), tgf_args_config);
+			argv.data(), tgf_args_config());
 	}
 };
+
+TEST_SUITE("tgf cli: evaluator option defaults") {
+	TEST_CASE("the REPL option defaults match the evaluator fields") {
+		const tgf_repl_options defaults{};
+		const std::pair<std::string_view, bool> values[] = {
+			{ "print-terminals", defaults.print_terminals },
+			{ "status", defaults.status },
+			{ "print-ambiguity", defaults.print_ambiguity },
+			{ "print-graphs", defaults.print_graphs },
+			{ "print-tml-rules", defaults.tml_rules },
+			{ "print-tml-facts", defaults.tml_facts },
+			{ "print-input", defaults.print_input },
+			{ "colors", defaults.colors },
+			{ "json", defaults.json },
+		};
+		REQUIRE(tgf_repl_option_set().options.size() == std::size(values));
+		for (const auto& [name, expected] : values) {
+			auto it = std::find_if(tgf_repl_option_set().options.begin(),
+				tgf_repl_option_set().options.end(),
+				[name](const option_spec& option) {
+					return option.name == name;
+				});
+			REQUIRE(it != tgf_repl_option_set().options.end());
+			REQUIRE(std::holds_alternative<bool>(it->fallback));
+			CHECK(std::get<bool>(it->fallback) == expected);
+		}
+	}
+
+	TEST_CASE("command line errors write text and return one") {
+		std::ostringstream err;
+		std::streambuf* old = std::cerr.rdbuf(err.rdbuf());
+		const int code = command_line_error("bad command");
+		std::cerr.rdbuf(old);
+		CHECK(code == 1);
+		CHECK(err.str() == "bad command\n");
+	}
+}
 
 // ---------------------------------------------------------------------------
 // TEST SUITE: subcommand routing
@@ -273,6 +312,60 @@ TEST_SUITE("tgf cli: a load writes the command line again") {
 	}
 }
 
+TEST_SUITE("tgf cli: reload data") {
+	TEST_CASE("reload data restores a source-backed grammar") {
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		REQUIRE(re.load_source("memory", "start => 'a'.\n"));
+		auto data = re.reload_data("unused.tgf");
+		auto loaded = format::json::tree::get(data).find("loaded");
+		REQUIRE(loaded);
+		CHECK(format::json::tree::get(loaded).get_bool());
+		const auto* name = format::json::string_member(data, "grammar");
+		REQUIRE(name);
+		CHECK(*name == "memory");
+	}
+}
+
+TEST_SUITE("tgf cli: file read reports") {
+	TEST_CASE("a missing grammar file keeps its path") {
+		const auto path = std::filesystem::temp_directory_path()
+			/ "tgf_cli_missing_grammar.tgf";
+		std::filesystem::remove(path);
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		CHECK_FALSE(re.load_file_source(path.string()));
+		auto report = re.take_report();
+		auto index = report.first_error_index();
+		REQUIRE(index);
+		CHECK(report.format_message(*index).find(
+			path.filename().string()) != string::npos);
+	}
+
+	TEST_CASE("a failed reload keeps its path") {
+		const auto path = std::filesystem::temp_directory_path()
+			/ "tgf_cli_failed_reload.tgf";
+		{
+			std::ofstream f(path);
+			f << "start => 'a'.\n";
+		}
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(path.string());
+		REQUIRE(re.good());
+		re.take_report();
+		std::filesystem::remove(path);
+		CHECK_FALSE(re.reload(path.string()));
+		auto report = re.take_report();
+		auto index = report.first_error_index();
+		REQUIRE(index);
+		CHECK(report.format_message(*index).find(
+			path.filename().string()) != string::npos);
+	}
+}
+
 TEST_SUITE("tgf cli: environment") {
 
 	TEST_CASE("TGF_MAX_LENGTH sets max-length") {
@@ -412,6 +505,53 @@ TEST_SUITE("tgf cli: derived character classes") {
 	}
 }
 
+TEST_SUITE("tgf cli: report colors") {
+
+	TEST_CASE("a failed parse with -c false prints no escape sequence") {
+		string off = capture_tgf_run({ "tgf", json_path(),
+			"parse", "-c", "false", "-e", "{" }).out;
+		CHECK_FALSE(off.empty());
+		CHECK(off.find('\x1b') == string::npos);
+		// The same failure with colors on proves the check sees colors.
+		string on = capture_tgf_run({ "tgf", json_path(),
+			"parse", "-c", "true", "-e", "{" }).out;
+		CHECK(on.find('\x1b') != string::npos);
+	}
+
+	TEST_CASE("a command error with -c false prints no escape sequence") {
+		string off = capture_tgf_run({ "tgf", "parse", "-c", "false",
+			"-e", "1" }).out;
+		CHECK_FALSE(off.empty());
+		CHECK(off.find('\x1b') == string::npos);
+	}
+
+	TEST_CASE("a command report follows its output terminal by default") {
+		options_repository mine;
+		options_scope scope(mine);
+		auto r = capture_tgf_run({ "tgf", "parse", "-e", "1" }, "", false);
+		CHECK(r.code == 1);
+		REQUIRE_FALSE(r.err.empty());
+		CHECK((r.err.find('\x1b') != string::npos) == term::is_tty(stderr));
+	}
+
+	TEST_CASE("TGF_COLORS controls command reports in a pipe") {
+		const char* current = std::getenv("TGF_COLORS");
+		const bool had_value = current != nullptr;
+		const string saved = current ? current : "";
+		for (const char* value : { "false", "true" }) {
+			options_repository mine;
+			options_scope scope(mine);
+			test_setenv("TGF_COLORS", value);
+			auto r = capture_tgf_run({ "tgf", "parse", "-e", "1" }, "", false);
+			CHECK(r.code == 1);
+			CHECK_FALSE(r.err.empty());
+			CHECK((r.err.find('\x1b') != string::npos) == (string(value) == "true"));
+		}
+		if (had_value) test_setenv("TGF_COLORS", saved.c_str());
+		else test_unsetenv("TGF_COLORS");
+	}
+}
+
 TEST_SUITE("tgf cli: parse exit code") {
 
 	TEST_CASE("-e: a valid input gives 0, a syntax error gives 1") {
@@ -448,6 +588,20 @@ TEST_SUITE("tgf cli: parse exit code") {
 			"-e", "null" }).code == 0);
 		CHECK(capture_tgf_run({ "tgf", json_path(), "parse", "--json",
 			"-e", "nul" }).code == 1);
+	}
+
+	TEST_CASE("--grammar prints before the parse tree") {
+		options_repository mine;
+		options_scope scope(mine);
+		const string tiny = string(PROJECT_SOURCE_DIR)
+			+ "/tests/fixtures/tiny.tgf";
+		auto r = capture_tgf_run({ "tgf", tiny, "parse", "--grammar",
+			"-e", "123", "-c", "false" }, "", false);
+		const auto grammar = r.out.find("internal grammar for symbol");
+		const auto parsed = r.out.find("parsed graph:");
+		REQUIRE(grammar != string::npos);
+		REQUIRE(parsed != string::npos);
+		CHECK(grammar < parsed);
 	}
 }
 
@@ -509,13 +663,13 @@ TEST_SUITE("tgf cli: tgf_command") {
 			{ tgf_command::connect, "connect" },
 			{ tgf_command::test, "test" },
 		};
-		CHECK(tgf_option_set.commands.size() == std::size(names));
+		CHECK(tgf_option_set().commands.size() == std::size(names));
 		for (const auto& [c, name] : names) {
 			CAPTURE(name);
 			CHECK(tgf_command_spec(c).name == name);
 		}
-		CHECK(tgf_args_config.default_command == "repl");
-		CHECK(tgf_args_config.default_command_when_inputs == "repl");
+		CHECK(tgf_args_config().default_command == "repl");
+		CHECK(tgf_args_config().default_command_when_inputs == "repl");
 	}
 }
 
@@ -553,11 +707,27 @@ struct tree_text_check_buf : std::streambuf {
 	int sync() override { return scan(), 0; }
 };
 
-TEST_SUITE("tgf cli: render_command_text") {
+TEST_SUITE("tgf cli: accessor tables") {
+	TEST_CASE("repeated calls return the same table objects") {
+		CHECK(&tgf_option_set() == &tgf_option_set());
+		CHECK(&tgf_repl_option_set() == &tgf_repl_option_set());
+		CHECK(&tgf_grammar_commands() == &tgf_grammar_commands());
+		CHECK(&tgf_surface_rows() == &tgf_surface_rows());
+		CHECK(&tgf_surfaces() == &tgf_surfaces());
+		CHECK(&tgf_args_config() == &tgf_args_config());
+	}
+}
+
+TEST_SUITE("tgf cli: render_text") {
 	TEST_CASE("the parse tree of a chain 30000 levels deep renders each "
 		"level on its own line with one more tab")
 	{
 		using jt = format::json::tree;
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(opt);
 		// the text grows with the square of the depth
 		constexpr size_t depth = 30000;
 		auto node = [](size_t id, tref child) {
@@ -578,10 +748,65 @@ TEST_SUITE("tgf cli: render_command_text") {
 			jt::build_pair("tree", t) }));
 		tree_text_check_buf buf(depth);
 		std::ostream os(&buf);
-		render_command_text(r, os, term::colors(false));
+		re.render_text(r, os);
 		os.flush();
 		CHECK(buf.lines == depth + 1);
 		CHECK(buf.bad == 0);
+	}
+}
+
+TEST_SUITE("tgf cli: shared argument reader") {
+	TEST_CASE("multiple info flags print only the first result") {
+		options_repository mine;
+		options_scope scope(mine);
+		REQUIRE(options().declare(tgf_option_set()).has_value());
+		string a0 = "tgf", a1 = "--version", a2 = "--license";
+		char* argv[] = { a0.data(), a1.data(), a2.data() };
+		std::ostringstream out, err;
+		auto* old_out = std::cout.rdbuf(out.rdbuf());
+		auto* old_err = std::cerr.rdbuf(err.rdbuf());
+		int code = -1;
+		auto args = tgf_read_args(3, argv, tgf_args_config(), code);
+		std::cout.rdbuf(old_out);
+		std::cerr.rdbuf(old_err);
+		CHECK_FALSE(args.has_value());
+		CHECK(code == 0);
+		CHECK(out.str() == string(tauparser::full_version) + "\n");
+		CHECK(err.str().empty());
+	}
+}
+
+TEST_SUITE("tgf cli: info flag priority") {
+	TEST_CASE("only the highest-priority info flag prints") {
+		const char* version_env = std::getenv("TGF_VERSION");
+		const bool had_version = version_env != nullptr;
+		const string saved_version = version_env ? version_env : "";
+		const char* license_env = std::getenv("TGF_LICENSE");
+		const bool had_license = license_env != nullptr;
+		const string saved_license = license_env ? license_env : "";
+		const char* help_env = std::getenv("TGF_HELP");
+		const bool had_help = help_env != nullptr;
+		const string saved_help = help_env ? help_env : "";
+		test_unsetenv("TGF_VERSION");
+		test_unsetenv("TGF_LICENSE");
+		test_unsetenv("TGF_HELP");
+		auto run = [](std::vector<std::string> args) {
+			options_repository mine;
+			options_scope scope(mine);
+			return capture_tgf_run(args, "", false);
+		};
+		auto version = run({ "tgf", "--version", "--license" });
+		CHECK(version.code == 0);
+		CHECK(version.out == run({ "tgf", "--version" }).out);
+		auto help = run({ "tgf", "--version", "--license", "--help" });
+		CHECK(help.code == 0);
+		CHECK(help.out == run({ "tgf", "--help" }).out);
+		if (had_version) test_setenv("TGF_VERSION", saved_version.c_str());
+		else test_unsetenv("TGF_VERSION");
+		if (had_license) test_setenv("TGF_LICENSE", saved_license.c_str());
+		else test_unsetenv("TGF_LICENSE");
+		if (had_help) test_setenv("TGF_HELP", saved_help.c_str());
+		else test_unsetenv("TGF_HELP");
 	}
 }
 
@@ -628,6 +853,25 @@ TEST_SUITE("tgf cli: the REPL on the evaluator base") {
 		auto r = capture_tgf_run({ "tgf", tiny_grammar(), "repl",
 			"-c", "true", "-e", "parse 1x" }, "", false);
 		CHECK(r.err.find('\x1b') != string::npos);
+	}
+
+	TEST_CASE("enable colors forces color output in a pipe") {
+		const char* current = std::getenv("TGF_COLORS");
+		const bool had_value = current != nullptr;
+		const string saved = current ? current : "";
+		test_unsetenv("TGF_COLORS");
+		auto run = [](const string& command) {
+			options_repository mine;
+			options_scope scope(mine);
+			return capture_tgf_run({ "tgf", tiny_grammar(), "repl",
+				"-e", command }, "", false);
+		};
+		auto enabled = run("enable colors . parse 1x");
+		CHECK(enabled.err.find('\x1b') != string::npos);
+		auto disabled = run("disable colors . parse 1x");
+		CHECK(disabled.err.find('\x1b') == string::npos);
+		if (had_value) test_setenv("TGF_COLORS", saved.c_str());
+		else test_unsetenv("TGF_COLORS");
 	}
 
 	TEST_CASE("the debug graph prints with the tree renderer") {
