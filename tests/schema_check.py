@@ -170,11 +170,25 @@ def check_serve_event_samples(validator):
         "serve sample " + kind) for kind, value in samples)
 
 
-def read_line_within(stream, timeout):
-    ready, _, _ = select.select([stream], [], [], timeout)
-    if not ready:
-        return None
-    return stream.readline()
+class line_reader:
+    """The lines of a pipe, each within a timeout. select() sees only the
+    pipe, so the reader keeps the lines that a read took ahead itself."""
+
+    def __init__(self, stream):
+        self.fd = stream.fileno()
+        self.rest = b""
+
+    def line_within(self, timeout):
+        while b"\n" not in self.rest:
+            ready, _, _ = select.select([self.fd], [], [], timeout)
+            if not ready:
+                return None
+            chunk = os.read(self.fd, 65536)
+            if not chunk:
+                break
+            self.rest += chunk
+        line, sep, self.rest = self.rest.partition(b"\n")
+        return (line + sep).decode("utf-8") or None
 
 
 def run_serve(tgf, validator):
@@ -185,8 +199,9 @@ def run_serve(tgf, validator):
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         bufsize=1)
     ok = True
+    out = line_reader(proc.stdout)
     try:
-        line = read_line_within(proc.stdout, 30)
+        line = out.line_within(30)
         if not line:
             # a build without serve has no server to check
             if proc.poll() is not None and "not built" in \
@@ -201,9 +216,11 @@ def run_serve(tgf, validator):
             s.makefile("r").readline()
         seen = set()
         while "detach" not in seen:
-            line = read_line_within(proc.stdout, 30)
+            line = out.line_within(30)
             if not line:
-                print("api schema check: serve lines up to detach missing")
+                print("api schema check: serve lines up to detach"
+                    " missing, seen: %s" % (", ".join(sorted(
+                        str(k) for k in seen)) or "none"))
                 return False
             value = json.loads(line)
             kind = value.get("event", value.get("dir"))
