@@ -9,12 +9,14 @@
 #include "net/line_transport.h"
 #include "net/line_client_test.h"
 
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstring>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <iostream>
 #include <memory>
@@ -2152,5 +2154,362 @@ TEST_SUITE("line server: pause_read") {
 			if (reply_sink* out = sink->load()) out->pause_read(false);
 		}));
 		CHECK(wait_for(lines, 2));
+	}
+}
+
+// True when a new client gets a session before @p ms pass.
+static bool served_within(uint16_t port, int ms) {
+	const auto deadline = std::chrono::steady_clock::now()
+		+ std::chrono::milliseconds(ms);
+	while (std::chrono::steady_clock::now() < deadline) {
+		tcp_client c(loopback(port));
+		c.send("{\"cmd\":\"open\"}");
+		if (has(c.read_line(), "\"status\":\"ok\"")) return true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	return false;
+}
+
+// True when a byte that is sent again and again fails before @p ms pass.
+static bool write_fails_within(tcp_client& c, int ms) {
+	const auto deadline = std::chrono::steady_clock::now()
+		+ std::chrono::milliseconds(ms);
+	boost::system::error_code ec;
+	while (!ec && std::chrono::steady_clock::now() < deadline) {
+		c.sock.write_some(ba::buffer("z", 1), ec);
+		if (ec == ba::error::would_block || ec == ba::error::try_again)
+			ec = {};
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	return bool(ec);
+}
+
+static line_server_options tcp_and_ws_options() {
+	auto o = tcp_options();
+	o.listen.push_back({ .kind = line_transport_kind::websocket,
+		.port = 0, .ws_path = "/ws" });
+	return o;
+}
+
+// A session that the server closes after a long line, and a client that
+// keeps its end open, so the socket lingers.
+static line_server_options one_session_options() {
+	auto o = tcp_options();
+	o.max_sessions = 1;
+	o.max_line = 16;
+	o.when_too_long = oversize_policy::reply_and_close;
+	return o;
+}
+
+static void close_after_long_line(tcp_client& c) {
+	c.send("{\"cmd\":\"open\"}");
+	REQUIRE(has(c.read_line(), "\"status\":\"ok\""));
+	c.send(std::string(40, 'x'));
+	CHECK(has(c.read_line(), "\"error\""));
+	CHECK(c.at_eof(5000));
+}
+
+// Holds the io loop of the server in on_line until the test opens it, so
+// the bytes of a later client are in the server socket before its refusal.
+struct held_loop {
+	std::promise<void> promise;
+	std::shared_future<void> opened = promise.get_future().share();
+	std::atomic<int> entered{ 0 };
+	bool open_called = false;
+	void open() {
+		if (open_called) return;
+		open_called = true;
+		promise.set_value();
+	}
+};
+
+struct holding_handler : session_handler {
+	explicit holding_handler(std::shared_ptr<held_loop> h)
+		: held(std::move(h)) {}
+	std::shared_ptr<held_loop> held;
+	void on_open(tref first_line, reply_sink& out) override {
+		out.write(jt::set_member(first_line, "status",
+			jt::build_string("ok")));
+	}
+	void on_line(tref, reply_sink&) override {
+		++held->entered;
+		held->opened.wait();
+	}
+};
+
+// Opens the loop at the end of a case also after a failed REQUIRE, so the
+// server can stop.
+struct loop_opener {
+	std::shared_ptr<held_loop> held;
+	~loop_opener() { held->open(); }
+};
+
+#ifdef __linux__
+// One byte to a peer that can be gone already. True when the write fails,
+// because a reset that came before it takes the socket error with it.
+static bool poke(tcp_client& c) {
+	boost::system::error_code ec;
+	c.sock.write_some(ba::buffer("x", 1), ec);
+	return ec && ec != ba::error::would_block && ec != ba::error::try_again;
+}
+
+// The refused client sends while the loop is held, then the refusal comes.
+static void check_end_after_refusal(uint16_t port, held_loop& held,
+	const std::string& request, std::string_view message)
+{
+	tcp_client c(loopback(port));
+	c.send_raw(request);
+	held.open();
+	REQUIRE(c.wait_peer_closed());
+	const std::string answer = c.read_to_end();
+	CHECK(has(answer, message));
+	CHECK_MESSAGE(c.ended_cleanly(), c.last_error_text());
+	const int err = c.reset_error();
+	const std::string text = "socket error " + std::to_string(err) + ": "
+		+ std::strerror(err);
+	CHECK_MESSAGE(err == 0, text);
+}
+#endif
+
+// Each client sends before it reads, as a real client does. A close with
+// unread input sends a reset, which can take the message from the client.
+TEST_SUITE("line server: the close after a last message") {
+#ifdef __linux__
+	TEST_CASE("the busy message comes with an end, not a reset") {
+		auto held = std::make_shared<held_loop>();
+		auto o = tcp_options();
+		o.max_sessions = 1;
+		o.make_handler = [held](const line_session&) {
+			return std::make_unique<holding_handler>(held);
+		};
+		server_thread s(o);
+		loop_opener opener{ held };
+		tcp_client first(loopback(s.tcp_port()));
+		first.send("{\"cmd\":\"open\"}");
+		REQUIRE(has(first.read_line(), "\"status\":\"ok\""));
+		first.send("{\"hold\":1}");
+		REQUIRE(wait_for(held->entered, 1));
+		check_end_after_refusal(s.tcp_port(), *held,
+			"{\"cmd\":\"open\"}\n", o.busy_message);
+	}
+	TEST_CASE("the 503 of a websocket upgrade comes with an end, not a reset") {
+		auto held = std::make_shared<held_loop>();
+		auto o = ws_options();
+		o.max_sessions = 1;
+		o.when_full = full_policy::close_silent;
+		o.make_handler = [held](const line_session&) {
+			return std::make_unique<holding_handler>(held);
+		};
+		server_thread s(o);
+		loop_opener opener{ held };
+		auto t1 = ws_connect(s.tcp_port());
+		std::string l;
+		CHECK(t1->send_line("{\"cmd\":\"open\"}"));
+		REQUIRE(t1->read_line(l) == read_status::ok);
+		CHECK(t1->send_line("{\"hold\":1}"));
+		REQUIRE(wait_for(held->entered, 1));
+		check_end_after_refusal(s.tcp_port(), *held,
+			upgrade_request("/ws", ""), "HTTP/1.1 503 Service Unavailable");
+	}
+	TEST_CASE("a local socket: the busy message comes with an end, not a reset") {
+		const std::string path = (std::filesystem::temp_directory_path()
+			/ ("line_server_linger_" + std::to_string(::getpid())
+				+ ".sock")).string();
+		std::filesystem::remove(path);
+		auto held = std::make_shared<held_loop>();
+		line_server_options o;
+		o.listen = { { line_transport_kind::local_socket, path, 0 } };
+		o.json = true;
+		o.max_sessions = 1;
+		o.make_handler = [held](const line_session&) {
+			return std::make_unique<holding_handler>(held);
+		};
+		server_thread s(o);
+		loop_opener opener{ held };
+		REQUIRE_FALSE(s.wait_listening(1).empty());
+		using endpoint = ba::local::stream_protocol::endpoint;
+		line_client_test::local_client first{ endpoint(path) };
+		first.send("{\"cmd\":\"open\"}");
+		REQUIRE(has(first.read_line(), "\"status\":\"ok\""));
+		first.send("{\"hold\":1}");
+		REQUIRE(wait_for(held->entered, 1));
+		line_client_test::local_client c{ endpoint(path) };
+		c.send("{\"cmd\":\"open\"}");
+		held->open();
+		REQUIRE(c.wait_peer_closed());
+		CHECK(has(c.read_to_end(), o.busy_message));
+		CHECK_MESSAGE(c.ended_cleanly(), c.last_error_text());
+		CHECK(c.reset_error() == 0);
+	}
+	// A refusal of each kind in turn, so both kinds fill the 64 places and
+	// the last 8 refusals are 4 connections and 4 upgrades.
+	TEST_CASE("at most 64 refused clients of both kinds linger") {
+		auto o = tcp_and_ws_options();
+		o.max_sessions = 1;
+		server_thread s(o);
+		const uint16_t port = listening_port(s, "tcp");
+		const uint16_t ws = listening_port(s, "websocket");
+		tcp_client a(loopback(port));
+		a.send("{\"cmd\":\"open\"}");
+		REQUIRE(has(a.read_line(), "\"status\":\"ok\""));
+		auto refuse = [&](bool upgrade) {
+			auto c = std::make_unique<tcp_client>(
+				loopback(upgrade ? ws : port));
+			c->send_raw(upgrade ? upgrade_request("/wrong", "")
+				: "{\"cmd\":\"open\"}\n");
+			REQUIRE(c->wait_peer_closed());
+			CHECK(has(c->read_to_end(), upgrade
+				? "HTTP/1.1 404 Not Found" : o.busy_message));
+			return c;
+		};
+		constexpr size_t lingering = 64, refused = 72;
+		for (int round = 1; round <= 2; ++round) {
+			CAPTURE(round);
+			std::vector<std::unique_ptr<tcp_client>> clients;
+			const auto start = std::chrono::steady_clock::now();
+			for (size_t i = 0; i < refused; ++i)
+				clients.push_back(refuse(i % 2 == 1));
+			a.send("{\"id\":1}");
+			CHECK(has(a.read_line(), "\"status\":\"ok\""));
+			// A closed socket answers a byte with a reset, a lingering one
+			// drops it.
+			std::vector<bool> reset(refused, false);
+			size_t resets = 0;
+			for (size_t i = 0; i < refused; ++i)
+				if (poke(*clients[i])) reset[i] = true, ++resets;
+			const auto deadline = std::chrono::steady_clock::now()
+				+ std::chrono::seconds(5);
+			do {
+				for (size_t i = 0; i < refused; ++i)
+					if (!reset[i] && clients[i]->reset_error(0) != 0)
+						reset[i] = true, ++resets;
+			} while (resets < refused - lingering
+				&& std::chrono::steady_clock::now() < deadline);
+			// A slow run passes the time limit of the first clients, so
+			// more than 8 clients can end.
+			if (std::chrono::steady_clock::now() - start
+					< std::chrono::milliseconds(900)) {
+				CHECK(std::count(reset.begin(), reset.begin() + lingering,
+					true) == 0);
+				CHECK(resets == refused - lingering);
+			} else CHECK(resets >= refused - lingering);
+			// After the time limit each place is free for the next round.
+			size_t ended = 0;
+			for (auto& c : clients)
+				if (write_fails_within(*c, 5000)) ++ended;
+			REQUIRE(ended == refused);
+		}
+	}
+	TEST_CASE("the refusal of a full kind comes with an end, not a reset") {
+		auto held = std::make_shared<held_loop>();
+		auto o = tcp_options();
+		o.max_sessions_by_kind.tcp = 1;
+		o.make_handler = [held](const line_session&) {
+			return std::make_unique<holding_handler>(held);
+		};
+		server_thread s(o);
+		loop_opener opener{ held };
+		tcp_client first(loopback(s.tcp_port()));
+		first.send("{\"cmd\":\"open\"}");
+		REQUIRE(has(first.read_line(), "\"status\":\"ok\""));
+		first.send("{\"hold\":1}");
+		REQUIRE(wait_for(held->entered, 1));
+		check_end_after_refusal(s.tcp_port(), *held,
+			"{\"cmd\":\"open\"}\n", o.busy_message);
+	}
+#endif
+	TEST_CASE("a second client is served while a refused one keeps its end open") {
+		auto o = tcp_options();
+		o.max_sessions = 1;
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		{
+			tcp_client first(loopback(port));
+			first.send("{\"cmd\":\"open\"}");
+			REQUIRE(has(first.read_line(), "\"status\":\"ok\""));
+			tcp_client refused(loopback(port));
+			refused.send("{\"cmd\":\"open\"}");
+			CHECK_MESSAGE(has(refused.read_line(), o.busy_message),
+				refused.last_error_text());
+			first.close();
+			REQUIRE(wait_for(s.closes, 1));
+			tcp_client next(loopback(port));
+			next.send("{\"cmd\":\"open\"}");
+			CHECK(has(next.read_line(), "\"status\":\"ok\""));
+		}
+	}
+	TEST_CASE("a session after its last message frees its place at once") {
+		server_thread s(one_session_options());
+		const uint16_t port = s.tcp_port();
+		tcp_client a(loopback(port));
+		close_after_long_line(a);
+		tcp_client b(loopback(port));
+		b.send("{\"cmd\":\"open\"}");
+		CHECK(has(b.read_line(), "\"status\":\"ok\""));
+	}
+	TEST_CASE("a refused upgrade takes no place of max_pending") {
+		auto o = ws_options();
+		o.max_pending = 1;
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		tcp_client a(loopback(port));
+		a.send_raw(upgrade_request("/wrong", ""));
+		CHECK(has(a.read_to_end(), "HTTP/1.1 404 Not Found"));
+		tcp_client b(loopback(port));
+		b.send_raw(upgrade_request("/wrong", ""));
+		CHECK(b.read_line() == "HTTP/1.1 404 Not Found");
+	}
+	TEST_CASE("refused upgrades at the default limits stop no tcp session") {
+		server_thread s(tcp_and_ws_options());
+		const uint16_t ws = listening_port(s, "websocket");
+		std::vector<std::unique_ptr<tcp_client>> refused;
+		for (int i = 0; i < 16; ++i) {
+			refused.push_back(std::make_unique<tcp_client>(loopback(ws)));
+			refused.back()->send_raw(upgrade_request("/wrong", ""));
+			CHECK(has(refused.back()->read_to_end(),
+				"HTTP/1.1 404 Not Found"));
+		}
+		tcp_client c(loopback(listening_port(s, "tcp")));
+		c.send("{\"cmd\":\"open\"}");
+		CHECK(has(c.read_line(), "\"status\":\"ok\""));
+	}
+	// The bytes stay far below the byte limit, so only the time ends it.
+	TEST_CASE("a client after the last message ends at the time limit") {
+		server_thread s(one_session_options());
+		tcp_client a(loopback(s.tcp_port()));
+		close_after_long_line(a);
+		CHECK(write_fails_within(a, 5000));
+	}
+	TEST_CASE("a client that sends without end ends at the byte limit") {
+		server_thread s(one_session_options());
+		const uint16_t port = s.tcp_port();
+		tcp_client a(loopback(port));
+		close_after_long_line(a);
+		const std::string chunk(4096, 'y');
+		const auto start = std::chrono::steady_clock::now();
+		boost::system::error_code ec;
+		while (!ec && std::chrono::steady_clock::now() - start
+				< std::chrono::seconds(5)) {
+			a.sock.write_some(ba::buffer(chunk), ec);
+			if (ec == ba::error::would_block || ec == ba::error::try_again)
+				ec = {};
+		}
+		CHECK(ec);
+		// The time limit is one second, so an end before it is the byte limit.
+		CHECK(std::chrono::steady_clock::now() - start
+			< std::chrono::milliseconds(900));
+		CHECK(served_within(port, 5000));
+	}
+	TEST_CASE("the stop ends a session after its last message at once") {
+		auto s = std::make_unique<server_thread>(one_session_options());
+		tcp_client a(loopback(s->tcp_port()));
+		close_after_long_line(a);
+		const auto start = std::chrono::steady_clock::now();
+		s->stop();
+		CHECK(std::chrono::steady_clock::now() - start
+			< std::chrono::milliseconds(900));
+		s.reset();
+		// The server holds no end any more, so its reset fails a write.
+		CHECK(write_fails_within(a, 5000));
 	}
 }

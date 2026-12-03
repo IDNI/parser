@@ -125,7 +125,9 @@ enum class oversize_policy {
 /// What the server does with a new connection at max_sessions or
 /// max_pending.
 enum class full_policy {
-	/// Answer with busy_message, then close.
+	/// Answer with busy_message, then close. After a last message, a tcp or
+	/// local socket drops input for up to 1 second and 64 KiB, at most 64
+	/// at a time. It counts toward no other limit then.
 	busy_message,
 	/// Close with no answer.
 	close_silent,
