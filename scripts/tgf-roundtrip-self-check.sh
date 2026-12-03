@@ -7,8 +7,9 @@ TGF="${1:-$TOP/build/release/tgf}"
 
 # grammar|output_dir|name|utf8(0/1)
 ENTRIES=(
-	"src/format/tgf/tgf.tgf|src/format/tgf|tgf_parser|0"
+	"src/format/tgf/tgf.tgf|src/format/tgf|tgf_parser|1"
 	"src/format/json/json.tgf|src/format/json|json_parser|1"
+	"src/format/iri/iri.tgf|src/format/iri|iri_parser|1"
 	"src/tgf/tgf_repl.tgf|src/tgf|tgf_repl_parser|1"
 	"src/format/treemr/treemr.tgf|src/format/treemr|treemr_parser|1"
 	"src/format/tgf.test/tgf.test.tgf|src/format/tgf.test|tgf_test_parser|1"

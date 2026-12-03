@@ -1,0 +1,182 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// Tests for the C++ names that the parser generator gives to nonterminals.
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "quiet_doctest.h"
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <string>
+#include "parser.h"
+#include "format/tgf/tgf.h"
+#include "tgf/parser_gen.h"
+#include "cpp_keywords_parser.generated.h"
+#include "range_parser.generated.h"
+
+using namespace std;
+using namespace idni;
+
+namespace {
+
+string read_file(const string& path) {
+	ifstream in(path);
+	REQUIRE(in.is_open());
+	ostringstream ss;
+	ss << in.rdbuf();
+	return ss.str();
+}
+
+struct generated {
+	string header;
+	string report;
+};
+
+generated generate(const string& tgf_src) {
+	namespace fs = std::filesystem;
+	parser_gen_options gopt;
+	gopt.output_dir = fs::temp_directory_path().string() + "/";
+	gopt.output = "gen_names_test.generated.h";
+	gopt.name = "gen_names_test_parser";
+	auto r = generate_parser_cpp_from_string<char>(
+		"gen_names_test.tgf", tgf_src, gopt);
+	REQUIRE(r.has_value());
+	generated out;
+	out.header = read_file(gopt.output_dir + gopt.output);
+	fs::remove(gopt.output_dir + gopt.output);
+	ostringstream printed;
+	r.report().print(printed);
+	out.report = printed.str();
+	return out;
+}
+
+set<string> enum_names(const string& header) {
+	set<string> names;
+	size_t b = header.find("enum nonterminal {");
+	REQUIRE(b != string::npos);
+	const size_t e = header.find("};", b);
+	b += string("enum nonterminal {").size();
+	istringstream items(header.substr(b, e - b));
+	for (string item; getline(items, item, ',');) {
+		const size_t f = item.find_first_not_of(" \t\n");
+		if (f != string::npos) names.insert(item.substr(f));
+	}
+	return names;
+}
+
+string shaped_tree(const string& in) {
+	auto& p = cpp_keywords_parser::instance();
+	auto r = p.parse(in.data(), in.size());
+	REQUIRE(r.found);
+	return cpp_keywords_parser::tree::get(r.get_shaped_tree2())
+		.print_to_str();
+}
+
+} // namespace
+
+TEST_SUITE("parser_gen: C++ names of nonterminals") {
+
+	TEST_CASE("a keyword rule compiles and keeps its name in the tree") {
+		using nt = cpp_keywords_parser_nonterminals;
+		auto& p = cpp_keywords_parser::instance();
+		CHECK(p.name(nt::operator_2) == "operator");
+		CHECK(p.name(nt::class_) == "class");
+		CHECK(p.name(nt::new_) == "new");
+		CHECK(p.name(nt::operator_) == "operator_");
+		CHECK(p.name(nt::nonterminal_) == "nonterminal");
+		CHECK(p.name(nt::nul_) == "nul");
+		CHECK(p.name(nt::char_type_) == "char_type");
+		CHECK(p.name(nt::terminal_type_) == "terminal_type");
+		CHECK(p.name(nt::symbol_type_) == "symbol_type");
+		CHECK(p.name(nt::size_t_) == "size_t");
+		CHECK(p.name(nt::cpp_keywords_parser_nonterminals_)
+			== "cpp_keywords_parser_nonterminals");
+		CHECK(shaped_tree("nl").find("nul") != string::npos);
+		const string op = shaped_tree("op");
+		CHECK(op.find("operator") != string::npos);
+		CHECK(op.find("operator_") == string::npos);
+		CHECK(shaped_tree("cl").find("class") != string::npos);
+		CHECK(shaped_tree("nw").find("new") != string::npos);
+		CHECK(shaped_tree("ou").find("operator_") != string::npos);
+		CHECK(shaped_tree("nt").find("nonterminal") != string::npos);
+	}
+
+	TEST_CASE("the generator warns once for each renamed nonterminal") {
+		generated g = generate(read_file(
+			string(PROJECT_SOURCE_DIR)
+				+ "/tests/fixtures/cpp_keywords.tgf"));
+		const string& rep = g.report;
+		auto count = [&rep](string_view s) {
+			size_t n = 0;
+			for (size_t p = rep.find(s); p != string::npos;
+				p = rep.find(s, p + 1)) ++n;
+			return n;
+		};
+		CHECK(count(parser_strings::messages::nonterminal_cpp_keyword)
+			== 3);
+		// this load has another struct name, so the struct rule keeps its name
+		CHECK(count(parser_strings::messages::nonterminal_generator_name)
+			== 6);
+		for (const char* s : { "operator_2", "class_", "new_",
+			"nonterminal_", "nul_", "char_type_", "terminal_type_",
+			"symbol_type_", "size_t_" })
+			CHECK_MESSAGE(rep.find(s) != string::npos, s);
+		CHECK(g.header.find("\"operator\"") != string::npos);
+		CHECK(g.header.find("\"class\"") != string::npos);
+	}
+
+	TEST_CASE("a renamed nonterminal takes a name that no rule has") {
+		generated g = generate(
+			"start => operator | operator_ | operator_2.\n"
+			"operator => 'a'.\noperator_ => 'b'.\n"
+			"operator_2 => 'c'.\n");
+		const set<string> names = enum_names(g.header);
+		CHECK(names.contains("operator_3"));
+		CHECK(names.contains("operator_"));
+		CHECK(names.contains("operator_2"));
+		CHECK(!names.contains("operator"));
+		CHECK(g.report.find("operator_3") != string::npos);
+	}
+
+	TEST_CASE("a rule with the name of the nonterminals struct is renamed") {
+		generated g = generate("start => gen_names_test_parser_nonterminals.\n"
+			"gen_names_test_parser_nonterminals => 'a'.\n");
+		const set<string> names = enum_names(g.header);
+		CHECK(names.contains("gen_names_test_parser_nonterminals_"));
+		CHECK(!names.contains("gen_names_test_parser_nonterminals"));
+		CHECK(g.report.find(
+			parser_strings::messages::nonterminal_generator_name)
+				!= string::npos);
+	}
+
+	TEST_CASE("a grammar without a reserved name gives no warning") {
+		generated g = generate("start => a.\na => 'a'.\n");
+		CHECK(g.report.find(
+			parser_strings::messages::nonterminal_cpp_keyword)
+				== string::npos);
+	}
+}
+
+TEST_SUITE("parser_gen: code point ranges") {
+
+	TEST_CASE("a --utf8 parser of a grammar with ranges takes code points") {
+		auto& p = range_parser::instance();
+		auto parses = [&p](const string& in) {
+			return p.parse(in.data(), in.size()).found;
+		};
+		for (const string in : { "a", "z", "\xC3\xA0", "\xC3\xA5",
+			"\xF0\x9F\x98\x80", "\xF0\x9F\x98\x8F", "#09AF" })
+		{
+			CAPTURE(in);
+			CHECK(parses(in));
+		}
+		for (const string in : { "`", "{", "\xC3\x9F", "\xC3\xA6",
+			"\xF0\x9F\x97\xBF", "\xF0\x9F\x98\x90", "#0G" })
+		{
+			CAPTURE(in);
+			CHECK_FALSE(parses(in));
+		}
+	}
+}

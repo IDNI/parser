@@ -70,6 +70,8 @@ using id_t = idni::int_t;
 	X(line,               "line") \
 	X(col,                "col") \
 	X(name,               "name") \
+	X(from,               "from") \
+	X(to,                 "to") \
 	X(loc,                "loc") \
 	X(value,              "value") \
 	X(type_name,          "type name") \
@@ -104,6 +106,7 @@ using id_t = idni::int_t;
 	X(depth,              "depth") \
 	X(digits,             "digits") \
 	X(index,              "index") \
+	X(generated_name,     "generated name") \
 	X(reason,             "reason") \
 	X(rule,               "rule")
 
@@ -193,6 +196,11 @@ struct messages {
 	static constexpr sv loading_grammars_unavailable =
 		"Loading grammars is not available in a specialized REPL";
 	static constexpr sv unproductive_nonterminal = "Unproductive nonterminal";
+	static constexpr sv nonterminal_cpp_keyword =
+		"A nonterminal is a C++ keyword, so the generated code renames it";
+	static constexpr sv nonterminal_generator_name =
+		"A nonterminal name is used by the generated code, so the "
+		"generated code renames it";
 	static constexpr sv empty_grammar = "The grammar has no production";
 	// character class load errors
 	static constexpr sv unknown_char_class     = "unknown character class";
@@ -202,6 +210,14 @@ struct messages {
 		"renamed character class listed again";
 	static constexpr sv char_class_name_twice  =
 		"character class name used twice";
+	static constexpr sv char_class_range_reversed =
+		"character class range ends before it starts";
+	static constexpr sv char_class_range_too_high =
+		"character class range ends above the terminal type";
+	static constexpr sv char_class_range_terminal =
+		"character class range needs char or char32_t terminals";
+	static constexpr sv char_class_range_end =
+		"character class range end is not one Unicode scalar value";
 	static constexpr sv preprocess               = "preprocess";
 	static constexpr sv unknown_directive        = "Unknown directive";
 	static constexpr sv unknown_directive_argument =

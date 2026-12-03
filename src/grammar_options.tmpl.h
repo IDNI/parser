@@ -168,7 +168,44 @@ diagnostics::result<lit<C, T>> start_codec<C, T>::from_value(
 	return r;
 }
 
+/// The text `U+XXXX` of @p c, with at least four hex digits.
+inline std::string code_point_text(char32_t c) {
+	static constexpr char hex[] = "0123456789ABCDEF";
+	std::string digits;
+	for (; c || digits.size() < 4; c >>= 4) digits.insert(digits.begin(),
+		hex[c & 0xF]);
+	return "U+" + digits;
+}
+/// The code point of a range bound, so a `char` above 0x7F stays positive.
+template <typename T>
+char32_t code_point_of(T c) {
+	if constexpr (std::is_same_v<T, char>)
+		return static_cast<unsigned char>(c);
+	else return static_cast<char32_t>(c);
+}
+/// The text `U+XXXX..U+YYYY` of the bounds of a range class.
+template <typename T>
+std::string range_text(const std::pair<T, T>& b) {
+	return code_point_text(code_point_of(b.first)) + ".."
+		+ code_point_text(code_point_of(b.second));
+}
+/// The code point of a text `U+XXXX`, at most six hex digits.
+inline std::optional<char32_t> code_point_from_text(std::string_view t) {
+	if (t.size() < 3 || t.size() > 8 || t.substr(0, 2) != "U+")
+		return std::nullopt;
+	char32_t c = 0;
+	for (char h : t.substr(2)) {
+		int d = h >= '0' && h <= '9' ? h - '0'
+			: h >= 'A' && h <= 'F' ? h - 'A' + 10
+			: h >= 'a' && h <= 'f' ? h - 'a' + 10 : -1;
+		if (d < 0) return std::nullopt;
+		c = (c << 4) | static_cast<char32_t>(d);
+	}
+	return c;
+}
+
 inline constexpr std::string_view char_class_as = " as ";
+inline constexpr std::string_view char_class_range_dots = "..";
 
 template <typename C, typename T>
 option_value char_classes_codec<C, T>::to_value(
@@ -182,6 +219,9 @@ option_value char_classes_codec<C, T>::to_value(
 		if (name.empty()) continue;
 		if (auto it = cc.renamed.find(id); it != cc.renamed.end())
 			name = it->second + std::string(char_class_as) + name;
+		else if (auto rt = cc.ranges.find(id); rt != cc.ranges.end())
+			name = range_text(rt->second) + std::string(char_class_as)
+				+ name;
 		out.push_back(std::move(name));
 	}
 	return out;
@@ -196,16 +236,35 @@ diagnostics::result<char_class_fns<T>> char_classes_codec<C, T>::from_value(
 	if (!entries) return r;
 	std::vector<std::string> names;
 	std::map<std::string, std::string> renames;
+	struct range_entry { char32_t lo, hi; std::string name; };
+	std::vector<range_entry> ranges;
 	for (const std::string& entry : *entries) {
 		const size_t as = entry.find(char_class_as);
+		const std::string_view e(entry);
+		std::string cc = option_trim(e.substr(0, as));
+		std::string name = as == std::string::npos ? std::string{}
+			: option_trim(e.substr(as + char_class_as.size()));
+		// a range has no predefined source, so it never goes to renames
+		if (const size_t dots = cc.find(char_class_range_dots);
+			dots != std::string::npos)
+		{
+			const std::string_view c(cc);
+			auto lo = code_point_from_text(c.substr(0, dots));
+			auto hi = code_point_from_text(
+				c.substr(dots + char_class_range_dots.size()));
+			if (!lo || !hi || (as != std::string::npos
+				&& name.empty()))
+			{
+				option_bad_entry(r.report(), "char-classes", entry);
+				continue;
+			}
+			ranges.push_back({ *lo, *hi, std::move(name) });
+			continue;
+		}
 		if (as == std::string::npos) {
 			names.push_back(entry);
 			continue;
 		}
-		const std::string_view e(entry);
-		std::string cc = option_trim(e.substr(0, as));
-		std::string name = option_trim(
-			e.substr(as + char_class_as.size()));
 		if (cc.empty() || name.empty()
 			|| !renames.emplace(cc, std::move(name)).second)
 		{
@@ -217,6 +276,8 @@ diagnostics::result<char_class_fns<T>> char_classes_codec<C, T>::from_value(
 	if (r.has_error()) return r;
 	auto cc = predefined_char_classes<C, T>(names, renames, *nts,
 		&r.report());
+	for (const auto& [lo, hi, name] : ranges)
+		r.merge(add_char_class_range<C, T>(cc, *nts, lo, hi, name));
 	if (r.has_error()) return r;
 	return r.with_value(std::move(cc));
 }

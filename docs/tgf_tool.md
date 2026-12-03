@@ -35,7 +35,7 @@ Options for `repl` command:
 tgf <tgf file> [ repl ] [ <options> ]
         --auto-disambiguate
                                    enables auto-disambiguation (default: true)
-        --char-classes             character classes of the grammar, an entry is a class or class as name
+        --char-classes             character classes, an entry is a class, class as name or range as name
         --colors           -c      use terminal colors (default: true)
         --derive-char-classes
                                    scan rules that match one character as character classes (default: true)
@@ -79,7 +79,7 @@ Options for `gen` command:
 tgf <tgf file> gen [ <options> ]
         --auto-disambiguate
                            -a      enables auto-disambiguation (default: true)
-        --char-classes             character classes of the grammar, an entry is a class or class as name
+        --char-classes             character classes, an entry is a class, class as name or range as name
         --char-type        -C      input character type (e.g. char, char32_t) (default: char)
         --decoder          -d      decoder function
         --derive-char-classes
@@ -117,13 +117,20 @@ tgf <tgf file> gen [ <options> ]
 ```
 For more information about decoder and encoder functions see [recoders](recoders.md)
 
+A rule with the name of a member of the parser struct `<name>`, for example `tree` or `name`, is reached through `<name>_nonterminals`, for example `treemr_parser_nonterminals::name`.
+A rule with the name of a C macro, for example `EOF`, `NULL` or `errno`, or of a GNU keyword such as `typeof` gives a header that does not compile.
+
+With `--utf8`, `gen` loads the grammar with `char32_t` terminals, as the generated parser reads them.
+A range above U+007F, for example `'\u00E0'..'\u00FF'`, needs `--utf8`.
+Without `--utf8`, `gen` loads the grammar with `char` terminals.
+
 
 Options for `parse` command:
 ```
 tgf <tgf file> parse [ <options> ]
         --auto-disambiguate
                                    enables auto-disambiguation (default: true)
-        --char-classes             character classes of the grammar, an entry is a class or class as name
+        --char-classes             character classes, an entry is a class, class as name or range as name
         --colors           -c      use terminal colors (default: true)
         --derive-char-classes
                            -d      scan rules that match one character as character classes (default: true)
@@ -173,7 +180,7 @@ tgf <tgf file> grammar [ <options> ]
                                    enables auto-disambiguation (default: true)
         --char-class-report
                            -C      print the derived character class report (default: false)
-        --char-classes             character classes of the grammar, an entry is a class or class as name
+        --char-classes             character classes, an entry is a class, class as name or range as name
         --colors           -c      use terminal colors (default: true)
         --derive-char-classes
                                    scan rules that match one character as character classes (default: true)
@@ -208,7 +215,7 @@ Options for `test` command:
 tgf <tgf file> test [ <options> ]
         --auto-disambiguate
                                    enables auto-disambiguation (default: true)
-        --char-classes             character classes of the grammar, an entry is a class or class as name
+        --char-classes             character classes, an entry is a class, class as name or range as name
         --derive-char-classes
                                    scan rules that match one character as character classes (default: true)
         --dont-trim-terminals-of
@@ -441,7 +448,7 @@ A list option can be additionally updated by `add` and `del` commands.
   inline                    tree paths to inline, each written as a > b                                   list
   enabled-productions       comma-separated enabled productions                                           list
   start                     starting literal                                                              text
-  char-classes              character classes of the grammar, an entry is a class or class as name        list
+  char-classes              character classes, an entry is a class, class as name or range as name        list
   highlight-auto            highlight by name and content heuristics                                      flag
   highlight                 highlight types, each entry written as type: nonterminal                      list
   dynamic                   default values for a @dynamic nonterminal, each entry written as name=value   list

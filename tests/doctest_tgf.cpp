@@ -10,6 +10,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "parser.h"
+#include "recoders.h"
 #include "testing.h"
 #include "grammar_inspector.h"
 #include "tgf/parser_gen.h"
@@ -1191,5 +1192,315 @@ TEST_SUITE("options detach") {
 		// a dangling repository would make the unbind touch freed memory
 		p.unbind_options();
 		g.unbind_options();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TEST SUITE: UTF-8 grammar text
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("tgf: UTF-8 grammar text") {
+
+	const string e_acute = "\xC3\xA9";
+	const string smile = "\xF0\x9F\x98\x80";
+
+	// Loads `g_tgf` as a char32_t grammar and parses the UTF-8 `input`
+	// with the UTF-8 decoder, as the tgf tool does.
+	static bool c32_parses(const string& g_tgf, const string& input) {
+		nonterminals<char, char32_t> nts;
+		auto gr = tgf<char, char32_t>::from_string(nts, g_tgf);
+		REQUIRE(gr.has_value());
+		grammar<char, char32_t> g = std::move(gr).value();
+		parser<char, char32_t>::options o;
+		o.codec.decode = idni::utf8_to_u32_conv;
+		o.codec.encode = idni::u32_to_utf8_conv;
+		parser<char, char32_t> p(g, o);
+		return p.parse(input.c_str(), input.size()).found;
+	}
+
+	TEST_CASE("a raw UTF-8 character in a comment, a string and a char") {
+		CHECK(c32_parses("# caf" + e_acute + " " + smile + "\n"
+			"start => \"a\".\n", "a"));
+		CHECK(c32_parses("start => \"caf" + e_acute + "\".\n",
+			"caf" + e_acute));
+		CHECK_FALSE(c32_parses("start => \"caf" + e_acute + "\".\n",
+			"cafe"));
+		CHECK(c32_parses("start => 'a' | '" + e_acute + "'.\n", e_acute));
+		CHECK(c32_parses("start => '" + smile + "'.\n", smile));
+		CHECK_FALSE(c32_parses("start => '" + smile + "'.\n", e_acute));
+	}
+
+	TEST_CASE("a char grammar matches the bytes of a raw UTF-8 string") {
+		expect_tgf_parses(("start => \"caf" + e_acute + "\".").c_str(),
+			("caf" + e_acute).c_str());
+		expect_tgf_rejects(("start => \"caf" + e_acute + "\".").c_str(),
+			"cafe");
+	}
+
+	TEST_CASE("an invalid UTF-8 byte in a grammar is invalid_utf8") {
+		const string path = (std::filesystem::temp_directory_path()
+			/ "tgf_invalid_utf8.tgf").string();
+		// a presplit byte counts from the file start, not the statement
+		const std::pair<string, int64_t> cases[] = {
+			{ "start => \"a\xFF\".\n", 11 },
+			{ "# \xC3\nstart => 'a'.\n", 2 },
+			{ "start => x. x => \"\xFF\".\n", 18 },
+		};
+		for (const auto& c : cases)
+		for (int how = 0; how != 3; ++how) {
+			const string& bad = c.first;
+			const int64_t byte = c.second;
+			CAPTURE(how);
+			CAPTURE(byte);
+			nonterminals<char> nts;
+			auto gr = [&]() -> diagnostics::result<grammar<char>> {
+				if (how == 0) return tgf<char>::from_string(nts, bad);
+				if (how == 1)
+					return tgf<char>::from_string_presplit(nts, bad);
+				{
+					ofstream out(path, ios::binary);
+					out << bad;
+				}
+				auto r = tgf<char>::from_file_presplit(nts, path);
+				std::filesystem::remove(path);
+				return r;
+			}();
+			CHECK_FALSE(gr.has_value());
+			bool invalid = false;
+			for (const auto& n : gr.report().nodes())
+				if (n.tag == diagnostics::code::invalid_utf8)
+					invalid = true;
+			CHECK(invalid);
+			CHECK(gr.report().error_attr(parser_strings::label::byte)
+				== byte);
+		}
+	}
+
+	TEST_CASE("the escapes give the same terminals") {
+		expect_tgf_parses("start => \"\\x41\\x42\".", "AB");
+		expect_tgf_parses("start => '\\x41'.", "A");
+		expect_tgf_parses("start => \"\\u0041\\U00000042\".", "AB");
+		CHECK(c32_parses("start => \"\\x41\\u0042\".\n", "AB"));
+	}
+
+	TEST_CASE("a \\u or \\U escape is one code point in a char32_t grammar") {
+		CHECK(c32_parses("start => \"caf\\u00e9\".\n", "caf" + e_acute));
+		CHECK(c32_parses("start => \"caf\\U000000E9\".\n",
+			"caf" + e_acute));
+		CHECK(c32_parses("start => '\\u00e9'.\n", e_acute));
+		CHECK(c32_parses("start => '\\U0001F600'.\n", smile));
+		CHECK_FALSE(c32_parses("start => \"caf\\u00e9\".\n", "cafe"));
+		CHECK_FALSE(c32_parses("start => '\\U0001F600'.\n", e_acute));
+		// two \\x escapes stay two terminals, not one code point
+		CHECK_FALSE(c32_parses("start => \"\\xC3\\xA9\".\n", e_acute));
+	}
+
+	TEST_CASE("a \\u escape gives UTF-8 bytes in a char grammar") {
+		expect_tgf_parses("start => \"caf\\u00e9\".",
+			("caf" + e_acute).c_str());
+		expect_tgf_parses("start => '\\u00e9' '\\U0001F600'.",
+			(e_acute + smile).c_str());
+		expect_tgf_rejects("start => \"caf\\u00e9\".", "cafe");
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TEST SUITE: code point ranges
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("tgf: code point ranges") {
+
+	// Loads `g_tgf` as a char32_t grammar and parses the UTF-8 `input`.
+	static bool range_parses(const string& g_tgf, const string& input) {
+		nonterminals<char, char32_t> nts;
+		auto gr = tgf<char, char32_t>::from_string(nts, g_tgf);
+		REQUIRE(gr.has_value());
+		grammar<char, char32_t> g = std::move(gr).value();
+		parser<char, char32_t> p(g,
+			default_parser_options<char, char32_t>());
+		return p.parse(input.c_str(), input.size()).found;
+	}
+
+	enum class loader { string, presplit, file_presplit };
+
+	// The report of a load of `g_tgf` that must fail.
+	template <typename T>
+	static diagnostics::report load_report(const string& g_tgf,
+		loader how)
+	{
+		nonterminals<char, T> nts;
+		auto gr = [&]() -> diagnostics::result<grammar<char, T>> {
+			if (how == loader::string)
+				return tgf<char, T>::from_string(nts, g_tgf);
+			if (how == loader::presplit)
+				return tgf<char, T>::from_string_presplit(nts, g_tgf);
+			const string path = (std::filesystem::temp_directory_path()
+				/ "tgf_range_error.tgf").string();
+			{
+				ofstream out(path, ios::binary);
+				out << g_tgf;
+			}
+			auto r = tgf<char, T>::from_file_presplit(nts, path);
+			std::filesystem::remove(path);
+			return r;
+		}();
+		CHECK_FALSE(gr.has_value());
+		CHECK(gr.report().has_error());
+		return gr.report();
+	}
+
+	// The printed report of a load of `g_tgf` that must fail.
+	template <typename T>
+	static string load_error(const string& g_tgf, loader how) {
+		ostringstream printed;
+		load_report<T>(g_tgf, how).print(printed);
+		return printed.str();
+	}
+
+	TEST_CASE("a range in a union, a repetition and an intersection") {
+		expect_tgf_parses("start => ('a'..'f' | '0'..'9')+.", "a0f9");
+		expect_tgf_rejects("start => ('a'..'f' | '0'..'9')+.", "a0g");
+		expect_tgf_parses("start => 'a'..'c'* 'x'.", "x");
+		expect_tgf_parses("start => 'a'..'c'* 'x'.", "abcx");
+		expect_tgf_rejects("start => 'a'..'c'* 'x'.", "adx");
+		const char* no_vowel = "start => 'a'..'z' & ~('a' | 'e')"
+			" & ~'m'..'p'.";
+		expect_tgf_parses(no_vowel, "b");
+		expect_tgf_parses(no_vowel, "l");
+		expect_tgf_parses(no_vowel, "q");
+		expect_tgf_rejects(no_vowel, "a");
+		expect_tgf_rejects(no_vowel, "m");
+		expect_tgf_rejects(no_vowel, "p");
+		expect_tgf_rejects(no_vowel, "A");
+	}
+
+	TEST_CASE("the same range in two rules is one class") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			string("start => x y.\nx => 'a'..'c'.\ny => 'a'..'c'.\n"));
+		REQUIRE(gr.has_value());
+		grammar_inspector<char, char> gi(gr.value());
+		CHECK(gi.cc_fns().ranges.size() == 1);
+		CHECK(gi.cc_fns().is_range(nts.get("__E_range_0061_0063")));
+	}
+
+	TEST_CASE("escaped ends and a 4-byte UTF-8 end") {
+		const string g = "start => '\\u00E0'..'\\U000000E5'"
+			" | '\\U0001F600'..'\xF0\x9F\x98\x8F' | '\\x41'..'\\x43'.\n";
+		CHECK(range_parses(g, "\xC3\xA0"));
+		CHECK(range_parses(g, "\xC3\xA5"));
+		CHECK_FALSE(range_parses(g, "\xC3\x9F"));
+		CHECK_FALSE(range_parses(g, "\xC3\xA6"));
+		CHECK(range_parses(g, "\xF0\x9F\x98\x80"));
+		CHECK(range_parses(g, "\xF0\x9F\x98\x8F"));
+		CHECK_FALSE(range_parses(g, "\xF0\x9F\x98\x90"));
+		CHECK(range_parses(g, "C"));
+		CHECK_FALSE(range_parses(g, "D"));
+	}
+
+	TEST_CASE("a bad range fails each loader with its position") {
+		for (loader how : { loader::string, loader::presplit,
+			loader::file_presplit })
+		{
+			CAPTURE(static_cast<int>(how));
+			const string rev = load_error<char>(
+				"start => x.\nx => 'z'..'a'.\n", how);
+			CHECK(rev.find("ends before it starts") != string::npos);
+			CHECK(rev.find("line=2") != string::npos);
+			CHECK(rev.find("col=6") != string::npos);
+			const string sur = load_error<char32_t>(
+				"start => 'a'..'\\uD800'.\n", how);
+			CHECK(sur.find("not one Unicode scalar value")
+				!= string::npos);
+			CHECK(sur.find("line=1") != string::npos);
+			const string high = load_error<char>(
+				"start => 'a'..'\\u00E9'.\n", how);
+			CHECK(high.find("above the terminal type")
+				!= string::npos);
+			CHECK(high.find("U+007F") != string::npos);
+		}
+	}
+
+	TEST_CASE("a presplit error column counts from the start of the line") {
+		// the second statement starts at column 12 of the line
+		const string rev = "start => x. x => 'z'..'a'.\n";
+		const string bad = "start => x. x => 'a' |.\n";
+		for (loader how : { loader::string, loader::presplit,
+			loader::file_presplit })
+		{
+			CAPTURE(static_cast<int>(how));
+			auto r = load_report<char>(rev, how);
+			CHECK(r.error_attr(parser_strings::label::line) == 1);
+			CHECK(r.error_attr(parser_strings::label::col) == 18);
+		}
+		auto whole = load_report<char>(bad, loader::string);
+		auto col = whole.error_attr(parser_strings::label::col);
+		REQUIRE(col.has_value());
+		CHECK(*col > 12);
+		for (loader how : { loader::presplit, loader::file_presplit }) {
+			CAPTURE(static_cast<int>(how));
+			auto r = load_report<char>(bad, how);
+			CHECK(r.error_attr(parser_strings::label::line) == 1);
+			CHECK(r.error_attr(parser_strings::label::col) == col);
+			ostringstream printed;
+			r.print(printed);
+			CHECK(printed.str().find("at 1:" + to_string(*col))
+				!= string::npos);
+		}
+	}
+
+	TEST_CASE("a decoder error of a range end is in the scope of the range") {
+		auto r = load_report<char32_t>("start => 'a'..'\\uD800'.\n",
+			loader::string);
+		const auto& nodes = r.nodes();
+		auto in_range_scope = [&](size_t i) {
+			for (int32_t p = nodes[i].parent; p >= 0;
+				p = nodes[static_cast<size_t>(p)].parent)
+					if (nodes[static_cast<size_t>(p)].tag
+						== diagnostics::code::info_scope
+						&& r.str(nodes[static_cast<size_t>(p)].key)
+							== "range") return true;
+			return false;
+		};
+		size_t range_errors = 0, decoder_errors = 0;
+		for (size_t i = 0; i != nodes.size(); ++i) {
+			if (!diagnostics::is_error(nodes[i].tag)) continue;
+			const string m = r.format_message(i);
+			CAPTURE(m);
+			CHECK(in_range_scope(i));
+			if (m.find("not one Unicode scalar value") != string::npos) {
+				++range_errors;
+				CHECK(m.find("col=10") != string::npos);
+			}
+			if (m.find("not a valid Unicode scalar") != string::npos)
+				++decoder_errors;
+		}
+		CHECK(range_errors == 1);
+		CHECK(decoder_errors == 1);
+	}
+
+	TEST_CASE("a range above U+007F loads with char32_t terminals") {
+		CHECK(range_parses("start => 'a'..'\\u00E9'.\n", "\xC3\xA9"));
+	}
+
+	TEST_CASE("presplit loading keeps a range beside a comment and quoted dots") {
+		const string g_tgf =
+			"# a comment.. with dots. and 'quotes'\n"
+			"start => '.'..'9' | \"..\" x. # x => 'a'..'c'.\n"
+			"x => 'a'..'c'.\n";
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string_presplit(nts, g_tgf);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g);
+		auto parses = [&p](const string& in) {
+			return p.parse(in.c_str(), in.size()).found;
+		};
+		CHECK(parses("."));
+		CHECK(parses("5"));
+		CHECK(parses("9"));
+		CHECK(parses("..b"));
+		CHECK_FALSE(parses(":"));
+		CHECK_FALSE(parses("..d"));
 	}
 }

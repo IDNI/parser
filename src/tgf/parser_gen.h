@@ -3,8 +3,11 @@
 
 #ifndef __IDNI__PARSER__TGF__PARSER_GEN_H__
 #define __IDNI__PARSER__TGF__PARSER_GEN_H__
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string_view>
 #include <cmath>
 #include "parser.h"
@@ -12,6 +15,32 @@
 #include "utility/escapes.h"
 
 namespace idni {
+
+/// True for a C++26 keyword or alternative token, which cannot name an
+/// enumerator.
+inline bool is_cpp_keyword(std::string_view s) {
+	// sorted, for the binary search
+	static constexpr std::array<std::string_view, 93> words = {
+		"alignas", "alignof", "and", "and_eq", "asm", "auto",
+		"bitand", "bitor", "bool", "break", "case", "catch", "char",
+		"char16_t", "char32_t", "char8_t", "class", "co_await",
+		"co_return", "co_yield", "compl", "concept", "const",
+		"const_cast", "consteval", "constexpr", "constinit",
+		"continue", "contract_assert", "decltype", "default",
+		"delete", "do", "double", "dynamic_cast", "else", "enum",
+		"explicit", "export", "extern", "false", "float", "for",
+		"friend", "goto", "if", "inline", "int", "long", "mutable",
+		"namespace", "new", "noexcept", "not", "not_eq", "nullptr",
+		"operator", "or", "or_eq", "private", "protected", "public",
+		"register", "reinterpret_cast", "requires", "return",
+		"short", "signed", "sizeof", "static", "static_assert",
+		"static_cast", "struct", "switch", "template", "this",
+		"thread_local", "throw", "true", "try", "typedef", "typeid",
+		"typename", "union", "unsigned", "using", "virtual", "void",
+		"volatile", "wchar_t", "while", "xor", "xor_eq"
+	};
+	return std::binary_search(words.begin(), words.end(), s);
+}
 
 struct parser_gen_options {
 	std::string output_dir                       = "";
@@ -92,33 +121,65 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	std::transform(guard.begin(), guard.end(), guard.begin(), ::toupper);
 
 	std::string U = opt.terminal_type == "char32_t" ? "U" : "";
-	std::vector<C> ts{ (C)0 };
+	// the terminal type, so a char32_t terminal is not cut to one char
+	std::vector<T> ts{ (T)0 };
 	grammar_inspector<C, T> gi(g);
 
 	auto gen_ts = [&ts, &U]() {
 		std::stringstream os;
 		os << "\t";
 		size_t n = 0;
-		for (const C ch : ts) {
+		for (const T ch : ts) {
 			if (++n == 10) n = 0, os << "\n\t";
 			os << U << "'" <<
-				( ch == (C)    0 ? "\\0"
-				: ch == (C) '\r' ? "\\r"
-				: ch == (C) '\n' ? "\\n"
-				: ch == (C) '\t' ? "\\t"
-				: ch == (C) '\\' ? "\\\\"
-				: ch == (C) '\'' ? "\\'"
+				( ch == (T)    0 ? "\\0"
+				: ch == (T) '\r' ? "\\r"
+				: ch == (T) '\n' ? "\\n"
+				: ch == (T) '\t' ? "\\t"
+				: ch == (T) '\\' ? "\\\\"
+				: ch == (T) '\'' ? "\\'"
 				: to_std_string(ch)) << "', ";
 		}
 		os << "\n";
 		return os.str();
 	};
-	auto gen_nts_enum_cte = [&gi]() {
-		std::stringstream os;
+	// Only the enumerator takes the new name. The name tables keep the
+	// text name, so the parse trees do not change.
+	std::vector<std::string> enum_names{ "nul" };
+	{
 		auto& x = gi.nts();
-		for (size_t n = 0; n != x.size(); ++n)
-			os << (n % 10 == 0 ? "\n\t\t" : "") <<
-				(n == 0 ? "nul" : to_std_string(x[n]))
+		// the generated header names these without a qualifier, so an
+		// enumerator of the same name does not compile
+		const std::set<std::string> generator_names{ "char_type",
+			"nonterminal", "nul", "size_t", "symbol_type",
+			"terminal_type", opt.name + "_nonterminals" };
+		auto generator_name = [&generator_names](const std::string& s) {
+			return generator_names.contains(s);
+		};
+		std::set<std::string> used(generator_names);
+		for (size_t n = 1; n < x.size(); ++n)
+			used.insert(to_std_string(x[n]));
+		for (size_t n = 1; n < x.size(); ++n) {
+			std::string s = to_std_string(x[n]);
+			const bool keyword = is_cpp_keyword(s);
+			if (!keyword && !generator_name(s)) {
+				enum_names.push_back(s);
+				continue;
+			}
+			std::string e = s + "_";
+			for (size_t k = 2; used.contains(e); ++k)
+				e = s + "_" + std::to_string(k);
+			used.insert(e);
+			r.warning(keyword ? messages::nonterminal_cpp_keyword
+				: messages::nonterminal_generator_name,
+				{{ label::name, s }, { label::generated_name, e }});
+			enum_names.push_back(e);
+		}
+	}
+	auto gen_nts_enum_cte = [&enum_names]() {
+		std::stringstream os;
+		for (size_t n = 0; n != enum_names.size(); ++n)
+			os << (n % 10 == 0 ? "\n\t\t" : "") << enum_names[n]
 				<< ", ";
 		os << "\n";
 		return os.str();
@@ -140,6 +201,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		const auto& renamed = gi.cc_fns().renamed;
 		for (const auto& fn : gi.cc_fns().fns) {
 			if (gi.cc_fns().is_derived(fn.first)) continue;
+			if (gi.cc_fns().is_range(fn.first)) continue;
 			if (!x[fn.first].size()) continue;
 			auto it = renamed.find(fn.first);
 			if (it == renamed.end()) os << "\t\t\""
@@ -149,6 +211,18 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		}
 		if (!renames.str().empty())
 			os << "\t}, {\n" << renames.str();
+		return os.str();
+	};
+	// the bounds of each range, after the predefined classes
+	auto gen_cc_ranges = [&gi]() {
+		std::stringstream os;
+		for (const auto& [nt, b] : gi.cc_fns().ranges)
+			os << "\tcc.range(" << nt << ", "
+				<< "static_cast<terminal_type>(0x" << std::hex
+				<< static_cast<uint32_t>(detail::code_point_of(b.first))
+				<< "), static_cast<terminal_type>(0x"
+				<< static_cast<uint32_t>(detail::code_point_of(b.second))
+				<< std::dec << "));\n";
 		return os.str();
 	};
 	auto gen_grammar_opts = [&g]() {
@@ -359,11 +433,22 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		"	return v;\n"
 		"}\n"
 		"\n"
-		"inline ::idni::char_class_fns<terminal_type>& char_classes() {\n"
+		"inline ::idni::char_class_fns<terminal_type>& char_classes() {\n";
+	if (const std::string ranges = gen_cc_ranges(); ranges.empty()) os <<
 		"	static ::idni::char_class_fns<terminal_type> v =\n"
 		"	::idni::predefined_char_classes<char_type, terminal_type>({\n"
 			<< gen_cc_fns() <<
+		"	}, nts());\n";
+	else os <<
+		"	static ::idni::char_class_fns<terminal_type> v = [] {\n"
+		"	auto cc = ::idni::predefined_char_classes<char_type,\n"
+		"		terminal_type>({\n"
+			<< gen_cc_fns() <<
 		"	}, nts());\n"
+			<< ranges <<
+		"	return cc;\n"
+		"	}();\n";
+	os <<
 		"	return v;\n"
 		"}\n"
 		"\n"
