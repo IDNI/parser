@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "repl.h"
 #include "repl_history.h"
 
 namespace ftxui { class ScreenInteractive; }
@@ -37,9 +38,24 @@ struct repl_eval_widget {
 	void handle_custom_event();
 	void request_clear();
 	void shutdown();
+	/// Run @p fn on the loop thread after the output so far is printed,
+	/// and wait for it. @p fn may run a nested FTXUI loop, which suspends
+	/// this screen itself.
+	void run_on_loop(const std::function<void()>& fn);
+	/// Ask @p screen to draw again. Any thread may call it.
+	void request_redraw(ftxui::ScreenInteractive* screen);
+	/// Ask the evaluation that runs now to stop. The next one starts
+	/// without the request.
+	void request_stop();
+	bool stop_requested() const;
 
 private:
 	void finish();
+	/// Post @p task to the loop thread with the ticker paused, and wait.
+	void post_and_wait(const std::function<void()>& task);
+	void post_event(ftxui::ScreenInteractive* screen,
+		bool from_ticker = false);
+	/// Print what the worker wrote, with the terminal restored.
 	void drain_output(bool flush_partial);
 
 	evaluator_t& evaluator_;
@@ -49,6 +65,12 @@ private:
 	std::atomic<bool> done_{false};
 	std::atomic<bool> ticker_running_{false};
 	std::atomic<bool> clear_requested_{false};
+	std::atomic<bool> stop_requested_{false};
+	// The ticker posts no event while the terminal is restored.
+	std::atomic<bool> ticker_paused_{false};
+	// Held around each post from another thread and each restore of the
+	// terminal, because Uninstall resets the sender that a post reads.
+	std::mutex screen_io_mutex_;
 	std::thread worker_;
 	std::thread ticker_;
 	int result_ = 0;
@@ -83,8 +105,8 @@ struct repl_key_action {
 /// evaluator_t must provide `idni::diagnostics::result<int> eval(const std::string&)`,
 /// with a status code always carried as a value (0 = ok, 1 = exit,
 /// 2 = incomplete) and a valueless result meaning the command failed; and a
-/// `repl_ftxui<evaluator_t>* r_ftx` back-pointer (declare this struct a
-/// friend if it is private).
+/// `repl_front* front` or a `repl_ftxui<evaluator_t>* r_ftx` back-pointer
+/// (declare this struct a friend if it is private).
 ///
 /// Optionally, evaluator_t may provide
 /// `repl_key_action on_repl_key(const std::string& key)`: when present it is
@@ -96,25 +118,34 @@ struct repl_key_action {
 /// Interactive evaluation runs on a worker thread so the FTXUI loop can show
 /// progress and live output. Pipe mode remains synchronous.
 template <typename evaluator_t>
-struct repl_ftxui {
+struct repl_ftxui : repl_front {
 	repl_ftxui(evaluator_t& re, std::string prompt = "> ",
-	           std::string history_file = ".history");
+	           const repl_history_policy& history = {});
 
 	/// Runs the REPL.  Interactive on a TTY, plain getline loop otherwise.
-	int run();
+	/// The report holds every failed write of the history file.
+	diagnostics::result<int> run();
 
 	/// Sets the prompt (used by the evaluator's reprompt()).
-	void set_prompt(const std::string& p);
+	void set_prompt(const std::string& p) override;
 	/// Sets the prompt of the lines after the first while the input is
 	/// incomplete; empty (the default) indents them under the prompt.
-	void set_continuation_prompt(const std::string& p);
+	void set_continuation_prompt(const std::string& p) override;
 
 	/// Clears the terminal while the interactive screen is temporarily restored.
-	void clear();
+	void clear() override;
+
+	/// Asks in a dialog on the alternate screen, which gives the original
+	/// screen back after the answer, or reads a line with read_yes_no() in
+	/// pipe mode.
+	diagnostics::result<bool> ask_yes_no(const std::string& prompt) override;
+
+	/// Ctrl-C during the current command, or a SIGINT in pipe mode.
+	bool stop_requested() override;
 
 private:
-	int run_interactive();
-	int run_pipe();
+	diagnostics::result<int> run_interactive();
+	diagnostics::result<int> run_pipe();
 
 	void history_up();
 	void history_down();
@@ -124,7 +155,7 @@ private:
 	void set_input(const std::string& s); ///< replace input, cursor to end
 	void clear_input();                   ///< empty input, cursor to 0
 
-	void store_history(const std::string& s);
+	diagnostics::result<void> store_history(const std::string& s);
 	std::mutex& prompt_mutex() { return prompt_mutex_; }
 	/// Gutter of input row `row`: the prompt on the first, the continuation
 	/// prompt on the others, both padded to one width.
@@ -138,6 +169,9 @@ private:
 	std::string  continuation_prompt_;
 	mutable std::mutex prompt_mutex_;
 	repl_history history_;
+	// The failed history writes of the interactive loop, whose event
+	// handlers return no report.
+	diagnostics::report history_report_;
 
 	std::string input_text_;     ///< current edit buffer (may be multiline)
 	int         cursor_pos_ = 0; ///< cursor index within input_text_

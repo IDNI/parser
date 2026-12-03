@@ -4,20 +4,157 @@
 #ifndef __IDNI__PARSER__UTILITY__REPL_H__
 #define __IDNI__PARSER__UTILITY__REPL_H__
 
+#include <cctype>
+#include <csignal>
 #include <iostream>
 #include <filesystem>
+#include <optional>
 #include <vector>
 #include <string>
+#include <string_view>
 #include <climits>
 #include <stdio.h>
 #ifndef _WIN32
 #include <unistd.h>
 #endif
 
+#include "characters.h"
 #include "term.h"
 #include "repl_history.h"
+#include "../parser_strings.h"
 
 namespace idni {
+
+/// The calls an evaluator makes on the front end that runs it, so one
+/// pointer serves repl<> and repl_ftxui<>.
+struct repl_front {
+	virtual ~repl_front() = default;
+	virtual void set_prompt(const std::string& p) = 0;
+	/// Sets the prompt of the lines after the first while the input is
+	/// incomplete. A front with no such lines ignores it.
+	virtual void set_continuation_prompt(const std::string&) {}
+	virtual void clear() = 0;
+	/// Ask a yes or no question while the REPL runs. A line that is no
+	/// answer asks again. The question and the answer stay out of the
+	/// history. The end of the input is an error.
+	virtual diagnostics::result<bool> ask_yes_no(
+		const std::string& prompt) = 0;
+	/// True after the user asked to stop the command that runs now. A
+	/// loop of an evaluator asks it between two steps. The next command
+	/// starts with false.
+	virtual bool stop_requested() = 0;
+};
+
+/// The SIGINT of a command that a REPL runs. The first SIGINT asks the
+/// command to stop. A second SIGINT ends the process as without the REPL,
+/// so a command that never asks can still be stopped.
+struct repl_stop_signal {
+	/// Clears the flag and catches SIGINT until the scope ends. A raw
+	/// terminal gets its interrupt key back for that time.
+	struct scope {
+		scope() {
+			flag = 0;
+			old_ = std::signal(SIGINT, on_signal);
+			interrupt_key(true);
+		}
+		~scope() {
+			interrupt_key(false);
+			std::signal(SIGINT, old_ == SIG_ERR ? SIG_DFL : old_);
+			flag = 0;
+		}
+		scope(const scope&) = delete;
+		scope& operator=(const scope&) = delete;
+	private:
+		void (*old_)(int);
+	};
+	/// Gives a question of the command the raw keys, Ctrl-C included,
+	/// until the scope ends.
+	struct raw_keys {
+		raw_keys() : was_(key_on) { interrupt_key(false); }
+		~raw_keys() { interrupt_key(was_); }
+		raw_keys(const raw_keys&) = delete;
+		raw_keys& operator=(const raw_keys&) = delete;
+	private:
+		bool was_;
+	};
+	static bool requested() { return flag != 0; }
+	static inline volatile std::sig_atomic_t flag = 0;
+	static inline bool key_on = false;
+private:
+	static void on_signal(int) {
+		if (flag) {
+#ifndef _WIN32
+			// the default action leaves no destructor to restore the terminal
+			if (term::opened)
+				tcsetattr(STDIN_FILENO, TCSANOW, &term::orig_attrs);
+#endif
+			std::signal(SIGINT, SIG_DFL);
+			std::raise(SIGINT);
+			return;
+		}
+		flag = 1;
+	}
+	/// Only POSIX turns the key off: a Windows console keeps Ctrl-C a
+	/// signal in the raw mode of term::open().
+	static void interrupt_key([[maybe_unused]] bool on) {
+#ifndef _WIN32
+		if (!term::opened || key_on == on) return;
+		termios attrs = term::raw_attrs;
+		if (on) {
+			attrs.c_lflag |= ISIG;
+			// only Ctrl-C becomes a signal, Ctrl-\ and Ctrl-Z stay keys
+			attrs.c_cc[VQUIT] = _POSIX_VDISABLE;
+			attrs.c_cc[VSUSP] = _POSIX_VDISABLE;
+		}
+		tcsetattr(STDIN_FILENO, TCSANOW, &attrs);
+		key_on = on;
+#endif
+	}
+};
+
+/// Link the evaluator @p re to the front end @p f through its member
+/// front, or call @p fallback with @p re when it has no such member.
+template <typename evaluator_t, typename fallback_t>
+void link_front(evaluator_t& re, repl_front* f, fallback_t fallback) {
+	if constexpr (requires { re.front; }) re.front = f;
+	else fallback(re);
+}
+
+/// Remove one trailing '\r' of @p line, the rest of a CRLF line end.
+inline void drop_cr(std::string& line) {
+	if (!line.empty() && line.back() == '\r') line.pop_back();
+}
+
+/// The answer of one line to a yes or no question: y or yes is true, n or
+/// no is false, in any case and with the spaces around it ignored. Any
+/// other line is no answer.
+inline std::optional<bool> parse_yes_no(std::string_view line) {
+	const size_t first = line.find_first_not_of(" \t");
+	if (first == std::string_view::npos) return std::nullopt;
+	const size_t last = line.find_last_not_of(" \t");
+	const std::string word =
+		ascii_to_lower(line.substr(first, last - first + 1));
+	if (word == "y" || word == "yes") return true;
+	if (word == "n" || word == "no") return false;
+	return std::nullopt;
+}
+
+/// Ask @p prompt on stderr and read lines of std::cin until one is an
+/// answer (see parse_yes_no).
+inline diagnostics::result<bool> read_yes_no(std::string_view prompt) {
+	diagnostics::result<bool> r;
+	for (std::string line;;) {
+		std::cerr << prompt << std::flush;
+		if (!std::getline(std::cin, line)) {
+			std::cerr << '\n';
+			return r.with_error(diagnostics::code::io_error, std::cin.bad()
+				? parser_strings::messages::answer_read_failed
+				: parser_strings::messages::answer_input_ended);
+		}
+		drop_cr(line);
+		if (auto answer = parse_yes_no(line)) return r.with_value(*answer);
+	}
+}
 
 /// evaluator_t must be a class with:
 /// - a method idni::diagnostics::result<int> eval(const std::string&)
@@ -25,21 +162,23 @@ namespace idni {
 ///         A status code is always a value: 0 for normal operation, 1 if
 ///         the repl should exit, 2 if the input was incomplete. A
 ///         valueless result means the command failed.
-/// - a member repl<evaluator_t>* r = 0; accessible to this struct
-///         if r is private, add friend struct repl<evaluator_t>;
+/// - a member repl_front* front = nullptr, or a member
+///         repl<evaluator_t>* r = 0; accessible to this struct
+///         if it is private, add friend struct repl<evaluator_t>;
 template <typename evaluator_t>
-struct repl {
+struct repl : repl_front {
 	repl(evaluator_t& re, std::string prompt = "> ",
-		std::string history_file = ".history")
-		: re_(re), prompt_(prompt),
-		  history_(std::move(history_file))
+		const repl_history_policy& history = {})
+		: re_(re), prompt_(prompt), history_(history)
 	{
-		re.r = this; // link evaluator to this repl
+		link_front(re, this, [this](auto& e) { e.r = this; });
 		term::open();
 	}
-	~repl() { term::close(); }
+	~repl() override { term::close(); }
 	bool echo = true;
-	int run() {
+	/// The report holds every failed write of the history file.
+	diagnostics::result<int> run() {
+		diagnostics::result<int> res;
 		clear_input();
 		reset_input();
 		while (1) {
@@ -51,7 +190,8 @@ struct repl {
 				TDBG(std::cerr << " <pressed '" << ch << "' = "
 						<< static_cast<int>(ch) << ">";)
 				// control characters
-				if (ch == 3 || ch == 4) return 0; // ctrl-c or d
+				if (ch == 3 || ch == 4) // ctrl-c or d
+					return res.with_value(0);
 				if      (ch == 1) home();
 				else if (ch == 5) end();
 				else if (ch == 8 || ch == 127) backspace();
@@ -100,14 +240,14 @@ struct repl {
 				//TDBG(std::cerr << " <input_size(): " << input_.size() << " post: " << (pos_-1) << ">";)
 				//if (pos_ - 1 < input_.size()) split_line();
 				//else {
-					auto ret = evaluate(s);
+					auto ret = evaluate(s, res);
 					if (ret == 1) break;
 					if (ret == 2) continue;
 				//}
 			}
 			if (read == 0 && is_pipe_) break;
 		}
-		return 0;
+		return res.with_value(0);
 	}
 	void split_line() {
 		if (is_pipe_) return;
@@ -116,11 +256,16 @@ struct repl {
 		input_.insert(it_at(pos_ - 1), '\n');
 		print_input(), go(r, 0);
 	}
-	int evaluate(const std::string& line) {
+	/// Merges the report of the history store into @p res.
+	int evaluate(const std::string& line, diagnostics::result<int>& res) {
 		std::string s = line;
 		// only the first command, maybe over several lines, starts the input
 		if (!input_started_) term::drop_utf8_bom(s);
-		auto ret = re_.eval(s).value_or(0);
+		int ret = 0;
+		{
+			repl_stop_signal::scope stop;
+			ret = re_.eval(s).value_or(0);
+		}
 		if (ret != 2) input_started_ = true;
 		TDBG(std::cerr << " <EVAL: " << ret << ">";)
 		if (ret == 2) { // Unexpected end of file, continue
@@ -131,7 +276,7 @@ struct repl {
 				continuation_prompt_.size());
 			return ret;
 		}
-		history_.store(s);
+		res.merge(history_.store(s));
 		if (ret == 1) return ret; // exit loop if 1
 		reset_input();
 		return 0;
@@ -165,13 +310,58 @@ struct repl {
 		else c_++, term::cursor_right();
 		TDBG(print_debug();)
 	}
-	void set_prompt(const std::string& p) { prompt_ = p; }
+	void set_prompt(const std::string& p) override { prompt_ = p; }
 	/// Sets the prompt of the lines after the first while the input is
 	/// incomplete (pipe mode only); empty by default
-	void set_continuation_prompt(const std::string& p) {
+	void set_continuation_prompt(const std::string& p) override {
 		continuation_prompt_ = p;
 	}
-	void clear() { if (!is_pipe_) term::clear(); }
+	void clear() override { if (!is_pipe_) term::clear(); }
+	/// The terminal is raw here, so the keys come one by one and the
+	/// question echoes them itself.
+	diagnostics::result<bool> ask_yes_no(const std::string& prompt) override
+	{
+		diagnostics::result<bool> r;
+		repl_stop_signal::raw_keys keys;
+		for (;;) {
+			std::cerr << prompt << std::flush;
+			std::string line;
+			bool ended = false;
+			for (char ch = 0;;) {
+				const std::ptrdiff_t read = term::in(ch);
+				if (read < 0) {
+					std::cerr << '\n';
+					return r.with_error(diagnostics::code::io_error,
+						parser_strings::messages::answer_read_failed);
+				}
+				// a raw terminal gives 0 when no key comes in time
+				if (read == 0) {
+					if (is_pipe_) { ended = true; break; }
+					continue;
+				}
+				if (ch == 3 || ch == 4) { ended = true; break; }
+				// as in run(): an empty line end, also the LF of a CR LF,
+				// asks nothing
+				if ((ch == 10 || ch == 13) && line.empty()) continue;
+				if (ch == 10 || ch == 13) break;
+				if (ch == 8 || ch == 127) {
+					if (line.empty()) continue;
+					line.pop_back();
+					if (!is_pipe_) std::cerr << "\b \b" << std::flush;
+				} else {
+					line.push_back(ch);
+					if (!is_pipe_) std::cerr << ch << std::flush;
+				}
+			}
+			std::cerr << '\n';
+			if (auto answer = parse_yes_no(line))
+				return r.with_value(*answer);
+			if (ended) return r.with_error(diagnostics::code::io_error,
+				parser_strings::messages::answer_input_ended);
+		}
+	}
+	/// A SIGINT, or Ctrl-C on a terminal, during the current command.
+	bool stop_requested() override { return repl_stop_signal::requested(); }
 	/// Returns the current prompt
 	std::string prompt() const { return prompt_; }
 private:
@@ -311,8 +501,8 @@ private:
 		if (auto t = history_.past_end()) set(*t);
 	}
 	/// Store the string (mostly the current input) in history
-	void store(const std::string& s) {
-		history_.store(s);
+	diagnostics::result<void> store(const std::string& s) {
+		return history_.store(s);
 	}
 	size_t printed_size(const std::string& s) const {
 		size_t size = 0;

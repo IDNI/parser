@@ -15,6 +15,9 @@
 
 namespace idni {
 
+/// The commands of the tool, in the order of tgf_option_set.commands.
+enum class tgf_command { grammar, parse, gen, repl, serve, connect, test };
+
 /// The commands of the tool and the options that only the tool declares.
 inline const option_set tgf_option_set = {
 	.options = {
@@ -111,7 +114,8 @@ inline const option_set tgf_option_set = {
 	},
 	.commands = {
 		{ "grammar", "show information about grammar" },
-		{ "parse", "parse an input string, file or stdin" },
+		{ "parse", "parse an input string, file or stdin, exit with 1 "
+			"when it does not parse" },
 		{ "gen", "generate a parser code" },
 		{ "repl", "run TGF repl" },
 		{ "serve", "serve TGF sessions on a TCP port" },
@@ -119,6 +123,11 @@ inline const option_set tgf_option_set = {
 		{ "test", "run tester (with provided tgf.test file)" },
 	},
 };
+
+/// The entry of command @p c in tgf_option_set.commands.
+inline const command_spec& tgf_command_spec(tgf_command c) {
+	return tgf_option_set.commands[static_cast<size_t>(c)];
+}
 
 /// The owners whose options a REPL and a session see.
 inline const std::array<std::string_view, 4> tgf_session_owners = {
@@ -261,6 +270,7 @@ inline const std::vector<std::pair<std::string_view, option_surface>>
 	{ "json", { "parse", 'J' } },
 	{ "json", { "gen", 'J' } },
 	{ "json", { "repl", 'J' } },
+	{ "json", { "test", 'J' } },
 };
 
 /// The program data of the command line of the tool.
@@ -268,8 +278,9 @@ inline const args_config tgf_args_config = {
 	.name = "tgf",
 	.help_header = "tgf <TGF file>",
 	.description = "Tau Grammar Format (TGF) tool",
-	.default_command = "repl",
-	.default_command_when_inputs = "repl",
+	.default_command = tgf_command_spec(tgf_command::repl).name,
+	.default_command_when_inputs =
+		tgf_command_spec(tgf_command::repl).name,
 	.global_surface = "",
 };
 

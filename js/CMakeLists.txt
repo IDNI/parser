@@ -16,6 +16,8 @@ set(JSLIB_SOURCES
 	../src/format/treemr/treemr_parser.generated.cpp
 	../src/tgf/tgf_repl_parser.generated.cpp
 	../src/tgf/tgf_cli.cpp
+	../src/tgf/tgf_repl_evaluator_base.cpp
+	../src/tgf/tgf_json_api.cpp
         embindings.cpp
 )
 
@@ -28,6 +30,7 @@ endif()
 set(JSLIB_COMPILE_OPTIONS
 	"$<$<CONFIG:DEBUG>:-O0;-DDEBUG;-gsource-map;-fno-exceptions>"
 	"$<$<CONFIG:RELEASE>:-O3;-DNDEBUG;-g0;-fno-exceptions>"
+	"$<$<CONFIG:DEVEL>:-O0;-DDEBUG;-g0;-fno-exceptions>"
 )
 set(JSLIB_LINK_OPTIONS "--bind --no-entry -lnodefs.js")
 string(APPEND JSLIB_LINK_OPTIONS " -s EXPORT_NAME='tauparser'")
@@ -107,6 +110,7 @@ add_custom_command(TARGET tauparser POST_BUILD
 # the factory, which the parity tests use.
 set(TGF_NODE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf/tgf_cli.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf/tgf_repl_evaluator_base.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf/tgf_json_api.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf/main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/format/tgf/tgf_parser.generated.cpp

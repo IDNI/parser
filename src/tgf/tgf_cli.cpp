@@ -23,6 +23,7 @@
 #include "tgf_serve.h"
 #include "tgf_connect.h"
 #endif
+#include "utility/repl_run.h"
 #include "utility/win_args.h"
 #include "format/tgf.test/tgf_test.h"
 #ifndef DEBUG
@@ -35,105 +36,16 @@
 namespace idni {
 
 using namespace std;
+using tp = tgf_protocol;
 
 using tt = tgf_repl_parser::tree::traverser;
+using jt = format::json::tree;
+using jtt = format::json::tt;
 
-static format::json::value range_value(const std::array<size_t, 2>& range) {
-	using value = format::json::value;
-	value v = value::array();
-	v.push_back(value::number(static_cast<double>(range[0])));
-	v.push_back(value::number(static_cast<double>(range[1])));
-	return v;
-}
-
-// Text form of an option value: on/off, a number, a text, or a list
-// joined with ", ".
-static std::string option_text(const format::json::value& v) {
-	if (v.is_bool()) return v.as_bool() ? "on" : "off";
-	if (v.is_number()) return std::to_string(
-		static_cast<size_t>(v.as_number()));
-	if (v.is_string()) return v.as_string();
-	if (!v.is_array()) return {};
-	if (v.size() == 0) return "(empty)";
-	std::stringstream ss;
-	bool first = true;
-	for (const auto& e : v)
-		ss << (first ? first = false, "" : ", ") << e.as_string();
-	return ss.str();
-}
-
-// Long command name for a command nonterminal.
-static const char* command_name(size_t nt) {
-	using p = tgf_repl_parser;
-	switch (nt) {
-	case p::parse_cmd:       return "parse";
-	case p::parse_file_cmd:  return "parse file";
-	case p::grammar_cmd:     return "grammar";
-	case p::igrammar_cmd:    return "internal-grammar";
-	case p::start_cmd:       return "start";
-	case p::unreachable_cmd: return "unreachable";
-	case p::reload_cmd:      return "reload";
-	case p::load_cmd:        return "load";
-	case p::help_cmd:        return "help";
-	case p::version_cmd:     return "version";
-	case p::license_cmd:     return "license";
-	case p::quit_cmd:        return "quit";
-	case p::clear_cmd:       return "clear";
-	case p::get_cmd:         return "get";
-	case p::set_cmd:         return "set";
-	case p::toggle_cmd:      return "toggle";
-	case p::enable_cmd:      return "enable";
-	case p::disable_cmd:     return "disable";
-	case p::add_cmd:         return "add";
-	case p::del_cmd:         return "delete";
-	default:                 return "";
-	}
-}
-
-// Long command name for a help argument nonterminal.
-static const char* help_arg_name(size_t nt) {
-	using p = tgf_repl_parser;
-	switch (nt) {
-	case p::grammar_sym:     return "grammar";
-	case p::igrammar_sym:    return "internal-grammar";
-	case p::unreachable_sym: return "unreachable";
-	case p::start_sym:       return "start";
-	case p::parse_sym:       return "parse";
-	case p::parse_file_sym:  return "parse file";
-	case p::load_sym:        return "load";
-	case p::reload_sym:      return "reload";
-	case p::clear_sym:       return "clear";
-	case p::help_sym:        return "help";
-	case p::quit_sym:        return "quit";
-	case p::version_sym:     return "version";
-	case p::license_sym:     return "license";
-	case p::get_sym:         return "get";
-	case p::set_sym:         return "set";
-	case p::add_sym:         return "add";
-	case p::del_sym:         return "delete";
-	case p::toggle_sym:      return "toggle";
-	case p::enable_sym:      return "enable";
-	case p::disable_sym:     return "disable";
-	default:                 return "help";
-	}
-}
-
-const char* cmd_status_name(cmd_status s) {
-	switch (s) {
-	case cmd_status::ok:         return "ok";
-	case cmd_status::error:      return "error";
-	case cmd_status::incomplete: return "incomplete";
-	case cmd_status::quit:       return "quit";
-	}
-	return "ok";
-}
-
-void print_diagnostics_report(const idni::diagnostics::report& report,
-	bool json, bool print_names)
-{
-	if (report.nodes().empty()) return;
-	if (json) format::json::print(report, std::cout, print_names) << '\n';
-	else report.print();
+static tref range_value(const std::array<size_t, 2>& range) {
+	return jt::build_array({
+		jt::build_number(static_cast<double>(range[0])),
+		jt::build_number(static_cast<double>(range[1])) });
 }
 
 // bintree<pnode>::M() and its hit/miss/geth counters are process-wide
@@ -200,9 +112,8 @@ static void print_bintree_process_totals() {
 
 // The same bintree counters as print_bintree_process_totals(), as JSON
 // numbers for the --json data under bintree_totals.
-static format::json::value bintree_process_totals_value() {
+static tref bintree_process_totals_value() {
 	using tree_t = tgf_repl_evaluator::parser_type::tree;
-	using value = format::json::value;
 	size_t buckets = 0, entries = 0, max_chain = 0;
 	double load_factor = 0.0, mean_chain = 0.0;
 	std::array<size_t, 8> chain_len_histogram{};
@@ -219,58 +130,59 @@ static format::json::value bintree_process_totals_value() {
 		distinct_child_pairs, leaf_count, samples,
 		stale_hash_count, largest_group_hash,
 		largest_group_stale_count);
-	auto n = [](size_t x) { return value::number(
+	auto n = [](size_t x) { return jt::build_number(
 		static_cast<double>(x)); };
 	// A 64-bit hash exceeds the exact JSON number range, so it is text.
 	auto h = [](std::uint64_t x) {
-		return value::string(std::to_string(x)); };
+		return jt::build_string(std::to_string(x)); };
 	static constexpr const char* bin_names[8] = {
 		"0", "1", "2", "3", "4-7", "8-15", "16-63", "64+" };
-	auto histogram = value::object();
-	for (size_t i = 0; i != 8; ++i)
-		histogram.set(bin_names[i], n(chain_len_histogram[i]));
-	auto top_groups = value::array();
+	trefs histogram;
+	for (size_t i = 0; i != 8; ++i) histogram.push_back(
+		jt::build_pair(bin_names[i], n(chain_len_histogram[i])));
+	trefs top_groups;
 	for (size_t i = 0; i != 5; ++i)
-		top_groups.push_back(value::object()
-			.set("size", n(top_group_sizes[i]))
-			.set("triples", n(top_group_triples[i])));
-	auto sample_arr = value::array();
-	for (const auto& s : samples) {
-		auto e = value::object();
-		e.set("value", value::string(s.value.first.to_std_string()));
-		auto range = value::array();
-		range.push_back(n(s.value.second[0]));
-		range.push_back(n(s.value.second[1]));
-		e.set("range", std::move(range));
-		e.set("left", s.left == nullptr ? value::null()
-			: h(tree_t::get(s.left).hash));
-		e.set("right", s.right == nullptr ? value::null()
-			: h(tree_t::get(s.right).hash));
-		e.set("stored_hash", h(s.stored_hash));
-		e.set("recomputed_hash", h(s.recomputed_hash));
-		sample_arr.push_back(std::move(e));
-	}
-	value v = value::object();
-	v.set("get_hits", n(tree_t::get_hits()))
-	 .set("get_misses", n(tree_t::get_misses()))
-	 .set("geth_calls", n(tree_t::geth_calls()))
-	 .set("buckets", n(buckets))
-	 .set("entries", n(entries))
-	 .set("load_factor", value::number(load_factor))
-	 .set("max_chain", n(max_chain))
-	 .set("mean_chain", value::number(mean_chain))
-	 .set("distinct_hashes", n(distinct_hashes))
-	 .set("largest_group_size", n(largest_group_size))
-	 .set("distinct_values", n(distinct_values))
-	 .set("distinct_child_pairs", n(distinct_child_pairs))
-	 .set("leaf_count", n(leaf_count))
-	 .set("stale_hash_count", n(stale_hash_count))
-	 .set("largest_group_hash", h(largest_group_hash))
-	 .set("largest_group_stale_count", n(largest_group_stale_count))
-	 .set("chain_length_histogram", std::move(histogram))
-	 .set("top_hash_groups", std::move(top_groups))
-	 .set("largest_group_samples", std::move(sample_arr));
-	return v;
+		top_groups.push_back(jt::build_object({
+			jt::build_pair("size", n(top_group_sizes[i])),
+			jt::build_pair("triples", n(top_group_triples[i])) }));
+	trefs sample_arr;
+	for (const auto& s : samples)
+		sample_arr.push_back(jt::build_object({
+			jt::build_pair("value", jt::build_string(
+				s.value.first.to_std_string())),
+			jt::build_pair("range", jt::build_array({
+				n(s.value.second[0]), n(s.value.second[1]) })),
+			jt::build_pair("left", s.left == nullptr ? jt::_null()
+				: h(tree_t::get(s.left).hash)),
+			jt::build_pair("right", s.right == nullptr
+				? jt::_null() : h(tree_t::get(s.right).hash)),
+			jt::build_pair("stored_hash", h(s.stored_hash)),
+			jt::build_pair("recomputed_hash",
+				h(s.recomputed_hash)) }));
+	return jt::build_object({
+		jt::build_pair("get_hits", n(tree_t::get_hits())),
+		jt::build_pair("get_misses", n(tree_t::get_misses())),
+		jt::build_pair("geth_calls", n(tree_t::geth_calls())),
+		jt::build_pair("buckets", n(buckets)),
+		jt::build_pair("entries", n(entries)),
+		jt::build_pair("load_factor", jt::build_number(load_factor)),
+		jt::build_pair("max_chain", n(max_chain)),
+		jt::build_pair("mean_chain", jt::build_number(mean_chain)),
+		jt::build_pair("distinct_hashes", n(distinct_hashes)),
+		jt::build_pair("largest_group_size", n(largest_group_size)),
+		jt::build_pair("distinct_values", n(distinct_values)),
+		jt::build_pair("distinct_child_pairs",
+			n(distinct_child_pairs)),
+		jt::build_pair("leaf_count", n(leaf_count)),
+		jt::build_pair("stale_hash_count", n(stale_hash_count)),
+		jt::build_pair("largest_group_hash", h(largest_group_hash)),
+		jt::build_pair("largest_group_stale_count",
+			n(largest_group_stale_count)),
+		jt::build_pair("chain_length_histogram",
+			jt::build_object(histogram)),
+		jt::build_pair("top_hash_groups", jt::build_array(top_groups)),
+		jt::build_pair("largest_group_samples",
+			jt::build_array(sample_arr)) });
 }
 
 static void print_version() {
@@ -279,33 +191,6 @@ static void print_version() {
 
 static void print_license() {
 	std::cout << tauparser::license << "\n";
-}
-
-static string statement_option_name(const tt& s) {
-	auto n = s | tgf_repl_parser::option_name;
-	return n.has_value() ? n | tt::terminals : string();
-}
-
-// The grammar trims the whitespace between the words of a value, so one
-// space joins them again.
-static string statement_option_text(const tt& s) {
-	string text;
-	for (const auto& w : (s | tgf_repl_parser::option_value
-		|| tgf_repl_parser::option_word)())
-			text += (text.empty() ? "" : " ")
-				+ string(w | tt::terminals);
-	return text;
-}
-
-static string unquote(const string& s, diagnostics::report& report) {
-	if (s.size() < 2 || s[0] != '"' || s[s.size() - 1] != '"') return s;
-	auto dec = escapes::decode(
-		s.substr(1, s.size() - 2), escapes::tgf_string);
-	if (!dec.has_value()) {
-		report.append(std::move(dec.report()));
-		return {};
-	}
-	return std::move(dec).value();
 }
 
 const std::string& tgf_repl_evaluator::filename() const noexcept {
@@ -369,86 +254,7 @@ void tgf_repl_evaluator::begin_server_session(const std::string& id) {
 	opt.no_server_paths = true;
 	opt.json = true;
 	opt.colors = false;
-	TC.set(false);
-}
-
-diagnostics::report tgf_repl_evaluator::take_report() {
-	diagnostics::report res = std::move(report);
-	report.clear();
-	return res;
-}
-
-// A text stream adds the CR of a CRLF back on Windows, so drop it here.
-static void print_text_source(ostream& os, const string& src) {
-	for (size_t i = 0; i != src.size(); ++i) {
-		if (src[i] == '\r' && i + 1 != src.size()
-				&& src[i + 1] == '\n')
-			continue;
-		os << src[i];
-	}
-}
-
-// The text of the grammar command, with one blank line after the last line.
-// The local REPL and the client of `tgf serve` both print it.
-static void print_grammar_source(ostream& os, const string& src) {
-	os << "grammar:\n";
-	std::ostringstream norm;
-	print_text_source(norm, src);
-	std::string s = norm.str();
-	if (s.empty()) { os << "\n"; return; }
-	if (s.back() == '\n') s.pop_back();
-	os << s << "\n\n";
-}
-
-void tgf_repl_evaluator::print_source(ostream& os) const {
-	print_grammar_source(os, grammar_source);
-}
-
-void tgf_repl_evaluator::reprompt() {
-	stringstream ss;
-	if (opt.status) {
-		ss << TC_STATUS << "[ ";
-		if (has_grammar())
-			ss << TC_STATUS_FILE << "\"" << tgf_filename
-				<< "\"" << TC.CLEAR() << TC_STATUS << " ";
-		if (has_grammar())
-			ss << TC_STATUS_START << start_symbol()
-				<< TC.CLEAR() << TC_STATUS << " ]"
-				<< TC.CLEAR() << " ";
-		else
-			ss << "]" << TC.CLEAR() << " ";
-	}
-	ss << TC_PROMPT << "tgf>" << TC.CLEAR() << " ";
-	if (r) r->set_prompt(ss.str());
-#ifdef TAU_PARSER_HAS_FTXUI
-	if (r_ftx) r_ftx->set_prompt(ss.str());
-#endif
-}
-
-ostream& tgf_repl_evaluator::pretty_print(ostream& os, tref n,
-	set<size_t> skip, bool nulls, size_t l)
-{
-	const auto& t = tree::get(n);
-	if (skip.size() && t.value.first.nt() &&
-		skip.find(t.value.first.n()) != skip.end())
-			return os;
-	if (!nulls && t.value.first.is_null()) return os;
-	for (size_t i = 0; i < l; i++) os << "\t";
-	if (t.value.first.nt())
-		os << TC_NT << t.value.first << TC.CLEAR() << TC_NT_ID
-			<< "(" << t.value.first.n() << ")" << TC.CLEAR();
-	else if (t.value.first.is_null())
-		os << TC_NULL << "null" << TC.CLEAR();
-	else os << TC_T << t.value.first << TC.CLEAR();
-	os << TC_RANGE << "[" << t.value.second[0] << ", "
-		<< t.value.second[1] << "]" << TC.CLEAR() << "\n";
-	for (tref d : t.children()) pretty_print(os, d, skip, nulls, l + 1);
-	return os;
-}
-
-void tgf_repl_evaluator::flush_report() {
-	print_diagnostics_report(report, opt.json);
-	report.clear();
+	set_colors();
 }
 
 // The text stays, so a session and a source-backed reload use the bytes of
@@ -568,9 +374,9 @@ void tgf_repl_evaluator::bind_repl_options() {
 	bind(opts.bind("print-tml-rules", opt.tml_rules));
 	bind(opts.bind("print-tml-facts", opt.tml_facts));
 	bind(opts.bind("print-input", opt.print_input));
-	auto set_colors = [this] { TC.set(!opt.json && opt.colors); };
-	bind(opts.bind("colors", opt.colors, set_colors));
-	bind(opts.bind("json", opt.json, set_colors));
+	auto colors = [this] { set_colors(); };
+	bind(opts.bind("colors", opt.colors, colors));
+	bind(opts.bind("json", opt.json, colors));
 }
 
 void tgf_repl_evaluator::reset_parse_options() {
@@ -581,80 +387,50 @@ void tgf_repl_evaluator::reset_parse_options() {
 	opts.reset("parse");
 }
 
-void tgf_repl_evaluator::set_repl(repl<tgf_repl_evaluator>& r_) {
-	r = &r_;
-	reprompt();
-}
-
-format::json::value tgf_repl_evaluator::parsed(parser_type::result& res,
-	std::string& text)
-{
-	using value = format::json::value;
+tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 	if (!res.good() || !res.found) {
 		report.append(std::move(res.report()));
-		return value::object();
+		return jt::build_object({});
 	}
 	auto f = res.get_forest();
 	using c_t = parser_type::char_type;
 	using t_t = parser_type::terminal_type;
-	if (!opt.json) {
-		stringstream ss;
-		if (opt.print_input) ss << "input: \"" << res.get_input() << "\"\n";
-		if (opt.print_ambiguity) res.print_ambiguous_nodes(ss);
-		if (opt.print_terminals) ss << "parsed terminals: "
-			<< TC_T << to_std_string(res.get_terminals())
-			<< TC_CLEARED_DEFAULT << "\n";
-		auto cb_next_g = [&res, &ss, this](parser_type::pgraph& g) {
-			res.inline_grammar_transformations(g);
-			if (opt.tml_rules) to_tml_rules<c_t, t_t,
-				parser_type::pgraph>(ss << "TML rules:\n", g),
-				ss << "\n";
-			return true;
-		};
-		if (opt.tml_rules) f->extract_graphs(f->root(), cb_next_g);
-		if (opt.tml_facts) to_tml_facts<c_t, t_t>(
-			ss << "TML facts:\n", res);
-		if (opt.print_graphs) pretty_print(ss << "parsed graph:\n",
-			res.get_shaped_tree2(shaping()), {}, false, 1);
-		text = ss.str();
-		report.append(std::move(res.report()));
-		return value::object();
-	}
-	auto v = value::object();
-	if (opt.print_input) v.set("input", value::string(res.get_input()));
+	trefs v;
+	if (opt.print_input) v.push_back(jt::build_pair(tp::input,
+		jt::build_string(res.get_input())));
 	if (opt.print_ambiguity) {
-		auto amb = value::object();
-		amb.set("trees", value::number(
-			static_cast<double>(res.count_trees())));
-		auto nodes = value::array();
+		trefs nodes;
 		for (const auto& [n, alts] : res.ambiguous_nodes()) {
-			auto a = value::object();
-			a.set("symbol", value::string(
-				n.first.to_std_string()))
-			 .set("id", value::number(
-				static_cast<double>(n.first.n())))
-			 .set("range", range_value(n.second));
-			auto alts_arr = value::array();
+			trefs alts_arr;
 			for (const auto& ns : alts) {
-				auto alt = value::object();
-				auto children = value::array();
+				trefs children;
 				for (const auto& child : ns) {
 					tref t = res.get_tree2(child);
 					if (t) children.push_back(
 						format::ast_json::
-							node_to_value<tree>(t));
+							node_to_tree<tree>(t));
 				}
-				alt.set("children", std::move(children));
-				alts_arr.push_back(std::move(alt));
+				alts_arr.push_back(jt::build_object({
+					jt::build_pair(tp::children,
+						jt::build_array(children)) }));
 			}
-			a.set("alternatives", std::move(alts_arr));
-			nodes.push_back(std::move(a));
+			nodes.push_back(jt::build_object({
+				jt::build_pair(tp::symbol, jt::build_string(
+					n.first.to_std_string())),
+				jt::build_pair(tp::id, jt::build_number(
+					static_cast<double>(n.first.n()))),
+				jt::build_pair(tp::range,
+					range_value(n.second)),
+				jt::build_pair(tp::alternatives,
+					jt::build_array(alts_arr)) }));
 		}
-		amb.set("nodes", std::move(nodes));
-		v.set("ambiguous", std::move(amb));
+		v.push_back(jt::build_pair(tp::ambiguous, jt::build_object({
+			jt::build_pair(tp::trees, jt::build_number(
+				static_cast<double>(res.count_trees()))),
+			jt::build_pair(tp::nodes, jt::build_array(nodes)) })));
 	}
-	if (opt.print_terminals) v.set("terminals",
-		value::string(to_std_string(res.get_terminals())));
+	if (opt.print_terminals) v.push_back(jt::build_pair(tp::terminals,
+		jt::build_string(to_std_string(res.get_terminals()))));
 	if (opt.tml_rules) {
 		stringstream ss;
 		auto cb_next_g = [&res, &ss](parser_type::pgraph& g) {
@@ -664,45 +440,41 @@ format::json::value tgf_repl_evaluator::parsed(parser_type::result& res,
 			return true;
 		};
 		f->extract_graphs(f->root(), cb_next_g);
-		v.set("tml_rules", value::string(ss.str()));
+		v.push_back(jt::build_pair(tp::tml_rules,
+			jt::build_string(ss.str())));
 	}
 	if (opt.tml_facts) {
 		stringstream ss;
 		to_tml_facts<c_t, t_t>(ss << "TML facts:\n", res);
-		v.set("tml_facts", value::string(ss.str()));
+		v.push_back(jt::build_pair(tp::tml_facts,
+			jt::build_string(ss.str())));
 	}
-	if (opt.print_graphs) v.set("tree",
-		format::ast_json::node_to_value<tree>(
-			res.get_shaped_tree2(shaping())));
+	if (opt.print_graphs) v.push_back(jt::build_pair(tp::tree,
+		format::ast_json::node_to_tree<tree>(
+			res.get_shaped_tree2(shaping()))));
 	report.append(std::move(res.report()));
-	return v;
+	return jt::build_object(v);
 }
 
-format::json::value tgf_repl_evaluator::parse(const char* input, size_t size,
-	std::string& text)
-{
-	if (!require_grammar()) return format::json::value::object();
-	if (!good()) return format::json::value::object();
+tref tgf_repl_evaluator::parse(const char* input, size_t size) {
+	if (!require_grammar()) return jt::build_object({});
+	if (!good()) return jt::build_object({});
 	auto res = p().parse(input, size);
-	return parsed(res, text);
+	return parsed(res);
 }
 
-format::json::value tgf_repl_evaluator::parse(istream& instream,
-	std::string& text)
-{
-	if (!require_grammar()) return format::json::value::object();
-	if (!good()) return format::json::value::object();
+tref tgf_repl_evaluator::parse(istream& instream) {
+	if (!require_grammar()) return jt::build_object({});
+	if (!good()) return jt::build_object({});
 	auto res = p().parse(instream);
-	return parsed(res, text);
+	return parsed(res);
 }
 
-format::json::value tgf_repl_evaluator::parse(const string& infile,
-	std::string& text)
-{
-	if (!require_grammar()) return format::json::value::object();
-	if (!good()) return format::json::value::object();
+tref tgf_repl_evaluator::parse(const std::string& infile) {
+	if (!require_grammar()) return jt::build_object({});
+	if (!good()) return jt::build_object({});
 	auto res = p().parse(infile);
-	return parsed(res, text);
+	return parsed(res);
 }
 
 shaping_options tgf_repl_evaluator::shaping() {
@@ -728,29 +500,40 @@ std::string tgf_repl_evaluator::production_string(size_t p) const {
 	return s;
 }
 
-format::json::value tgf_repl_evaluator::production_id_entry(
-	size_t p) const
-{
-	using value = format::json::value;
-	auto v = value::object();
-	v.set("index", value::number(static_cast<double>(p)));
-	v.set("head", value::number(
-		static_cast<double>(g()(p).n())));
-	auto body = value::array();
+tref tgf_repl_evaluator::production_id_entry(size_t p) const {
+	trefs body;
 	for (const auto& c : g()[p]) {
-		auto conj = value::array();
-		for (const auto& l : c) {
-			if (l.nt()) conj.push_back(value::number(
-				static_cast<double>(l.n())));
-			else conj.push_back(value::null());
-		}
-		body.push_back(std::move(conj));
+		trefs conj;
+		for (const auto& l : c)
+			conj.push_back(l.nt() ? jt::build_number(
+				static_cast<double>(l.n())) : jt::_null());
+		body.push_back(jt::build_array(conj));
 	}
-	v.set("body", std::move(body));
 	const std::string* guard = g().production_guard(p);
-	v.set("guard", guard ? value::string(*guard) : value::null());
-	v.set("conjunctive", value::boolean(g().conjunctive(p)));
-	return v;
+	return jt::build_object({
+		jt::build_pair(tp::index,
+			jt::build_number(static_cast<double>(p))),
+		jt::build_pair(tp::head, jt::build_number(
+			static_cast<double>(g()(p).n()))),
+		jt::build_pair(tp::body, jt::build_array(body)),
+		jt::build_pair(tp::guard,
+			guard ? jt::build_string(*guard) : jt::_null()),
+		jt::build_pair(tp::conjunctive,
+			jt::build_bool(g().conjunctive(p))) });
+}
+
+tref tgf_repl_evaluator::productions_value(const char* key,
+	const std::string& symbol, const std::set<size_t>& ps) const
+{
+	trefs prods, pids;
+	for (size_t p : ps) {
+		prods.push_back(jt::build_string(production_string(p)));
+		pids.push_back(production_id_entry(p));
+	}
+	return jt::build_object({
+		jt::build_pair(key, jt::build_string(symbol)),
+		jt::build_pair(tp::productions, jt::build_array(prods)),
+		jt::build_pair(tp::production_ids, jt::build_array(pids)) });
 }
 
 bool tgf_repl_evaluator::reload(const string& new_tgf_file) {
@@ -785,77 +568,62 @@ bool tgf_repl_evaluator::reload(const string& new_tgf_file) {
 	return true;
 }
 
+tref tgf_repl_evaluator::load_answer(bool loaded,
+	const std::string& name) const
+{
+	return jt::build_object({
+		jt::build_pair(tp::grammar, jt::build_string(name)),
+		jt::build_pair(tp::loaded, jt::build_bool(loaded)) });
+}
+
 // Data of the load and reload commands. @p new_tgf_file is the file to
 // load; on success tgf_filename names it. The caller checked fixed_grammar.
-format::json::value tgf_repl_evaluator::reload_data(
-	const std::string& new_tgf_file)
-{
-	using value = format::json::value;
-	auto v = value::object();
-	if (!load_file(new_tgf_file))
-		return v.set("grammar", value::string(new_tgf_file))
-			.set("loaded", value::boolean(false));
-	return v.set("grammar", value::string(tgf_filename))
-		.set("loaded", value::boolean(true));
+tref tgf_repl_evaluator::reload_data(const std::string& new_tgf_file) {
+	if (!load_file(new_tgf_file)) return load_answer(false, new_tgf_file);
+	return load_answer(true, tgf_filename);
 }
 
-format::json::value tgf_repl_evaluator::load_source_data(
-	const std::string& name, const std::string& text)
+tref tgf_repl_evaluator::load_source_data(const std::string& name,
+	const std::string& text)
 {
-	using value = format::json::value;
-	auto v = value::object();
 	if (fixed_grammar) {
 		report.warning(parser_strings::messages::loading_grammars_unavailable);
-		return v.set("grammar", value::string(name))
-			.set("loaded", value::boolean(false));
+		return load_answer(false, name);
 	}
-	if (!load_source(name, text))
-		return v.set("grammar", value::string(name))
-			.set("loaded", value::boolean(false));
-	return v.set("grammar", value::string(tgf_filename))
-		.set("loaded", value::boolean(true));
+	if (!load_source(name, text)) return load_answer(false, name);
+	return load_answer(true, tgf_filename);
 }
 
-format::json::value tgf_repl_evaluator::reload_source_data() {
-	using value = format::json::value;
-	auto v = value::object();
+tref tgf_repl_evaluator::reload_source_data() {
 	std::string name = tgf_filename;
 	std::string text = grammar_source;
-	if (!load_source(name, text))
-		return v.set("grammar", value::string(name))
-			.set("loaded", value::boolean(false));
-	return v.set("grammar", value::string(tgf_filename))
-		.set("loaded", value::boolean(true));
+	if (!load_source(name, text)) return load_answer(false, name);
+	return load_answer(true, tgf_filename);
 }
 
-format::json::value tgf_repl_evaluator::get_cmd(std::string_view name) {
+tref tgf_repl_evaluator::get_cmd(std::string_view name) {
 	namespace ps = parser_strings;
-	using value = format::json::value;
-	if (name.empty()) {
-		auto v = value::object();
-		v.set("options", option_values());
-		return v;
-	}
+	if (name.empty()) return jt::build_object({
+		jt::build_pair(tp::options, option_values()) });
 	if (!session_option(name)) {
 		report.error(diagnostics::code::not_found,
 			ps::messages::option_not_found,
 			{ { ps::label::name, name } });
-		return value::object();
+		return jt::build_object({});
 	}
-	auto v = value::object();
-	v.set("option", value::string(std::string(name)))
-	 .set("value", format::json::to_json(idni::options().value(name)));
-	return v;
+	return jt::build_object({
+		jt::build_pair(tp::option, jt::build_string(name)),
+		jt::build_pair(tp::value,
+			build_option(idni::options().value(name))) });
 }
 
-format::json::value tgf_repl_evaluator::option_values() const {
-	using value = format::json::value;
+tref tgf_repl_evaluator::option_values() const {
 	const auto& opts = idni::options();
-	auto v = value::object();
+	trefs v;
 	for (const auto& name : opts.names())
-		if (session_option(name))
-			v.set(name, format::json::to_json(opts.value(name)));
-	return v;
+		if (session_option(name)) v.push_back(
+			jt::build_pair(name, build_option(opts.value(name))));
+	return jt::build_object(v);
 }
 
 bool tgf_repl_evaluator::session_option(std::string_view name) const {
@@ -864,27 +632,25 @@ bool tgf_repl_evaluator::session_option(std::string_view name) const {
 		!= tgf_session_owners.end();
 }
 
-format::json::value tgf_repl_evaluator::set_cmd(std::string_view name,
+tref tgf_repl_evaluator::set_cmd(std::string_view name,
 	std::string_view text)
 {
-	if (!option_of_kind(name, std::nullopt))
-		return format::json::value::object();
+	if (!option_of_kind(name, std::nullopt)) return jt::build_object({});
 	auto res = idni::options().set_text(name, text);
 	const bool ok = !res.has_error();
 	report.append(res.report());
-	if (!ok) return format::json::value::object();
+	if (!ok) return jt::build_object({});
 	return get_cmd(name);
 }
 
-format::json::value tgf_repl_evaluator::set_option(std::string_view name,
+tref tgf_repl_evaluator::set_option(std::string_view name,
 	idni::option_value v)
 {
-	if (!option_of_kind(name, std::nullopt))
-		return format::json::value::object();
+	if (!option_of_kind(name, std::nullopt)) return jt::build_object({});
 	auto res = idni::options().set(name, std::move(v));
 	const bool ok = !res.has_error();
 	report.append(res.report());
-	if (!ok) return format::json::value::object();
+	if (!ok) return jt::build_object({});
 	return get_cmd(name);
 }
 
@@ -906,26 +672,26 @@ bool tgf_repl_evaluator::option_of_kind(std::string_view name,
 	return false;
 }
 
-format::json::value tgf_repl_evaluator::list_cmd(std::string_view name,
+tref tgf_repl_evaluator::list_cmd(std::string_view name,
 	std::string_view text, bool add)
 {
 	if (!option_of_kind(name, option_kind::list))
-		return format::json::value::object();
+		return jt::build_object({});
 	auto entries = idni::detail::parse_value(option_kind::list, text,
 		name);
 	if (!entries.has_value()) {
 		report.append(entries.report());
-		return format::json::value::object();
+		return jt::build_object({});
 	}
 	return edit_option_list(name,
 		std::get<option_list>(entries.value()), add);
 }
 
-format::json::value tgf_repl_evaluator::edit_option_list(
-	std::string_view name, const option_list& entries, bool add)
+tref tgf_repl_evaluator::edit_option_list(std::string_view name,
+	const option_list& entries, bool add)
 {
 	if (!option_of_kind(name, option_kind::list))
-		return format::json::value::object();
+		return jt::build_object({});
 	auto list = idni::options().get<option_list>(name);
 	for (const auto& e : entries) {
 		auto it = std::find(list.begin(), list.end(), e);
@@ -935,11 +701,11 @@ format::json::value tgf_repl_evaluator::edit_option_list(
 	return set_option(name, std::move(list));
 }
 
-format::json::value tgf_repl_evaluator::flag_cmd(std::string_view name,
+tref tgf_repl_evaluator::flag_cmd(std::string_view name,
 	const function<bool(bool)>& update)
 {
 	if (!option_of_kind(name, option_kind::flag))
-		return format::json::value::object();
+		return jt::build_object({});
 	auto& opts = idni::options();
 	opts.set(name, update(opts.get<bool>(name)));
 	return get_cmd(name);
@@ -989,7 +755,8 @@ static std::string help_text(const tgf_repl_evaluator& re, size_t nt,
 		<< "\n"
 		<< "grammar commands:\n"
 		<< "  grammar or g                 show TGF grammar\n"
-		<< "  internal-grammar or ig or i  show TGF grammar\n"
+		<< "  internal-grammar, igrammar, ig or i\n"
+		<< "                               show TGF grammar\n"
 		<< "  start or s                   show or change start symbol\n"
 		<< "  unreachable or u             show unreachable productions\n"
 		<< "\n"
@@ -999,7 +766,8 @@ static std::string help_text(const tgf_repl_evaluator& re, size_t nt,
 			: "")
 		<< "parsing commands:\n"
 		<< "  parse or p                   parse input\n"
-		<< "  parse file or pf or f        parse input file\n"
+		<< "  parse file, parse_file, pf or f\n"
+		<< "                               parse input file\n"
 		<< "\n";
 		break;
 	case p::version_sym: os
@@ -1080,6 +848,7 @@ static std::string help_text(const tgf_repl_evaluator& re, size_t nt,
 		break;
 	case p::igrammar_sym: os
 		<< "command: internal-grammar [<start symbol>]\n"
+		<< "or: igrammar\n"
 		<< "short: ig or i\n"
 		<< "\tprints the internal grammar\n"
 		<< "\tif start symbol provided prints the internal sub-grammar\n";
@@ -1097,6 +866,7 @@ static std::string help_text(const tgf_repl_evaluator& re, size_t nt,
 		break;
 	case p::parse_file_sym: os
 		<< "command: parse file \"<input file>\"\n"
+		<< "or: parse_file\n"
 		<< "short: pf or f\n"
 		<< "\tparse the given input file\n";
 		break;
@@ -1106,10 +876,10 @@ static std::string help_text(const tgf_repl_evaluator& re, size_t nt,
 
 cmd_result tgf_repl_evaluator::run(const trv& s) {
 	using p = tgf_repl_parser;
-	using value = format::json::value;
 	const auto nt = s | tt::nonterminal;
 	cmd_result res;
-	res.cmd = command_name(nt);
+	res.cmd = name_of(nt);
+	tref data = nullptr;
 	{
 		auto _ = report.open_if(
 			idni::options().get<bool>("measure") || nt == p::parse_cmd,
@@ -1120,10 +890,7 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			res.status = cmd_status::quit;
 			break;
 		case p::clear_cmd:
-			if (r) r->clear();
-#ifdef TAU_PARSER_HAS_FTXUI
-			else if (r_ftx) r_ftx->clear();
-#endif
+			if (front) front->clear();
 			break;
 		case p::help_cmd: {
 			auto optarg = s | p::help_arg
@@ -1131,51 +898,50 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			size_t target = optarg
 				? static_cast<size_t>(optarg)
 				: static_cast<size_t>(p::help_sym);
-			auto v = value::object();
-			v.set("command", value::string(help_arg_name(target)))
-			 .set("text", value::string(
-				help_text(*this, target, !fixed_grammar)));
-			res.data = std::move(v);
+			data = jt::build_object({
+				jt::build_pair(tp::command,
+					jt::build_string(name_of(target))),
+				jt::build_pair(tp::text, jt::build_string(
+					help_text(*this, target,
+						!fixed_grammar))) });
 			break;
 		}
 		case p::version_cmd: {
-			auto v = value::object();
-			v.set("version", value::string(tauparser::full_version));
-			res.data = std::move(v);
+			data = jt::build_object({ jt::build_pair(tp::version,
+				jt::build_string(tauparser::full_version)) });
 			break;
 		}
 		case p::license_cmd: {
-			auto v = value::object();
-			v.set("license", value::string(tauparser::license));
-			res.data = std::move(v);
+			data = jt::build_object({ jt::build_pair(tp::license,
+				jt::build_string(tauparser::license)) });
 			break;
 		}
 		case p::get_cmd:
-			res.data = get_cmd(statement_option_name(s));
+			data = get_cmd(option_name(s));
 			break;
 		case p::set_cmd:
-			res.data = set_cmd(statement_option_name(s),
-				statement_option_text(s));
+			data = set_cmd(option_name(s),
+				option_text(s));
 			break;
 		case p::toggle_cmd:
-			res.data = flag_cmd(statement_option_name(s),
+			data = flag_cmd(option_name(s),
 				[](bool b) { return !b; });
 			break;
 		case p::enable_cmd:
-			res.data = flag_cmd(statement_option_name(s),
+			data = flag_cmd(option_name(s),
 				[](bool) { return true; });
 			break;
 		case p::disable_cmd:
-			res.data = flag_cmd(statement_option_name(s),
+			data = flag_cmd(option_name(s),
 				[](bool) { return false; });
 			break;
 		case p::add_cmd:
-			res.data = list_cmd(statement_option_name(s),
-				statement_option_text(s), true);
+			data = list_cmd(option_name(s),
+				option_text(s), true);
 			break;
 		case p::del_cmd:
-			res.data = list_cmd(statement_option_name(s),
-				statement_option_text(s), false);
+			data = list_cmd(option_name(s),
+				option_text(s), false);
 			break;
 		case p::reload_cmd:
 			if (fixed_grammar) {
@@ -1187,7 +953,7 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			// A file-backed grammar needs a path; a source-backed one
 			// reloads from the text it was loaded from.
 			if (!grammar_from_source && !paths_allowed()) break;
-			res.data = grammar_from_source
+			data = grammar_from_source
 				? reload_source_data() : reload_data(tgf_filename);
 			break;
 		case p::load_cmd: {
@@ -1200,7 +966,7 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			auto n = s | p::filename;
 			auto filename = unquote(n | tt::terminals, report);
 			if (report.has_error()) break;
-			res.data = reload_data(filename);
+			data = reload_data(filename);
 			break;
 		}
 		case p::start_cmd: {
@@ -1213,11 +979,11 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 				report.append(written.report());
 			}
 			const string start = start_symbol();
-			auto v = value::object();
-			v.set("start", start.empty() ? value::null()
-				: value::string(start))
-			 .set("changed", value::boolean(changed));
-			res.data = std::move(v);
+			data = jt::build_object({
+				jt::build_pair(tp::start, start.empty()
+					? jt::_null() : jt::build_string(start)),
+				jt::build_pair(tp::changed,
+					jt::build_bool(changed)) });
 			break;
 		}
 		case p::igrammar_cmd: {
@@ -1225,33 +991,17 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			auto n = s | p::symbol;
 			string start = n.has_value()
 				? n | tt::terminals : start_symbol();
-			auto v = value::object();
-			v.set("start", value::string(start));
-			auto prods = value::array();
-			auto pids = value::array();
-			for (size_t p : g().reachable_productions(g().nt(start))) {
-				prods.push_back(value::string(production_string(p)));
-				pids.push_back(production_id_entry(p));
-			}
-			v.set("productions", std::move(prods));
-			v.set("production_ids", std::move(pids));
-			res.data = std::move(v);
-			if (!opt.json) {
-				ostringstream ts;
-				g().print_internal_grammar_for(ts
-					<< "\ninternal grammar for symbol "
-					<< TC_NT << start << TC_DEFAULT << ":\n",
-					start, "  ", true, TC);
-				res.text = ts.str();
-			}
+			data = productions_value(tp::start, start,
+				g().reachable_productions(g().nt(start)));
 			break;
 		}
 		case p::grammar_cmd: {
 			if (!require_grammar()) break;
-			auto v = value::object();
-			v.set("file", value::string(tgf_filename));
-			v.set("source", value::string(grammar_source));
-			res.data = std::move(v);
+			data = jt::build_object({
+				jt::build_pair(tp::file,
+					jt::build_string(tgf_filename)),
+				jt::build_pair(tp::source,
+					jt::build_string(grammar_source)) });
 			break;
 		}
 		case p::unreachable_cmd: {
@@ -1259,32 +1009,8 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			auto n = s | p::symbol;
 			string start = n.has_value()
 				? n | tt::terminals : start_symbol();
-			auto unreachable = g().unreachable_productions(
-				g().nt(start));
-			auto v = value::object();
-			v.set("symbol", value::string(start));
-			auto prods = value::array();
-			auto pids = value::array();
-			for (size_t p : unreachable) {
-				prods.push_back(value::string(production_string(p)));
-				pids.push_back(production_id_entry(p));
-			}
-			v.set("productions", std::move(prods));
-			v.set("production_ids", std::move(pids));
-			res.data = std::move(v);
-			if (!opt.json) {
-				ostringstream ts;
-				if (unreachable.size()) {
-					ts << "unreachable production rules for symbol: "
-						<< TC_NT << start << TC_DEFAULT << "\n";
-					for (auto& p : unreachable) g().print_production(
-						ts << "  ", p, true, TC) << "\n";
-				}
-				else ts << "all production rules reachable for "
-					"symbol: " << TC_NT << start
-					<< TC_DEFAULT << "\n";
-				res.text = ts.str();
-			}
+			data = productions_value(tp::symbol, start,
+				g().unreachable_productions(g().nt(start)));
 			break;
 		}
 		case p::parse_cmd: {
@@ -1295,8 +1021,7 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			else if (auto qstr = i | p::quoted_string;
 				qstr.has_value()) input = unquote(
 					qstr | tt::terminals, report);
-			res.data = parse(input.c_str(), input.size(),
-				res.text);
+			data = parse(input.c_str(), input.size());
 			break;
 		}
 		case p::parse_file_cmd: {
@@ -1304,7 +1029,7 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			auto n = s | p::filename;
 			auto filename = unquote(n | tt::terminals, report);
 			if (report.has_error()) break;
-			res.data = parse(filename, res.text);
+			data = parse(filename);
 			break;
 		}
 		default:
@@ -1313,395 +1038,56 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			break;
 		}
 	}
+	if (data) res.data = jt::geth(data);
 	res.report = std::move(report);
 	report.clear();
 	if (res.report.has_error()) res.status = cmd_status::error;
 	return res;
 }
 
-eval_result tgf_repl_evaluator::run(const std::string& src,
-	const std::function<void(cmd_result&)>& each)
-{
-	eval_result er;
-	static tgf_repl_parser rp;
-	auto res = rp.parse(src.c_str(), src.size());
-	if (!res.found) {
-		if (opt.continue_on_eof && res.parse_error.at_eof()) {
-			er.status = cmd_status::incomplete;
-			res.report().demote_errors_to_warnings();
-			er.report.append(std::move(res.report()));
-			return er;
-		}
-		er.status = cmd_status::error;
-		er.report.append(std::move(res.report()));
-		return er;
-	}
-	if (!opt.json) {
-		res.print_ambiguous_nodes(cout);
-		if (idni::options().get<bool>("debug"))
-			pretty_print(cout << "input command graph:\n",
-				res.get_shaped_tree2(), {}, false, 1);
-	}
-	tref ref = res.get_shaped_tree2();
-	auto t = tt(ref);
-	auto statements = t || tgf_repl_parser::statement;
-	for (const auto& statement : statements()) {
-		er.results.push_back(run(statement | tt::only_child));
-		cmd_result& cr = er.results.back();
-		if (each) each(cr);
-		if (cr.status == cmd_status::quit) {
-			er.status = cmd_status::quit;
-			break;
-		}
-		if (cr.status == cmd_status::error)
-			er.status = cmd_status::error;
-	}
-	return er;
+eval_result tgf_repl_evaluator::run(const std::string& src) {
+	return run_statements(src, [this](const trv& s) { return run(s); });
 }
 
-// One ambiguous node of a parse, from its data only.
-static void render_data_ambiguous_node(std::ostream& os,
-	const format::json::value& node)
-{
-	auto sym = node.find("symbol");
-	std::string symbol = sym && sym->is_string() ? sym->as_string() : "";
-	auto range = node.find("range");
-	os << "\t `" << symbol << "` [";
-	if (range && range->is_array() && range->size() >= 2)
-		os << static_cast<long long>((*range)[0].as_number()) << ","
-			<< static_cast<long long>((*range)[1].as_number());
-	os << "]\n";
-	size_t d = 0;
-	if (auto alts = node.find("alternatives"); alts && alts->is_array())
-		for (const auto& alt : *alts) {
-			os << "\t\t " << d++ << "\t";
-			if (auto ch = alt.find("children");
-					ch && ch->is_array())
-				for (const auto& c : *ch) {
-					auto s = c.find("symbol");
-					auto rg = c.find("range");
-					os << " `" << (s && s->is_string()
-						? s->as_string() : "") << "`[";
-					if (rg && rg->is_array()
-							&& rg->size() >= 2)
-						os << static_cast<long long>(
-							(*rg)[0].as_number()) << ","
-							<< static_cast<long long>(
-							(*rg)[1].as_number());
-					os << "] ";
-				}
-			os << "\n";
-		}
-}
-
-#ifdef _MSC_VER
-// the color macros need the parameter TC, which hides the global idni::TC
-#	pragma warning(push)
-#	pragma warning(disable : 4459)
-#endif
-// One AST JSON node in the shape of the text tree printer.
-static void render_data_tree(std::ostream& os,
-	const format::json::value& node, size_t l,
-	const term::colors& TC)
-{
-	for (size_t i = 0; i != l; ++i) os << "\t";
-	auto sym = node.find("symbol");
-	std::string symbol = sym && sym->is_string() ? sym->as_string() : "";
-	auto id = node.find("id");
-	auto range = node.find("range");
-	if (!symbol.empty()) {
-		os << TC_NT << symbol << TC.CLEAR() << TC_NT_ID << "(";
-		if (id && id->is_number())
-			os << static_cast<long long>(id->as_number());
-		os << ")" << TC.CLEAR();
-	} else if (auto text = node.find("text");
-			text && text->is_string())
-		os << TC_T << text->as_string() << TC.CLEAR();
-	os << TC_RANGE << "[";
-	if (range && range->is_array() && range->size() >= 2)
-		os << static_cast<long long>((*range)[0].as_number()) << ", "
-			<< static_cast<long long>((*range)[1].as_number());
-	os << "]" << TC.CLEAR() << "\n";
-	if (auto ch = node.find("children"); ch && ch->is_array())
-		for (const auto& c : *ch) render_data_tree(os, c, l + 1, TC);
-}
-
-// The parse text from the response data.
-static void render_data_parse(const cmd_result& r, std::ostream& os,
-	const term::colors& TC)
-{
-	if (auto in = r.data.find("input"); in && in->is_string())
-		os << "input: \"" << in->as_string() << "\"\n";
-	if (auto amb = r.data.find("ambiguous"); amb && amb->is_object()) {
-		auto trees = amb->find("trees");
-		double n = trees && trees->is_number()
-			? trees->as_number() : 0;
-		// The text printer stays silent for an unambiguous parse.
-		if (n > 1) {
-			os << "# n trees: " << static_cast<long long>(n)
-				<< "\n# ambiguous nodes:\n";
-			if (auto nodes = amb->find("nodes");
-					nodes && nodes->is_array())
-				for (const auto& node : *nodes)
-					render_data_ambiguous_node(os, node);
-		}
-	}
-	if (auto t = r.data.find("terminals"); t && t->is_string())
-		os << "parsed terminals: " << TC_T << t->as_string()
-			<< TC_CLEARED_DEFAULT << "\n";
-	if (auto tml = r.data.find("tml_rules");
-			tml && tml->is_string()) os << tml->as_string();
-	if (auto tml = r.data.find("tml_facts");
-			tml && tml->is_string()) os << tml->as_string();
-	if (auto tree = r.data.find("tree"); tree && tree->is_object()) {
-		os << "parsed graph:\n";
-		render_data_tree(os, *tree, 1, TC);
+void tgf_repl_evaluator::on_parsed(tgf_repl_parser::result& res) {
+	if (opt.json) return;
+	res.print_ambiguous_nodes(cout);
+	if (idni::options().get<bool>("debug")) {
+		bintree<format::json::node>::gc_pause pause;
+		cmd_result graph;
+		graph.cmd = name_of(tgf_repl_parser::parse_cmd);
+		graph.data = jt::geth(jt::build_object({
+			jt::build_pair(tp::tree, format::ast_json::node_to_tree<
+				tgf_repl_parser::tree>(res.get_shaped_tree2())) }));
+		cout << "input command graph:\n";
+		render_text(graph, cout);
 	}
 }
 
-// The grammar source text from the response data.
-static void render_data_grammar(const cmd_result& r, std::ostream& os) {
-	std::string src;
-	if (auto v = r.data.find("source"); v && v->is_string())
-		src = v->as_string();
-	print_grammar_source(os, src);
+cmd_result tgf_repl_evaluator::run_statement(const trv& s) {
+	cmd_result r = run(s);
+	render_text(r, cout);
+	report.append(std::move(r.report));
+	flush_report();
+	return r;
 }
 
-// The production list of internal-grammar and unreachable, from data.
-// Split a production body on spaces. The internal grammar writes one
-// literal per token and every literal is a name or a quoted character, so
-// no literal carries a space; '&', '~(' and ')' are the only other tokens.
-static std::vector<std::string> split_production_body(const std::string& s) {
-	std::vector<std::string> out;
-	size_t i = 0;
-	while (i != s.size()) {
-		while (i != s.size() && s[i] == ' ') ++i;
-		size_t b = i;
-		while (i != s.size() && s[i] != ' ') ++i;
-		if (i != b) out.push_back(s.substr(b, i - b));
-	}
-	return out;
+void tgf_repl_evaluator::end_answer() {
+	cout << endl;
 }
 
-// One production in the text form of grammar::print_production, from the
-// production string and its production_ids entry. The literal names come
-// from the string and the nonterminal ids from production_ids.
-static void render_data_production(std::ostream& os,
-	const std::string& pstr, const format::json::value* pid,
-	const term::colors& TC, const std::set<size_t>* char_classes)
-{
-	using value = format::json::value;
-	const size_t id_width = 6;
-	const size_t head_width = 20;
-	size_t arrow = pstr.find(" =>");
-	std::string head = arrow == std::string::npos
-		? pstr : pstr.substr(0, arrow);
-	std::string body = arrow == std::string::npos
-		? std::string() : pstr.substr(arrow + 3);
-	if (!body.empty() && body.back() == '.') body.pop_back();
-
-	size_t index = 0;
-	long long head_id = 0;
-	bool have_head = false;
-	const value* body_ids = nullptr;
-	bool conjunctive = false;
-	std::string guard;
-	if (pid && pid->is_object()) {
-		if (auto i = pid->find("index"); i && i->is_number())
-			index = static_cast<size_t>(i->as_number());
-		if (auto h = pid->find("head"); h && h->is_number()) {
-			head_id = static_cast<long long>(h->as_number());
-			have_head = true;
-		}
-		if (auto b = pid->find("body"); b && b->is_array())
-			body_ids = b;
-		if (auto c = pid->find("conjunctive"); c && c->is_bool())
-			conjunctive = c->as_bool();
-		if (auto g = pid->find("guard"); g && g->is_string())
-			guard = g->as_string();
-	}
-	// "G<p>:" padded to id_width, then the head with its id padded to
-	// head_width, then " =>".
-	std::string id = "G" + std::to_string(index) + ":";
-	os << id;
-	for (size_t i = id.size(); i < id_width; ++i) os << " ";
-	// A character class nonterminal takes the character class color; the
-	// rest are plain nonterminals.
-	auto nt_begin = [&](long long nt_id) -> std::string {
-		return (char_classes && char_classes->count(
-			static_cast<size_t>(nt_id))) ? TC_CC : TC_NT;
-	};
-	std::string head_id_s = have_head
-		? "(" + std::to_string(head_id) + ")" : std::string();
-	os << (have_head ? nt_begin(head_id) : TC_NT) << head
-		<< TC_DEFAULT << TC_NT_ID << head_id_s << TC_DEFAULT;
-	for (size_t i = head.size() + head_id_s.size(); i < head_width; ++i)
-		os << " ";
-	os << " =>";
-	// The tokens and the production_ids body describe the same literals in
-	// the same order, so they walk in parallel.
-	std::vector<std::string> tok = split_production_body(body);
-	size_t t = 0;
-	size_t nconj = body_ids ? body_ids->size() : 0;
-	if (!body_ids && !body.empty()) os << " " << body;
-	for (size_t j = 0; j != nconj; ++j) {
-		if (j != 0) {
-			os << " &";
-			if (t != tok.size() && tok[t] == "&") ++t;
-		}
-		bool neg = t != tok.size() && tok[t] == "~(";
-		if (neg) { os << " " << TC_NEG << "~("; ++t; }
-		const value& conj = (*body_ids)[j];
-		for (size_t k = 0; k != conj.size() && t != tok.size(); ++k) {
-			os << " ";
-			const std::string& name = tok[t++];
-			if (conj[k].is_number())
-				os << nt_begin(static_cast<long long>(
-					conj[k].as_number())) << name
-					<< TC_DEFAULT << TC_NT_ID
-					<< "(" << static_cast<long long>(
-						conj[k].as_number()) << ")"
-					<< TC_DEFAULT;
-			else if (name == "null")
-				os << TC_NULL << "null" << TC_DEFAULT;
-			else {
-				os << TC_T << name << TC.CLEAR();
-				if (neg) os << TC_NEG;
-			}
-		}
-		if (neg) {
-			os << TC_NEG << " )" << TC.CLEAR();
-			if (t != tok.size() && tok[t] == ")") ++t;
-		}
-	}
-	os << ".";
-	if (conjunctive)
-		os << "\t " << TC_NULL << "# conjunctive" << TC_DEFAULT;
-	if (!guard.empty())
-		os << "\t " << TC_NULL << "# guarded: " << guard
-			<< TC_DEFAULT;
+tref tgf_repl_evaluator::state() const {
+	return state_value(*this);
 }
 
-static void render_data_productions(const cmd_result& r, std::ostream& os,
-	const term::colors& TC, const std::set<size_t>* char_classes)
-{
-	auto prods = r.data.find("productions");
-	auto pids = r.data.find("production_ids");
-	auto sym = r.data.find("symbol");
-	auto start = r.data.find("start");
-	auto name = r.cmd == "unreachable" ? sym : start;
-	std::string s = name && name->is_string() ? name->as_string() : "";
-	if (r.cmd == "unreachable") {
-		bool any = prods && prods->is_array()
-			&& prods->size() != 0;
-		if (any)
-			os << "unreachable production rules for symbol: "
-				<< TC_NT << s << TC_DEFAULT << "\n";
-		else
-			os << "all production rules reachable for "
-				"symbol: " << TC_NT << s << TC_DEFAULT
-				<< "\n";
-	} else {
-		os << "\ninternal grammar for symbol " << TC_NT << s
-			<< TC_DEFAULT << ":\n";
-	}
-	if (!prods || !prods->is_array()) return;
-	for (size_t i = 0; i != prods->size(); ++i) {
-		const format::json::value* pid = nullptr;
-		if (pids && pids->is_array() && i < pids->size())
-			pid = &(*pids)[i];
-		os << "  ";
-		render_data_production(os, (*prods)[i].as_string(), pid, TC,
-			char_classes);
-		os << "\n";
-	}
-}
-
-void render_command_text(const cmd_result& r, std::ostream& os,
-	const term::colors& TC, const std::set<size_t>* char_classes)
-{
-	// A text result the evaluator built from live objects wins; the data
-	// renderer covers the client, which holds only the response data.
-	if (!r.text.empty()) { os << r.text; return; }
-	if (r.cmd == "parse" || r.cmd == "parse file") {
-		render_data_parse(r, os, TC);
-		return;
-	}
-	if (r.cmd == "grammar") { render_data_grammar(r, os); return; }
-	if (r.cmd == "internal-grammar" || r.cmd == "unreachable") {
-		render_data_productions(r, os, TC, char_classes);
-		return;
-	}
-	if (r.cmd == "quit") { os << "Quit.\n"; return; }
-	if (r.cmd == "clear") return;
-	if (r.cmd == "version") {
-		if (auto v = r.data.find("version"); v)
-			os << v->as_string() << "\n";
-		return;
-	}
-	if (r.cmd == "license") {
-		if (auto v = r.data.find("license"); v)
-			os << v->as_string() << "\n";
-		return;
-	}
-	if (r.cmd == "help") {
-		if (auto v = r.data.find("text"); v) os << v->as_string();
-		return;
-	}
-	if (r.cmd == "start") {
-		auto s = r.data.find("start");
-		auto ch = r.data.find("changed");
-		if (!s || !ch) return;
-		if (ch->as_bool()) os << "start symbol set: " << TC_NT
-			<< s->as_string() << TC_DEFAULT << "\n";
-		else os << "start symbol: " << TC_NT << s->as_string()
-			<< TC_DEFAULT << "\n";
-		return;
-	}
-	if (r.cmd == "load" || r.cmd == "reload") {
-		auto l = r.data.find("loaded");
-		if (!l) return;   // fixed grammar: only the warning
-		auto name = r.data.find("grammar");
-		if (l->as_bool()) os << "loaded: " << name->as_string() << "\n";
-		else os << "reload failed: " << name->as_string() << "\n";
-		return;
-	}
-	auto label = [](const std::string& name) {
-		std::string l = name + ":";
-		l.resize(std::max<size_t>(l.size(), 24), ' ');
-		return l;
-	};
-	if (auto o = r.data.find("option"); o) {
-		os << label(o->as_string())
-			<< option_text(*r.data.find("value")) << "\n";
-		return;
-	}
-	if (auto opts = r.data.find("options"); opts) {
-		for (const auto& kv : opts->members())
-			os << label(kv.first) << option_text(kv.second) << "\n";
-		return;
-	}
-}
-#ifdef _MSC_VER
-#	pragma warning(pop)
-#endif
-
-void tgf_repl_evaluator::render_text(const cmd_result& res,
-	std::ostream& os) const
-{
-	// The live evaluator prints the loaded source, so its text matches
-	// the REPL text. A client with no evaluator renders the grammar from
-	// data only.
-	if (res.cmd == "grammar") { print_source(os); return; }
-	render_command_text(res, os, TC);
-}
-
-format::json::value statement_request(const tgf_repl_evaluator::trv& n) {
+tref statement_request(const tgf_repl_evaluator::trv& n) {
 	using p = tgf_repl_parser;
-	using format::json::value;
+	using base = tgf_repl_evaluator_base;
 	const auto nt = n | tt::nonterminal;
-	value req = value::object();
-	req.set("cmd", value::string(command_name(nt)));
+	trefs req{ jt::build_pair(tp::cmd, jt::build_string(base::name_of(nt))) };
+	auto add = [&req](const char* key, std::string_view v) {
+		req.push_back(jt::build_pair(key, jt::build_string(v)));
+	};
 	switch (nt) {
 	case p::parse_cmd: {
 		auto i = n | p::parse_input;
@@ -1710,80 +1096,53 @@ format::json::value statement_request(const tgf_repl_evaluator::trv& n) {
 			input = seq | tt::terminals;
 		else if (auto qs = i | p::quoted_string; qs.has_value()) {
 			diagnostics::report rep;
-			input = unquote(qs | tt::terminals, rep);
+			input = base::unquote(qs | tt::terminals, rep);
 		}
-		req.set("input", value::string(std::move(input)));
+		add(tp::input, input);
 		break;
 	}
 	case p::parse_file_cmd:
 	case p::load_cmd: {
 		auto fn = n | p::filename;
 		diagnostics::report rep;
-		req.set("file", value::string(
-			unquote(fn | tt::terminals, rep)));
+		add(tp::file, base::unquote(fn | tt::terminals, rep));
 		break;
 	}
 	case p::start_cmd:
 	case p::igrammar_cmd:
 	case p::unreachable_cmd: {
 		auto sym = n | p::symbol;
-		if (sym.has_value())
-			req.set("symbol", value::string(
-				sym | tt::terminals));
+		if (sym.has_value()) add(tp::symbol, sym | tt::terminals);
 		break;
 	}
 	case p::help_cmd: {
 		auto h = n | p::help_arg;
-		if (h.has_value())
-			req.set("command", value::string(help_arg_name(
-				h | tt::only_child | tt::nonterminal)));
+		if (h.has_value()) add(tp::command, base::name_of(
+			h | tt::only_child | tt::nonterminal));
 		break;
 	}
 	case p::get_cmd:
-		if (auto name = statement_option_name(n); !name.empty())
-			req.set("option", value::string(std::move(name)));
+		if (auto name = base::option_name(n); !name.empty())
+			add(tp::option, name);
 		break;
 	// The client knows no option kind, so the server reads the text.
 	case p::set_cmd:
 	case p::add_cmd:
 	case p::del_cmd:
-		req.set("option", value::string(statement_option_name(n)));
-		req.set("text", value::string(statement_option_text(n)));
+		add(tp::option, base::option_name(n));
+		add(tp::text, base::option_text(n));
 		break;
 	case p::toggle_cmd:
 	case p::enable_cmd:
 	case p::disable_cmd:
-		req.set("option", value::string(statement_option_name(n)));
+		add(tp::option, base::option_name(n));
 		break;
 	default:
 		// grammar, reload, version, license, quit and clear carry no
 		// field beyond cmd.
 		break;
 	}
-	return req;
-}
-
-idni::diagnostics::result<int> tgf_repl_evaluator::eval(const string& src) {
-	auto er = run(src, [this](cmd_result& r) {
-		render_text(r, cout);
-		report.append(std::move(r.report));
-		flush_report();
-	});
-	if (er.status == cmd_status::incomplete) {
-		idni::diagnostics::result<int> res(2);
-		res.append(std::move(er.report));
-		return res;
-	}
-	if (er.status == cmd_status::quit) {
-		return idni::diagnostics::result<int>(1);
-	}
-	if (er.report.nodes().size()) {
-		report.append(std::move(er.report));
-		flush_report();
-	}
-	cout << endl;
-	reprompt();
-	return idni::diagnostics::result<int>(0);
+	return jt::build_object(req);
 }
 
 tgf_repl_evaluator::tgf_repl_evaluator(std::string tgf_file)
@@ -1792,18 +1151,16 @@ tgf_repl_evaluator::tgf_repl_evaluator(std::string tgf_file)
 }
 
 tgf_repl_evaluator::tgf_repl_evaluator(std::string tgf_file, options opt)
-	: opt(opt), tgf_filename(std::move(tgf_file))
+	: tgf_repl_evaluator_base(opt), tgf_filename(std::move(tgf_file))
 {
-	TC.set(!opt.json && opt.colors);
 	reset_parse_options();
 	load_file(tgf_filename);
 	bind_repl_options();
 }
 
 tgf_repl_evaluator::tgf_repl_evaluator(options opt)
-	: opt(opt)
+	: tgf_repl_evaluator_base(opt)
 {
-	TC.set(!opt.json && opt.colors);
 	reset_parse_options();
 	owned_nts = make_unique<nonterminals_type>();
 	owned_g = make_unique<grammar_type>(*owned_nts);
@@ -1829,14 +1186,13 @@ tgf_repl_evaluator::tgf_repl_evaluator(
 	std::string display_name,
 	std::string grammar_source,
 	options opt)
-	: opt(opt),
+	: tgf_repl_evaluator_base(opt),
 	  fixed_grammar(true),
 	  grammar_loaded(true),
 	  tgf_filename(std::move(display_name)),
 	  grammar_source(std::move(grammar_source)),
 	  p_(&parser)
 {
-	TC.set(!opt.json && opt.colors);
 	reset_parse_options();
 	bind_grammar_options();
 	report.append(p().bind_options().report());
@@ -1855,21 +1211,53 @@ tgf_repl_evaluator::~tgf_repl_evaluator() {
 			idni::options().unbind(o.name);
 }
 
-static int run_tests(
-	tgf_repl_evaluator::parser_type& p,
-	const vector<string>& files)
+// With @p json, one JSON line per test item and one summary line, which
+// carries the errors of the evaluator report.
+static int run_tests(tgf_repl_evaluator& re, const vector<string>& files,
+	bool json)
 {
+	auto& p = re.p();
+	bintree<format::json::node>::gc_pause pause;
 	using char_t = tgf_repl_evaluator::char_type;
 	using term_t = tgf_repl_evaluator::terminal_type;
-	tgf_test<char_t, term_t> t;
+	using test_t = tgf_test<char_t, term_t>;
+	test_t t;
 	int ret = 0;
 	size_t total_passed = 0, total_failed = 0;
 	for (const auto& file : files) {
-		cout << "running test: " << file << endl;
-		auto r = t.run_from_file(p, file);
+		vector<test_t::case_result> cases;
+		if (!json) cout << "running test: " << file << endl;
+		auto r = t.run_from_file(p, file, json ? &cases : nullptr);
 		if (r.ret) ret = r.ret;
 		total_passed += r.passed;
 		total_failed += r.failed;
+		for (const auto& c : cases) {
+			tref tc = jt::build_object({
+				jt::build_pair("file", jt::build_string(file)),
+				jt::build_pair("matcher",
+					jt::build_string(c.matcher)),
+				jt::build_pair("input", jt::build_string(c.input)),
+				jt::build_pair("passed", jt::build_bool(c.passed)),
+				jt::build_pair("message",
+					jt::build_string(c.message)) });
+			format::json::write_line(jt::build_object({
+				jt::build_pair("test_case", tc) }), cout);
+		}
+	}
+	if (json) {
+		auto n = [](size_t x) {
+			return jt::build_number(static_cast<double>(x)); };
+		trefs s{ jt::build_pair("files", n(files.size())),
+			jt::build_pair("passed", n(total_passed)),
+			jt::build_pair("failed", n(total_failed)),
+			jt::build_pair("ok", jt::build_bool(ret == 0)) };
+		if (auto rep = re.take_report(); rep.has_error())
+			s.push_back(jt::build_pair("report",
+				jt::build_report(rep, true)));
+		format::json::write_line(jt::build_object({
+			jt::build_pair("test_summary", jt::build_object(s)) }),
+			cout);
+		return ret;
 	}
 	if (files.size() > 1)
 		cout << "total: " << total_passed << " passed, "
@@ -1936,13 +1324,14 @@ static int command_line_error(string_view msg) {
 }
 
 static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
-	using format::json::value;
+	bintree<format::json::node>::gc_pause pause;
 	const bool json = idni::options().get<bool>("json");
 	auto fail = [&](const diagnostics::report& rep) {
-		if (json) json_write_line(cout, json_result_response(
-			cmd_status::error, "gen", value::object(),
-			state_value(re), rep));
-		else print_diagnostics_report(rep, false);
+		if (json) format::json::write_line(json_result_response(
+			cmd_status::error,
+			tgf_command_spec(tgf_command::gen).name,
+			jt::build_object({}), state_value(re), rep), cout);
+		else tgf_repl_evaluator_base::print_report(rep, false, TC);
 		return 1;
 	};
 	if (!re.require_grammar()) return fail(re.take_report());
@@ -1970,19 +1359,20 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	}
 	rep.append(gr.report());
 	if (json) {
-		auto data = value::object();
-		auto files = value::array();
+		trefs files;
 		if (gr.has_value())
 			for (const auto& f : gr.value())
-				files.push_back(value::string(f));
-		data.set("files", std::move(files));
+				files.push_back(jt::build_string(f));
+		tref data = jt::build_object({
+			jt::build_pair("files", jt::build_array(files)) });
 		cmd_status st = gr.has_value()
 			? cmd_status::ok : cmd_status::error;
-		json_write_line(cout, json_result_response(st, "gen", data,
-			state_value(re), rep));
+		format::json::write_line(json_result_response(st,
+			tgf_command_spec(tgf_command::gen).name, data,
+			state_value(re), rep), cout);
 		return st == cmd_status::error ? 1 : 0;
 	}
-	print_diagnostics_report(rep, false);
+	tgf_repl_evaluator_base::print_report(rep, false, TC);
 	return gr.has_value() ? 0 : 1;
 }
 
@@ -2017,14 +1407,16 @@ static void print_char_class_report(tgf_repl_evaluator& re) {
 }
 
 static int show_command(tgf_repl_evaluator& re) {
-	using format::json::value;
+	bintree<format::json::node>::gc_pause pause;
 	auto& opts = idni::options();
 	const bool json = opts.get<bool>("json");
 	if (!re.require_grammar()) {
 		if (json) {
-			json_write_line(cout, json_result_response(
-				cmd_status::error, "grammar", value::object(),
-				state_value(re), re.take_report()));
+			format::json::write_line(json_result_response(
+				cmd_status::error,
+				tgf_command_spec(tgf_command::grammar).name,
+				jt::build_object({}),
+				state_value(re), re.take_report()), cout);
 			return 1;
 		}
 		re.flush_report();
@@ -2032,36 +1424,27 @@ static int show_command(tgf_repl_evaluator& re) {
 	}
 	const string start = re.start_symbol();
 	if (json) {
-		auto v = value::object();
-		v.set("start", value::string(start));
-		auto prods = value::array();
-		auto pids = value::array();
-		for (size_t p : re.g().reachable_productions(re.g().nt(start))) {
-			prods.push_back(value::string(
-				re.production_string(p)));
-			pids.push_back(re.production_id_entry(p));
-		}
-		v.set("productions", std::move(prods));
-		v.set("production_ids", std::move(pids));
+		tref v = re.productions_value(tp::start, start,
+			re.g().reachable_productions(re.g().nt(start)));
 		if (opts.get<bool>("nullable")) {
-			auto nl = value::array();
+			trefs nl;
 			for (const auto& [head, p] :
-					re.g().nullable_recursive_productions()) {
-				auto e = value::object();
-				e.set("symbol", value::string(
-					head.to_std_string()))
-				 .set("id", value::number(
-					static_cast<double>(head.n())))
-				 .set("index", value::number(
-					static_cast<double>(p)))
-				 .set("production", value::string(
-					re.production_string(p)));
-				nl.push_back(std::move(e));
-			}
-			v.set("nullable", std::move(nl));
+					re.g().nullable_recursive_productions())
+				nl.push_back(jt::build_object({
+					jt::build_pair(tp::symbol, jt::build_string(
+						head.to_std_string())),
+					jt::build_pair(tp::id, jt::build_number(
+						static_cast<double>(head.n()))),
+					jt::build_pair(tp::index, jt::build_number(
+						static_cast<double>(p))),
+					jt::build_pair("production",
+						jt::build_string(
+						re.production_string(p))) }));
+			v = jt::set_member(v, "nullable", jt::build_array(nl));
 		}
-		json_write_line(cout, json_result_response(cmd_status::ok,
-			"grammar", v, state_value(re), re.take_report()));
+		format::json::write_line(json_result_response(cmd_status::ok,
+			tgf_command_spec(tgf_command::grammar).name, v,
+			state_value(re), re.take_report()), cout);
 		return 0;
 	}
 	if (opts.get<bool>("grammar")) re.g().print_internal_grammar_for(
@@ -2091,7 +1474,7 @@ static int serve_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	auto r = tgf_serve_run(opt);
 	// A warning (for example the Windows session memory note) is not an
 	// error, so print the report even on a clean stop.
-	print_diagnostics_report(r.report(), false);
+	tgf_repl_evaluator_base::print_report(r.report(), false, TC);
 	return r.has_value() ? r.value() : 1;
 #endif
 }
@@ -2133,7 +1516,7 @@ static int connect_command(const vector<string>& inputs) {
 	opt.legacy_repl = idni::options().get<bool>("legacy-repl");
 	auto r = tgf_connect_run(opt);
 	if (!r.has_value()) {
-		print_diagnostics_report(r.report(), false);
+		tgf_repl_evaluator_base::print_report(r.report(), false, TC);
 		return 1;
 	}
 	return r.value();
@@ -2145,37 +1528,39 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 	tgf_repl_evaluator& re)
 {
 	auto& opts = idni::options();
-	const string& command = args.command;
+	auto is = [&args](tgf_command c) {
+		return args.command == tgf_command_spec(c).name;
+	};
 	// A session child runs the JSON API for `tgf serve`, so it sets
 	// no_server_paths itself and refuses a path a client sends.
 	if (string sid = opts.get<string>("session"); !sid.empty())
 		re.begin_server_session(sid);
 
-	if (command == "grammar") return show_command(re);
+	if (is(tgf_command::grammar)) return show_command(re);
 
-	if (command == "serve") return serve_command(tool, re);
+	if (is(tgf_command::serve)) return serve_command(tool, re);
 
-	if (command == "connect") return connect_command(args.inputs);
+	if (is(tgf_command::connect)) return connect_command(args.inputs);
 
-	if (command == "gen") return gen_command(tool, re);
+	if (is(tgf_command::gen)) return gen_command(tool, re);
 
-	if (command == "test") {
+	if (is(tgf_command::test)) {
 		if (args.inputs.empty()) return command_line_error(
 			"test command needs at least one file as an argument");
-		int ret = run_tests(re.p(), args.inputs);
+		int ret = run_tests(re, args.inputs, opts.get<bool>("json"));
 		re.flush_report();
 		return ret;
 	}
 
-	if (command == "repl") {
+	if (is(tgf_command::repl)) {
 		const bool json = opts.get<bool>("json");
 		const string eval = opts.get<string>("evaluate");
 		if (json) {
 			if (eval.size()) {
+				bintree<format::json::node>::gc_pause pause;
 				auto er = re.run(eval);
-				json_write_line(cout, json_eval_response(
-					format::json::value::null(), er,
-					state_value(re)));
+				format::json::write_line(json_eval_response(
+					jt::_null(), er, state_value(re)), cout);
 				return er.status == cmd_status::error ? 1 : 0;
 			}
 			return tgf_json_loop(re, cin, cout, tgf_json_max_line,
@@ -2187,33 +1572,20 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 			re.flush_report();
 			return ret;
 		};
-		auto run_legacy = [&] {
-			repl<tgf_repl_evaluator> r(re, "tgf> ", ".tgf_history");
-			re.set_repl(r);
-			return r.run();
-		};
-		auto run_default = [&] {
-#ifdef TAU_PARSER_HAS_FTXUI
-			repl_ftxui<tgf_repl_evaluator> rftx(
-				re, "tgf> ", ".tgf_history");
-			return rftx.run(); // ctor sets re.r_ftx
-#else
-			// FTXUI not available: silently fall back to legacy REPL
-			return run_legacy();
-#endif
-		};
-
 		if (eval.size())
 			return with_report_flush([&] {
 				return re.eval(eval).value_or(0);
 			});
-		if (opts.get<bool>("legacy-repl"))
-			return with_report_flush(run_legacy);
-		return with_report_flush(run_default);
+		return with_report_flush([&] {
+			auto run = run_repl(re, opts.get<bool>("legacy-repl"),
+				re.history);
+			re.print_report(run.report());
+			return run.has_value() ? run.value() : 1;
+		});
 	}
 
-	if (command == "parse") {
-		using format::json::value;
+	if (is(tgf_command::parse)) {
+		bintree<format::json::node>::gc_pause pause;
 		const bool json = opts.get<bool>("json");
 		string infile = opts.get<string>("input");
 		string inexp  = opts.get<string>("input-expression");
@@ -2222,56 +1594,43 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 				"use either --input or --input-expression, not "
 				"both");
 		if (json) {
-			value data = value::object();
-			string text;
-			if (infile.size())
-				if (infile == "-")
-					data = re.parse(cin, text);
-				else
-					data = re.parse(infile, text);
-			else
-				data = re.parse(inexp.c_str(), inexp.size(),
-					text);
+			tref data = nullptr;
+			if (infile == "-") data = re.parse(cin);
+			else if (infile.size()) data = re.parse(infile);
+			else data = re.parse(inexp.c_str(), inexp.size());
 			if (opts.get<bool>("grammar")) {
 				string start = re.start_symbol();
-				auto ig = value::object();
-				ig.set("start", value::string(start));
-				auto prods = value::array();
-				auto pids = value::array();
-				for (size_t p : re.g().reachable_productions(
-						re.g().nt(start))) {
-					prods.push_back(value::string(
-						re.production_string(p)));
-					pids.push_back(re.production_id_entry(p));
-				}
-				ig.set("productions", std::move(prods));
-				ig.set("production_ids", std::move(pids));
-				data.set("internal_grammar", std::move(ig));
+				auto prods = re.g().reachable_productions(
+					re.g().nt(start));
+				data = jt::set_member(data, tp::internal_grammar,
+					re.productions_value(tp::start, start, prods));
 			}
 			if (opts.get<bool>("measure"))
-				data.set("bintree_totals",
+				data = jt::set_member(data, "bintree_totals",
 					bintree_process_totals_value());
 			auto rep = re.take_report();
 			cmd_status st = rep.has_error()
 				? cmd_status::error : cmd_status::ok;
-			json_write_line(cout,
-				json_result_response(st, "parse", data,
-					state_value(re), rep));
+			format::json::write_line(json_result_response(st,
+				tgf_command_spec(tgf_command::parse).name, data,
+				state_value(re), rep), cout);
 			return st == cmd_status::error ? 1 : 0;
 		}
 		if (opts.get<bool>("grammar")) re.eval("i");
-		string text;
-		if (infile.size())
-			if (infile == "-")
-				re.parse(cin, text);
-			else
-				re.parse(infile, text);
-		else
-			re.parse(inexp.c_str(), inexp.size(), text);
-		cout << text;
-		re.flush_report();
+		cmd_result parse_result;
+		parse_result.cmd = tgf_repl_evaluator_base::name_of(
+			tgf_repl_parser::parse_cmd);
+		tref data = nullptr;
+		if (infile == "-") data = re.parse(cin);
+		else if (infile.size()) data = re.parse(infile);
+		else data = re.parse(inexp.c_str(), inexp.size());
+		parse_result.data = jt::geth(data);
+		re.render_text(parse_result, cout);
+		// A failed parse leaves its error in the report, as in --json.
+		auto rep = re.take_report();
+		tgf_repl_evaluator_base::print_report(rep, false, TC);
 		if (opts.get<bool>("measure")) print_bintree_process_totals();
-		return re.has_grammar() ? 0 : 1;
+		return rep.has_error() || !re.has_grammar() ? 1 : 0;
 	}
 	return 0;
 }
@@ -2306,7 +1665,8 @@ static int run_tool(int argc, char** argv, const args_config& cfg,
 	auto parsed = env_ok ? opts.parse_args(argc, argv, cfg)
 		: diagnostics::result<parsed_args>{};
 	if (env_ok) rep.append(parsed.report());
-	if (!rep.nodes().empty()) print_diagnostics_report(rep, false);
+	if (!rep.nodes().empty())
+		tgf_repl_evaluator_base::print_report(rep, false, TC);
 	if (!env_ok || !parsed.has_value()) return 1;
 	parsed_args args = std::move(parsed).value();
 
@@ -2322,7 +1682,8 @@ static int run_tool(int argc, char** argv, const args_config& cfg,
 		args.inputs.erase(args.inputs.begin());
 	// A server keeps the bytes it loaded, so a session and a reload see
 	// the bytes of the load, not a later file change.
-	if (args.command == "serve") re.make_grammar_source_backed();
+	if (args.command == tgf_command_spec(tgf_command::serve).name)
+		re.make_grammar_source_backed();
 	return run_command(args, tool, re);
 }
 
@@ -2334,10 +1695,11 @@ int tgf_specialized_run(int argc, char** argv,
 	const string grammar_source = grammar_source_c ? grammar_source_c : "";
 	const string tgf_label = display_name ? display_name : "<compiled>";
 	if (auto r = declare_tgf_options(idni::options()); r.has_error())
-		return print_diagnostics_report(r.report(), false), 1;
+		return tgf_repl_evaluator_base::print_report(r.report(), false,
+			TC), 1;
 	tgf_tool tool;
 	if (!tool.report.nodes().empty())
-		print_diagnostics_report(tool.report, false);
+		tgf_repl_evaluator_base::print_report(tool.report, false, TC);
 	if (tool.report.has_error()) return 1;
 
 	args_config cfg = tgf_args_config;
@@ -2351,10 +1713,11 @@ int tgf_specialized_run(int argc, char** argv,
 
 int tgf_run(int argc, char** argv) {
 	if (auto r = declare_tgf_options(idni::options()); r.has_error())
-		return print_diagnostics_report(r.report(), false), 1;
+		return tgf_repl_evaluator_base::print_report(r.report(), false,
+			TC), 1;
 	tgf_tool tool;
 	if (!tool.report.nodes().empty())
-		print_diagnostics_report(tool.report, false);
+		tgf_repl_evaluator_base::print_report(tool.report, false, TC);
 	if (tool.report.has_error()) return 1;
 
 	// The first argument names the grammar file unless it is a command

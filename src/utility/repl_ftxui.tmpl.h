@@ -9,6 +9,8 @@
 #include <cctype>
 #include <chrono>
 #include <concepts>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <mutex>
@@ -231,17 +233,19 @@ static inline size_t visible_width(const std::string& s) {
 
 template <typename evaluator_t>
 repl_ftxui<evaluator_t>::repl_ftxui(evaluator_t& re, std::string prompt,
-                                    std::string history_file)
+                                    const repl_history_policy& history)
         : re_(re),
           eval_widget_(re),
           prompt_(std::move(prompt)),
-          history_(std::move(history_file)) {
-	re_.r_ftx = this; // link evaluator to this repl
+          history_(history) {
+	link_front(re_, this, [this](auto& e) { e.r_ftx = this; });
 }
 
 template <typename evaluator_t>
-void repl_ftxui<evaluator_t>::store_history(const std::string& s) {
-	history_.store(s);
+diagnostics::result<void> repl_ftxui<evaluator_t>::store_history(
+	const std::string& s)
+{
+	return history_.store(s);
 }
 
 template <typename evaluator_t>
@@ -279,7 +283,7 @@ void repl_ftxui<evaluator_t>::history_last() {
 }
 
 template <typename evaluator_t>
-int repl_ftxui<evaluator_t>::run() {
+diagnostics::result<int> repl_ftxui<evaluator_t>::run() {
 #ifdef __EMSCRIPTEN__
 	return run_interactive();
 #else
@@ -288,8 +292,9 @@ int repl_ftxui<evaluator_t>::run() {
 }
 
 template <typename evaluator_t>
-int repl_ftxui<evaluator_t>::run_pipe() {
+diagnostics::result<int> repl_ftxui<evaluator_t>::run_pipe() {
 	using namespace std;
+	diagnostics::result<int> res;
 	re_.reprompt(); // populate prompt_
 	string acc, line;
 	bool first_line = true;
@@ -305,24 +310,29 @@ int repl_ftxui<evaluator_t>::run_pipe() {
 		cout << line << "\n";
 		string full = acc.empty() ? line : acc + "\n" + line;
 		if (full.empty()) continue;
-		int ret = re_.eval(full).value_or(0);
+		int ret = 0;
+		{
+			repl_stop_signal::scope stop;
+			ret = re_.eval(full).value_or(0);
+		}
 		if (ret == 2) {
 			acc = std::move(full);
 			cout << continuation_prompt_;
 			cout.flush();
 			continue;
 		} // incomplete
-		store_history(full); // store on ok and quit (matches repl<>)
+		// store on ok and quit (matches repl<>)
+		res.merge(store_history(full));
 		acc.clear();
 		if (ret == 1) break;
 		cout << prompt_;
 		cout.flush();
 	}
-	return 0;
+	return res.with_value(0);
 }
 
 template <typename evaluator_t>
-int repl_ftxui<evaluator_t>::run_interactive() {
+diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 	using namespace ftxui;
 
 	auto screen = ScreenInteractive::TerminalOutput();
@@ -406,6 +416,7 @@ int repl_ftxui<evaluator_t>::run_interactive() {
 	Component root = CatchEvent(line, [&](Event e) {
 		if (eval_widget_.active()) {
 			if (e == Event::Custom) eval_widget_.handle_custom_event();
+			else if (e == Event::CtrlC) eval_widget_.request_stop();
 			return true;
 		}
 		// Single-key hook: let the evaluator claim a keypress (e.g. a
@@ -501,7 +512,10 @@ int repl_ftxui<evaluator_t>::run_interactive() {
 	screen.Loop(root);
 	eval_widget_.shutdown();
 	screen_ = nullptr;
-	return 0;
+	diagnostics::result<int> res;
+	res.report().append(std::move(history_report_));
+	history_report_ = {};
+	return res.with_value(0);
 }
 
 template <typename evaluator_t>
@@ -535,6 +549,7 @@ void repl_eval_widget<evaluator_t>::start(ftxui::ScreenInteractive* screen,
 	allow_incomplete_ = allow_incomplete;
 	completion_ = std::move(completion);
 	result_ = 0;
+	stop_requested_.store(false, std::memory_order_relaxed);
 	spinner_frame_ = 0;
 	started_ = std::chrono::steady_clock::now();
 	done_.store(false, std::memory_order_relaxed);
@@ -558,8 +573,7 @@ void repl_eval_widget<evaluator_t>::start(ftxui::ScreenInteractive* screen,
 	ticker_ = std::thread([this] {
 		while (ticker_running_.load(std::memory_order_relaxed)) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			if (ticker_running_.load(std::memory_order_relaxed) && screen_)
-				screen_->PostEvent(ftxui::Event::Custom);
+			post_event(screen_, true);
 		}
 	});
 	// the evaluator reads and sets the options of the thread that runs
@@ -570,7 +584,7 @@ void repl_eval_widget<evaluator_t>::start(ftxui::ScreenInteractive* screen,
 		err_tsb_->set_routed_thread(std::this_thread::get_id());
 		result_ = evaluator_.eval(text_).value_or(0);
 		done_.store(true, std::memory_order_release);
-		if (screen_) screen_->PostEvent(ftxui::Event::Custom);
+		post_event(screen_);
 	});
 }
 
@@ -578,8 +592,10 @@ template <typename evaluator_t>
 void repl_eval_widget<evaluator_t>::handle_custom_event() {
 	if (!active()) return;
 	++spinner_frame_;
-	if (clear_requested_.exchange(false))
+	if (clear_requested_.exchange(false)) {
+		std::lock_guard<std::mutex> lock(screen_io_mutex_);
 		screen_->WithRestoredIO([] { term::clear(); })();
+	}
 	if (done_.load(std::memory_order_acquire)) finish();
 }
 
@@ -595,6 +611,7 @@ void repl_eval_widget<evaluator_t>::finish() {
 	out_tsb_.reset();
 	err_tsb_.reset();
 	stream_lock_.unlock();
+	stop_requested_.store(false, std::memory_order_relaxed);
 	active_.store(false, std::memory_order_relaxed);
 	if (completion_)
 		completion_(result_, text_, cursor_, store_, allow_incomplete_);
@@ -624,6 +641,7 @@ void repl_eval_widget<evaluator_t>::drain_output(bool flush_partial) {
 	if (ready.empty()) return;
 	if (flush_partial && ready.back().second.back() != '\n')
 		ready.back().second += '\n';
+	std::lock_guard<std::mutex> lock(screen_io_mutex_);
 	screen_->WithRestoredIO([&] {
 		// Clears rows the previous frame drew below the cursor, not just the current line.
 		std::cout << "\r\033[J";
@@ -638,10 +656,68 @@ void repl_eval_widget<evaluator_t>::drain_output(bool flush_partial) {
 }
 
 template <typename evaluator_t>
+void repl_eval_widget<evaluator_t>::post_and_wait(
+	const std::function<void()>& task)
+{
+	std::promise<void> done;
+	std::future<void> finished = done.get_future();
+	{
+		std::lock_guard<std::mutex> lock(screen_io_mutex_);
+		ticker_paused_.store(true, std::memory_order_relaxed);
+		// The FTXUI senders and its exit stack are not thread safe, so
+		// only the loop thread may uninstall and install the screen.
+		screen_->Post([&task, &done] {
+			task();
+			done.set_value();
+		});
+	}
+	finished.wait();
+	ticker_paused_.store(false, std::memory_order_relaxed);
+}
+
+template <typename evaluator_t>
+void repl_eval_widget<evaluator_t>::run_on_loop(
+	const std::function<void()>& fn)
+{
+	post_and_wait([this, &fn] {
+		drain_output(true);
+		fn();
+	});
+}
+
+template <typename evaluator_t>
+void repl_eval_widget<evaluator_t>::post_event(
+	ftxui::ScreenInteractive* screen, bool from_ticker)
+{
+	// The loop thread resets the sender that PostEvent reads in each restore.
+	std::lock_guard<std::mutex> lock(screen_io_mutex_);
+	if (from_ticker && (!ticker_running_.load(std::memory_order_relaxed)
+		|| ticker_paused_.load(std::memory_order_relaxed))) return;
+	if (screen) screen->PostEvent(ftxui::Event::Custom);
+}
+
+template <typename evaluator_t>
+void repl_eval_widget<evaluator_t>::request_redraw(
+	ftxui::ScreenInteractive* screen)
+{
+	post_event(screen);
+}
+
+template <typename evaluator_t>
+void repl_eval_widget<evaluator_t>::request_stop() {
+	if (active()) stop_requested_.store(true, std::memory_order_relaxed);
+}
+
+template <typename evaluator_t>
+bool repl_eval_widget<evaluator_t>::stop_requested() const {
+	return stop_requested_.load(std::memory_order_relaxed);
+}
+
+template <typename evaluator_t>
 void repl_eval_widget<evaluator_t>::request_clear() {
 	if (!active()) return;
 	clear_requested_.store(true, std::memory_order_relaxed);
-	if (screen_) screen_->PostEvent(ftxui::Event::Custom);
+	post_event(screen_);
 }
 
 template <typename evaluator_t>
@@ -670,7 +746,8 @@ void repl_ftxui<evaluator_t>::apply_eval_result(int result,
 		input_text_.insert(cp, 1, '\n');
 		cursor_pos_ = static_cast<int>(cp) + 1;
 	} else {
-		if (store) store_history(text);
+		if (store)
+			history_report_.append(std::move(store_history(text)).report());
 		clear_input();
 	}
 	if (result == 1) screen_->Exit();
@@ -683,7 +760,7 @@ void repl_ftxui<evaluator_t>::set_prompt(const std::string& p) {
 		std::lock_guard<std::mutex> lock(prompt_mutex());
 		prompt_ = p;
 	}
-	if (screen_) screen_->PostEvent(ftxui::Event::Custom); // request redraw
+	eval_widget_.request_redraw(screen_);
 }
 
 template <typename evaluator_t>
@@ -692,7 +769,7 @@ void repl_ftxui<evaluator_t>::set_continuation_prompt(const std::string& p) {
 		std::lock_guard<std::mutex> lock(prompt_mutex());
 		continuation_prompt_ = p;
 	}
-	if (screen_) screen_->PostEvent(ftxui::Event::Custom); // request redraw
+	eval_widget_.request_redraw(screen_);
 }
 
 template <typename evaluator_t>
@@ -714,6 +791,78 @@ void repl_ftxui<evaluator_t>::clear() {
 		return;
 	}
 	screen_->WithRestoredIO([] { term::clear(); })();
+}
+
+// A modal dialog below the last output: @p content draws the inside of
+// the box, @p key takes every key and returns true to close. The box needs
+// no alternate screen, which some terminals lack, and its rows clear at the
+// end, so the prompt comes back to its row.
+inline void run_screen_dialog(const std::function<ftxui::Element()>& content,
+	const std::function<bool(const ftxui::Event&)>& key)
+{
+	using namespace ftxui;
+	auto screen = ScreenInteractive::TerminalOutput();
+	screen.TrackMouse(false);
+	screen.ForceHandleCtrlC(false);
+	Component box = Renderer([&] { return content() | border | center; });
+	Component root = CatchEvent(box, [&](Event e) {
+		if (key(e)) screen.Exit();
+		return true;
+	});
+	screen.Loop(root);
+}
+
+template <typename evaluator_t>
+bool repl_ftxui<evaluator_t>::stop_requested() {
+	if (!screen_) return repl_stop_signal::requested();
+	return eval_widget_.stop_requested();
+}
+
+// The dialog of ask_yes_no.
+inline diagnostics::result<bool> ask_yes_no_in_dialog(
+	const std::string& prompt)
+{
+	using namespace ftxui;
+	diagnostics::result<bool> r;
+	std::optional<bool> answer;
+	bool yes_selected = false;
+	auto button = [](const char* label, bool selected) {
+		Element b = text(label);
+		return selected ? b | inverted : b;
+	};
+	run_screen_dialog([&] {
+		return vbox({ text(prompt),
+			hbox({ button("[ Yes ]", yes_selected), text(" "),
+				button("[ No ]", !yes_selected) }) });
+	}, [&](const Event& e) {
+		if (e == Event::Character('y') || e == Event::Character('Y'))
+			return answer = true, true;
+		if (e == Event::Character('n') || e == Event::Character('N'))
+			return answer = false, true;
+		if (e == Event::Return) return answer = yes_selected, true;
+		if (e == Event::Escape || e == Event::CtrlC) return true;
+		if (e == Event::ArrowLeft || e == Event::ArrowRight
+				|| e == Event::Tab || e == Event::TabReverse)
+			yes_selected = !yes_selected;
+		return false;
+	});
+	if (!answer) return r.with_error(diagnostics::code::io_error,
+		parser_strings::messages::answer_cancelled);
+	return r.with_value(*answer);
+}
+
+template <typename evaluator_t>
+diagnostics::result<bool> repl_ftxui<evaluator_t>::ask_yes_no(
+	const std::string& prompt)
+{
+	if (!screen_) return read_yes_no(prompt);
+	diagnostics::result<bool> r;
+	auto ask = [&] { r = ask_yes_no_in_dialog(prompt); };
+	// The nested loop of the dialog suspends this screen itself, so the
+	// terminal must not be restored around it.
+	if (eval_widget_.active()) eval_widget_.run_on_loop(ask);
+	else ask();
+	return r;
 }
 
 } // namespace idni

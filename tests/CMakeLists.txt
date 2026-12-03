@@ -126,6 +126,8 @@ set(DOCTESTS
 	json
 	measure
 	repl_history
+	repl_evaluator_base
+	repl_json
 	tree
 	tree_traversal1
 	tree_traversal2
@@ -247,6 +249,15 @@ foreach(X IN LISTS DOCTESTS)
 			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
 			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
 	endif()
+	# the generic REPL base runs on the tgf REPL parser
+	if(${N} STREQUAL "doctest_repl_evaluator_base" AND NOT EMSCRIPTEN
+			AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
+		target_sources(${N} PRIVATE
+			"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp")
+		set_source_files_properties(
+			"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp"
+			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+	endif()
 	if(${N} STREQUAL "doctest_tgf_cli" AND NOT EMSCRIPTEN)
 		if(TARGET tgf_cli_core)
 			# the core library owns the generated parsers
@@ -321,6 +332,10 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/ftxui_repl_pipe_continuation.sh"
 				${CMAKE_CROSSCOMPILING_EMULATOR}
 				$<TARGET_FILE:repl_ftxui_async_fixture>)
+		add_test(NAME plain_repl_pipe_order
+			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/plain_repl_pipe_order.sh"
+				${CMAKE_CROSSCOMPILING_EMULATOR}
+				$<TARGET_FILE:repl_ftxui_async_fixture>)
 	endif()
 	# Runs `tgf repl` vs `tgf repl -x` over identical scripted input and
 	# asserts identical .tgf_history. See ftxui_repl_parity.sh.
@@ -330,6 +345,13 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 				$<TARGET_FILE:tgf>
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ambig.tgf")
 	endif()
+endif()
+
+if(TARGET tgf AND NOT CMAKE_HOST_WIN32)
+	add_test(NAME tgf_repl_prompt
+		COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_repl_prompt.sh"
+			${CMAKE_CROSSCOMPILING_EMULATOR}
+			$<TARGET_FILE:tgf>)
 endif()
 
 # WASM parity test - compare native tgf output against tgf.js (Node.js)

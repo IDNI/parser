@@ -15,13 +15,10 @@
 
 #include "utility/diagnostics.h"
 #include "utility/options.h"
-#include "utility/repl.h"
-#include "utility/term_colors.h"
-#ifdef TAU_PARSER_HAS_FTXUI
-#include "../utility/repl_ftxui.h"
-#endif
+#include "utility/repl_json.h"
 #include "format/json/json.h"
 #include "tgf_repl_parser.generated.h"
+#include "tgf_repl_evaluator_base.h"
 #include "tgf_cli_options.h"
 
 namespace idni {
@@ -32,29 +29,6 @@ int tgf_run(int argc, char** argv);
 /// The main of the tgf program. Only main calls it, because on Windows it
 /// reads the arguments from the command line of the process.
 int tgf_main(int argc, char** argv);
-
-/// Status of one command, or of one request text as a whole.
-enum class cmd_status { ok, error, incomplete, quit };
-
-/// Symbolic name of @p s: "ok", "error", "incomplete" or "quit".
-const char* cmd_status_name(cmd_status s);
-
-/// Result of one statement.
-struct cmd_result {
-	std::string cmd;                        // long name: "set", "parse file"
-	cmd_status status = cmd_status::ok;
-	format::json::value data = format::json::value::object();
-	std::string text;   // text mode only: colored output of parse,
-			    // internal-grammar and unreachable
-	diagnostics::report report;
-};
-
-/// Result of one request text (one or more statements).
-struct eval_result {
-	cmd_status status = cmd_status::ok;
-	std::vector<cmd_result> results;
-	diagnostics::report report;   // errors in the command text itself
-};
 
 /// The options of tgf_repl_evaluator::options.
 inline const option_set tgf_repl_option_set = { .options = {
@@ -71,37 +45,15 @@ inline const option_set tgf_repl_option_set = { .options = {
 	{ "json", "cli", false, "print and read JSON", {} },
 } };
 
-struct tgf_repl_evaluator {
-	friend struct repl<tgf_repl_evaluator>;
-#ifdef TAU_PARSER_HAS_FTXUI
-	friend struct repl_ftxui<tgf_repl_evaluator>;
-#endif
-
+/// The evaluator of repl<> and repl_ftxui<> that runs each statement on a
+/// grammar it loads itself.
+struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	using parser_type = tgf_repl_parser::parser_type;
 	using char_type = parser_type::char_type;
 	using terminal_type = parser_type::terminal_type;
 	using nonterminals_type = nonterminals<char_type, terminal_type>;
 	using grammar_type = parser_type::grammar_type;
 	using tree = tgf_repl_parser::tree;
-	using trv  = tree::traverser;
-
-	struct options {
-		options() = default;
-
-		bool status             = true;
-		bool continue_on_eof    = true;
-		bool colors             = true;
-		bool print_input        = false;
-		bool print_terminals    = true;
-		bool print_graphs       = true;
-		bool print_ambiguity    = true;
-		bool tml_rules          = false;
-		bool tml_facts          = false;
-		/// Print and read JSON: no colors, no output on cout or cerr.
-		bool json               = false;
-		/// True when the evaluator refuses commands that read a file path.
-		bool no_server_paths    = false;
-	};
 
 	explicit tgf_repl_evaluator(std::string tgf_file);
 	tgf_repl_evaluator(std::string tgf_file, options opt);
@@ -156,10 +108,6 @@ struct tgf_repl_evaluator {
 	/// colors, no file paths, and the given session id.
 	void begin_server_session(const std::string& id);
 
-	/// Move the pending report out and clear it. The JSON front end uses
-	/// it for the hello line, which carries the grammar-load report.
-	diagnostics::report take_report();
-
 	/// True when the option @p name exists and a REPL and a session see
 	/// it: its owner is one of tgf_session_owners.
 	[[nodiscard]] bool session_option(std::string_view name) const;
@@ -174,57 +122,44 @@ struct tgf_repl_evaluator {
 	/// bytes of the load, not a later change of the file.
 	bool load_file_source(const std::string& filename);
 	/// Data of the load command from source text: {"grammar", "loaded"}.
-	format::json::value load_source_data(const std::string& name,
+	tref load_source_data(const std::string& name,
 		const std::string& text);
 	/// Data of the reload command for a grammar loaded from source text.
-	format::json::value reload_source_data();
-
-	void flush_report();
-	void set_repl(repl<tgf_repl_evaluator>& r_);
-	void reprompt();
+	tref reload_source_data();
 
 	/// Run one statement and return its data. Writes nothing to cout or
 	/// cerr; errors and warnings go into the returned report.
 	cmd_result run(const trv& n);
-	/// Run one request text. @p each runs after each statement, so the
-	/// text REPL prints and flushes in the current order.
-	eval_result run(const std::string& src,
-		const std::function<void(cmd_result&)>& each = {});
-
-	/// Render @p r as text. Success output is byte-identical to REPL text.
-	void render_text(const cmd_result& r, std::ostream& os) const;
-
-	idni::diagnostics::result<int> eval(const std::string& src);
+	/// Run one request text and return the data of each statement.
+	eval_result run(const std::string& src);
 
 	/// Every session option and its value as one object, in the order
 	/// of the declaration.
-	format::json::value option_values() const;
+	tref option_values() const;
 
-	format::json::value parsed(parser_type::result& r, std::string& text);
-	format::json::value parse(const char* input, size_t size,
-		std::string& text);
-	format::json::value parse(std::istream& instream, std::string& text);
-	format::json::value parse(const std::string& infile,
-		std::string& text);
+	tref parsed(parser_type::result& r);
+	tref parse(const char* input, size_t size);
+	tref parse(std::istream& instream);
+	tref parse(const std::string& infile);
 
 	/// Data of get: the option @p name, or every option when it is empty.
-	format::json::value get_cmd(std::string_view name);
+	tref get_cmd(std::string_view name);
 	/// Data of set: write the text @p text to the option @p name.
-	format::json::value set_cmd(std::string_view name,
+	tref set_cmd(std::string_view name,
 		std::string_view text);
 	/// Data of set: write @p v to the option @p name.
-	format::json::value set_option(std::string_view name,
+	tref set_option(std::string_view name,
 		idni::option_value v);
 	/// Data of add or delete: the entries of the list text @p text.
-	format::json::value list_cmd(std::string_view name,
+	tref list_cmd(std::string_view name,
 		std::string_view text, bool add);
 	/// Data of add or delete: add @p entries to the list option @p name,
 	/// or remove them.
-	format::json::value edit_option_list(std::string_view name,
+	tref edit_option_list(std::string_view name,
 		const idni::option_list& entries, bool add);
 	/// Data of toggle, enable and disable: the flag @p name gets
 	/// @p update of its value.
-	format::json::value flag_cmd(std::string_view name,
+	tref flag_cmd(std::string_view name,
 		const std::function<bool(bool)>& update);
 	/// True when @p name is a session option of the kind @p kind, or of
 	/// any kind without one. Else an error goes to report.
@@ -250,9 +185,6 @@ struct tgf_repl_evaluator {
 	/// repository. An error goes to report.
 	void write_argv_values();
 
-	std::ostream& pretty_print(std::ostream& os, tref n,
-		std::set<size_t> skip, bool nulls, size_t l);
-
 	std::string nt_name(size_t id) const;
 
 	/// One string for the production at index @p p, with no colors and
@@ -261,10 +193,13 @@ struct tgf_repl_evaluator {
 	/// One entry of the production_ids array that parallels a
 	/// productions array: index, head id, conjunct literal ids, guard
 	/// and conjunctive.
-	format::json::value production_id_entry(size_t p) const;
+	tref production_id_entry(size_t p) const;
+	/// The {key: @p symbol, "productions", "production_ids"} data of the
+	/// productions @p ps.
+	tref productions_value(const char* key,
+		const std::string& symbol, const std::set<size_t>& ps) const;
 
 private:
-	options opt;
 	bool fixed_grammar = false;
 	bool grammar_loaded = false;
 	/// True when the options of tgf_repl_option_set are bound to opt.
@@ -273,13 +208,6 @@ private:
 	bool grammar_from_source = false;
 	std::string tgf_filename;
 	std::string grammar_source;
-
-	repl<tgf_repl_evaluator>* r = nullptr;
-#ifdef TAU_PARSER_HAS_FTXUI
-	repl_ftxui<tgf_repl_evaluator>* r_ftx = nullptr;
-#endif
-	term::colors TC;
-	idni::diagnostics::report report;
 
 	std::unique_ptr<nonterminals_type> owned_nts;
 	std::unique_ptr<grammar_type> owned_g;
@@ -294,8 +222,15 @@ private:
 	/// Report "server path" and return false when paths are forbidden.
 	bool paths_allowed();
 	/// Data of the load and reload commands: {"grammar", "loaded"}.
-	format::json::value reload_data(const std::string& new_tgf_file);
-	void print_source(std::ostream& os) const;
+	tref reload_data(const std::string& new_tgf_file);
+	/// The {"grammar", "loaded"} data of a load of @p name.
+	tref load_answer(bool loaded,
+		const std::string& name) const;
+
+	tref state() const override;
+	cmd_result run_statement(const trv& s) override;
+	void on_parsed(tgf_repl_parser::result& r) override;
+	void end_answer() override;
 };
 
 /// Specialized parser entry point (compiled-in grammar; no load/reload)
@@ -307,7 +242,7 @@ int tgf_specialized_run(int argc, char** argv,
 /// Run the JSON request loop on @p in until end of input or a quit
 /// request. With @p init_stdin, one init line is read first and applied
 /// before the first hello. @p extra is appended to the first hello report.
-inline constexpr size_t tgf_json_max_line = 16u * 1024 * 1024;
+inline constexpr size_t tgf_json_max_line = repl_json_max_line;
 int tgf_json_loop(tgf_repl_evaluator& re, std::istream& in,
 	std::ostream& out, size_t max_line = tgf_json_max_line,
 	bool init_stdin = false,
@@ -317,40 +252,19 @@ int tgf_json_loop(tgf_repl_evaluator& re, std::istream& in,
 void json_write_line(std::ostream& os, const format::json::value& v);
 
 /// The {"grammar","start"} state object that every response carries.
-format::json::value state_value(const tgf_repl_evaluator& re);
-
-/// Print @p report the way the text REPL does. With @p json true, print it
-/// as one JSON line (with the code names when @p print_names is true).
-/// Otherwise route errors and warnings to stderr and info to stdout, which
-/// is @ref diagnostics::report::print. The client of `tgf serve` rebuilds a
-/// report from its JSON and calls this too, so both print the same text.
-void print_diagnostics_report(const diagnostics::report& report,
-	bool json, bool print_names = true);
-
-/// Text of one command result from its data only. The local REPL and the
-/// remote evaluator of `tgf connect` share it, so the remote text matches
-/// the local text.
-void render_command_text(const cmd_result& r, std::ostream& os,
-	const term::colors& TC,
-	const std::set<size_t>* char_classes = nullptr);
+tref state_value(const tgf_repl_evaluator& re);
 
 /// One structured JSON request for one parsed REPL statement. A `load`
 /// carries the field `file` and a `parse file` keeps that command name;
 /// the client of `tgf serve` reads the file and rewrites both.
-format::json::value statement_request(const tgf_repl_evaluator::trv& n);
+tref statement_request(const tgf_repl_evaluator::trv& n);
 
-/// Response of one eval request: {"id","status","results":[...],
-/// "state":{...},"report"}.
-format::json::value json_eval_response(const format::json::value& id,
-	const eval_result& er, const format::json::value& state);
-
-/// Response of one one-shot CLI command: {"cmd","status","result",
-/// "state":{...},"report"}.
-format::json::value json_result_response(cmd_status status,
-	const std::string& cmd,
-	const format::json::value& result,
-	const format::json::value& state,
-	const diagnostics::report& report);
+/// The JSON form of an option value: a bool, a number, a string or an
+/// array of strings.
+tref build_option(const option_value& v);
+/// The option value of the JSON @p v. Nothing for another kind, a
+/// negative number, a fraction or a number over 2^53 or the largest size_t.
+std::optional<option_value> option_of(tref v);
 
 } // namespace idni
 

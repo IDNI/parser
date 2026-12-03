@@ -11,6 +11,10 @@
 #include <sstream>
 #include <filesystem>
 
+#include "repl_history_policy.h"
+#include "filesystem.h"
+#include "../parser_strings.h"
+
 namespace idni {
 
 // REPL command history with line-delimited file persistence. Each entry is
@@ -20,24 +24,29 @@ namespace idni {
 // display via std::optional (nullopt = no change, value = set input, empty
 // value = clear input).
 struct repl_history {
-	explicit repl_history(std::string file_path = ".repl_history")
-		: file_path_(std::move(file_path)) { load(); }
+	explicit repl_history(repl_history_policy policy = {})
+		: policy_(std::move(policy)) { load(); }
 
 	bool   empty() const { return entries_.empty(); }
 	size_t size()  const { return entries_.size(); }
 
 	// Append `s` (deduplicated against the most recent entry) and persist
-	// it to the file. Resets the navigation cursor to the end.
-	void store(const std::string& s) {
+	// it to the file, unless the policy drops it. Resets the navigation
+	// cursor to the end. The report holds a failed write of the file.
+	diagnostics::result<void> store(const std::string& s) {
+		diagnostics::result<void> r;
 		stash_.reset();
-		if (!entries_.empty() && entries_.back() == s) {
+		if ((policy_.keep && !policy_.keep(s))
+			|| (!entries_.empty() && entries_.back() == s))
+		{
 			hpos_ = entries_.size();
-			return;
+			return r.with_value();
 		}
 		entries_.push_back(s);
 		hpos_ = entries_.size();
-		std::ofstream f(file_path_, std::ios::app);
-		if (f) f << escape(s) << '\n';
+		if (policy_.file.empty()) return r.with_value();
+		r.merge(append_line(s));
+		return r.with_value();
 	}
 
 	// Previous entry (↑). `current` is the live edit buffer; stepping up
@@ -73,9 +82,35 @@ struct repl_history {
 	}
 
 private:
+	// The command ran, so a lost history line is a warning. It names the
+	// file and the system error number of the failed open.
+	diagnostics::result<void> append_line(const std::string& s) {
+		using label = parser_strings::label;
+		diagnostics::result<void> r;
+		auto lost = [&r, this](std::optional<int64_t> err) {
+			if (err) r.warning(parser_strings::messages::cannot_write_file,
+				{ { label::path, policy_.file },
+				  { label::error_number, static_cast<int_t>(*err) } });
+			else r.warning(parser_strings::messages::cannot_write_file,
+				{ { label::path, policy_.file } });
+			return r.with_value();
+		};
+		// The file gets 0600 on POSIX, also when it exists with a wider
+		// mode, so no other user reads it.
+		auto opened = fs::open_private_append(fs::to_path(policy_.file));
+		if (!opened.has_value())
+			return lost(opened.report().error_attr(label::error_number));
+		fs::file_ostream f = std::move(opened).value();
+		f << escape(s) << '\n' << std::flush;
+		if (!f) return lost(std::nullopt);
+		return r.with_value();
+	}
 	void load() {
-		if (!std::filesystem::exists(file_path_)) return;
-		std::ifstream f(file_path_);
+		if (policy_.file.empty()) return;
+		const std::filesystem::path p(fs::to_path(policy_.file));
+		std::error_code ec;
+		if (!std::filesystem::exists(p, ec)) return;
+		std::ifstream f(p);
 		std::string line;
 		while (std::getline(f, line))
 			if (line.size()) entries_.push_back(unescape(line));
@@ -100,7 +135,7 @@ private:
 		return oss.str();
 	}
 
-	std::string                file_path_;
+	repl_history_policy        policy_;
 	std::vector<std::string>   entries_;
 	size_t                     hpos_ = 0; // navigation cursor, 0..size()
 	std::optional<std::string> stash_; // live edit buffer parked by prev()

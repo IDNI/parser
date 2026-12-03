@@ -139,6 +139,7 @@ inline void clear() { [[maybe_unused]] int result = std::system(
 
 #ifdef _WIN32
 inline std::deque<char> input_buffer;
+inline HANDLE input_buffer_handle = INVALID_HANDLE_VALUE;
 inline std::vector<char> translate_virtual_key(WORD vk, DWORD controlState) {
 	static std::map<WORD, std::vector<char>> vk_map = {
 		{ VK_HOME,       { 1 } },
@@ -172,6 +173,14 @@ inline std::ptrdiff_t in(char& c) {
 	if (n == -1) return -1;
 	return n;
 #else
+	// A redirect of stdin gives fd 0 a new handle, so read the current one.
+	const intptr_t os_handle = _get_osfhandle(_fileno(stdin));
+	if (os_handle == -1) return -1;
+	const HANDLE input = reinterpret_cast<HANDLE>(os_handle);
+	if (input != input_buffer_handle) {
+		input_buffer.clear();
+		input_buffer_handle = input;
+	}
 	if (!input_buffer.empty()) {
 		c = input_buffer.front();
 		input_buffer.pop_front();
@@ -181,7 +190,7 @@ inline std::ptrdiff_t in(char& c) {
 	DWORD read;
 	if (is_tty(stdin)) while (true) {
 		INPUT_RECORD record;
-		if (!ReadConsoleInput(hIn, &record, 1, &read) || read == 0)
+		if (!ReadConsoleInput(input, &record, 1, &read) || read == 0)
 			return 0;
 		if (record.EventType == KEY_EVENT
 			&& record.Event.KeyEvent.bKeyDown)
@@ -202,7 +211,7 @@ inline std::ptrdiff_t in(char& c) {
 		}
 	} else { // pipe or file input
 		char buffer[1024];
-		if (!ReadFile(hIn, buffer, sizeof(buffer) - 1, &read, NULL)
+		if (!ReadFile(input, buffer, sizeof(buffer) - 1, &read, NULL)
 			|| read == 0) return 0;
 		input_buffer.insert(input_buffer.end(), buffer, buffer + read);
 		c = input_buffer.front();
@@ -231,6 +240,8 @@ inline std::ptrdiff_t in(char* s, size_t l) {
 inline void out(const char* data, size_t size) {
 	// TODO (HIGH) handle write errors
 	if (size == 0) return;
+	// the text that an evaluator writes to std::cout comes before this text
+	std::cout.flush();
 #ifndef _WIN32
 	const ssize_t written = write(STDOUT_FILENO, data, size);
 	if (written < 0 || static_cast<size_t>(written) != size)

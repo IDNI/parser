@@ -25,7 +25,7 @@ where command can be one of:
 ```
 repl       runs REPL UI (this is a default command if no command provided)
 gen        generate a parser code
-parse      parse an input string, file or stdin
+parse      parse an input string, file or stdin, exit with 1 when it does not parse
 grammar    show information about grammar
 test       run tester (requires a .tgf.test file)
 ```
@@ -163,6 +163,8 @@ tgf <tgf file> parse [ <options> ]
 
 `parse -e` and `repl -e` take their value as typed: the tool does not trim it and does not read quotes or escapes in it.
 
+`parse` exits with `1` when the input does not parse or when no grammar is loaded. Else it exits with `0`. This is the same for `-e`, `-i <file>`, `-i -` (stdin) and `--json`, and for a specialized binary.
+
 Options for `grammar` command:
 ```
 tgf <tgf file> grammar [ <options> ]
@@ -278,12 +280,13 @@ l "csv.tgf"
 
 ### internal-grammar
 
-`internal-grammar` or `ig` or `i` prints internal grammar loaded into the parser. It prints all reachable productions from a starting symbol set by grammar, settings or it is `start` by default. If a symbol is provided, this command prints reachable productions from the provided symbol.
+`internal-grammar` or `igrammar` or `ig` or `i` prints internal grammar loaded into the parser. It prints all reachable productions from a starting symbol set by grammar, settings or it is `start` by default. If a symbol is provided, this command prints reachable productions from the provided symbol.
 
 Usage:
 ```
 # print internal grammar (reachable rules from starting symbol)
 internal-grammar
+igrammar
 ig
 i
 
@@ -330,12 +333,13 @@ p "4*5\n3-2"       # runs parser with input string: 4*5\n3-2
 
 ### parse file
 
-`parse file "filepath"` or `pf "filepath"` or `f "filepath"` runs parser with the content of the file as an input.
+`parse file "filepath"` or `parse_file "filepath"` or `pf "filepath"` or `f "filepath"` runs parser with the content of the file as an input.
 
 Usage:
 ```
 # runs parser with file input.txt content as an input
 parse file "input.txt"
+parse_file "input.txt"
 pf "input.txt"
 f "input.txt"
 ```

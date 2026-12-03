@@ -72,7 +72,12 @@ static std::string local_repl_text(const std::string& grammar,
 	tgf_repl_evaluator::options opt;
 	opt.json = false;
 	opt.colors = colors;
+	options_repository mine;
+	options_scope scope(mine);
 	tgf_repl_evaluator local(grammar, opt);
+	// the remote text has colors in a pipe too, so the user gives colors
+	if (colors)
+		REQUIRE(idni::options().set_text("colors", "true").has_value());
 	eval_result last;
 	for (const auto& src : srcs) {
 		last = local.run(src);
@@ -133,6 +138,14 @@ TEST_CASE("connect: grammar, load, parse, quit and attach again") {
 	CHECK(ir.value() == 0);
 	CHECK(sink.str() == local_repl_text(gpath,
 		{ "parse \"123\"", "internal-grammar" }, true));
+
+	sink.str("");
+	sink.clear();
+	auto ig = remote.eval("igrammar");
+	REQUIRE(ig.has_value());
+	CHECK(ig.value() == 0);
+	CHECK(sink.str() == local_repl_text(gpath,
+		{ "parse \"123\"", "igrammar" }, true));
 
 	sink.str("");
 	sink.clear();

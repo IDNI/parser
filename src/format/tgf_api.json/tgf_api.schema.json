@@ -11,6 +11,12 @@
 			"$ref": "#/$defs/listening_line"
 		},
 		{
+			"$ref": "#/$defs/test_case_line"
+		},
+		{
+			"$ref": "#/$defs/test_summary_line"
+		},
+		{
 			"$ref": "#/$defs/init_line"
 		},
 		{
@@ -1170,6 +1176,86 @@
 			],
 			"additionalProperties": false
 		},
+		"test_case_line": {
+			"type": "object",
+			"description": "One test item of tgf test --json.",
+			"properties": {
+				"test_case": {
+					"type": "object",
+					"properties": {
+						"file": {
+							"type": "string"
+						},
+						"matcher": {
+							"type": "string"
+						},
+						"input": {
+							"type": "string"
+						},
+						"passed": {
+							"type": "boolean"
+						},
+						"message": {
+							"type": "string",
+							"description": "OK, OK (negated) or the FAIL reason."
+						}
+					},
+					"required": [
+						"file",
+						"matcher",
+						"input",
+						"passed",
+						"message"
+					],
+					"additionalProperties": false
+				}
+			},
+			"required": [
+				"test_case"
+			],
+			"additionalProperties": false
+		},
+		"test_summary_line": {
+			"type": "object",
+			"description": "The last line of tgf test --json.",
+			"properties": {
+				"test_summary": {
+					"type": "object",
+					"properties": {
+						"files": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"passed": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"failed": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"ok": {
+							"type": "boolean",
+							"description": "False when a test failed or a test file could not be read or parsed."
+						},
+						"report": {
+							"$ref": "#/$defs/report"
+						}
+					},
+					"required": [
+						"files",
+						"passed",
+						"failed",
+						"ok"
+					],
+					"additionalProperties": false
+				}
+			},
+			"required": [
+				"test_summary"
+			],
+			"additionalProperties": false
+		},
 		"init_line": {
 			"type": "object",
 			"description": "The init line of a session child that runs repl --json --init-stdin, written by tgf serve.",
@@ -1298,7 +1384,7 @@
 				},
 				"cmd": {
 					"enum": [
-						"parse file",
+						"parse_file",
 						"load"
 					]
 				},
@@ -1408,7 +1494,7 @@
 				"cmd": {
 					"enum": [
 						"start",
-						"internal-grammar",
+						"igrammar",
 						"unreachable"
 					]
 				},
@@ -1526,7 +1612,7 @@
 				"cmd": {
 					"enum": [
 						"add",
-						"delete"
+						"del"
 					]
 				},
 				"option": {
@@ -1865,7 +1951,7 @@
 							"cmd": {
 								"enum": [
 									"parse",
-									"parse file"
+									"parse_file"
 								]
 							}
 						},
@@ -1904,7 +1990,7 @@
 					"if": {
 						"properties": {
 							"cmd": {
-								"const": "internal-grammar"
+								"const": "igrammar"
 							}
 						},
 						"required": [
@@ -2087,7 +2173,7 @@
 									"enable",
 									"disable",
 									"add",
-									"delete"
+									"del"
 								]
 							}
 						},
@@ -2108,9 +2194,9 @@
 		"command_name": {
 			"enum": [
 				"parse",
-				"parse file",
+				"parse_file",
 				"grammar",
-				"internal-grammar",
+				"igrammar",
 				"start",
 				"unreachable",
 				"reload",
@@ -2126,7 +2212,7 @@
 				"enable",
 				"disable",
 				"add",
-				"delete"
+				"del"
 			]
 		},
 		"oneshot_command_name": {

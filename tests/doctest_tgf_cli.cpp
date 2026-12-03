@@ -8,12 +8,18 @@
 #include "quiet_doctest.h"
 #include "../src/tgf/tgf_cli.h"
 #include "../src/tgf/parser_gen.h"
+#include "../src/parser_strings.h"
 #include "test_env.h"
+#include "tgf_run_capture.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <sstream>
+#include <streambuf>
+#include <utility>
 
 using namespace std;
 using namespace idni;
@@ -181,31 +187,23 @@ TEST_SUITE("tgf cli: global options") {
 
 #if defined(TAU_TEST_HAS_TGF_CLI) && defined(PROJECT_SOURCE_DIR)
 
-// Runs the TGF CLI with args and returns what it wrote to stdout and
-// stderr. The parse error report writes errors to stderr, so a test that
-// reads only stdout would see an empty string for a rejected input.
-static string capture_tgf_run(const vector<string>& args) {
-	vector<string> a = args;
-	vector<char*> argv;
-	for (auto& s : a) argv.push_back(s.data());
-	ostringstream os;
-	streambuf* old_out = cout.rdbuf(os.rdbuf());
-	streambuf* old_err = cerr.rdbuf(os.rdbuf());
-	tgf_run((int)argv.size(), argv.data());
-	cout.rdbuf(old_out);
-	cerr.rdbuf(old_err);
-	return os.str();
+static string csv_path() {
+	return string(PROJECT_SOURCE_DIR) + "/src/format/csv/csv.tgf";
+}
+
+static string json_path() {
+	return string(PROJECT_SOURCE_DIR) + "/src/format/json/json.tgf";
 }
 
 TEST_SUITE("tgf cli: help") {
 
 	TEST_CASE("-h with no command prints the program help") {
-		string out = capture_tgf_run({ "tgf", "-h" });
+		string out = capture_tgf_run({ "tgf", "-h" }).out;
 		CHECK(out.find("Commands:") != string::npos);
 	}
 
 	TEST_CASE("parse -h prints the help of the command") {
-		string out = capture_tgf_run({ "tgf", "parse", "-h" });
+		string out = capture_tgf_run({ "tgf", "parse", "-h" }).out;
 		CHECK(out.find("Command options:") != string::npos);
 		CHECK(out.find("Commands:") == string::npos);
 	}
@@ -222,15 +220,12 @@ static string last_line_with(const string& out, const string& prefix) {
 
 TEST_SUITE("tgf cli: a load writes the command line again") {
 
-	static string csv_path() {
-		return string(PROJECT_SOURCE_DIR) + "/src/format/csv/csv.tgf";
-	}
 
 	TEST_CASE("-G holds over the directives of a loaded grammar") {
 		// csv.tgf enables comma, crlf and no_header itself
 		string out = capture_tgf_run({ "tgf", csv_path(), "repl",
 			"-c", "false", "-G", "tab", "-e",
-			"load \"" + csv_path() + "\" . get enabled-productions" });
+			"load \"" + csv_path() + "\" . get enabled-productions" }).out;
 		string ep = last_line_with(out, "enabled-productions:");
 		CHECK(ep.find("tab") != string::npos);
 		CHECK(ep.find("comma") == string::npos);
@@ -241,7 +236,7 @@ TEST_SUITE("tgf cli: a load writes the command line again") {
 		string out = capture_tgf_run({ "tgf", csv_path(), "repl",
 			"-c", "false", "--variant", "tab", "-e",
 			"get variant . get enabled-productions . load \""
-			+ csv_path() + "\" . get variant" });
+			+ csv_path() + "\" . get variant" }).out;
 		string first = last_line_with(out, "enabled-productions:");
 		CHECK(first.find("tab") != string::npos);
 		CHECK(first.find("comma") == string::npos);
@@ -253,7 +248,7 @@ TEST_SUITE("tgf cli: a load writes the command line again") {
 	TEST_CASE("set variant in the REPL selects a profile of csv.tgf") {
 		string out = capture_tgf_run({ "tgf", csv_path(), "repl",
 			"-c", "false", "-e",
-			"set variant tab_lf . get enabled-productions" });
+			"set variant tab_lf . get enabled-productions" }).out;
 		string ep = last_line_with(out, "enabled-productions:");
 		CHECK(ep.find("tab") != string::npos);
 		CHECK(ep.find("lf") != string::npos);
@@ -267,7 +262,7 @@ TEST_SUITE("tgf cli: a load writes the command line again") {
 			"-c", "false", "-p", "false", "-e",
 			"set gc false . set trim record . set print-graphs true . "
 			"load \"" + csv_path() + "\" . get gc . get trim . "
-			"get print-graphs" });
+			"get print-graphs" }).out;
 		CHECK(last_line_with(out, "gc:").find("off") != string::npos);
 		// csv.tgf trims EOL, SEP and DQUOTE itself
 		string trim = last_line_with(out, "trim:");
@@ -281,11 +276,10 @@ TEST_SUITE("tgf cli: a load writes the command line again") {
 TEST_SUITE("tgf cli: environment") {
 
 	TEST_CASE("TGF_MAX_LENGTH sets max-length") {
-		const string csv = string(PROJECT_SOURCE_DIR)
-			+ "/src/format/csv/csv.tgf";
+		const string csv = csv_path();
 		test_setenv("TGF_MAX_LENGTH", "7");
 		string out = capture_tgf_run({ "tgf", csv, "repl",
-			"-c", "false", "-e", "get max-length" });
+			"-c", "false", "-e", "get max-length" }).out;
 		test_unsetenv("TGF_MAX_LENGTH");
 		CHECK(last_line_with(out, "max-length:").find("7")
 			!= string::npos);
@@ -303,9 +297,9 @@ TEST_SUITE("tgf cli: grammar options") {
 			f << "start => alpha+.\n";
 		}
 		string without = capture_tgf_run({ "tgf", path, "parse",
-			"-e", "ab", "-c", "false" });
+			"-e", "ab", "-c", "false" }).out;
 		string with = capture_tgf_run({ "tgf", path, "parse",
-			"-e", "ab", "-c", "false", "--char-classes", "alpha" });
+			"-e", "ab", "-c", "false", "--char-classes", "alpha" }).out;
 		CHECK(without.find("parsed terminals: ab") == string::npos);
 		CHECK(with.find("parsed terminals: ab") != string::npos);
 		fs::remove(path);
@@ -375,7 +369,7 @@ TEST_SUITE("tgf cli: grammar options") {
 		fs::remove(header);
 		string out = capture_tgf_run({ "tgf", path, "gen", "-O", dir,
 			"-o", "tgf_cli_gen_empty.generated.h",
-			"-n", "tgf_cli_gen_empty_parser" });
+			"-n", "tgf_cli_gen_empty_parser" }).out;
 		CHECK(out.find(parser_strings::messages::empty_grammar)
 			!= string::npos);
 		CHECK_FALSE(fs::exists(header));
@@ -386,38 +380,74 @@ TEST_SUITE("tgf cli: grammar options") {
 TEST_SUITE("tgf cli: derived character classes") {
 
 	TEST_CASE("grammar --char-class-report lists unescaped as derived") {
-		string json = string(PROJECT_SOURCE_DIR)
-			+ "/src/format/json/json.tgf";
+		string json = json_path();
 		string out = capture_tgf_run({ "tgf", json, "grammar",
-			"--char-class-report" });
+			"--char-class-report" }).out;
 		CHECK(out.find("derived:") != string::npos);
 		CHECK(out.find("unescaped") != string::npos);
 		CHECK(out.find("rejected:") != string::npos);
 	}
 
 	TEST_CASE("parse --derive-char-classes false matches the default") {
-		string json = string(PROJECT_SOURCE_DIR)
-			+ "/src/format/json/json.tgf";
+		string json = json_path();
 		string on = capture_tgf_run({ "tgf", json, "parse",
-			"-e", "\"a\"", "-c", "false" });
+			"-e", "\"a\"", "-c", "false" }).out;
 		string off = capture_tgf_run({ "tgf", json, "parse",
 			"-e", "\"a\"", "-c", "false",
-			"--derive-char-classes", "false" });
+			"--derive-char-classes", "false" }).out;
 		CHECK(!on.empty());
 		CHECK(on == off);
 	}
 
 	TEST_CASE("parse --derive-char-classes false turns the classes off") {
-		string json = string(PROJECT_SOURCE_DIR)
-			+ "/src/format/json/json.tgf";
+		string json = json_path();
 		string on = capture_tgf_run({ "tgf", json, "parse",
-			"-e", "\"a", "-v", "detailed" });
+			"-e", "\"a", "-v", "detailed" }).out;
 		string off = capture_tgf_run({ "tgf", json, "parse",
 			"-e", "\"a", "-v", "detailed",
-			"--derive-char-classes", "false" });
+			"--derive-char-classes", "false" }).out;
 		CHECK(on.find("expecting unescaped") != string::npos);
 		CHECK(off.find("expecting unescaped") == string::npos);
 		CHECK(on != off);
+	}
+}
+
+TEST_SUITE("tgf cli: parse exit code") {
+
+	TEST_CASE("-e: a valid input gives 0, a syntax error gives 1") {
+		CHECK(capture_tgf_run({ "tgf", json_path(), "parse", "-e",
+			"[1,2]" }).code == 0);
+		CHECK(capture_tgf_run({ "tgf", json_path(), "parse", "-e",
+			"[1," }).code == 1);
+	}
+
+	TEST_CASE("-i <file>: a valid input gives 0, a syntax error gives 1") {
+		namespace fs = std::filesystem;
+		const auto dir = fs::temp_directory_path();
+		const string good = (dir / "tgf_cli_exit_good.json").string();
+		const string bad = (dir / "tgf_cli_exit_bad.json").string();
+		ofstream(good) << "{\"a\":[1]}";
+		ofstream(bad) << "{\"a\":";
+		CHECK(capture_tgf_run({ "tgf", json_path(), "parse", "-i",
+			good }).code == 0);
+		CHECK(capture_tgf_run({ "tgf", json_path(), "parse", "-i",
+			bad }).code == 1);
+		fs::remove(good);
+		fs::remove(bad);
+	}
+
+	TEST_CASE("-i -: stdin gives the same exit codes") {
+		CHECK(capture_tgf_run({ "tgf", json_path(), "parse", "-i", "-" },
+			"true").code == 0);
+		CHECK(capture_tgf_run({ "tgf", json_path(), "parse", "-i", "-" },
+			"tru").code == 1);
+	}
+
+	TEST_CASE("--json gives the same exit codes") {
+		CHECK(capture_tgf_run({ "tgf", json_path(), "parse", "--json",
+			"-e", "null" }).code == 0);
+		CHECK(capture_tgf_run({ "tgf", json_path(), "parse", "--json",
+			"-e", "nul" }).code == 1);
 	}
 }
 
@@ -431,20 +461,22 @@ TEST_SUITE("tgf cli: trim keeps the root") {
 			ofstream f(path);
 			f << "start => 'a'.\n";
 		}
-		string out = capture_tgf_run({ "tgf", path, "parse", "--trim",
+		auto r = capture_tgf_run({ "tgf", path, "parse", "--trim",
 			"start", "-e", "a", "-c", "false" });
-		CHECK(out.find("parsed graph:\n\tstart(") != string::npos);
-		CHECK(out.find("\t\t'a'[0, 1]") != string::npos);
+		CHECK(r.code == 0);
+		CHECK(r.out.find("parsed graph:\n\tstart(") != string::npos);
+		CHECK(r.out.find("\t\t'a'[0, 1]") != string::npos);
 		fs::remove(path);
 	}
 
 	TEST_CASE("set trim start in the REPL, then a parse") {
 		const string tiny = string(PROJECT_SOURCE_DIR)
 			+ "/tests/fixtures/tiny.tgf";
-		string out = capture_tgf_run({ "tgf", tiny, "repl", "-c", "false",
+		auto r = capture_tgf_run({ "tgf", tiny, "repl", "-c", "false",
 			"-e", "set trim start . parse 123" });
-		CHECK(out.find("parsed graph:\n\tstart(") != string::npos);
-		CHECK(out.find("\t\tnum(") != string::npos);
+		CHECK(r.code == 0);
+		CHECK(r.out.find("parsed graph:\n\tstart(") != string::npos);
+		CHECK(r.out.find("\t\tnum(") != string::npos);
 	}
 }
 
@@ -464,5 +496,194 @@ TEST_SUITE("tgf cli: tgf_main") {
 	}
 }
 #endif // _WIN32
+
+TEST_SUITE("tgf cli: tgf_command") {
+
+	TEST_CASE("tgf_command_spec gives the entry of each command") {
+		const std::pair<tgf_command, string> names[] = {
+			{ tgf_command::grammar, "grammar" },
+			{ tgf_command::parse, "parse" },
+			{ tgf_command::gen, "gen" },
+			{ tgf_command::repl, "repl" },
+			{ tgf_command::serve, "serve" },
+			{ tgf_command::connect, "connect" },
+			{ tgf_command::test, "test" },
+		};
+		CHECK(tgf_option_set.commands.size() == std::size(names));
+		for (const auto& [c, name] : names) {
+			CAPTURE(name);
+			CHECK(tgf_command_spec(c).name == name);
+		}
+		CHECK(tgf_args_config.default_command == "repl");
+		CHECK(tgf_args_config.default_command_when_inputs == "repl");
+	}
+}
+
+// Checks the lines of a rendered parse tree: after the header line, line k
+// has k + 1 tabs and the id depth - 1 - k. It keeps no copy of the text.
+struct tree_text_check_buf : std::streambuf {
+	explicit tree_text_check_buf(size_t depth) : depth(depth) {
+		setp(buf, buf + sizeof buf);
+	}
+	size_t depth, lines = 0, bad = 0, tabs = 0;
+	uint64_t id = 0;
+	bool in_id = false;
+	char buf[4096];
+	void scan() {
+		for (char* c = pbase(); c != pptr(); ++c) {
+			if (*c == '\t') ++tabs;
+			else if (*c == '(') in_id = true;
+			else if (*c == ')') in_id = false;
+			else if (in_id) id = id * 10 + uint64_t(*c - '0');
+			else if (*c == '\n') {
+				// line 0 is the header "parsed graph:"
+				if (lines != 0 && (tabs != lines
+						|| id != depth - lines))
+					++bad;
+				++lines, tabs = 0, id = 0;
+			}
+		}
+		setp(buf, buf + sizeof buf);
+	}
+	int overflow(int c) override {
+		scan();
+		if (c != traits_type::eof()) *pptr() = char(c), pbump(1);
+		return 0;
+	}
+	int sync() override { return scan(), 0; }
+};
+
+TEST_SUITE("tgf cli: render_command_text") {
+	TEST_CASE("the parse tree of a chain 30000 levels deep renders each "
+		"level on its own line with one more tab")
+	{
+		using jt = format::json::tree;
+		// the text grows with the square of the depth
+		constexpr size_t depth = 30000;
+		auto node = [](size_t id, tref child) {
+			trefs v{ jt::build_pair("symbol", jt::build_string("a")),
+				jt::build_pair("id", jt::build_number(
+					static_cast<double>(id))),
+				jt::build_pair("range", jt::build_array({
+					jt::build_number(0), jt::build_number(0) })) };
+			if (child) v.push_back(jt::build_pair("children",
+				jt::build_array({ child })));
+			return jt::build_object(v);
+		};
+		tref t = node(0, nullptr);
+		for (size_t i = 1; i != depth; ++i) t = node(i, t);
+		cmd_result r;
+		r.cmd = "parse";
+		r.data = jt::geth(jt::build_object({
+			jt::build_pair("tree", t) }));
+		tree_text_check_buf buf(depth);
+		std::ostream os(&buf);
+		render_command_text(r, os, term::colors(false));
+		os.flush();
+		CHECK(buf.lines == depth + 1);
+		CHECK(buf.bad == 0);
+	}
+}
+
+TEST_SUITE("tgf cli: the REPL on the evaluator base") {
+
+	static string tiny_grammar() {
+		return string(PROJECT_SOURCE_DIR) + "/tests/fixtures/tiny.tgf";
+	}
+
+	TEST_CASE("a cut text gives the info incomplete input") {
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(tiny_grammar(), opt);
+		auto r = re.eval("p");
+		REQUIRE(r.has_value());
+		CHECK(r.value() == 2);
+		CHECK(r.report().nodes().size() == 1);
+		std::ostringstream os;
+		r.report().print(os, term::colors(false));
+		CHECK(os.str().find(parser_strings::messages::incomplete_input)
+			!= string::npos);
+	}
+
+	TEST_CASE("an answer and a report have colors only on a terminal") {
+		options_repository mine;
+		options_scope scope(mine);
+		auto ok = capture_tgf_run({ "tgf", tiny_grammar(), "repl",
+			"-e", "parse 1" }, "", false);
+		REQUIRE(ok.out.find("parsed graph:") != string::npos);
+		CHECK((ok.out.find('\x1b') != string::npos)
+			== term::is_tty(stdout));
+		auto bad = capture_tgf_run({ "tgf", tiny_grammar(), "repl",
+			"-e", "parse 1x" }, "", false);
+		REQUIRE_FALSE(bad.err.empty());
+		CHECK((bad.err.find('\x1b') != string::npos)
+			== term::is_tty(stderr));
+	}
+
+	TEST_CASE("a colors option of the user gives colors in a pipe") {
+		options_repository mine;
+		options_scope scope(mine);
+		auto r = capture_tgf_run({ "tgf", tiny_grammar(), "repl",
+			"-c", "true", "-e", "parse 1x" }, "", false);
+		CHECK(r.err.find('\x1b') != string::npos);
+	}
+
+	TEST_CASE("the debug graph prints with the tree renderer") {
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(tiny_grammar(), opt);
+		std::ostringstream out;
+		std::streambuf* old = cout.rdbuf(out.rdbuf());
+		re.eval("set debug true");
+		out.str("");
+		re.eval("parse 1");
+		cout.rdbuf(old);
+		CHECK(out.str().find("input command graph:\nparsed graph:\n\tstart(")
+			!= string::npos);
+	}
+}
+
+TEST_SUITE("tgf cli: the REPL words parse_file and igrammar") {
+
+	static string tiny_path() {
+		return string(PROJECT_SOURCE_DIR) + "/tests/fixtures/tiny.tgf";
+	}
+
+	TEST_CASE("igrammar prints what internal-grammar prints") {
+		options_repository mine;
+		options_scope scope(mine);
+		auto old_word = capture_tgf_run({ "tgf", tiny_path(), "repl",
+			"-c", "false", "-e", "internal-grammar" });
+		auto new_word = capture_tgf_run({ "tgf", tiny_path(), "repl",
+			"-c", "false", "-e", "igrammar" });
+		REQUIRE(old_word.out.find("start") != string::npos);
+		CHECK(new_word.code == 0);
+		CHECK(new_word.out == old_word.out);
+	}
+
+	TEST_CASE("parse_file parses what parse file parses") {
+		options_repository mine;
+		options_scope scope(mine);
+		const auto path = std::filesystem::temp_directory_path()
+			/ "tgf_cli_parse_file_input.txt";
+		{
+			std::ofstream f(path, std::ios::binary);
+			f << "123";
+		}
+		const string quoted = "\"" + path.generic_string() + "\"";
+		auto old_word = capture_tgf_run({ "tgf", tiny_path(), "repl",
+			"-c", "false", "-e", "parse file " + quoted });
+		auto new_word = capture_tgf_run({ "tgf", tiny_path(), "repl",
+			"-c", "false", "-e", "parse_file " + quoted });
+		std::filesystem::remove(path);
+		REQUIRE(old_word.out.find("parsed graph:") != string::npos);
+		CHECK(new_word.code == 0);
+		CHECK(new_word.out == old_word.out);
+	}
+}
 
 #endif // TAU_TEST_HAS_TGF_CLI && PROJECT_SOURCE_DIR
