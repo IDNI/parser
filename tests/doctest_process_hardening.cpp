@@ -62,7 +62,56 @@ constexpr named_right denied_rights[] = {
 // The exit code of the child has one bit for each failed check, so the
 // parent can name each check that fails on a machine it cannot see.
 constexpr int no_value_bit = 1, core_dumps_on_bit = 2, reads_open_bit = 4,
-	first_right_bit = 8;
+	first_right_bit = 8,
+	privileges_on_bit = first_right_bit << std::size(denied_rights);
+
+// The enabled privileges of this process, or false when the token is unread.
+bool enabled_privileges(std::vector<LUID>& out) {
+	HANDLE token = nullptr;
+	if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+		return false;
+	DWORD size = 0;
+	::GetTokenInformation(token, TokenPrivileges, nullptr, 0, &size);
+	std::vector<BYTE> buf(size);
+	const bool ok = size != 0 && ::GetTokenInformation(token,
+		TokenPrivileges, buf.data(), size, &size);
+	::CloseHandle(token);
+	if (!ok) return false;
+	const auto* p = reinterpret_cast<const TOKEN_PRIVILEGES*>(buf.data());
+	for (DWORD i = 0; i < p->PrivilegeCount; ++i)
+		if (p->Privileges[i].Attributes & SE_PRIVILEGE_ENABLED)
+			out.push_back(p->Privileges[i].Luid);
+	return true;
+}
+
+// The child gets a copy of this token, so these names are the state there.
+std::string enabled_privilege_names() {
+	std::vector<LUID> on;
+	if (!enabled_privileges(on)) return " unknown";
+	std::string names;
+	for (LUID l : on) {
+		wchar_t name[64];
+		DWORD n = 64;
+		names += ' ';
+		if (!::LookupPrivilegeNameW(nullptr, &l, name, &n)) names += '?';
+		else for (DWORD i = 0; i < n; ++i) names += static_cast<char>(name[i]);
+	}
+	return names.empty() ? " none" : names;
+}
+
+bool disable_all_privileges() {
+	HANDLE token = nullptr;
+	if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES,
+			&token))
+		return false;
+	const bool adjusted = ::AdjustTokenPrivileges(token, TRUE, nullptr, 0,
+		nullptr, nullptr);
+	const DWORD error = ::GetLastError();
+	::CloseHandle(token);
+	std::vector<LUID> on;
+	return adjusted && error == ERROR_SUCCESS && enabled_privileges(on)
+		&& on.empty();
+}
 
 int failed_check_bits() {
 	auto r = harden_process();
@@ -70,7 +119,9 @@ int failed_check_bits() {
 	int bits = 0;
 	if (!r.value().core_dumps_off) bits |= core_dumps_on_bit;
 	if (!r.value().memory_reads_blocked) bits |= reads_open_bit;
-	// Without the debug privilege, the access list refuses this process too.
+	// An enabled privilege can skip the access list, for example the debug
+	// privilege. The call before runs with the token of the program.
+	if (!disable_all_privileges()) bits |= privileges_on_bit;
 	const DWORD pid = ::GetCurrentProcessId();
 	for (size_t i = 0; i < std::size(denied_rights); ++i) {
 		HANDLE h = ::OpenProcess(denied_rights[i].right, FALSE, pid);
@@ -82,39 +133,15 @@ int failed_check_bits() {
 	return bits;
 }
 
-// The child gets a copy of this token, so this state is the state there.
-const char* debug_privilege_state() {
-	HANDLE token = nullptr;
-	if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
-		return "unknown";
-	const char* state = "unknown";
-	LUID debug{};
-	DWORD size = 0;
-	::GetTokenInformation(token, TokenPrivileges, nullptr, 0, &size);
-	std::vector<BYTE> buf(size);
-	if (size != 0 && ::LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege",
-			&debug) && ::GetTokenInformation(token, TokenPrivileges,
-			buf.data(), size, &size)) {
-		state = "absent";
-		const auto* p = reinterpret_cast<const TOKEN_PRIVILEGES*>(buf.data());
-		for (DWORD i = 0; i < p->PrivilegeCount; ++i) {
-			const LUID& l = p->Privileges[i].Luid;
-			if (l.LowPart == debug.LowPart && l.HighPart == debug.HighPart)
-				state = (p->Privileges[i].Attributes & SE_PRIVILEGE_ENABLED)
-					? "on" : "off";
-		}
-	}
-	::CloseHandle(token);
-	return state;
-}
-
 std::string failed_checks_text(int code) {
 	std::ostringstream s;
-	s << "SeDebugPrivilege " << debug_privilege_state()
+	s << "enabled privileges of the parent:" << enabled_privilege_names()
 		<< ", exit code of the child " << code;
-	if (code < 0 || code >= (first_right_bit << std::size(denied_rights)))
+	if (code < 0 || code >= (privileges_on_bit << 1))
 		return s.str() + ", the child ran no check";
 	if (code & no_value_bit) return s.str() + ", no hardening result";
+	s << ", the child turned all privileges off before the rights: "
+		<< ((code & privileges_on_bit) ? "no" : "yes");
 	s << ", core_dumps_off " << ((code & core_dumps_on_bit) ? "no" : "yes")
 		<< ", memory_reads_blocked "
 		<< ((code & reads_open_bit) ? "no" : "yes") << ", rights that open:";

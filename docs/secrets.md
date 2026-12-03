@@ -92,7 +92,9 @@ stay open:
   them. A process of the same user can open a thread and change its
   context, so it can run code in the process.
 - A handle that is open before the call keeps its rights.
-- An administrator with the debug privilege can read the memory.
+- A process with the debug privilege on gets each right of the table,
+  also a process of the same user. A process with the take ownership
+  privilege on gets `WRITE_OWNER`. An administrator holds both privileges.
 
 The end of the process, the query rights, the quota right and a wait for
 the process stay allowed. The call also replaces the unhandled
