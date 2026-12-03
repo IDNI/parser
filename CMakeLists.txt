@@ -71,6 +71,7 @@ option(TAU_PARSER_BUILD_SERVE          "Build tgf serve and tgf connect (needs t
 set(TAU_BOOST_INCLUDE_DIR "" CACHE PATH
 	"Boost headers for TAU_PARSER_BUILD_SERVE (empty tries the store, then the system)")
 option(TAU_RUN_GRAMMAR_TESTS           "Run the .tgf.test grammar suites"   OFF)
+option(TAU_PARSER_TEST_PYTHON_REQUIRED "Fail the configure when the REPL and schema tests get no Python venv" OFF)
 option(TAU_PARSER_BUILD_BROWSER_TESTS  "Run WASM tests in headless Chrome (Emscripten only)" OFF)
 option(TAU_PARSER_BUILD_BROWSER_PAGE   "Build the browser page files (Emscripten only)" OFF)
 option(TAU_PARSER_WASM_PTHREADS        "Build the wasm tests with -pthread, so their thread cases run (Emscripten only)" OFF)
@@ -120,6 +121,7 @@ set_property(CACHE TAU_PARSER_BUILD_EXAMPLES        PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_TGF             PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_SERVE           PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_RUN_GRAMMAR_TESTS            PROPERTY STRINGS "OFF" "ON")
+set_property(CACHE TAU_PARSER_TEST_PYTHON_REQUIRED  PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_BROWSER_TESTS   PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_BROWSER_PAGE    PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_WASM_PTHREADS         PROPERTY STRINGS "OFF" "ON")
@@ -437,6 +439,9 @@ version_license(
 
 if (TAU_PARSER_BUILD_EMSCRIPTEN)
 	if (EMSCRIPTEN)
+		# a frame larger than the default 64 KB wasm stack overwrites static
+		# data with no error; this covers each wasm program below and the tests
+		add_link_options("SHELL:-s STACK_SIZE=1MB")
 		add_subdirectory("js")
 		add_subdirectory("js/syntax_highlighting")
 		if(TAU_PARSER_BUILD_TGF)

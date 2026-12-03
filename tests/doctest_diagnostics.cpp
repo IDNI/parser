@@ -5,17 +5,29 @@
 //
 // Focused on the ergonomics surface: closing a scope_guard early, the
 // measure() sugar, a null pointer as a legitimate value in result<T*>,
-// forward_as<T> for a type result<T>(T) cannot construct, take_or_error(),
+// forward_as<T>, a string value against a named result, take_or_error(),
 // and the expected-style chain: and_then(), transform(), or_else(), value_or().
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "debug_skip.h"
 #include "utility/diagnostics.h"
+#include "utility/program_codes.h"
 
+#include <cstdio>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 #include <sstream>
+#ifdef _WIN32
+#	include <fcntl.h>
+#	include <io.h>
+#else
+#	include <fcntl.h>
+#	include <stdlib.h>
+#	include <unistd.h>
+#endif
 
 using namespace idni::diagnostics;
 
@@ -73,6 +85,84 @@ TEST_SUITE("diagnostics: measure()") {
 	}
 }
 
+TEST_SUITE("diagnostics: error_attr()") {
+
+	TEST_CASE("the attribute of an error, not of a warning") {
+		using idni::parser_strings::label;
+		report with_error;
+		with_error.error(code::io_error, "Port is in use",
+			{ { label::port, size_t{ 41137 } } });
+		CHECK(with_error.error_attr(label::port) == 41137);
+		report with_warning;
+		with_warning.warning("Port is in use",
+			{ { label::port, size_t{ 41137 } } });
+		CHECK_FALSE(with_warning.error_attr(label::port).has_value());
+		report without;
+		without.error(code::io_error, "Could not bind the listen port");
+		CHECK_FALSE(without.error_attr(label::port).has_value());
+	}
+}
+
+TEST_SUITE("diagnostics: first error") {
+
+	TEST_CASE("the first error, not a note before it or a later error") {
+		report r;
+		r.info("Opened the store");
+		r.warning("The cache is cold");
+		r.error(code::io_error, "Port is in use");
+		r.error(code::parse_error, "Bad header");
+		CHECK(r.first_error_message() == "Port is in use");
+		CHECK(r.first_error_code() == code::io_error);
+		const auto i = r.first_error_index();
+		REQUIRE(i.has_value());
+		CHECK(r.str(r.nodes()[*i].key) == "Port is in use");
+		CHECK(r.nodes()[*i].tag == code::io_error);
+	}
+
+	TEST_CASE("format_message of the first error index holds the attributes") {
+		using idni::parser_strings::label;
+		report r;
+		r.warning("Port is in use", { { label::port, size_t{ 1 } } });
+		r.error(code::io_error, "Port is in use",
+			{ { label::port, size_t{ 41137 } } });
+		r.error(code::io_error, "Bad header");
+		const auto i = r.first_error_index();
+		REQUIRE(i.has_value());
+		CHECK(r.nodes()[*i].tag == code::io_error);
+		CHECK(r.format_message(*i) == "Port is in use (port=41137)");
+	}
+
+	TEST_CASE("the label index gives the position of a list item") {
+		using idni::parser_strings::label;
+		report r;
+		r.error(code::invalid_argument, "the argument is empty",
+			{ { label::index, size_t{ 2 } } });
+		const auto i = r.first_error_index();
+		REQUIRE(i.has_value());
+		CHECK(r.format_message(*i) == "the argument is empty (index=2)");
+	}
+
+	TEST_CASE("a report without an error gives no message and unknown") {
+		report r;
+		CHECK_FALSE(r.first_error_index().has_value());
+		CHECK(r.first_error_message().empty());
+		CHECK(r.first_error_code() == code::unknown);
+		r.info("Opened the store");
+		r.warning("The cache is cold");
+		CHECK(r.first_error_message() == "");
+		CHECK(r.first_error_code() == code::unknown);
+	}
+
+	TEST_CASE("a demoted error is no first error") {
+		report r;
+		r.error(code::io_error, "Port is in use");
+		r.demote_errors_to_warnings();
+		CHECK_FALSE(r.first_error_index().has_value());
+		CHECK(r.first_error_message().empty());
+		CHECK(r.first_error_code() == code::unknown);
+	}
+}
+
 TEST_SUITE("diagnostics: null pointer is a value") {
 
 	TEST_CASE("operator= with a null pointer stores it as a value") {
@@ -123,6 +213,48 @@ TEST_SUITE("diagnostics: forward_as") {
 		auto r = forward_as<std::string>(std::move(src), std::string("ok"));
 		CHECK_FALSE(r.has_value());
 		CHECK(r.has_error());
+	}
+}
+
+TEST_SUITE("diagnostics: a string value and a named result") {
+
+	TEST_CASE("every text argument of a constructor is a value") {
+		result<std::string> from_string(std::string("x"));
+		REQUIRE(from_string.has_value());
+		CHECK(from_string.value() == "x");
+		result<std::string> from_literal("x");
+		REQUIRE(from_literal.has_value());
+		CHECK(from_literal.value() == "x");
+		const std::string_view view = "x";
+		result<std::string> from_view(view);
+		REQUIRE(from_view.has_value());
+		CHECK(from_view.value() == "x");
+		CHECK(from_view.report().nodes().empty());
+	}
+
+	TEST_CASE("a named result keeps its name and holds no value") {
+		auto r = result<std::string>::named("load");
+		CHECK_FALSE(r.has_value());
+		CHECK_FALSE(r.has_error());
+		REQUIRE_FALSE(r.report().nodes().empty());
+		CHECK(r.report().str(r.report().nodes()[0].key) == "load");
+		r = std::string("x");
+		CHECK(r.value() == "x");
+		CHECK(r.report().str(r.report().nodes()[0].key) == "load");
+	}
+
+	TEST_CASE("no text type selects a name") {
+		static_assert(!std::is_constructible_v<result<int>,
+			std::string_view>);
+		static_assert(!std::is_constructible_v<result<int>,
+			const char*>);
+		static_assert(std::is_constructible_v<result<std::string>,
+			std::string_view>);
+		static_assert(std::is_constructible_v<result<std::string>,
+			const char*>);
+		static_assert(!std::is_convertible_v<std::string,
+			result<std::string>>);
+		CHECK(true);
 	}
 }
 
@@ -996,5 +1128,176 @@ TEST_SUITE("diagnostics: a result<void> takes a child's value") {
 		CHECK(none == std::nullopt);
 		CHECK_FALSE(failed.has_value());
 		CHECK(failed.report().nodes().back().tag == code::solver_error);
+	}
+}
+
+TEST_SUITE("term colors: the terminal check") {
+
+	TEST_CASE("a pipe is no terminal") {
+		int fds[2];
+#ifdef _WIN32
+		REQUIRE(_pipe(fds, 256, _O_BINARY) == 0);
+		std::FILE* w = _fdopen(fds[1], "w");
+#else
+		REQUIRE(pipe(fds) == 0);
+		std::FILE* w = fdopen(fds[1], "w");
+#endif
+		REQUIRE(w != nullptr);
+		CHECK_FALSE(idni::term::is_tty(w));
+		std::fclose(w);
+#ifdef _WIN32
+		_close(fds[0]);
+#else
+		close(fds[0]);
+#endif
+	}
+
+#ifndef _WIN32
+	// a pseudo terminal gives a terminal on a host without one
+	TEST_CASE("a pseudo terminal is a terminal") {
+		const int master = posix_openpt(O_RDWR | O_NOCTTY);
+		if (master < 0) {
+			MESSAGE("no pseudo terminal on this host, case skipped");
+			return;
+		}
+		REQUIRE(grantpt(master) == 0);
+		REQUIRE(unlockpt(master) == 0);
+		const char* name = ptsname(master);
+		REQUIRE(name != nullptr);
+		const int fd = open(name, O_RDWR | O_NOCTTY);
+		REQUIRE(fd >= 0);
+		std::FILE* slave = fdopen(fd, "w");
+		REQUIRE(slave != nullptr);
+		CHECK(idni::term::is_tty(slave));
+		std::fclose(slave);
+		close(master);
+	}
+#endif
+}
+
+TEST_SUITE("diagnostics: an info message prints as a message line") {
+
+	using label = idni::parser_strings::label;
+
+	// The lines of one print() call on the info sink, with no colour.
+	static std::vector<std::string> info_lines(const report& r) {
+		std::vector<std::string> lines;
+		r.print({ .error = {}, .warning = {},
+			.info = [&lines](std::string_view l) {
+				lines.emplace_back(l); } }, idni::term::colors(false));
+		return lines;
+	}
+
+	TEST_CASE("an info node with an attribute prints its text and the attribute") {
+		report r;
+		r.info("Grammar reloaded", {{label::path, std::string_view("g.tgf")}});
+		CHECK(info_lines(r) == std::vector<std::string>{
+			"Grammar reloaded (path=g.tgf)" });
+		CHECK(r.format_message(0) == "Grammar reloaded (path=g.tgf)");
+	}
+
+	TEST_CASE("a program info node prints as a message line") {
+		report r;
+		r.info(program_info(1), "fee paid",
+			{{label::name, std::string_view("alice")}});
+		r.info(program_info(2), "fee", size_t{ 12 });
+		CHECK(info_lines(r) == std::vector<std::string>{
+			"fee paid (name=alice)", "fee (value=12)" });
+	}
+
+	TEST_CASE("a counter prints as a counter row beside a message") {
+		report r;
+		r.count("parse", size_t{ 120 });
+		r.info("Grammar reloaded", {{label::path, std::string_view("g.tgf")}});
+		CHECK(info_lines(r) == std::vector<std::string>{
+			"parse:    120", "Grammar reloaded (path=g.tgf)" });
+		CHECK(r.format_message(0).empty());
+	}
+
+	TEST_CASE("is_info_message tells a message from a metric") {
+		CHECK(is_info_message(code::info));
+		CHECK(is_info_message(program_info(0)));
+		CHECK(is_info_message(static_cast<code>(0x8010)));
+		CHECK_FALSE(is_info_message(code::info_count));
+		CHECK_FALSE(is_info_message(code::info_micros));
+		CHECK_FALSE(is_info_message(code::info_scope));
+		CHECK_FALSE(is_info_message(code::warning));
+	}
+}
+
+TEST_SUITE("diagnostics: a deep report prints") {
+
+	TEST_CASE("a chain of 1000000 nested errors prints each line in order") {
+		constexpr size_t deep = 1000000;
+		report r;
+		const auto k = r.intern("e");
+		for (size_t i = 0; i != deep; ++i)
+			r.push_node(code::io_error, k, static_cast<int64_t>(i));
+		for (size_t i = 0; i != deep; ++i) r.pop_node();
+		size_t lines = 0;
+		bool ordered = true;
+		r.print({ .error = [&](std::string_view l) {
+				ordered = ordered && l.starts_with("e")
+					&& r.nodes()[lines].value
+						== static_cast<int64_t>(lines);
+				++lines; },
+			.warning = {}, .info = {} }, idni::term::colors(false));
+		CHECK(lines == deep);
+		CHECK(ordered);
+	}
+
+	TEST_CASE("children print after their parent, in order") {
+		report r;
+		{
+			auto a = r.open("a", code::info_count, size_t(1));
+			{ auto b = r.open("b", code::info_count, size_t(2)); }
+			{ auto c = r.open("c", code::info_count, size_t(3)); }
+		}
+		{ auto d = r.open("d", code::info_count, size_t(4)); }
+		std::vector<std::string> lines;
+		r.print({ .error = {}, .warning = {},
+			.info = [&lines](std::string_view l) {
+				lines.emplace_back(l); } }, idni::term::colors(false));
+		REQUIRE(lines.size() == 4);
+		CHECK(lines[0].starts_with("a:"));
+		CHECK(lines[1].starts_with("\tb:"));
+		CHECK(lines[2].starts_with("\tc:"));
+		CHECK(lines[3].starts_with("d:"));
+	}
+}
+
+TEST_SUITE("diagnostics: a warning and an info take a code") {
+
+	TEST_CASE("the node carries the given code, the message and the value") {
+		report r;
+		r.warning(code::warning, "x");
+		r.info(code::info_count, "rules", size_t{ 3 });
+		REQUIRE(r.nodes().size() == 2);
+		CHECK(r.nodes()[0].tag == code::warning);
+		CHECK(r.str(r.nodes()[0].key) == "x");
+		CHECK(r.nodes()[1].tag == code::info_count);
+		CHECK(r.str(r.nodes()[1].key) == "rules");
+		CHECK(r.nodes()[1].value == 3);
+		CHECK_FALSE(r.has_error());
+	}
+}
+
+TEST_SUITE("diagnostics: a print with an open scope") {
+
+	TEST_CASE("the root of reset() and an open untimed scope print") {
+		report r;
+		r.reset();
+		auto s = r.open("rules", code::info_count, size_t{ 3 });
+		r.error(code::parse_error, "Bad header");
+		std::vector<std::string> errors, infos;
+		r.print({ .error = [&errors](std::string_view l) {
+				errors.emplace_back(l); },
+			.warning = {},
+			.info = [&infos](std::string_view l) {
+				infos.emplace_back(l); } }, idni::term::colors(false));
+		CHECK(errors == std::vector<std::string>{ "Bad header" });
+		REQUIRE(infos.size() == 2);
+		CHECK(infos[0].starts_with("root"));
+		CHECK(infos[1].starts_with("\trules:"));
 	}
 }

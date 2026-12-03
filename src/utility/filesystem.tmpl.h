@@ -4,9 +4,14 @@
 #ifndef __IDNI__PARSER__UTILITY__FILESYSTEM_TMPL_H__
 #define __IDNI__PARSER__UTILITY__FILESYSTEM_TMPL_H__
 
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <system_error>
 #include <vector>
@@ -19,6 +24,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <io.h>
 #else
 #include <unistd.h>
 #include <fcntl.h>
@@ -60,7 +66,7 @@ inline result<size_t> size(const path& p) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to get file size",
 			{{label::path, to_utf8(p)},
-				{label::exit_code, static_cast<int_t>(::GetLastError())}});
+				{label::error_number, static_cast<int_t>(::GetLastError())}});
 	LARGE_INTEGER sz;
 	sz.HighPart = static_cast<LONG>(data.nFileSizeHigh);
 	sz.LowPart = data.nFileSizeLow;
@@ -75,7 +81,7 @@ inline result<size_t> size(const path& p) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to get file size",
 			{{label::path, p},
-				{label::exit_code, static_cast<int_t>(errno)}});
+				{label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(static_cast<size_t>(s.st_size));
 }
 #endif
@@ -88,7 +94,7 @@ inline result<bool> unlink(const path& p) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to delete file",
 			{{label::path, to_utf8(p)},
-				{label::exit_code, static_cast<int_t>(::GetLastError())}});
+				{label::error_number, static_cast<int_t>(::GetLastError())}});
 	return r.with_value(true);
 }
 #else
@@ -99,22 +105,53 @@ inline result<bool> unlink(const path& p) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to delete file",
 			{{label::path, p},
-				{label::exit_code, static_cast<int_t>(errno)}});
+				{label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(true);
 }
 #endif
 
+inline FILE* open_stream(const path& p, const char* mode) {
+#ifdef _WIN32
+	const std::wstring m(mode, mode + std::strlen(mode));
+#ifdef _MSC_VER
+	FILE* f = nullptr;
+	::_wfopen_s(&f, p.c_str(), m.c_str());
+	return f;
+#else
+	return ::_wfopen(p.c_str(), m.c_str());
+#endif
+#else
+	return std::fopen(p.c_str(), mode);
+#endif
+}
+
+inline result<std::string> read(const path& p) {
+	using label = idni::parser_strings::label;
+	result<std::string> r;
+	FILE* f = open_stream(p, "rb");
+	if (!f) {
+		return r.with_error(diagnostics::code::io_error,
+			idni::parser_strings::messages::cannot_open_file,
+			{{label::path, to_utf8(p)}});
+	}
+	std::string text;
+	// a wasm stack holds 64 KB by default, so the buffer goes on the heap
+	std::vector<char> buf(1 << 16);
+	for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), f)) != 0; )
+		text.append(buf.data(), n);
+	const bool failed = std::ferror(f) != 0;
+	std::fclose(f);
+	if (failed) {
+		return r.with_error(diagnostics::code::io_error,
+			"failed to read the file", {{label::path, to_utf8(p)}});
+	}
+	return r.with_value(std::move(text));
+}
+
 inline result<bool> write(const path& p, std::string_view content) {
 	using label = idni::parser_strings::label;
 	result<bool> r;
-#ifdef _MSC_VER
-	FILE* f = nullptr;
-	::_wfopen_s(&f, p.c_str(), L"wb");
-#elif defined(_WIN32)
-	FILE* f = ::_wfopen(p.c_str(), L"wb");
-#else
-	FILE* f = std::fopen(p.c_str(), "wb");
-#endif
+	FILE* f = open_stream(p, "wb");
 	if (!f) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to open the file for writing",
@@ -122,6 +159,13 @@ inline result<bool> write(const path& p, std::string_view content) {
 	}
 	size_t written = std::fwrite(content.data(), 1, content.size(), f);
 	bool short_write = written != content.size();
+#ifdef _WIN32
+	// fclose only hands the bytes to the system cache, not to the disk.
+	const bool synced = !short_write && std::fflush(f) == 0
+		&& ::FlushFileBuffers(reinterpret_cast<HANDLE>(
+			::_get_osfhandle(::_fileno(f))));
+	const DWORD sync_error = synced ? 0 : ::GetLastError();
+#endif
 	bool flush_failed = std::fclose(f) != 0;
 	int flush_errno = errno;
 	if (short_write) {
@@ -129,12 +173,193 @@ inline result<bool> write(const path& p, std::string_view content) {
 			"failed to write the file",
 			{{label::path, to_utf8(p)}});
 	}
+#ifdef _WIN32
+	if (!synced) {
+		return r.with_error(diagnostics::code::io_error,
+			"failed to write the file to the disk",
+			{{label::path, to_utf8(p)},
+				{label::error_number, static_cast<int_t>(sync_error)}});
+	}
+#endif
 	if (flush_failed) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to flush the file",
 			{{label::path, to_utf8(p)},
-				{label::exit_code, static_cast<int_t>(flush_errno)}});
+				{label::error_number, static_cast<int_t>(flush_errno)}});
 	}
+	return r.with_value(true);
+}
+
+// One definition for every translation unit, so no unnamed namespace.
+namespace detail {
+
+// The error of a private folder or file: the path and the system error.
+inline void private_path_error(diagnostics::report& rep,
+	std::string_view msg, const path& p, int err)
+{
+	using label = idni::parser_strings::label;
+	rep.error(diagnostics::code::io_error, msg,
+		{ { label::path, to_utf8(p) },
+		  { label::error_number, static_cast<int_t>(err) } });
+}
+
+// The error of a private file when the system gives no error number.
+inline void private_path_error(diagnostics::report& rep,
+	std::string_view msg, const path& p)
+{
+	using label = idni::parser_strings::label;
+	rep.error(diagnostics::code::io_error, msg,
+		{ { label::path, to_utf8(p) } });
+}
+
+// The temp file of fs::replace is <path><temp_infix><unique part>.
+inline constexpr std::string_view temp_infix = ".tmp.";
+
+#ifndef _WIN32
+// The whole of @p text, also after a short write or a signal.
+inline bool write_all(int fd, std::string_view text) {
+	while (!text.empty()) {
+		const ssize_t n = ::write(fd, text.data(), text.size());
+		if (n < 0 && errno == EINTR) continue;
+		if (n <= 0) return false;
+		text.remove_prefix(static_cast<size_t>(n));
+	}
+	return true;
+}
+
+inline bool sync_fd(int fd) {
+#ifdef F_FULLFSYNC
+	// fsync on macOS leaves the bytes in the disk cache. A file system
+	// without F_FULLFSYNC falls back to fsync.
+	if (::fcntl(fd, F_FULLFSYNC) == 0) return true;
+#endif
+	int rc;
+	do rc = ::fsync(fd); while (rc != 0 && errno == EINTR);
+	return rc == 0;
+}
+
+// A new temp file with a unique name next to @p p, mode 0600 from its
+// open. O_EXCL never opens an existing file or follows a symlink, so
+// another writer or a planted link cannot take it.
+inline bool write_private_temp(const path& p, std::string_view text,
+	path& temp)
+{
+	std::vector<char> name(p.begin(), p.end());
+	name.insert(name.end(), temp_infix.begin(), temp_infix.end());
+	for (char c : std::string_view("XXXXXX")) name.push_back(c);
+	name.push_back('\0');
+	const int fd = ::mkstemp(name.data());
+	if (fd < 0) return false;
+	temp.assign(name.data());
+	::fcntl(fd, F_SETFD, FD_CLOEXEC);
+	const bool ok = write_all(fd, text) && sync_fd(fd);
+	const int saved = errno;
+	const bool closed = ::close(fd) == 0;
+	if (!ok) errno = saved;
+	return closed && ok;
+}
+
+// A rename is durable only after the folder entry reaches the disk.
+inline bool sync_folder(const path& dir) {
+	const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0) return false;
+	const bool ok = sync_fd(fd);
+	const int saved = errno;
+	const bool closed = ::close(fd) == 0;
+	if (!ok) errno = saved;
+	return closed && ok;
+}
+#else
+// A new temp file with a unique name next to @p p, with the whole of
+// @p text flushed to the disk before the handle closes. CREATE_NEW never
+// opens a file of another writer.
+inline bool write_flushed_temp(const path& p, std::string_view text,
+	path& temp)
+{
+	static std::atomic<unsigned> counter{ 0 };
+	HANDLE h = INVALID_HANDLE_VALUE;
+	for (int attempt = 0; attempt != 100; ++attempt) {
+		wchar_t unique[40];
+		::swprintf(unique, 40, L"%lx.%x.%llx", ::GetCurrentProcessId(),
+			counter.fetch_add(1),
+			static_cast<unsigned long long>(::GetTickCount64()));
+		temp = p + path(temp_infix.begin(), temp_infix.end()) + unique;
+		h = ::CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr,
+			CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (h != INVALID_HANDLE_VALUE
+				|| ::GetLastError() != ERROR_FILE_EXISTS)
+			break;
+	}
+	if (h == INVALID_HANDLE_VALUE) { temp.clear(); return false; }
+	bool ok = true;
+	while (ok && !text.empty()) {
+		const DWORD chunk = static_cast<DWORD>(
+			std::min<size_t>(text.size(), 1u << 30));
+		DWORD n = 0;
+		ok = ::WriteFile(h, text.data(), chunk, &n, nullptr) && n != 0;
+		if (ok) text.remove_prefix(n);
+	}
+	ok = ok && ::FlushFileBuffers(h);
+	const DWORD saved = ::GetLastError();
+	const bool closed = ::CloseHandle(h) != 0;
+	if (!ok) ::SetLastError(saved);
+	return closed && ok;
+}
+#endif
+
+} // namespace detail
+
+inline result<bool> replace(const path& p, std::string_view content) {
+	using label = idni::parser_strings::label;
+	result<bool> r;
+	path temp;
+#ifdef _WIN32
+	if (!detail::write_flushed_temp(p, content, temp)) {
+		const DWORD err = ::GetLastError();
+		if (!temp.empty() && exists(temp)) r.merge(unlink(temp));
+		return r.with_error(diagnostics::code::io_error,
+			"failed to write the temp file to the disk",
+			{{label::path, to_utf8(temp.empty() ? p : temp)},
+				{label::error_number, static_cast<int_t>(err)}});
+	}
+	if (!::MoveFileExW(temp.c_str(), p.c_str(),
+			MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+	{
+		const DWORD err = ::GetLastError();
+		if (exists(temp)) r.merge(unlink(temp));
+		return r.with_error(diagnostics::code::io_error,
+			"failed to replace the file",
+			{{label::path, to_utf8(p)},
+				{label::error_number, static_cast<int_t>(err)}});
+	}
+#else
+	if (!detail::write_private_temp(p, content, temp)) {
+		const int err = errno;
+		if (!temp.empty() && exists(temp)) r.merge(unlink(temp));
+		return r.with_error(diagnostics::code::io_error,
+			"failed to write the temp file to the disk",
+			{{label::path, to_utf8(temp.empty() ? p : temp)},
+				{label::error_number, static_cast<int_t>(err)}});
+	}
+	std::error_code ec;
+	std::filesystem::rename(std::filesystem::path(temp),
+		std::filesystem::path(p), ec);
+	if (ec) {
+		if (exists(temp)) r.merge(unlink(temp));
+		return r.with_error(diagnostics::code::io_error,
+			"failed to replace the file",
+			{{label::path, to_utf8(p)},
+				{label::error_number, static_cast<int_t>(ec.value())}});
+	}
+	// The new content is in place. Only the durability of the rename failed.
+	std::string dir = std::filesystem::path(p).parent_path().string();
+	if (dir.empty()) dir = ".";
+	if (!detail::sync_folder(dir))
+		return r.with_error(diagnostics::code::io_error,
+			"failed to write the folder of the file to the disk",
+			{{label::path, dir},
+				{label::error_number, static_cast<int_t>(errno)}});
+#endif
 	return r.with_value(true);
 }
 
@@ -242,6 +467,76 @@ inline result<path> temp_filename(const std::string& prefix) {
 }
 #endif
 
+namespace detail {
+inline bool is_folder_prefix(const std::string& prefix) {
+	return prefix.find_first_of(std::string_view("/\\:\0", 4))
+		== std::string::npos;
+}
+} // namespace detail
+
+#ifdef _WIN32
+inline result<path> temp_folder(const std::string& prefix) {
+	using label = idni::parser_strings::label;
+	result<path> r;
+	if (!idni::is_valid_utf8(prefix, &r.report())) return r;
+	if (!detail::is_folder_prefix(prefix))
+		return r.with_error(diagnostics::code::invalid_argument,
+			"the temporary folder prefix must not contain a path separator",
+			{{label::value, prefix}});
+
+	auto dir = r.merge_take(temp_dir());
+	if (!dir) return r;
+	path base = *dir;
+	if (!base.empty() && base.back() != L'\\') base += L'\\';
+	base += to_path(prefix);
+
+	// CreateDirectoryW fails on a taken name, so a retry with the next
+	// number never takes a folder of another program
+	static std::atomic<uint64_t> counter{ 0 };
+	const uint64_t seed = (static_cast<uint64_t>(::GetCurrentProcessId()) << 32)
+		^ ::GetTickCount64();
+	constexpr size_t tries = 1000;
+	path p;
+	for (size_t i = 0; i < tries; ++i) {
+		p = base + L"_" + std::to_wstring(
+			seed + counter.fetch_add(1, std::memory_order_relaxed));
+		if (::CreateDirectoryW(p.c_str(), nullptr)) return r.with_value(p);
+		const DWORD e = ::GetLastError();
+		if (e != ERROR_ALREADY_EXISTS)
+			return r.with_error(diagnostics::code::io_error,
+				"failed to create a temporary folder",
+				{{label::path, to_utf8(p)},
+					{label::error_number, static_cast<int_t>(e)}});
+	}
+	return r.with_error(diagnostics::code::io_error,
+		"each tried temporary folder name is taken",
+		{{label::path, to_utf8(p)}, {label::limit, tries}});
+}
+#else
+inline result<path> temp_folder(const std::string& prefix) {
+	using label = idni::parser_strings::label;
+	result<path> r;
+	if (!idni::is_valid_utf8(prefix, &r.report())) return r;
+	if (!detail::is_folder_prefix(prefix))
+		return r.with_error(diagnostics::code::invalid_argument,
+			"the temporary folder prefix must not contain a path separator",
+			{{label::value, prefix}});
+
+	auto dir = r.merge_take(temp_dir());
+	if (!dir) return r;
+
+	std::string tmpl = *dir + "/" + prefix + "_XXXXXX";
+	std::vector<char> buf(tmpl.begin(), tmpl.end());
+	buf.push_back('\0');
+	if (::mkdtemp(buf.data()) == nullptr)
+		return r.with_error(diagnostics::code::io_error,
+			"failed to create a temporary folder",
+			{{label::path, tmpl},
+				{label::error_number, static_cast<int_t>(errno)}});
+	return r.with_value(std::string(buf.data()));
+}
+#endif
+
 #ifdef _WIN32
 inline result<file_handle> open(const path& p, mmap_mode m) {
 	using label = idni::parser_strings::label;
@@ -257,7 +552,7 @@ inline result<file_handle> open(const path& p, mmap_mode m) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to open file",
 			{{label::path, to_utf8(p)},
-				{label::exit_code, static_cast<int_t>(::GetLastError())}});
+				{label::error_number, static_cast<int_t>(::GetLastError())}});
 	return r.with_value(f);
 }
 inline result<file_handle> create(const path& p, mmap_mode m) {
@@ -270,7 +565,7 @@ inline result<bool> close(file_handle f) {
 	if (!::CloseHandle(f))
 		return r.with_error(diagnostics::code::io_error,
 			"failed to close file",
-			{{label::exit_code, static_cast<int_t>(::GetLastError())}});
+			{{label::error_number, static_cast<int_t>(::GetLastError())}});
 	return r.with_value(true);
 }
 inline result<size_t> size(file_handle f) {
@@ -280,7 +575,7 @@ inline result<size_t> size(file_handle f) {
 	if (!::GetFileSizeEx(f, &sz))
 		return r.with_error(diagnostics::code::io_error,
 			"failed to get file size",
-			{{label::exit_code, static_cast<int_t>(::GetLastError())}});
+			{{label::error_number, static_cast<int_t>(::GetLastError())}});
 	return r.with_value(static_cast<size_t>(sz.QuadPart));
 }
 inline result<bool> resize(file_handle f, size_t n) {
@@ -291,7 +586,7 @@ inline result<bool> resize(file_handle f, size_t n) {
 		!::SetEndOfFile(f))
 		return r.with_error(diagnostics::code::io_error,
 			"failed to resize file",
-			{{label::exit_code, static_cast<int_t>(::GetLastError())}});
+			{{label::error_number, static_cast<int_t>(::GetLastError())}});
 	return r.with_value(true);
 }
 inline result<size_t> write(file_handle f, std::string_view content) {
@@ -302,7 +597,7 @@ inline result<size_t> write(file_handle f, std::string_view content) {
 		static_cast<DWORD>(content.size()), &written, nullptr))
 		return r.with_error(diagnostics::code::io_error,
 			"failed to write to file",
-			{{label::exit_code, static_cast<int_t>(::GetLastError())}});
+			{{label::error_number, static_cast<int_t>(::GetLastError())}});
 	return r.with_value(static_cast<size_t>(written));
 }
 inline result<mapping> map(file_handle f, size_t n, mmap_mode m) {
@@ -316,14 +611,14 @@ inline result<mapping> map(file_handle f, size_t n, mmap_mode m) {
 	if (mh == nullptr) // CreateFileMappingW fails with NULL, not INVALID_HANDLE_VALUE
 		return r.with_error(diagnostics::code::io_error,
 			"failed to create file mapping",
-			{{label::exit_code, static_cast<int_t>(::GetLastError())}});
+			{{label::error_number, static_cast<int_t>(::GetLastError())}});
 	void* data = ::MapViewOfFile(mh, m == MMAP_READ ? FILE_MAP_READ
 		: FILE_MAP_WRITE, 0, 0, n);
 	if (data == nullptr) {
 		auto ec = static_cast<int_t>(::GetLastError());
 		::CloseHandle(mh);
 		return r.with_error(diagnostics::code::io_error,
-			"failed to map file", {{label::exit_code, ec}});
+			"failed to map file", {{label::error_number, ec}});
 	}
 	mapping map_;
 	map_.data = data;
@@ -338,7 +633,7 @@ inline result<bool> sync(file_handle f, const mapping& r_map) {
 		::FlushFileBuffers(f) == 0)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to sync mapped memory",
-			{{label::exit_code, static_cast<int_t>(::GetLastError())}});
+			{{label::error_number, static_cast<int_t>(::GetLastError())}});
 	return r.with_value(true);
 }
 inline result<bool> unmap(mapping& r_map) {
@@ -347,7 +642,7 @@ inline result<bool> unmap(mapping& r_map) {
 	if (!::UnmapViewOfFile(r_map.data))
 		return r.with_error(diagnostics::code::io_error,
 			"failed to unmap file",
-			{{label::exit_code, static_cast<int_t>(::GetLastError())}});
+			{{label::error_number, static_cast<int_t>(::GetLastError())}});
 	::CloseHandle(r_map.mh);
 	r_map = mapping{};
 	return r.with_value(true);
@@ -356,11 +651,12 @@ inline result<bool> unmap(mapping& r_map) {
 inline result<file_handle> open(const path& p, mmap_mode m) {
 	using label = idni::parser_strings::label;
 	result<file_handle> r;
-	int fd = ::open(p.c_str(), m == MMAP_READ ? O_RDONLY : O_RDWR, 0600);
+	int fd = ::open(p.c_str(),
+		(m == MMAP_READ ? O_RDONLY : O_RDWR) | O_CLOEXEC, 0600);
 	if (fd == -1)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to open file",
-			{{label::path, p}, {label::exit_code, static_cast<int_t>(errno)}});
+			{{label::path, p}, {label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(fd);
 }
 inline result<file_handle> create(const path& p, mmap_mode m) {
@@ -369,11 +665,11 @@ inline result<file_handle> create(const path& p, mmap_mode m) {
 	(void)m;
 	using label = idni::parser_strings::label;
 	result<file_handle> r;
-	int fd = ::open(p.c_str(), O_CREAT|O_RDWR, 0600);
+	int fd = ::open(p.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
 	if (fd == -1)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to create file",
-			{{label::path, p}, {label::exit_code, static_cast<int_t>(errno)}});
+			{{label::path, p}, {label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(fd);
 }
 inline result<bool> close(file_handle f) {
@@ -382,7 +678,7 @@ inline result<bool> close(file_handle f) {
 	if (::close(f) != 0)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to close file",
-			{{label::exit_code, static_cast<int_t>(errno)}});
+			{{label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(true);
 }
 inline result<size_t> size(file_handle f) {
@@ -392,7 +688,7 @@ inline result<size_t> size(file_handle f) {
 	if (::fstat(f, &s) != 0)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to get file size",
-			{{label::exit_code, static_cast<int_t>(errno)}});
+			{{label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(static_cast<size_t>(s.st_size));
 }
 inline result<bool> resize(file_handle f, size_t n) {
@@ -401,7 +697,7 @@ inline result<bool> resize(file_handle f, size_t n) {
 	if (::ftruncate(f, static_cast<off_t>(n)) == -1)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to resize file",
-			{{label::exit_code, static_cast<int_t>(errno)}});
+			{{label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(true);
 }
 inline result<size_t> write(file_handle f, std::string_view content) {
@@ -411,7 +707,7 @@ inline result<size_t> write(file_handle f, std::string_view content) {
 	if (written == -1)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to write to file",
-			{{label::exit_code, static_cast<int_t>(errno)}});
+			{{label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(static_cast<size_t>(written));
 }
 inline result<mapping> map(file_handle f, size_t n, mmap_mode m) {
@@ -422,7 +718,7 @@ inline result<mapping> map(file_handle f, size_t n, mmap_mode m) {
 	if (data == MAP_FAILED)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to map file",
-			{{label::exit_code, static_cast<int_t>(errno)}});
+			{{label::error_number, static_cast<int_t>(errno)}});
 	mapping map_;
 	map_.data = data;
 	map_.size = n;
@@ -434,7 +730,7 @@ inline result<bool> sync(file_handle, const mapping& r_map) {
 	if (::msync(r_map.data, r_map.size, MS_SYNC) == -1)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to sync mapped memory",
-			{{label::exit_code, static_cast<int_t>(errno)}});
+			{{label::error_number, static_cast<int_t>(errno)}});
 	return r.with_value(true);
 }
 inline result<bool> unmap(mapping& r_map) {
@@ -443,11 +739,146 @@ inline result<bool> unmap(mapping& r_map) {
 	if (::munmap(r_map.data, r_map.size) == -1)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to unmap file",
-			{{label::exit_code, static_cast<int_t>(errno)}});
+			{{label::error_number, static_cast<int_t>(errno)}});
 	r_map = mapping{};
 	return r.with_value(true);
 }
 #endif
+
+inline file_outbuf::file_outbuf(file_handle f) : f_(f) {
+	setp(buf_.data(), buf_.data() + buf_.size());
+}
+
+inline file_outbuf::~file_outbuf() { close(); }
+
+inline bool file_outbuf::is_open() const { return f_ != invalid_file_handle; }
+
+inline file_handle file_outbuf::native_handle() const { return f_; }
+
+inline bool file_outbuf::close() {
+	if (!is_open()) return true;
+	bool ok = flush_buffer();
+#ifdef _WIN32
+	ok = ::CloseHandle(f_) && ok;
+#else
+	ok = ::close(f_) == 0 && ok;
+#endif
+	f_ = invalid_file_handle;
+	return ok;
+}
+
+inline bool file_outbuf::write_all(const char* s, size_t n) {
+	if (!is_open()) return false;
+	while (n != 0) {
+#ifdef _WIN32
+		const DWORD chunk = static_cast<DWORD>(
+			std::min<size_t>(n, size_t{ 1 } << 30));
+		DWORD written = 0;
+		if (!::WriteFile(f_, s, chunk, &written, nullptr) || written == 0)
+			return false;
+#else
+		const ssize_t written = ::write(f_, s, n);
+		if (written < 0 && errno == EINTR) continue;
+		if (written <= 0) return false;
+#endif
+		s += written;
+		n -= static_cast<size_t>(written);
+	}
+	return true;
+}
+
+// The buffer empties also on a failed write, so a later write does not
+// repeat the lost bytes.
+inline bool file_outbuf::flush_buffer() {
+	const bool ok = write_all(pbase(),
+		static_cast<size_t>(pptr() - pbase()));
+	setp(buf_.data(), buf_.data() + buf_.size());
+	return ok;
+}
+
+inline file_outbuf::int_type file_outbuf::overflow(int_type ch) {
+	if (!flush_buffer()) return traits_type::eof();
+	if (traits_type::eq_int_type(ch, traits_type::eof()))
+		return traits_type::not_eof(ch);
+	*pptr() = traits_type::to_char_type(ch);
+	pbump(1);
+	return ch;
+}
+
+inline int file_outbuf::sync() { return flush_buffer() ? 0 : -1; }
+
+inline file_ostream::file_ostream() : std::ostream(nullptr) {}
+
+inline file_ostream::file_ostream(file_handle f)
+	: std::ostream(nullptr), buf_(std::make_unique<file_outbuf>(f))
+{
+	rdbuf(buf_.get());
+}
+
+// basic_ios moves the state and leaves rdbuf, so each stream gets the
+// buffer that it owns, and the moved-from stream gets badbit.
+inline file_ostream::file_ostream(file_ostream&& o) noexcept
+	: std::ostream(std::move(o)), buf_(std::move(o.buf_))
+{
+	set_rdbuf(buf_.get());
+	o.rdbuf(nullptr);
+}
+
+inline file_ostream& file_ostream::operator=(file_ostream&& o) noexcept {
+	if (this == &o) return *this;
+	std::ostream::swap(o);
+	buf_.swap(o.buf_);
+	set_rdbuf(buf_.get());
+	o.set_rdbuf(o.buf_.get());
+	return *this;
+}
+
+inline bool file_ostream::is_open() const { return buf_ && buf_->is_open(); }
+
+inline file_handle file_ostream::native_handle() const {
+	return buf_ ? buf_->native_handle() : invalid_file_handle;
+}
+
+inline void file_ostream::close() {
+	if (buf_ && !buf_->close()) setstate(std::ios::badbit);
+}
+
+inline result<file_ostream> open_private_append(const path& p) {
+	result<file_ostream> r;
+#ifdef _WIN32
+	// Windows keeps the ACL that a new file inherits, no mode is set. No
+	// security attributes, so a child program does not inherit the handle.
+	const file_handle h = ::CreateFileW(p.c_str(), FILE_APPEND_DATA,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == invalid_file_handle) {
+		detail::private_path_error(r.report(),
+			"failed to open the file for append", p,
+			static_cast<int>(::GetLastError()));
+		return r;
+	}
+	return r.with_value(file_ostream(h));
+#else
+	// O_NOFOLLOW refuses a symlink, so the mode and the lines go to the
+	// file at the path itself.
+	const int fd = ::open(p.c_str(),
+		O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+		S_IRUSR | S_IWUSR);
+	if (fd < 0) {
+		detail::private_path_error(r.report(),
+			"failed to open the file for append", p, errno);
+		return r;
+	}
+	if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
+		const int err = errno;
+		::close(fd);
+		detail::private_path_error(r.report(),
+			"failed to set the file mode", p, err);
+		return r;
+	}
+	return r.with_value(file_ostream(fd));
+#endif
+}
 
 } // namespace idni::fs
 

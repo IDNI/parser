@@ -18,7 +18,7 @@ namespace idni::diagnostics {
 
 namespace {
 
-constexpr uint16_t code_band(code c) {
+constexpr uint16_t severity_bits(code c) {
 	return static_cast<uint16_t>(c) & 0xC000u;
 }
 
@@ -27,17 +27,30 @@ constexpr size_t print_tab_width = 8;
 
 } // namespace
 
-constexpr bool is_error(code c) { return code_band(c) == 0x0000u; }
-constexpr bool is_warning(code c) { return code_band(c) == 0x4000u; }
-constexpr bool is_info(code c) { return code_band(c) == 0x8000u; }
+constexpr bool is_error(code c) { return severity_bits(c) == 0x0000u; }
+constexpr bool is_warning(code c) { return severity_bits(c) == 0x4000u; }
+constexpr bool is_info(code c) { return severity_bits(c) == 0x8000u; }
 // Whitelist, not range check: if a new metric tag is added to `code`,
 // extend this predicate too.
 constexpr bool is_metric(code c) {
 	return c == code::info_micros || c == code::info_kb
 		|| c == code::info_count;
 }
+constexpr bool is_info_message(code c) {
+	return is_info(c) && !is_metric(c) && c != code::info_scope;
+}
 
 constexpr bool uses_micros_scale(code c) { return c == code::info_micros; }
+
+namespace detail {
+
+/// The labels of the program codes, filled by register_codes().
+inline std::unordered_map<uint16_t, const char*>& program_code_labels() {
+	static std::unordered_map<uint16_t, const char*> labels;
+	return labels;
+}
+
+} // namespace detail
 
 inline const char* code_name(code c) {
 	using cl = idni::parser_strings::code_label;
@@ -47,6 +60,11 @@ inline const char* code_name(code c) {
 #define CASE(nm, s) case code::nm: k = cl::nm; break;
 	CODE_LABELS(CASE)
 #undef CASE
+	}
+	if (k == cl::none) {
+		const auto& labels = detail::program_code_labels();
+		if (auto it = labels.find(static_cast<uint16_t>(c));
+			it != labels.end()) return it->second;
 	}
 	return idni::parser_strings::str_code(k).data();
 }
@@ -315,13 +333,13 @@ inline void report::error(code c, std::string_view msg, size_t primary,
 inline void report::warning(key msg, int_t primary,
 	std::initializer_list<attr_in> extra)
 {
-	push_tagged(code::warning, msg, primary, extra);
+	warning(code::warning, msg, primary, extra);
 }
 
 inline void report::warning(key msg, size_t primary,
 	std::initializer_list<attr_in> extra)
 {
-	push_tagged(code::warning, msg, checked_i64(primary), extra);
+	warning(code::warning, msg, primary, extra);
 }
 
 inline void report::warning(std::string_view msg, int_t primary,
@@ -339,13 +357,13 @@ inline void report::warning(std::string_view msg, size_t primary,
 inline void report::info(key msg, int_t primary,
 	std::initializer_list<attr_in> extra)
 {
-	push_tagged(code::info, msg, primary, extra);
+	info(code::info, msg, primary, extra);
 }
 
 inline void report::info(key msg, size_t primary,
 	std::initializer_list<attr_in> extra)
 {
-	push_tagged(code::info, msg, checked_i64(primary), extra);
+	info(code::info, msg, primary, extra);
 }
 
 inline void report::info(std::string_view msg, int_t primary,
@@ -382,6 +400,44 @@ inline void report::warning(std::string_view msg,
 	warning(msg, 0, extra);
 }
 
+inline void report::warning(code c, key msg, int_t primary,
+	std::initializer_list<attr_in> extra)
+{
+	DBG(assert(is_warning(c));)
+	push_tagged(c, msg, primary, extra);
+}
+
+inline void report::warning(code c, key msg, size_t primary,
+	std::initializer_list<attr_in> extra)
+{
+	DBG(assert(is_warning(c));)
+	push_tagged(c, msg, checked_i64(primary), extra);
+}
+
+inline void report::warning(code c, std::string_view msg, int_t primary,
+	std::initializer_list<attr_in> extra)
+{
+	warning(c, intern_dynamic(msg), primary, extra);
+}
+
+inline void report::warning(code c, std::string_view msg, size_t primary,
+	std::initializer_list<attr_in> extra)
+{
+	warning(c, intern_dynamic(msg), primary, extra);
+}
+
+inline void report::warning(code c, key msg,
+	std::initializer_list<attr_in> extra)
+{
+	warning(c, msg, 0, extra);
+}
+
+inline void report::warning(code c, std::string_view msg,
+	std::initializer_list<attr_in> extra)
+{
+	warning(c, msg, 0, extra);
+}
+
 inline void report::info(key msg, std::initializer_list<attr_in> extra) {
 	info(msg, 0, extra);
 }
@@ -390,6 +446,44 @@ inline void report::info(std::string_view msg,
 	std::initializer_list<attr_in> extra)
 {
 	info(msg, 0, extra);
+}
+
+inline void report::info(code c, key msg, int_t primary,
+	std::initializer_list<attr_in> extra)
+{
+	DBG(assert(is_info(c));)
+	push_tagged(c, msg, primary, extra);
+}
+
+inline void report::info(code c, key msg, size_t primary,
+	std::initializer_list<attr_in> extra)
+{
+	DBG(assert(is_info(c));)
+	push_tagged(c, msg, checked_i64(primary), extra);
+}
+
+inline void report::info(code c, std::string_view msg, int_t primary,
+	std::initializer_list<attr_in> extra)
+{
+	info(c, intern_dynamic(msg), primary, extra);
+}
+
+inline void report::info(code c, std::string_view msg, size_t primary,
+	std::initializer_list<attr_in> extra)
+{
+	info(c, intern_dynamic(msg), primary, extra);
+}
+
+inline void report::info(code c, key msg,
+	std::initializer_list<attr_in> extra)
+{
+	info(c, msg, 0, extra);
+}
+
+inline void report::info(code c, std::string_view msg,
+	std::initializer_list<attr_in> extra)
+{
+	info(c, msg, 0, extra);
 }
 
 template <typename Other>
@@ -470,6 +564,32 @@ inline bool report::has_error() const {
 	return has_error_;
 }
 
+inline std::optional<int64_t> report::error_attr(key k) const {
+	for (const auto& n : nodes_) {
+		if (!is_error(n.tag)) continue;
+		for (uint8_t i = 0; i < n.attr_cnt; ++i)
+			if (attrs_[n.attr_off + i].key == k)
+				return attrs_[n.attr_off + i].value;
+	}
+	return std::nullopt;
+}
+
+inline std::optional<size_t> report::first_error_index() const {
+	for (size_t i = 0; i != nodes_.size(); ++i)
+		if (is_error(nodes_[i].tag)) return i;
+	return std::nullopt;
+}
+
+inline std::string_view report::first_error_message() const {
+	const auto i = first_error_index();
+	return i ? str(nodes_[*i].key) : std::string_view{};
+}
+
+inline code report::first_error_code() const {
+	const auto i = first_error_index();
+	return i ? nodes_[*i].tag : code::unknown;
+}
+
 inline void report::demote_errors_to_warnings() {
 	for (auto& n : nodes_)
 		if (is_error(n.tag)) n.tag = code::warning;
@@ -479,7 +599,8 @@ inline void report::demote_errors_to_warnings() {
 inline std::string report::format_message(size_t node_idx) const {
 	if (node_idx >= nodes_.size()) return {};
 	const auto& n = nodes_[node_idx];
-	if (!is_error(n.tag) && !is_warning(n.tag)) return {};
+	if (!is_error(n.tag) && !is_warning(n.tag) && !is_info_message(n.tag))
+		return {};
 	std::string out;
 	auto msg = str(n.key);
 	if (!msg.empty()) out.append(msg);
@@ -506,10 +627,12 @@ inline std::string report::format_message(size_t node_idx) const {
 inline void report::print_tree(const sinks& s, const term::colors& tc,
 	bool again) const
 {
-	// An open scope has not yet had its elapsed time written by
-	// scope_guard::close(), so its printed value would be stale.
-	DBG(assert(scope_stack_.empty()
-		&& "printing a report with open scopes");)
+	// scope_guard::close() writes the time of a timed scope, so an open one
+	// prints a stale value. The root of reset() and an untimed parent stay
+	// open by design.
+	DBG(for (int32_t idx : scope_stack_)
+		assert(nodes_[static_cast<size_t>(idx)].tag != code::info_micros
+			&& "printing a report with an open timed scope");)
 	if (nodes_.empty()) return;
 	// Three passes over nodes_ — children index, label-width pass, value-
 	// column pass — kept separate for clarity. Reports stay small enough
@@ -518,9 +641,18 @@ inline void report::print_tree(const sinks& s, const term::colors& tc,
 	size_t label_w = max_label_width(children);
 	auto cols = value_column_widths();
 	info_row_ = 0;
-	for (size_t i = 0; i < nodes_.size(); ++i)
-		if (nodes_[i].parent < 0)
-			print_node(s, children, i, 0, label_w, cols, tc, again);
+	// a stack in place of recursion, so a deep report from the network
+	// prints; the children go on in reverse, so they print in order
+	std::vector<std::pair<size_t, size_t>> todo;
+	for (size_t i = nodes_.size(); i-- != 0; )
+		if (nodes_[i].parent < 0) todo.emplace_back(i, 0);
+	while (!todo.empty()) {
+		const auto [idx, level] = todo.back();
+		todo.pop_back();
+		print_node(s, children, idx, level, label_w, cols, tc, again);
+		for (auto c = children[idx].rbegin(); c != children[idx].rend(); ++c)
+			todo.emplace_back(*c, level + 1);
+	}
 }
 
 inline void report::print(const sinks& s, const term::colors& tc) const {
@@ -639,7 +771,7 @@ inline int32_t report::push_tagged_impl(code tag, key name, int64_t v,
 {
 	// Catches only the explicitly-unused 0xC000 band; out-of-enum
 	// values inside the valid bands still pass.
-	DBG(assert(code_band(tag) != 0xC000u);)
+	DBG(assert(severity_bits(tag) != 0xC000u);)
 	if (is_error(tag)) has_error_ = true;
 	node n;
 	n.tag    = tag;
@@ -678,31 +810,29 @@ inline std::vector<std::vector<size_t>> report::build_children() const {
 }
 
 inline size_t report::max_label_width(
-	const std::vector<std::vector<size_t>>& children,
-	size_t lvl, size_t idx) const
+	const std::vector<std::vector<size_t>>& children) const
 {
-	if (idx >= nodes_.size()) {
-		// Top-level entry (caller passed defaults): fold over every
-		// root in the forest. This handles reports built without an
-		// initial reset() — multiple parent==-1 nodes coexist.
-		size_t best = 0;
-		for (size_t i = 0; i < nodes_.size(); ++i)
-			if (nodes_[i].parent < 0)
-				best = std::max(best,
-					max_label_width(children, 0, i));
-		return best;
-	}
-	const auto& n = nodes_[idx];
-	// Errors/warnings render flat at column 0 and don't influence
-	// the info-band metric column.
-	if (is_error(n.tag) || is_warning(n.tag)) return lvl;
-	size_t w = lvl * print_tab_width + str(n.key).size() + 1;
-	size_t best = w;
-	for (size_t i : children[idx]) {
-		const auto& c = nodes_[i];
-		if (is_error(c.tag) || is_warning(c.tag)) continue;
-		size_t cw = max_label_width(children, lvl + 1, i);
-		best = std::max(best, cw);
+	size_t best = 0;
+	// every root of the forest, as a report can hold several
+	std::vector<std::pair<size_t, size_t>> todo;
+	for (size_t i = 0; i < nodes_.size(); ++i)
+		if (nodes_[i].parent < 0) todo.emplace_back(i, 0);
+	while (!todo.empty()) {
+		const auto [idx, lvl] = todo.back();
+		todo.pop_back();
+		const auto& n = nodes_[idx];
+		// Errors/warnings render flat at column 0 and don't influence
+		// the info-band metric column.
+		if (is_error(n.tag) || is_warning(n.tag)) {
+			best = std::max(best, lvl);
+			continue;
+		}
+		// an info message line has no value column, but its children can
+		best = std::max(best, is_info_message(n.tag) ? lvl
+			: lvl * print_tab_width + str(n.key).size() + 1);
+		for (size_t i : children[idx])
+			if (!is_error(nodes_[i].tag) && !is_warning(nodes_[i].tag))
+				todo.emplace_back(i, lvl + 1);
 	}
 	return best;
 }
@@ -774,7 +904,8 @@ inline report::value_columns report::value_column_widths() const {
 	constexpr size_t min_value_field_width = 6;
 	value_columns cols{ min_value_field_width, 0 };
 	for (const auto& n : nodes_) {
-		if (is_error(n.tag) || is_warning(n.tag)) continue;
+		if (is_error(n.tag) || is_warning(n.tag) || is_info_message(n.tag))
+			continue;
 		auto p = format_value_parts(n.value, n.tag);
 		cols.num_w  = std::max(cols.num_w, p.num.size());
 		cols.unit_w = std::max(cols.unit_w, p.unit.size());
@@ -860,14 +991,14 @@ inline void report::print_node(const sinks& s,
 	const auto& n = nodes_[idx];
 	if (is_error(n.tag) || is_warning(n.tag)) {
 		if (again || !n.printed) print_message(s, idx, tc);
+	} else if (is_info_message(n.tag)) {
+		s.info(std::string(level, '\t') + format_message(idx));
 	} else if (n.tag == code::info_scope
 		&& children[idx].empty()) {
 		// silent container with nothing to show — skip
 	} else {
 		s.info(color_info_line(n, level, label_w, cols, tc));
 	}
-	for (size_t i : children[idx])
-		print_node(s, children, i, level + 1, label_w, cols, tc, again);
 }
 
 inline std::ostream& operator<<(std::ostream& os, const report& r) {
@@ -876,8 +1007,10 @@ inline std::ostream& operator<<(std::ostream& os, const report& r) {
 }
 
 template <typename T>
-result<T>::result(std::string_view name) {
-	diag_rep_.reset(name);
+result<T> result<T>::named(std::string_view name) {
+	result r;
+	r.diag_rep_.reset(name);
+	return r;
 }
 
 template <typename T>
@@ -896,9 +1029,16 @@ result<T>& result<T>::operator=(result&& other) noexcept {
 
 template <typename T>
 result<T>::result(typename result<T>::stored_t value)
-	requires(!std::is_void_v<T>
-		&& !std::is_same_v<std::decay_t<T>, std::string>)
+	requires(!std::is_void_v<T>)
 	: value_(std::move(value)) {}
+
+template <typename T>
+template <typename U>
+result<T>::result(U&& text)
+	requires(std::is_same_v<T, std::string>
+		&& std::is_convertible_v<U&&, std::string_view>
+		&& !std::is_same_v<std::remove_cvref_t<U>, std::string>)
+	: value_(std::string(std::string_view(std::forward<U>(text)))) {}
 
 template <typename T>
 result<T>::result(typename result<T>::diagnostics_report rep)

@@ -42,6 +42,7 @@ bool exists(const path& p);
 result<size_t> size(const path& p);
 result<bool> unlink(const path& p);
 result<bool> write(const path& p, std::string_view content);
+result<bool> replace(const path& p, std::string_view content);
 result<path> temp_dir();
 result<path> temp_filename(const std::string& prefix);
 ```
@@ -49,6 +50,8 @@ result<path> temp_filename(const std::string& prefix);
 `exists` answers a plain `bool`, not a `result<bool>`. A missing file is not an error, so the caller needs no error branch to ask the question.
 
 `size` reads the size of a file, in bytes. `unlink` deletes a file. `write` creates or overwrites a file with the given content.
+
+`replace` writes the content to a new temporary file, syncs it, and renames it over the file. A reader sees the old file or the new file. On Emscripten with threads, a worker in `replace` waits for the event loop of the main thread. A main thread that blocks while it waits for that worker never ends, for example in a join.
 
 `temp_dir` finds the directory for temporary files. It asks `std::filesystem` first. On Windows it then falls back to a native temporary-path lookup, which can still fail. On POSIX it falls back to `/tmp` and never fails.
 

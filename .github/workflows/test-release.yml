@@ -4,7 +4,6 @@ on:
   push:
     branches: [ "master", "devel", "devel-*", "feature/**", "issue/**" ]
   pull_request:
-    branches: [ "master", "devel", "devel-*", "feature/**", "issue/**" ]
   workflow_dispatch:
 
 permissions:
@@ -27,6 +26,15 @@ jobs:
   # A pull request never publishes, even when its author has write access.
   guard:
     name: Setup · pusher permission
+    # This condition and the push branch list must stay equal.
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name != github.repository
+      || !(startsWith(github.head_ref, 'feature/')
+      || startsWith(github.head_ref, 'issue/')
+      || (startsWith(github.head_ref, 'devel-')
+      && !contains(github.head_ref, '/'))
+      || github.head_ref == 'devel' || github.head_ref == 'master')
     # A hung job fails early instead of running to the 6 hour limit.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -323,7 +331,7 @@ jobs:
       - name: Build and test
         run: |
           ./dev preset release-all run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
-            -DTAU_PARSER_DEPS_FROM_STORE=ON
+            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON
 
   # The darwin-arm64 environment: resolves and publishes the store and saves
   # it for the tests job below. The key names the arch, so the two macOS
@@ -419,7 +427,7 @@ jobs:
       - name: Build and test
         run: |
           ./dev preset release-all run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
-            -DTAU_PARSER_DEPS_FROM_STORE=ON
+            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON
 
   # The Windows x86_64 environment: the windows-x86_64-msvc store. It resolves
   # both presets, cl.exe and clang-cl; the test matrix below needs it and

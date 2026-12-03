@@ -26,6 +26,9 @@ set(TAU_PARSER_HEADERS
 	utility/characters.impl.h
 	utility/charclasses.h
 	utility/charclasses.impl.h
+	utility/unicode_properties.h
+	utility/unicode_properties.generated.h
+	utility/python_charclasses.h
 	utility/diagnostics.h
 	utility/diagnostics.tmpl.h
 	utility/filesystem.h
@@ -37,6 +40,10 @@ set(TAU_PARSER_HEADERS
 	utility/options_types.tmpl.h
 	utility/options.h
 	utility/options.tmpl.h
+	utility/program_args.h
+	utility/program_args.tmpl.h
+	utility/program_codes.h
+	utility/program_codes.tmpl.h
 	utility/repl.h
 	utility/repl_ftxui.h
 	utility/repl_ftxui.tmpl.h

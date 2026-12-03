@@ -81,6 +81,9 @@ enum class code : uint16_t {
 constexpr bool is_error(code c);
 constexpr bool is_warning(code c);
 constexpr bool is_info(code c);
+/// True for an info node that is no metric and no scope. Such a node prints
+/// as a message line.
+constexpr bool is_info_message(code c);
 constexpr bool is_metric(code c);
 constexpr bool uses_micros_scale(code c);
 
@@ -278,6 +281,17 @@ struct report {
 		     std::initializer_list<attr_in> extra = {});
 	void warning(key msg, std::initializer_list<attr_in> extra);
 	void warning(std::string_view msg, std::initializer_list<attr_in> extra);
+	void warning(code c, key msg, int_t primary = 0,
+	     std::initializer_list<attr_in> extra = {});
+	void warning(code c, key msg, size_t primary,
+	     std::initializer_list<attr_in> extra = {});
+	void warning(code c, std::string_view msg, int_t primary = 0,
+	     std::initializer_list<attr_in> extra = {});
+	void warning(code c, std::string_view msg, size_t primary,
+	     std::initializer_list<attr_in> extra = {});
+	void warning(code c, key msg, std::initializer_list<attr_in> extra);
+	void warning(code c, std::string_view msg,
+	     std::initializer_list<attr_in> extra);
 
 	void info(key msg, int_t primary = 0,
 		  std::initializer_list<attr_in> extra = {});
@@ -289,11 +303,36 @@ struct report {
 		  std::initializer_list<attr_in> extra = {});
 	void info(key msg, std::initializer_list<attr_in> extra);
 	void info(std::string_view msg, std::initializer_list<attr_in> extra);
+	void info(code c, key msg, int_t primary = 0,
+	    std::initializer_list<attr_in> extra = {});
+	void info(code c, key msg, size_t primary,
+	    std::initializer_list<attr_in> extra = {});
+	void info(code c, std::string_view msg, int_t primary = 0,
+	    std::initializer_list<attr_in> extra = {});
+	void info(code c, std::string_view msg, size_t primary,
+	    std::initializer_list<attr_in> extra = {});
+	void info(code c, key msg, std::initializer_list<attr_in> extra);
+	void info(code c, std::string_view msg,
+	    std::initializer_list<attr_in> extra);
 
 	void append(const report& other);
 	void append(report&& other);
 
 	[[nodiscard]] bool has_error() const;
+
+	/// The value of the first attribute @p k on an error node, or nullopt
+	/// when no error node has it.
+	[[nodiscard]] std::optional<int64_t> error_attr(key k) const;
+
+	/// The index in @ref nodes() of the first error node, or nullopt when
+	/// no node is an error. @ref format_message of it gives the message
+	/// with the attributes of the node.
+	[[nodiscard]] std::optional<size_t> first_error_index() const;
+	/// The message of the first error node in the order of @ref nodes(),
+	/// or "" when no node is an error.
+	[[nodiscard]] std::string_view first_error_message() const;
+	/// The code of the first error node, or code::unknown.
+	[[nodiscard]] code first_error_code() const;
 
 	/// Rewrite every error-tagged node to @ref code::warning in place,
 	/// keeping its message and attrs, and clear @ref has_error() to
@@ -401,12 +440,9 @@ private:
 
 	std::vector<std::vector<size_t>> build_children() const;
 
-	// idx == SIZE_MAX (the default) folds across every root node — used
-	// by print() entry. An explicit idx restricts the walk to that
-	// subtree (used by the recursion).
+	// The widest label of the info rows over every root node.
 	size_t max_label_width(
-		const std::vector<std::vector<size_t>>& children,
-		size_t lvl = 0, size_t idx = SIZE_MAX) const;
+		const std::vector<std::vector<size_t>>& children) const;
 
 	struct value_parts {
 		std::string num;
@@ -474,7 +510,9 @@ struct result {
 
 	result() = default;
 
-	explicit result(std::string_view name);
+	/// A result with no value and a report whose root is @p name. A
+	/// factory, so a text argument of a constructor is always a value.
+	[[nodiscard]] static result named(std::string_view name);
 
 	result(result&& other) noexcept;
 	result& operator=(result&& other) noexcept;
@@ -483,8 +521,14 @@ struct result {
 	result& operator=(const result&) = delete;
 
 	explicit result(stored_t value)
-		requires(!std::is_void_v<T>
-			&& !std::is_same_v<std::decay_t<T>, std::string>);
+		requires(!std::is_void_v<T>);
+	/// A string value from a view or a literal, which std::string takes
+	/// only by an explicit conversion.
+	template <typename U>
+	explicit result(U&& text)
+		requires(std::is_same_v<T, std::string>
+			&& std::is_convertible_v<U&&, std::string_view>
+			&& !std::is_same_v<std::remove_cvref_t<U>, std::string>);
 	explicit result(diagnostics_report rep);
 
 	~result();

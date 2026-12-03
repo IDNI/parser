@@ -118,6 +118,7 @@ enable_testing()
 
 set(DOCTESTS
 	diagnostics
+	program_codes
 	dynamic_grow
 	escapes
 	hashing
@@ -131,6 +132,7 @@ set(DOCTESTS
 	tree_rewriter
 	enhancements
 	utf8
+	unicode_properties
 	highlight
 	relaxed_directives
 	boolean_grammar
@@ -143,6 +145,7 @@ set(DOCTESTS
 	tgf_json_api
 	grammar_ownership
 	options
+	program_args
 	term_colors
 )
 
@@ -151,6 +154,8 @@ set(DOCTESTS
 if(TAU_PARSER_BUILD_SERVE AND NOT EMSCRIPTEN AND TARGET tgf)
 	list(APPEND DOCTESTS tgf_serve tgf_connect)
 endif()
+
+list(APPEND DOCTESTS filesystem)
 
 foreach(X IN LISTS DOCTESTS)
 	# The highlight and char class tests read host grammar files
@@ -255,10 +260,18 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	# The options tests run a few threads. A wasm build without
 	# TAU_PARSER_WASM_PTHREADS skips its thread cases instead.
-	if(${N} STREQUAL "doctest_options"
+	if((${N} STREQUAL "doctest_options"
+			OR ${N} STREQUAL "doctest_program_args")
 			AND (NOT EMSCRIPTEN OR TAU_PARSER_WASM_PTHREADS))
 		find_package(Threads REQUIRED)
 		target_link_libraries(${N} PRIVATE Threads::Threads)
+	endif()
+	# The fsync of a worker waits for the event loop of the main thread,
+	# so main runs in a worker and the main thread keeps its event loop.
+	if(${N} STREQUAL "doctest_filesystem" AND EMSCRIPTEN
+			AND TAU_PARSER_WASM_PTHREADS)
+		target_link_options(${N} PRIVATE
+			"SHELL:-s PROXY_TO_PTHREAD" "SHELL:-s EXIT_RUNTIME=1")
 	endif()
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 	if(${N} STREQUAL "doctest_tgf_serve"
@@ -422,74 +435,97 @@ if(TARGET tgf AND NOT WIN32)
 	endif()
 endif()
 
-# Native REPL tests - python3 + pexpect/pyte; skip if modules absent.
+# The REPL and schema tests need the modules of tests/requirements.txt. When
+# the configure interpreter lacks them, dep-test-python makes a venv with them.
+# Without the venv these tests are not built, or with
+# TAU_PARSER_TEST_PYTHON_REQUIRED the configure fails.
 if(TARGET tgf AND NOT WIN32)
-	if(Python3_EXECUTABLE)
+	set(TAU_PARSER_TEST_PYTHON "${Python3_EXECUTABLE}")
+	set(_py_deps_missing 1)
+	if(TAU_PARSER_TEST_PYTHON)
 		execute_process(
-			COMMAND "${Python3_EXECUTABLE}" -c "import pexpect, pyte"
-			RESULT_VARIABLE _py_deps_missing)
-		if(NOT _py_deps_missing)
-			# Legacy (-X) REPL keybindings - no FTXUI required.
-			add_test(NAME repl_keybindings_test
-				COMMAND "${Python3_EXECUTABLE}"
-					"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_keybindings.py"
-					$<TARGET_FILE:tgf>
-					"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
-			if(TAU_PARSER_HAS_FTXUI_DEP)
-				add_test(NAME repl_ftxui_test
-					COMMAND "${Python3_EXECUTABLE}"
-						"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui.py"
-						$<TARGET_FILE:tgf>
-						"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
-				add_test(NAME repl_ftxui_async_test
-					COMMAND "${Python3_EXECUTABLE}"
-						"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_async.py"
-						$<TARGET_FILE:repl_ftxui_async_fixture>)
-				add_test(NAME repl_ftxui_drain_test
-					COMMAND "${Python3_EXECUTABLE}"
-						"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_drain.py"
-						$<TARGET_FILE:tgf>
-						"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
-			endif()
-			# tau.tgf is large; serialize REPL tests and allow generous load time.
-			set_tests_properties(repl_keybindings_test
-				PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
-			if(TAU_PARSER_HAS_FTXUI_DEP)
-				set_tests_properties(repl_ftxui_test repl_ftxui_async_test
-						repl_ftxui_drain_test
-					PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
+			COMMAND "${TAU_PARSER_TEST_PYTHON}" -c
+				"import pexpect, pyte, jsonschema, referencing"
+			RESULT_VARIABLE _py_deps_missing
+			OUTPUT_QUIET ERROR_QUIET)
+	endif()
+	if(_py_deps_missing)
+		set(TAU_PARSER_TEST_PYTHON "")
+		set(_out "")
+		if(TAU_PARSER_BASH)
+			execute_process(
+				COMMAND "${TAU_PARSER_BASH}"
+					"${PROJECT_SOURCE_DIR}/scripts/dep-test-python.sh"
+				RESULT_VARIABLE _rc
+				OUTPUT_VARIABLE _out)
+			if(_rc EQUAL 0 AND _out MATCHES "test python: ([^\n]*)")
+				set(TAU_PARSER_TEST_PYTHON "${CMAKE_MATCH_1}")
 			endif()
 		endif()
+		if(NOT TAU_PARSER_TEST_PYTHON)
+			# a host without uv or without the network still builds the
+			# other tests; CI sets the option, so there it is an error
+			if(TAU_PARSER_TEST_PYTHON_REQUIRED)
+				message(FATAL_ERROR "cannot make the test Python venv; see the output above.\n${_out}")
+			endif()
+			message(WARNING "cannot make the test Python venv, so the REPL and schema tests are not built; see the output above.\n${_out}")
+		endif()
+	endif()
+	message(STATUS "Test Python: ${TAU_PARSER_TEST_PYTHON}")
+endif()
+
+# Native REPL tests - python3 + pexpect/pyte.
+if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
+	# Legacy (-X) REPL keybindings - no FTXUI required.
+	add_test(NAME repl_keybindings_test
+		COMMAND "${TAU_PARSER_TEST_PYTHON}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_keybindings.py"
+			$<TARGET_FILE:tgf>
+			"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
+	if(TAU_PARSER_HAS_FTXUI_DEP)
+		add_test(NAME repl_ftxui_test
+			COMMAND "${TAU_PARSER_TEST_PYTHON}"
+				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui.py"
+				$<TARGET_FILE:tgf>
+				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
+		add_test(NAME repl_ftxui_async_test
+			COMMAND "${TAU_PARSER_TEST_PYTHON}"
+				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_async.py"
+				$<TARGET_FILE:repl_ftxui_async_fixture>)
+		add_test(NAME repl_ftxui_drain_test
+			COMMAND "${TAU_PARSER_TEST_PYTHON}"
+				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_drain.py"
+				$<TARGET_FILE:tgf>
+				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
+	endif()
+	# tau.tgf is large; serialize REPL tests and allow generous load time.
+	set_tests_properties(repl_keybindings_test
+		PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
+	if(TAU_PARSER_HAS_FTXUI_DEP)
+		set_tests_properties(repl_ftxui_test repl_ftxui_async_test
+				repl_ftxui_drain_test
+			PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
 	endif()
 endif()
 
-# Validate real tgf JSON output against the AST schema and the API schema
-# when the Python jsonschema module is available.
-if(TARGET tgf AND NOT WIN32)
-	if(Python3_EXECUTABLE)
-		execute_process(
-			COMMAND "${Python3_EXECUTABLE}" -c
-				"import jsonschema, referencing"
-			RESULT_VARIABLE _jsonschema_missing)
-		if(NOT _jsonschema_missing)
-			add_test(NAME ast_schema_check
-				COMMAND "${Python3_EXECUTABLE}"
-					"${CMAKE_CURRENT_SOURCE_DIR}/schema_check.py"
-					"--ast"
-					"$<TARGET_FILE:tgf>"
-					"${PROJECT_SOURCE_DIR}/tests/fixtures/ambig.tgf"
-					"${PROJECT_SOURCE_DIR}/src/format/ast.json/ast.schema.json")
-			add_test(NAME tgf_api_schema_check
-				COMMAND "${Python3_EXECUTABLE}"
-					"${CMAKE_CURRENT_SOURCE_DIR}/schema_check.py"
-					"--api"
-					"$<TARGET_FILE:tgf>"
-					"${PROJECT_SOURCE_DIR}/tests/fixtures/ambig.tgf"
-					"${PROJECT_SOURCE_DIR}/src/format/tgf_api.json/tgf_api.schema.json"
-					"${PROJECT_SOURCE_DIR}/src/format/json/report.schema.json"
-					"${PROJECT_SOURCE_DIR}/src/format/ast.json/ast.schema.json")
-		endif()
-	endif()
+# Validate real tgf JSON output against the AST schema and the API schema.
+if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
+	add_test(NAME ast_schema_check
+		COMMAND "${TAU_PARSER_TEST_PYTHON}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/schema_check.py"
+			"--ast"
+			"$<TARGET_FILE:tgf>"
+			"${PROJECT_SOURCE_DIR}/tests/fixtures/ambig.tgf"
+			"${PROJECT_SOURCE_DIR}/src/format/ast.json/ast.schema.json")
+	add_test(NAME tgf_api_schema_check
+		COMMAND "${TAU_PARSER_TEST_PYTHON}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/schema_check.py"
+			"--api"
+			"$<TARGET_FILE:tgf>"
+			"${PROJECT_SOURCE_DIR}/tests/fixtures/ambig.tgf"
+			"${PROJECT_SOURCE_DIR}/src/format/tgf_api.json/tgf_api.schema.json"
+			"${PROJECT_SOURCE_DIR}/src/format/json/report.schema.json"
+			"${PROJECT_SOURCE_DIR}/src/format/ast.json/ast.schema.json")
 endif()
 
 add_test(NAME tau_manifest_input_id

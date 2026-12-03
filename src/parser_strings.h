@@ -98,7 +98,10 @@ using id_t = idni::int_t;
 	X(inline_paths,       "inline paths") \
 	X(trim_terminals,     "trim terminals") \
 	X(offset,             "offset") \
-	X(byte,               "byte")
+	X(byte,               "byte") \
+	X(port,               "port") \
+	X(error_number,       "errno") \
+	X(index,              "index")
 
 // The labels whose attr value holds interned text, not a number. A
 // separate list, so LABELS keeps its two-argument shape and every
@@ -321,6 +324,11 @@ struct messages {
 		"Only one command is allowed";
 	static constexpr sv option_no_such_input =
 		"Invalid command, or no such file or URL";
+	static constexpr sv code_outside_program_bands =
+		"The code is outside the program code bands";
+	static constexpr sv code_registered_twice =
+		"The code is registered twice";
+	static constexpr sv code_without_label = "The code has no label";
 };
 
 struct counters {

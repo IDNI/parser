@@ -2,12 +2,15 @@
 # To view the license please visit
 # https://github.com/IDNI/parser/blob/main/LICENSE.md
 
-"""Generate src/utility/charclasses_unicode.generated.h from the Unicode
-Character Database (UCD).
+"""Generate src/utility/charclasses_unicode.generated.h and
+src/utility/unicode_properties.generated.h from the Unicode Character
+Database (UCD).
 
-The header holds a two-stage lookup table that maps each code point to a
-bitmask of the 12 <cctype> classes. Do not edit the header by hand: change
-this script and run it again.
+The first header holds a two-stage lookup table that maps each code point to
+a bitmask of the 12 <cctype> classes. The second holds a two-stage table of
+the digit value, the space and the printable properties, and the lowercase
+mappings and the uppercase mappings. Do not edit the headers by hand: change this script and run it
+again.
 """
 
 import argparse
@@ -20,10 +23,12 @@ from pathlib import Path
 UNICODE_VERSION = "17.0.0"
 UCD_URL = "https://www.unicode.org/Public/{version}/ucd/{name}"
 UCD_FILES = ("UnicodeData.txt", "DerivedCoreProperties.txt", "PropList.txt",
-	"ReadMe.txt")
+	"SpecialCasing.txt", "extracted/DerivedNumericType.txt", "ReadMe.txt")
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = ROOT / "src" / "utility" / "charclasses_unicode.generated.h"
+DEFAULT_PROPERTIES_OUTPUT = (ROOT / "src" / "utility"
+	/ "unicode_properties.generated.h")
 
 MAX_CP = 0x110000
 BLOCK_SIZE = 256
@@ -63,6 +68,7 @@ def download_ucd(version, cache_dir):
 			continue
 		url = UCD_URL.format(version=version, name=name)
 		print(f"downloading {url}", file=sys.stderr)
+		path.parent.mkdir(parents=True, exist_ok=True)
 		# A partial download must not look like a cached file.
 		tmp = path.with_suffix(".part")
 		with urllib.request.urlopen(url) as response, open(tmp, "wb") as out:
@@ -98,6 +104,41 @@ def parse_unicode_data(path):
 	return gc
 
 
+def parse_unicode_fields(path):
+	"""Return a dict that maps a code point to its UnicodeData.txt fields.
+	A First/Last range gives each code point of the range its fields."""
+	fields_of = {}
+	first = None
+	for line in data_lines(path):
+		fields = line.split(";")
+		cp, name = int(fields[0], 16), fields[1]
+		if name.endswith(", First>"):
+			first = cp
+			continue
+		if name.endswith(", Last>"):
+			for c in range(first, cp + 1):
+				fields_of[c] = fields
+			first = None
+			continue
+		fields_of[cp] = fields
+	return fields_of
+
+
+def parse_special_casing(path):
+	"""Return two dicts that map a code point to its unconditional full
+	lowercase and uppercase mappings, each a tuple of code points."""
+	lower, upper = {}, {}
+	for line in data_lines(path):
+		fields = [f.strip() for f in line.split(";")]
+		# A condition field (for example Final_Sigma) makes a sixth field.
+		if len(fields) != 5 or fields[4]:
+			continue
+		cp = int(fields[0], 16)
+		lower[cp] = tuple(int(c, 16) for c in fields[1].split())
+		upper[cp] = tuple(int(c, 16) for c in fields[3].split())
+	return lower, upper
+
+
 def parse_range_file(path):
 	"""Return a dict that maps a property name to a set of code points."""
 	props = {}
@@ -114,7 +155,8 @@ def parse_range_file(path):
 	return props
 
 
-VERSIONED_FILES = ("PropList.txt", "DerivedCoreProperties.txt")
+VERSIONED_FILES = ("PropList.txt", "DerivedCoreProperties.txt",
+	"SpecialCasing.txt", "extracted/DerivedNumericType.txt")
 # UnicodeData.txt has no version line, so ReadMe.txt of the same folder
 # gives its version.
 README_VERSION = re.compile(r"for Version (\S+) of the Unicode Standard")
@@ -138,7 +180,7 @@ def check_ucd_version(ucd_dir, version):
 		path = Path(ucd_dir) / name
 		with open(path, encoding="utf-8") as f:
 			first = f.readline().strip()
-		stem = name[:-len(".txt")]
+		stem = Path(name).stem
 		expected = f"# {stem}-{version}.txt"
 		if first != expected:
 			return (f"{path}: the first line is '{first}', "
@@ -152,6 +194,83 @@ def read_ucd(ucd_dir):
 	derived = parse_range_file(ucd_dir / "DerivedCoreProperties.txt")
 	proplist = parse_range_file(ucd_dir / "PropList.txt")
 	return gc, derived, proplist
+
+
+# The bits of a word of the properties table. The low four bits hold the
+# digit value.
+UP_DIGIT_VALUE = 0xF
+UP_DIGIT = 1 << 4
+UP_DECIMAL = 1 << 5
+UP_SPACE = 1 << 6
+UP_PRINTABLE = 1 << 7
+UP_CASED = 1 << 8
+UP_CASE_IGNORABLE = 1 << 9
+UP_LETTER = 1 << 10
+UP_NUMERIC_VALUE = 1 << 11
+
+LETTER_CATEGORIES = frozenset(("Lu", "Ll", "Lt", "Lm", "Lo"))
+
+SPACE_BIDI_CLASSES = frozenset(("WS", "B", "S"))
+NOT_PRINTABLE_CATEGORIES = frozenset(
+	("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"))
+
+
+def compute_unicode_properties(fields_of, proplist, derived, numeric_type):
+	"""Return the property word of each code point. @p numeric_type maps
+	Decimal, Digit and Numeric to their code points."""
+	numeric = set().union(*numeric_type.values())
+	space = proplist["White_Space"]
+	cased = derived["Cased"]
+	case_ignorable = derived["Case_Ignorable"]
+	words = [0] * MAX_CP
+	for cp in range(MAX_CP):
+		fields = fields_of.get(cp)
+		cat = fields[2] if fields else "Cn"
+		bidi = fields[4] if fields else ""
+		decimal = fields[6] if fields else ""
+		digit = fields[7] if fields else ""
+		word = 0
+		# Numeric_Type=Decimal has field 6, Numeric_Type=Digit field 7 only.
+		if digit:
+			word |= UP_DIGIT | int(digit)
+		if decimal:
+			word |= UP_DECIMAL
+		if cp in space or bidi in SPACE_BIDI_CLASSES:
+			word |= UP_SPACE
+		if cp == 0x20 or cat not in NOT_PRINTABLE_CATEGORIES:
+			word |= UP_PRINTABLE
+		if cp in cased:
+			word |= UP_CASED
+		if cp in case_ignorable:
+			word |= UP_CASE_IGNORABLE
+		if cat in LETTER_CATEGORIES:
+			word |= UP_LETTER
+		if cp in numeric:
+			word |= UP_NUMERIC_VALUE
+		words[cp] = word
+	return words
+
+
+# The fields of UnicodeData.txt that hold the simple case mappings.
+SIMPLE_UPPER_FIELD = 12
+SIMPLE_LOWER_FIELD = 13
+
+
+def compute_case(fields_of, special, field):
+	"""Return the simple pairs of the UnicodeData.txt field @p field and
+	the full mappings of @p special that differ from the simple one, each
+	sorted by code point."""
+	simple = []
+	for cp in sorted(fields_of):
+		if fields_of[cp][field]:
+			simple.append((cp, int(fields_of[cp][field], 16)))
+	simple_of = dict(simple)
+	full = []
+	for cp in sorted(special):
+		mapping = special[cp]
+		if mapping != (simple_of.get(cp, cp),):
+			full.append((cp, mapping))
+	return simple, full
 
 
 def is_punct(cp, cat):
@@ -269,6 +388,96 @@ def render_header(version, stage1, stage2, blocks):
 	return "".join(out)
 
 
+PROPERTIES_TOP = """\
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// ============================================================================
+// Unicode property lookup tables for char32_t.
+// Unicode version: {version}
+// ============================================================================
+
+#ifndef __IDNI__PARSER__UTILITY__UNICODE_PROPERTIES_GENERATED_H__
+#define __IDNI__PARSER__UTILITY__UNICODE_PROPERTIES_GENERATED_H__
+
+#include <cstdint>
+
+namespace idni::charclasses::unicode::tables {{
+
+// The bits of a word of props_stage2. The low four bits hold the digit value.
+enum property_bit : uint16_t {{
+    UP_DIGIT_VALUE = 0xF,     // the value of a UP_DIGIT code point
+    UP_DIGIT       = 1 << 4,  // Numeric_Type = Decimal or Digit
+    UP_DECIMAL     = 1 << 5,  // Numeric_Type = Decimal
+    UP_SPACE       = 1 << 6,  // White_Space, or Bidi_Class WS, B or S
+    UP_PRINTABLE   = 1 << 7,  // U+0020, or no category Cc Cf Cs Co Cn Zl Zp Zs
+    UP_CASED       = 1 << 8,  // DerivedCoreProperties: Cased
+    UP_CASE_IGNORABLE = 1 << 9,  // DerivedCoreProperties: Case_Ignorable
+    UP_LETTER      = 1 << 10, // General_Category Lu, Ll, Lt, Lm or Lo
+    UP_NUMERIC_VALUE = 1 << 11, // Numeric_Type = Decimal, Digit or Numeric
+}};
+
+// Stage 1: maps the high bits (cp >> 8) to a block index.
+// {stage1_len} entries, {blocks} unique blocks.
+inline constexpr uint16_t props_stage1[{stage1_len}] = {{
+"""
+
+
+def emit_hex32(out, values, per_row):
+	rows = []
+	for i in range(0, len(values), per_row):
+		rows.append("    " + ", ".join(
+			f"0x{v:06X}" for v in values[i:i + per_row]))
+	out.append(",\n".join(rows))
+
+
+def emit_case_tables(out, case, simple, full):
+	out.append(f"\n}};\n\n// The simple {case}case mapping: pairs of a code point "
+		f"and its {case}case,\n// sorted by code point. A code point that is not "
+		"here maps to itself.\n"
+		f"inline constexpr uint32_t {case}_simple[{2 * len(simple)}] = {{\n")
+	emit_hex32(out, [v for pair in simple for v in pair], 8)
+	flat = []
+	for cp, mapping in full:
+		flat.extend((cp, len(mapping)) + mapping + (0,) * (3 - len(mapping)))
+	out.append(f"\n}};\n\n// The unconditional full {case}case mapping that "
+		"differs from the simple one:\n// a code point, the length of its "
+		"mapping and three code points, sorted\n// by code point.\n"
+		f"inline constexpr uint32_t {case}_full[{len(flat)}] = {{\n")
+	emit_hex32(out, flat, 5)
+
+
+def render_properties_header(version, stage1, stage2, blocks, lower, upper):
+	out = [PROPERTIES_TOP.format(version=version, stage1_len=len(stage1),
+		blocks=blocks)]
+	emit_array(out, stage1)
+	out.append(f"\n}};\n\ninline constexpr uint16_t props_stage2[{len(stage2)}] = {{\n")
+	emit_array(out, stage2)
+	emit_case_tables(out, "lower", *lower)
+	emit_case_tables(out, "upper", *upper)
+	out.append("\n};\n\n} // namespace idni::charclasses::unicode::tables\n\n"
+		"#endif //__IDNI__PARSER__UTILITY__UNICODE_PROPERTIES_GENERATED_H__\n")
+	return "".join(out)
+
+
+# (code point, the digit value or None, the bits that must be set, the bits
+# that must be clear)
+PROPERTY_CHECKS = (
+	(0x0031, 1, UP_DIGIT | UP_DECIMAL | UP_PRINTABLE, UP_SPACE),
+	(0xFF11, 1, UP_DIGIT | UP_DECIMAL | UP_PRINTABLE, UP_SPACE),
+	(0x0661, 1, UP_DIGIT | UP_DECIMAL | UP_PRINTABLE, UP_SPACE),
+	(0x00B2, 2, UP_DIGIT | UP_PRINTABLE, UP_DECIMAL),
+	(0x2028, None, UP_SPACE, UP_DIGIT | UP_PRINTABLE),
+	(0x00A0, None, UP_SPACE, UP_DIGIT | UP_PRINTABLE),
+	(0x0020, None, UP_SPACE | UP_PRINTABLE, UP_DIGIT),
+	(0x001C, None, UP_SPACE, UP_PRINTABLE),
+	(0x0007, None, 0, UP_SPACE | UP_PRINTABLE | UP_DIGIT),
+	(0x00AD, None, 0, UP_PRINTABLE),
+	(0xD800, None, 0, 0xFF),
+	(0x10FFFF, None, 0, 0xFF),
+)
+
+
 # (code point, bits that must be set, bits that must be clear)
 SPOT_CHECKS = (
 	(0x00C0, UC_ALPHA | UC_UPPER, UC_LOWER),
@@ -336,11 +545,87 @@ def selftest(props, stage1, stage2, gc, derived, proplist):
 		if table != cps:
 			errors.append(f"bit 0x{bit:04X}: {len(table ^ cps)} code points "
 				"differ from the data files")
+	report_errors(errors)
+	return not errors
+
+
+def properties_selftest(words, stage1, stage2, fields_of, proplist, derived,
+		numeric_type, lower, upper, special_lower, special_upper):
+	simple, full = lower
+	errors = []
+	for cp in range(MAX_CP):
+		got = stage2[stage1[cp >> 8] * BLOCK_SIZE + (cp & (BLOCK_SIZE - 1))]
+		if got != words[cp]:
+			errors.append(f"U+{cp:04X}: table 0x{got:04X}, "
+				f"computed 0x{words[cp]:04X}")
+	for cp, value, must_set, must_clear in PROPERTY_CHECKS:
+		word = words[cp]
+		if word & must_set != must_set or word & must_clear or (value
+				is not None and word & UP_DIGIT_VALUE != value):
+			errors.append(f"U+{cp:04X}: 0x{word:04X} fails the spot check")
+	space = {cp for cp, f in fields_of.items() if f[4] in SPACE_BIDI_CLASSES}
+	space |= proplist["White_Space"]
+	if {cp for cp in range(MAX_CP) if words[cp] & UP_SPACE} != space:
+		errors.append("UP_SPACE differs from the data files")
+	letters = {cp for cp, f in fields_of.items() if f[2] in LETTER_CATEGORIES}
+	if {cp for cp in range(MAX_CP) if words[cp] & UP_LETTER} != letters:
+		errors.append("UP_LETTER differs from the data files")
+	numeric = set().union(*numeric_type.values())
+	if {cp for cp in range(MAX_CP) if words[cp] & UP_NUMERIC_VALUE} != numeric:
+		errors.append("UP_NUMERIC_VALUE differs from the data files")
+	# Numeric_Type Decimal and Digit are the code points with a digit value.
+	digits = numeric_type["Decimal"] | numeric_type["Digit"]
+	if {cp for cp in range(MAX_CP) if words[cp] & UP_DIGIT} != digits:
+		errors.append("UP_DIGIT differs from DerivedNumericType.txt")
+	for cp, bit in ((0x0903, 0), (0x2160, UP_LETTER), (0x00BD, UP_LETTER),
+			(0x4E94, UP_DIGIT)):
+		if words[cp] & bit:
+			errors.append(f"U+{cp:04X}: 0x{words[cp]:04X} fails the spot check")
+	for cp, bit in ((0x2160, UP_NUMERIC_VALUE), (0x00BD, UP_NUMERIC_VALUE),
+			(0x4E94, UP_NUMERIC_VALUE | UP_LETTER), (0x0041, UP_LETTER),
+			(0x02B0, UP_LETTER)):
+		if words[cp] & bit != bit:
+			errors.append(f"U+{cp:04X}: 0x{words[cp]:04X} fails the spot check")
+	if words[0x0903] & (UP_LETTER | UP_NUMERIC_VALUE):
+		errors.append("U+0903: a mark has the letter or the numeric bit")
+	for bit, name in ((UP_CASED, "Cased"), (UP_CASE_IGNORABLE,
+			"Case_Ignorable")):
+		if {cp for cp in range(MAX_CP) if words[cp] & bit} != derived[name]:
+			errors.append(f"the {name} bit differs from the data files")
+	for cp, f in fields_of.items():
+		if bool(words[cp] & UP_DECIMAL) != bool(f[6]) or (f[6]
+				and f[6] != f[7]):
+			errors.append(f"U+{cp:04X}: the decimal value differs")
+	if dict(simple).get(0x0130) != 0x0069 or dict(simple).get(0x0041) != 0x61:
+		errors.append("the simple lowercase of U+0130 or U+0041 differs")
+	if dict(full).get(0x0130) != (0x0069, 0x0307):
+		errors.append("the full lowercase of U+0130 differs")
+	if any(len(m) > 3 for m in list(special_lower.values())
+			+ list(special_upper.values())):
+		errors.append("a full mapping has more than three code points")
+	upper_simple, upper_full = (dict(m) for m in upper)
+	for cp, mapped in ((0x0061, 0x0041), (0x01C5, 0x01C4), (0x00E9, 0x00C9)):
+		if upper_simple.get(cp) != mapped:
+			errors.append(f"the simple uppercase of U+{cp:04X} differs")
+	for cp in (0x0041, 0x00DF, 0x0031):
+		if cp in upper_simple:
+			errors.append(f"U+{cp:04X} has a simple uppercase")
+	for cp, mapped in ((0x00DF, (0x0053, 0x0053)), (0xFB01, (0x0046, 0x0049)),
+			(0x0149, (0x02BC, 0x004E)), (0x0390, (0x0399, 0x0308, 0x0301))):
+		if upper_full.get(cp) != mapped:
+			errors.append(f"the full uppercase of U+{cp:04X} differs")
+	for cp, mapping in upper[1]:
+		if mapping == (upper_simple.get(cp, cp),):
+			errors.append(f"U+{cp:04X}: a full uppercase equals the simple one")
+	report_errors(errors)
+	return not errors
+
+
+def report_errors(errors):
 	for msg in errors[:50]:
 		print(f"selftest: {msg}", file=sys.stderr)
 	print(f"selftest: {'FAILED, ' + str(len(errors)) + ' errors' if errors else 'passed'}",
 		file=sys.stderr)
-	return not errors
 
 
 def main():
@@ -354,6 +639,9 @@ def main():
 		help="folder for downloaded UCD files (default %(default)s)")
 	parser.add_argument("--output", default=DEFAULT_OUTPUT,
 		help="header to write (default %(default)s)")
+	parser.add_argument("--properties-output",
+		default=DEFAULT_PROPERTIES_OUTPUT,
+		help="header of the properties to write (default %(default)s)")
 	parser.add_argument("--selftest", action="store_true",
 		help="check the tables against the UCD files, do not write the header")
 	args = parser.parse_args()
@@ -366,14 +654,37 @@ def main():
 	gc, derived, proplist = read_ucd(ucd_dir)
 	props = compute_props(gc, derived, proplist)
 	stage1, stage2, blocks = build_two_stage(props)
+	fields_of = parse_unicode_fields(Path(ucd_dir) / "UnicodeData.txt")
+	special_lower, special_upper = parse_special_casing(
+		Path(ucd_dir) / "SpecialCasing.txt")
+	numeric_type = parse_range_file(
+		Path(ucd_dir) / "extracted" / "DerivedNumericType.txt")
+	words = compute_unicode_properties(fields_of, proplist, derived,
+		numeric_type)
+	p_stage1, p_stage2, p_blocks = build_two_stage(words)
+	lower = compute_case(fields_of, special_lower, SIMPLE_LOWER_FIELD)
+	upper = compute_case(fields_of, special_upper, SIMPLE_UPPER_FIELD)
 
 	if args.selftest:
-		return 0 if selftest(props, stage1, stage2, gc, derived, proplist) else 1
+		ok = selftest(props, stage1, stage2, gc, derived, proplist)
+		ok = properties_selftest(words, p_stage1, p_stage2, fields_of,
+			proplist, derived, numeric_type, lower, upper, special_lower,
+			special_upper) and ok
+		return 0 if ok else 1
 
 	text = render_header(args.unicode_version, stage1, stage2, blocks)
 	with open(args.output, "w", encoding="utf-8", newline="\n") as f:
 		f.write(text)
 	print(f"wrote {args.output}: {blocks} unique blocks", file=sys.stderr)
+	text = render_properties_header(args.unicode_version, p_stage1, p_stage2,
+		p_blocks, lower, upper)
+	with open(args.properties_output, "w", encoding="utf-8",
+			newline="\n") as f:
+		f.write(text)
+	print(f"wrote {args.properties_output}: {p_blocks} unique blocks, "
+		f"{len(lower[0])} simple and {len(lower[1])} full lowercase mappings, "
+		f"{len(upper[0])} simple and {len(upper[1])} full uppercase mappings",
+		file=sys.stderr)
 	return 0
 
 
