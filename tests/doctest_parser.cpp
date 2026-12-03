@@ -2318,6 +2318,10 @@ TEST_SUITE("chart item size") {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Every input byte reaches the parser: the end of the input is a position,
+// a NUL and a 0xFF byte are input, and an invalid UTF-8 byte is an error.
+// ---------------------------------------------------------------------------
 TEST_SUITE("parser: every input byte") {
 
 	using jp_t = parser<char, char32_t>;
@@ -2515,5 +2519,54 @@ TEST_SUITE("parser: every input byte") {
 		parser<char> p2(g2, make_parser_options());
 		for (source s : sources)
 			CHECK(parse_bytes(p2, std::string("a\0", 2), s).found);
+	}
+
+	TEST_CASE("syntax error messages preserve their input class") {
+		auto invalid = parse_json(std::string(1, static_cast<char>(0xff)),
+			source::string);
+		REQUIRE_FALSE(invalid.found);
+		CHECK(invalid.msg.starts_with(
+			"Syntax Error: Unexpected invalid UTF-8 at 1:1 (1):"));
+
+		auto eof = parse_json("[\"a", source::string);
+		REQUIRE_FALSE(eof.found);
+		CHECK(eof.msg.starts_with(
+			"Syntax Error: Unexpected end of file at 1:4 (4):"));
+
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), b('b'), c('c');
+		ps(start, a + b + c);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		auto unexpected = p.parse("d", 1);
+		REQUIRE_FALSE(unexpected.found);
+		CHECK(unexpected.parse_error.to_str(
+			parser<char>::error::info_lvl::INFO_BASIC).starts_with(
+			"Syntax Error: Unexpected 'd' at 1:1 (1):"));
+	}
+}
+
+TEST_SUITE("parser tree: terminal collection") {
+	TEST_CASE("get_terminals skips a hand-built null literal leaf") {
+		using parser_t = parser<char>;
+		const parser_t::pnode null_leaf(lit<char>{}, { 0, 0 });
+		const tref t = parser_t::tree::get(null_leaf);
+		CHECK(parser_t::tree::get(t).get_terminals().empty());
+	}
+
+	TEST_CASE("get_terminals retains a real NUL input byte") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, nul('\0');
+		ps(start, nul);
+		grammar<char> g(nts, ps, start, {});
+		parser<char> p(g);
+		const std::string input(1, '\0');
+		auto r = p.parse(input.data(), input.size(),
+			{ .tree_path = parse_tree_path::bintree_path });
+		REQUIRE(r.found);
+		CHECK(parser<char>::tree::get(r.get_bintree()).get_terminals()
+			== input);
 	}
 }

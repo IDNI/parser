@@ -70,9 +70,13 @@ An atom matches one node.
 | `( … )`       | capture    | a capture group (see [Captures](#captures)) |
 | `( a \| b )`  | union      | alternation inside a capture |
 
-A name follows `(alpha|_)(alnum|_)*`. Both literal kinds accept
-`\a \b \f \n \r \t \v \\ \/`, `\xHH`, `\uHHHH`, and `\UHHHHHHHH`. A char
-literal also accepts `\'`. A string literal also accepts `\"`.
+A name follows `(alpha|_)(alnum|_)*`. The literals accept these escapes:
+
+```
+both kinds:     \a \b \f \n \r \t \v \\ \/ \xHH \uHHHH \UHHHHHHHH
+char literal:   \'
+string literal: \"
+```
 
 A string literal also matches a run of consecutive childless terminal
 siblings whose concatenated text equals the string.
@@ -132,6 +136,7 @@ Use parentheses to scope an edge to a single atom.
 (row > cell) ',' cell    # `row > cell`, THEN a sibling ',', THEN a sibling cell
 ```
 
+<a id="anchors"></a>
 ### Anchors
 
 Within a sibling sequence, an anchor pins the match to one end of the child
@@ -238,6 +243,7 @@ A group that holds only an anchor, such as `(^)` or `($)`, is a compile
 error. Every group is a capture, and an anchor-only group can never
 capture a node. It would only shift the numbering of later captures.
 
+<a id="captures"></a>
 ### Captures
 
 Every `( … )` is a **capture group**. The first node it matches is

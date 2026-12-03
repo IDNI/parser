@@ -22,6 +22,8 @@
 #include "defs.h"
 #include "measure.h"
 
+/// Reports of diagnostic nodes, results that carry a value and a report,
+/// and the codes that tag the nodes.
 namespace idni::diagnostics {
 
 /// Discriminated tag for a @ref node. A node's role *and* (for metrics) its
@@ -32,11 +34,11 @@ namespace idni::diagnostics {
 ///   01  0x4000..0x7FFF  warnings
 ///   10  0x8000..0xBFFF  info
 ///   11  0xC000..0xFFFF  unused
-/// Metric tags (@ref info_micros, @ref info_kb, @ref info_count) sit at the
-/// start of the info band; @ref is_metric tells them apart from a plain
-/// @ref info.
+/// Metric tags (@ref code::info_micros, @ref code::info_kb,
+/// @ref code::info_count) sit at the start of the info band; @ref is_metric
+/// tells them apart from a plain @ref code::info.
 ///
-/// Timed scopes use @ref info_micros — a scope is just an @c info_micros node that
+/// Timed scopes use @ref code::info_micros — a scope is just an @c info_micros node that
 /// happens to have children attached. The structural role is determined by
 /// the parent/child graph, not the tag.
 enum class code : uint16_t {
@@ -63,17 +65,21 @@ enum class code : uint16_t {
 	invalid_utf8             = 20,
 
 	// 01 band — warnings
+	/// A warning message.
 	warning                  = 0x4000,
 
 	// 10 band — info message plus metric unit tags
-	info                     = 0x8000, // unit-less informational message
-	info_micros              = 0x8001, // time in microseconds (auto-scales
-	                                // to µs / ms / s on print);
-	                                // also the tag used by timed scopes
-	info_kb                  = 0x8002, // memory, kilobytes
-	info_count               = 0x8003, // counter, dimensionless
-	info_scope               = 0x8004, // structural container; silent when
-	                                   // it has no children
+	/// A unit-less informational message.
+	info                     = 0x8000,
+	/// Time in microseconds, auto-scaled to µs / ms / s on print. Timed
+	/// scopes use this tag.
+	info_micros              = 0x8001,
+	/// Memory in kilobytes.
+	info_kb                  = 0x8002,
+	/// A counter, dimensionless.
+	info_count               = 0x8003,
+	/// A structural container. It prints nothing when it has no children.
+	info_scope               = 0x8004,
 	// Adding a new metric tag: extend is_metric() (whitelist, not
 	// range check) and CODE_LABELS in parser_strings.h.
 };
@@ -84,16 +90,18 @@ constexpr bool is_info(code c);
 /// True for an info node that is no metric and no scope. Such a node prints
 /// as a message line.
 constexpr bool is_info_message(code c);
+/// True for a metric tag: @ref code::info_micros, @ref code::info_kb or
+/// @ref code::info_count.
 constexpr bool is_metric(code c);
-constexpr bool uses_micros_scale(code c);
 
 /// Human-readable sentence-form label for @p c (e.g. "Parse error.",
 /// "Unknown character class."). Capitalized first word, trailing
-/// period. Strings live in the @ref idni::parser_strings::CODE_LABELS
-/// table and are looked up via @ref idni::parser_strings::str_code.
+/// period. Strings live in the `CODE_LABELS` table of `parser_strings.h`
+/// and are looked up via `idni::parser_strings::str_code`.
 /// This is the form emitted as the `message` field by
-/// @ref idni::format::json::print when called with print_names = true.
-/// Returns "Unknown." for any value outside the @ref code enum.
+/// `idni::format::json::print` when called with print_names = true.
+/// Returns the label that register_codes() gave a program code, and an
+/// empty string for any other value outside the @ref code enum.
 const char* code_name(code c);
 
 /// Single output slot for one severity band. Accepts either a stream
@@ -232,7 +240,7 @@ struct report {
 	[[nodiscard]] scope_guard open(std::string_view name, code tag,
 		size_t value);
 
-	/// Like @ref open(key) but conditional. Disabled returns a no-op guard.
+	/// Like @ref open but conditional. Disabled returns a no-op guard.
 	[[nodiscard]] scope_guard open_if(bool enable, key name,
 		code tag = code::info_micros, int_t value = 0);
 	[[nodiscard]] scope_guard open_if(bool enable, key name,
@@ -243,6 +251,8 @@ struct report {
 	[[nodiscard]] scope_guard open_if(bool enable,
 		std::string_view name, code tag, size_t value);
 
+	/// Run @p f in a timed scope @p name when @p enable is true, and return
+	/// what @p f returns.
 	template <typename F>
 	auto step(bool enable, key name, F&& f) -> decltype(f());
 	template <typename F>
@@ -337,17 +347,18 @@ struct report {
 	void append(const report& other);
 	void append(report&& other);
 
+	/// True when the report holds an error node.
 	[[nodiscard]] bool has_error() const;
 
 	/// The value of the first attribute @p k on an error node, or nullopt
 	/// when no error node has it.
 	[[nodiscard]] std::optional<int64_t> error_attr(key k) const;
 
-	/// The index in @ref nodes() of the first error node, or nullopt when
-	/// no node is an error. @ref format_message of it gives the message
+	/// The index in @c nodes() of the first error node, or nullopt when
+	/// no node is an error. @c format_message gives the message
 	/// with the attributes of the node.
 	[[nodiscard]] std::optional<size_t> first_error_index() const;
-	/// The message of the first error node in the order of @ref nodes(),
+	/// The message of the first error node in the order of @c nodes(),
 	/// or "" when no node is an error.
 	[[nodiscard]] std::string_view first_error_message() const;
 	/// The code of the first error node, or code::unknown.
@@ -554,6 +565,8 @@ struct result {
 
 	~result();
 
+	/// True when the result holds a value. A @c void result holds one when
+	/// its report has no error.
 	[[nodiscard]] bool has_value() const;
 
 	stored_t&	 value() &
@@ -577,7 +590,7 @@ struct result {
 
 	/// Set the success value in place. If the report already holds an
 	/// error, the new value is silently dropped (see
-	/// @ref enforce_error_no_value_invariant); a DBG-build assertion
+	/// `enforce_error_no_value_invariant`); a DBG-build assertion
 	/// catches the misuse.
 	stored_t& emplace(stored_t&& v)
 		requires(!std::is_void_v<T>);
@@ -590,7 +603,7 @@ struct result {
 	result& operator=(U&& v)
 		requires(!std::is_void_v<T>);
 
-	/// @ref operator=, and it returns the result, so a caller returns in
+	/// `operator=`, and it returns the result, so a caller returns in
 	/// one statement. The rvalue return admits no further call.
 	template <typename U = stored_t>
 	[[nodiscard]] result&& with_value(U&& v)
@@ -617,9 +630,9 @@ struct result {
 	[[nodiscard]] diagnostics_report&&     report() &&;
 
 	/// Semantic @p code applies to errors only; warnings and infos are
-	/// message-only (severity is @ref node_kind).
+	/// message-only (the top two bits of the `code` tag give the severity).
 	/// NOTE: an error on a result that already holds a value will discard
-	/// that value (see @ref enforce_error_no_value_invariant).
+	/// that value (see `enforce_error_no_value_invariant`).
 	void error(code c, std::string_view msg, int_t primary = 0,
 		   std::initializer_list<attr_in> extra = {});
 	void error(code c, std::string_view msg, size_t primary,
@@ -637,7 +650,7 @@ struct result {
 	[[nodiscard]] result&& with_error(code c, std::string_view msg,
 		   std::initializer_list<attr_in> extra);
 
-	/// @ref with_error using @ref code_name(@p c) as the message.
+	/// @ref with_error using @ref code_name "code_name(c)" as the message.
 	[[nodiscard]] result&& with_error(code c);
 
 	/// @ref with_error, plus a DBG assertion of @ref is_well_formed.
@@ -648,7 +661,7 @@ struct result {
 	[[nodiscard]] result&& with_assert_check_error(code c, std::string_view msg,
 		   std::initializer_list<attr_in> extra);
 
-	/// @ref with_assert_check_error using @ref code_name(@p c) as the message.
+	/// @ref with_assert_check_error using @ref code_name "code_name(c)" as the message.
 	[[nodiscard]] result&& with_assert_check_error(code c);
 
 	void warning(std::string_view msg, int_t primary = 0,
@@ -664,6 +677,9 @@ struct result {
 
 	[[nodiscard]] bool has_error() const;
 
+	/// Print the report to @p os, or to sinks. With no argument, errors and
+	/// warnings go to @c std::cerr and info to @c std::cout. An empty report
+	/// prints nothing.
 	void print(std::ostream& os) const;
 	void print(const sink& s) const;
 	void print(const sinks& s) const;
@@ -688,6 +704,7 @@ struct result {
 	[[nodiscard]] bool print_and_ok(const sink& s) const;
 	[[nodiscard]] bool print_and_ok(const sinks& s) const;
 
+	/// True when the result holds a value or its report holds an error.
 	[[nodiscard]] bool is_well_formed() const;
 
 	/// Open a parent scope on this result's report. Tag-driven: info_micros
@@ -767,19 +784,19 @@ struct result {
 		requires(!std::is_void_v<U>);
 
 	/// Chain a fallible step. On value, calls @p f with the moved value and
-	/// returns its @ref result<U>, this result's report merged in before
+	/// returns its @ref result\<U\>, this result's report merged in before
 	/// the child's so message order stays this-then-child. On error,
-	/// @p f is not called; returns a @ref result<U> carrying the moved
-	/// report. F: T -> result<U>.
+	/// @p f is not called; returns a @ref result\<U\> carrying the moved
+	/// report. F: T -> result\<U\>.
 	template <typename F>
 	[[nodiscard]] auto and_then(F&& f) &&
 		-> std::invoke_result_t<F, stored_t&&>
 		requires(!std::is_void_v<T>);
 
 	/// Chain an infallible transform. On value, wraps @c f(value) in a
-	/// @ref result<U> together with the moved report; a null pointer @c U
+	/// @ref result\<U\> together with the moved report; a null pointer @c U
 	/// remains a legitimate value. On error,
-	/// @p f is not called; returns a @ref result<U> carrying the moved
+	/// @p f is not called; returns a @ref result\<U\> carrying the moved
 	/// report. F: T -> U.
 	template <typename F>
 	[[nodiscard]] auto transform(F&& f) &&
@@ -825,9 +842,9 @@ template <typename T>
 [[nodiscard]] result<T> error(code c, std::string_view msg, size_t primary,
 			      std::initializer_list<attr_in> extra = {});
 
-/// Forward @p src's diagnostic report into a new @ref result<T> whose value
+/// Forward @p src's diagnostic report into a new @ref result whose value
 /// is @p value on success, absent on failure. The value/error invariant
-/// (@ref result::enforce_error_no_value_invariant) still applies, so when
+/// (`result::enforce_error_no_value_invariant`) still applies, so when
 /// @p src carries an error @p value is dropped.
 template <typename T, typename U>
 [[nodiscard]] result<T> forward_as(result<U>&& src, T value);
