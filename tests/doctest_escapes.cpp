@@ -5,6 +5,10 @@
 #include "quiet_doctest.h"
 #include "utility/escapes.h"
 
+#include <optional>
+#include <string_view>
+#include <utility>
+
 using namespace idni::escapes;
 
 static std::string     dec (std::string_view s, const profile& p) { return decode(s, p).value(); }
@@ -394,5 +398,61 @@ TEST_SUITE("ascii_only (json_ascii)") {
 	TEST_CASE("json keeps the raw UTF-8 bytes") {
 		CHECK(encode("\xc3\xa9\xf0\x9f\x98\x80", json)
 			== "\xc3\xa9\xf0\x9f\x98\x80");
+	}
+}
+
+// ---------------------------------------------------------------------------
+TEST_SUITE("next_code_point") {
+
+	// The code point at @p at and the position after the call.
+	struct step { std::optional<char32_t> cp; size_t at; };
+	step next(std::string_view text, size_t at) {
+		auto cp = next_code_point(text, at);
+		return { cp, at };
+	}
+
+	TEST_CASE("one code point of each UTF-8 length") {
+		static_assert(noexcept(next_code_point(std::string_view(),
+			std::declval<size_t&>())));
+		const std::string_view text = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80";
+		size_t at = 0;
+		CHECK(next_code_point(text, at) == U'a');
+		CHECK(at == 1);
+		CHECK(next_code_point(text, at) == U'é');
+		CHECK(at == 3);
+		CHECK(next_code_point(text, at) == U'€');
+		CHECK(at == 6);
+		CHECK(next_code_point(text, at) == U'\U0001F600');
+		CHECK(at == 10);
+		CHECK_FALSE(next_code_point(text, at).has_value());
+		CHECK(at == 10);
+	}
+	TEST_CASE("a lone surrogate in WTF-8") {
+		const auto high = next("a\xED\xA0\x80" "b", 1);
+		CHECK(high.cp == char32_t(0xD800));
+		CHECK(high.at == 4);
+		const auto low = next("\xED\xBF\xBF", 0);
+		CHECK(low.cp == char32_t(0xDFFF));
+		CHECK(low.at == 3);
+	}
+	TEST_CASE("a byte that starts no code point leaves the position") {
+		for (const std::string_view bad : { std::string_view("\xC0\xAF"),
+			std::string_view("\xE0\x80\xAF"), std::string_view("\xC3"),
+			std::string_view("\xF0\x9F\x98"), std::string_view("\xED\xA0"),
+			std::string_view("\x80" "a"), std::string_view("\xFF") })
+		{
+			const auto s = next(bad, 0);
+			CHECK_FALSE(s.cp.has_value());
+			CHECK(s.at == 0);
+		}
+		const auto cut = next("a\xE2\x82", 1);
+		CHECK_FALSE(cut.cp.has_value());
+		CHECK(cut.at == 1);
+	}
+	TEST_CASE("the end of the text and a position past it") {
+		CHECK_FALSE(next("", 0).cp.has_value());
+		CHECK(next("", 0).at == 0);
+		CHECK_FALSE(next("ab", 2).cp.has_value());
+		CHECK(next("ab", 5).at == 5);
 	}
 }

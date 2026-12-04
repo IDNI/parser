@@ -82,6 +82,173 @@ These texts are errors:
 - brackets, for example `[::1]`;
 - a zone id, for example `::1%eth0`.
 
+## Check an IRI, a URI and the bidi rules
+
+`src/format/iri/iri.h` has three checks on the IRI parser.
+
+```
+bool format::iri::is_iri(std::string_view text);
+bool format::iri::is_uri(std::string_view text);
+diagnostics::result<void> format::iri::bidi_ok(std::string_view text);
+```
+
+- `is_iri` is true when the whole text is the rule `iri`: an IRI with a scheme.
+  A fragment is legal. Any scheme is legal, for example `urn:isbn:0451450523` or `x:y`.
+  A relative reference, for example `//h/p`, `/p` or `p`, is no IRI.
+  The empty text, malformed UTF-8, a surrogate and a NUL byte are no IRI.
+  A literal bidi format character (U+200E, U+200F, U+202A to U+202E) is no IRI by RFC 3987 section 4.1, but its percent triplet is legal.
+- `is_uri` is true when the text is an IRI and each byte is ASCII.
+  A percent triplet is syntax, so `x:/%FF` is a URI.
+  `http://résumé.example.org` is no URI, and `http://r%C3%A9sum%C3%A9.example.org` is a URI.
+- `bidi_ok` checks the bidi rules of RFC 3987 section 4.2.
+
+### The bidi rules
+
+RFC 3987 gives the bidi rules as SHOULD rules. Thus `is_iri` accepts an IRI that breaks them.
+`bidi_ok` checks them separately and reports each rule that fails.
+
+The check applies to each component alone, one by one, not to the whole IRI.
+The components are `iuserinfo`, each dot-separated label of `ireg_name`, each path segment, `iquery` and `ifragment`.
+For each component that holds a character of the Bidi_Class R or AL:
+
+| rule | the component must |
+|---|---|
+| `mixed` | hold no character of the Bidi_Class L |
+| `start` | start with an R or AL character |
+| `end` | end with an R or AL character |
+
+A digit (EN or AN) is legal only inside such a component.
+For example, `http://ab.CDE123FGH.ij/` passes and `http://ab.cd.ef/GH1/` fails with `end`.
+The upper case letters stand for right-to-left letters, as in RFC 3987 section 4.4.
+
+The check does not decode a percent triplet.
+Each character of the triplet counts as it is: `%` is ET, a digit is EN and a hex letter is L.
+Thus `%D7%90` in a right-to-left segment breaks the `mixed` rule.
+
+A text that is no IRI is an error with the code `invalid_argument`, the message `not an IRI` and the text in the label `value`.
+Each failed rule is an error with the code `invalid_argument`.
+Its labels are `rule`, `component` (the grammar name, for example `isegment`) and `value` (the text of the component).
+
+The three functions use the shared IRI parser, so only one thread may call them at a time.
+The same rule applies to `format::json`.
+
+## Read the parts of a URI and resolve a reference
+
+`src/format/iri/iri.h` reads the parts of a URI and its port, and resolves a reference.
+
+```
+diagnostics::result<format::iri::uri_parts> format::iri::parse_uri(std::string_view text);
+diagnostics::result<std::optional<std::uint16_t>> format::iri::uri_port(
+	const format::iri::uri_parts& parts);
+diagnostics::result<std::string> format::iri::resolve(std::string_view base,
+	std::string_view reference);
+std::string format::iri::remove_dot_segments(std::string_view path);
+```
+
+- `parse_uri` reads the parts of `text` when it is a URI of RFC 3986: the whole text is the rule `iri`, and each byte is ASCII.
+  A relative reference, for example `//h/p`, is no URI.
+- `uri_port` reads the port of `parts` as a number from 0 to 65535.
+- `resolve` resolves `reference` against `base` by RFC 3986 section 5.2, and gives the target IRI as a new string.
+- `remove_dot_segments` removes complete `.` and `..` path segments by RFC 3986 section 5.2.4.
+
+### The parts
+
+`uri_parts` holds views into the text passed to `parse_uri`.
+Each view points into that text, so the caller keeps the text alive while it uses the parts.
+A view is the text as it stands: a percent triplet is not decoded.
+An absent optional part and an empty view are different.
+
+| field | type | value |
+|---|---|---|
+| `scheme` | `std::string_view` | the scheme |
+| `authority` | `std::optional<std::string_view>` | absent without `//` |
+| `userinfo` | `std::optional<std::string_view>` | absent without `@` |
+| `host` | `std::optional<std::string_view>` | present with an authority, can be empty |
+| `kind` | `std::optional<host_kind>` | present with a host: `ip_literal`, `ipv4` or `reg_name` |
+| `port` | `std::optional<std::string_view>` | absent without `:`, empty for `host:` |
+| `path` | `std::string_view` | can be empty |
+| `query` | `std::optional<std::string_view>` | absent without `?` |
+| `fragment` | `std::optional<std::string_view>` | absent without `#` |
+
+```
+std::string s = "https://user:pw@example.com:8443/a/b?x=1#top";
+auto r = format::iri::parse_uri(s);
+// r->scheme == "https", *r->userinfo == "user:pw", *r->host == "example.com"
+// *r->kind == host_kind::reg_name, *r->port == "8443", r->path == "/a/b"
+// *r->query == "x=1", *r->fragment == "top"
+```
+
+- `http://[::1]:80` has the kind `ip_literal`, and `http://127.0.0.1` has the kind `ipv4`.
+- `file:///etc` has an empty host of the kind `reg_name`, and the path `/etc`.
+- `mailto:a@b.c` has no authority, no host and no kind. Its path is `a@b.c`.
+- `http://h:` has an empty port. `http://h` has no port.
+
+A text with a byte of 0x80 or more, or a text that is not the whole rule `iri`, is an error.
+Its code is `invalid_argument`, its message is `not an IRI`, and the label `value` has the text.
+
+### The port
+
+`uri_port` gives no value and no error when the port is absent.
+Leading zeros are allowed: the port `0080` is 80.
+
+```
+std::string s = "http://h:0080";
+auto r = format::iri::parse_uri(s);
+auto p = format::iri::uri_port(*r);
+// **p == 80
+```
+
+Each error has the code `invalid_argument`, and the label `value` has the port text.
+
+| message | the port |
+|---|---|
+| `a port is empty` | is empty, for example in `http://h:` |
+| `a port is not decimal digits` | has a byte other than `0` to `9`, for example `8a` |
+| `a port is above 65535` | is above 65535, for example `65536` |
+
+The grammar allows only digits in a port, so `parse_uri` gives no port with another byte.
+A `uri_parts` that the caller fills can have one.
+
+### Resolve a reference
+
+A reference with a scheme is absolute: `resolve` keeps its parts and removes only its dot segments.
+`base` must be an IRI with a scheme. A base fragment has no effect.
+`reference` must be an IRI reference: an IRI or a relative reference.
+Both can hold characters other than ASCII.
+The result copies the text of each part as it stands: it decodes no percent triplet and changes no case.
+
+| `reference` against `http://a/b/c/d;p?q` | result |
+|---|---|
+| `g` | `http://a/b/c/g` |
+| `../g` | `http://a/b/g` |
+| `/g` | `http://a/g` |
+| `//g` | `http://g` |
+| `?y` | `http://a/b/c/d;p?y` |
+| `#s` | `http://a/b/c/d;p?q#s` |
+| `g:h` | `g:h` |
+| `http:g` | `http:g` |
+
+```
+auto r = format::iri::resolve("http://a/b/c/d;p?q", "../g");
+// *r == "http://a/b/g"
+```
+
+A `base` that is not the whole rule `iri`, for example `//h/p`, is an error with `base` in the label `value`.
+A `reference` that is not the whole rule `iri_reference` is an error with `reference` in the label `value`.
+Each error has the code `invalid_argument` and the message `not an IRI`.
+
+`remove_dot_segments` takes a path and gives the path with no complete `.` and `..` segments.
+It reads no IRI syntax and gives no error.
+
+```
+format::iri::remove_dot_segments("/a/b/c/./../../g"); // "/a/g"
+format::iri::remove_dot_segments("mid/content=5/../6"); // "mid/6"
+```
+
+`parse_uri` and `resolve` use the shared IRI parser, so only one thread may call them at a time.
+`uri_port` and `remove_dot_segments` use no parser.
+
+
 ## Names
 
 A TGF name cannot have a `-`, so the grammar uses the RFC names in snake case.
