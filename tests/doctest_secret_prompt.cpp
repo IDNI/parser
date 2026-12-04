@@ -1223,6 +1223,120 @@ TEST_SUITE("read_secret from a terminal") {
 		}
 	}
 
+	TEST_CASE("a read that the background reaches stops at the foreground check") {
+		pty_child c;
+		start_on_pty(c, [](setup_pipe& setup) {
+			std::signal(SIGTTOU, SIG_IGN);
+			setup_pipe job_setup;
+			const pid_t job = ::fork();
+			if (job < 0) setup.fail(10);
+			if (job == 0) {
+				job_setup.close_read();
+				setup.close_write();
+				if (::setpgid(0, 0) != 0) job_setup.fail(11);
+				if (::tcsetpgrp(STDIN_FILENO, ::getpid()) != 0)
+					job_setup.fail(12);
+				std::signal(SIGTTOU, SIG_DFL);
+				if (!job_setup.send(0)) ::_exit(91);
+				job_setup.close_write();
+				::_exit(read_hunter2());
+			}
+			pty_child owned_job;
+			owned_job.pid = job;
+			job_setup.close_write();
+			if (::setpgid(job, job) != 0) {
+				(void)setup.send(13, errno);
+				return 60;
+			}
+			if (!job_setup.receive()) {
+				(void)setup.send(job_setup.step, job_setup.error);
+				return 60;
+			}
+			if (!setup.send(0)) return 60;
+			setup.close_write();
+			// the job waits in its read, and no SIGCONT tells it the change
+			if (!wait_for_echo_off(STDIN_FILENO)) return 70;
+			::usleep(200000);
+			if (::tcsetpgrp(STDIN_FILENO, ::getpgrp()) != 0) return 71;
+			int status = 0;
+			if (::waitpid(job, &status, WUNTRACED) != job) return 72;
+			if (!WIFSTOPPED(status)) { owned_job.pid = -1; return 73; }
+			return WSTOPSIG(status) == SIGTTOU ? 0 : 100 + WSTOPSIG(status);
+		}, true);
+		std::string screen;
+		REQUIRE(wait_for_text(c.master, screen, "secret: "));
+		const pid_t job = ::tcgetpgrp(c.master);
+		for (int i = 0; i != 500 && ::tcgetpgrp(c.master) == job; ++i)
+			::usleep(10000);
+		REQUIRE(::tcgetpgrp(c.master) != job);
+		REQUIRE(write_all(c.master, "x\n"));
+		const int status = wait_for(c);
+		REQUIRE(WIFEXITED(status));
+		CHECK(WEXITSTATUS(status) == 0);
+	}
+
+	TEST_CASE("a background read of another terminal stops with SIGTTIN") {
+		using namespace secret_prompt_detail;
+		pty_child in, other;
+		for (pty_child* p : { &in, &other }) {
+			p->master = ::posix_openpt(O_RDWR | O_NOCTTY);
+			REQUIRE(p->master >= 0);
+			REQUIRE(::grantpt(p->master) == 0);
+			REQUIRE(::unlockpt(p->master) == 0);
+		}
+		const std::string in_name = ::ptsname(in.master);
+		const std::string other_name = ::ptsname(other.master);
+		setup_pipe ready;
+		other.pid = ::fork();
+		REQUIRE(other.pid >= 0);
+		if (other.pid == 0) {
+			// the shell: stdin is a terminal that does not control it
+			ready.close_read();
+			if (::setsid() < 0) ready.fail(1);
+			const int ctty = ::open(other_name.c_str(), O_RDWR);
+			if (ctty < 0) ready.fail(2);
+#ifdef TIOCSCTTY
+			if (::ioctl(ctty, TIOCSCTTY, 0) != 0) ready.fail(3);
+#endif
+			const int s = ::open(in_name.c_str(), O_RDWR | O_NOCTTY);
+			if (s < 0 || ::dup2(s, STDIN_FILENO) < 0) ready.fail(4);
+			const pid_t job = ::fork();
+			if (job < 0) ready.fail(5);
+			if (job == 0) {
+				if (::setpgid(0, 0) != 0) ready.fail(6);
+				terminal_prompt t;
+				if (!t.ok || !t.stdin_terminal) ready.fail(7);
+				const int own = t.fd;
+				t.fd = ctty;
+				t.stdin_terminal = same_terminal_as_stdin(ctty);
+				if (t.stdin_terminal) ready.fail(8);
+				if (!ready.send(0)) ::_exit(91);
+				char ch = 0;
+				const int n = t.read_byte(ch, 5000);
+				t.fd = own;
+				::_exit(n == read_failed ? 20 : 21);
+			}
+			ready.close_write();
+			int status = 0;
+			if (::waitpid(job, &status, WUNTRACED) != job) ::_exit(60);
+			int rc = WIFEXITED(status) ? WEXITSTATUS(status) : 61;
+			if (WIFSTOPPED(status)) {
+				rc = WSTOPSIG(status) == SIGTTIN ? 0 : 100 + WSTOPSIG(status);
+				::kill(job, SIGKILL);
+				::waitpid(job, nullptr, 0);
+			}
+			::_exit(rc);
+		}
+		ready.close_write();
+		const bool started = ready.receive();
+		INFO("setup step=" << ready.step << " errno=" << ready.error);
+		REQUIRE(started);
+		REQUIRE(write_all(other.master, "x\n"));
+		const int status = wait_for(other);
+		REQUIRE(WIFEXITED(status));
+		CHECK(WEXITSTATUS(status) == 0);
+	}
+
 	TEST_CASE("a read with a mode of the caller keeps that mode") {
 		pty_child c;
 		start_job_on_pty(c, [] {

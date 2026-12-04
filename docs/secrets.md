@@ -195,7 +195,9 @@ still shows on the screen, but it is no part of the secret.
 A background process does not change the mode of the terminal. It stops
 with SIGTTOU, as each background mode change does, until it is in the
 foreground. When SIGTTOU has no default action or cannot stop the process,
-the read gives `answer_cancelled`.
+the read gives `answer_cancelled`. The read blocks SIGTTIN, so a read from
+the background does not stop with SIGTTIN. A background read then follows
+the same rule.
 
 A line longer than the maximum length gives the error `secret_too_long`
 with the limit in `label::limit`. The rest of that line is read and
