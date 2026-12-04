@@ -529,6 +529,129 @@ def check_endless_keys(fixture_bin):
                     child.kill(9)
 
 
+def sigterm_after_secret(fixture_bin, delay, at_prompt):
+    """Gives the screen when a SIGTERM @p delay seconds after the Enter of
+    a secret, or at the prompt behind the dialog, does not end the REPL."""
+    child = pexpect.spawn(fixture_bin, [], timeout=10, dimensions=(40, 80))
+    child.delaybeforesend = None
+    try:
+        child.expect_exact(b"test>")
+        child.send(b"secret\r")
+        child.expect_exact(b"Secret:")
+        read_screen(child, 0.3)
+        child.send(b"hunter2\r")
+        sent = time.monotonic()
+        seen = b""
+        if at_prompt:
+            seen = read_screen(child, 5, b"bytes, matches")
+            seen += read_screen(child, 0.5)
+        else:
+            time.sleep(max(0.0, delay - (time.monotonic() - sent)))
+        os.kill(child.pid, signal.SIGTERM)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and child.isalive():
+            seen += read_screen(child, 0.02)
+        return seen if child.isalive() else None
+    finally:
+        if child.isalive():
+            child.kill(9)
+
+
+def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
+    """Gives the screen when a SIGTERM @p delay seconds after a job stop of
+    the secret dialog, or at the prompt behind it, does not end the REPL.
+    bash continues the job at once, and the resume closes the dialog."""
+    child = pexpect.spawn("bash", ["-c", 'set -m; "$0"; fg > /dev/null',
+        fixture_bin], timeout=10, dimensions=(40, 80))
+    child.delaybeforesend = None
+    try:
+        child.expect_exact(b"test>")
+        child.send(b"secret\r")
+        child.expect_exact(b"Secret:")
+        read_screen(child, 0.3)
+        job = os.tcgetpgrp(child.child_fd)
+        os.killpg(job, signal.SIGTSTP)
+        stopped = time.monotonic()
+        seen = b""
+        if at_prompt:
+            seen = read_screen(child, 5, b"secret: none")
+            seen += read_screen(child, 0.5)
+        else:
+            time.sleep(max(0.0, delay - (time.monotonic() - stopped)))
+        os.kill(job, signal.SIGTERM)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and child.isalive():
+            seen += read_screen(child, 0.02)
+        return seen if child.isalive() else None
+    finally:
+        if child.isalive():
+            child.kill(9)
+
+
+def check_sigterm_near_dialog_end(fixture_bin):
+    """A SIGTERM ends the REPL also when the secret dialog takes it in its
+    last loop turn, behind the task of its own end. The delays cover the
+    end of the drop behind the Enter. Guard: dialog_signalled."""
+    for delay_ms in range(80, 131, 2):
+        seen = sigterm_after_secret(fixture_bin, delay_ms / 1000, False)
+        if seen is not None:
+            print(f"a SIGTERM did not end the REPL: delay_ms={delay_ms}",
+                file=sys.stderr)
+            print(seen[-600:].replace(b"hunter2", b"<secret>").decode(
+                errors="replace"), file=sys.stderr)
+            raise SystemExit(1)
+    seen = sigterm_after_secret(fixture_bin, 0, True)
+    if seen is not None:
+        print("a SIGTERM at the prompt after a dialog did not end the REPL",
+            file=sys.stderr)
+        print(seen[-600:].replace(b"hunter2", b"<secret>").decode(
+            errors="replace"), file=sys.stderr)
+        raise SystemExit(1)
+
+
+def check_sigterm_after_dialog_resume(fixture_bin):
+    """A SIGTERM ends the REPL also in the last loop turn of a secret dialog
+    after a stop, which puts back the old handlers, and a resume. The delays
+    cover the end of the drop. Guard: the watch of signals after a resume."""
+    for delay_ms in range(80, 201, 4):
+        seen = sigterm_after_job_stop(fixture_bin, delay_ms / 1000, False)
+        if seen is not None:
+            print("a SIGTERM after a dialog resume did not end the REPL: "
+                f"delay_ms={delay_ms}", file=sys.stderr)
+            print(seen[-600:].decode(errors="replace"), file=sys.stderr)
+            raise SystemExit(1)
+    seen = sigterm_after_job_stop(fixture_bin, 0, True)
+    if seen is not None:
+        print("a SIGTERM at the prompt after a resumed dialog did not end "
+            "the REPL", file=sys.stderr)
+        print(seen[-600:].decode(errors="replace"), file=sys.stderr)
+        raise SystemExit(1)
+
+
+def key_ends_repl(fixture_bin, key):
+    tester = start_tester(fixture_bin)
+    try:
+        tester.send_ctrl(key)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and tester.child.isalive():
+            tester._drain()
+        if tester.child.isalive():
+            fail(f"Ctrl-{key.upper()} at an empty prompt did not end the REPL",
+                tester)
+    finally:
+        tester.close()
+
+
+def check_ctrl_d_ends_repl(fixture_bin):
+    """Ctrl-D at an empty prompt ends the REPL. Guard: request_end()."""
+    key_ends_repl(fixture_bin, "d")
+
+
+def check_ctrl_c_ends_repl(fixture_bin):
+    """Ctrl-C at an empty prompt ends the REPL. Guard: request_end()."""
+    key_ends_repl(fixture_bin, "c")
+
+
 def check_plain_secret_stop(fixture_bin):
     """A stop and a continue ask again on a raw terminal. The keys typed
     before and during the stop are no part of the secret, and the question
@@ -978,8 +1101,9 @@ def main():
             check_queued_keys_dropped, check_keys_after_secret_dropped,
             check_dialog_stop, check_dialog_job_stop,
             check_sigterm_ends_repl, check_secret_dialog_ctrl_d,
-            check_background_drop,
-            check_dialog_keys,
+            check_background_drop, check_sigterm_near_dialog_end,
+            check_sigterm_after_dialog_resume, check_ctrl_d_ends_repl,
+            check_ctrl_c_ends_repl, check_dialog_keys,
             check_line_typed_during_eval,
             check_two_lines_typed_during_eval, check_prompt_after_eval,
             check_stop_keeps_keys):
