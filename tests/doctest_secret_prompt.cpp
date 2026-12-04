@@ -310,6 +310,31 @@ int wait_for(pty_child& c) {
 	return -1;
 }
 
+// A BSD pty keeps output until the master reads it, so a tcdrain of the
+// child waits for this read.
+int wait_reading(pty_child& c, std::string& out) {
+	char buf[256];
+	pollfd p{ c.master, POLLIN, 0 };
+	const auto read_some = [&](int timeout_ms) {
+		if (::poll(&p, 1, timeout_ms) <= 0) return false;
+		const ssize_t n = ::read(c.master, buf, sizeof(buf));
+		if (n <= 0) return false;
+		out.append(buf, static_cast<size_t>(n));
+		return true;
+	};
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (std::chrono::steady_clock::now() < end) {
+		int status = 0;
+		if (::waitpid(c.pid, &status, WNOHANG) == c.pid) {
+			c.pid = -1;
+			while (read_some(100)) {}
+			return status;
+		}
+		read_some(10);
+	}
+	return -1;
+}
+
 // NO_MUTANT: pty_child and wait_for_stopped guard signals to owned children.
 bool wait_for_stopped(pty_child& c, int sig) {
 	for (int i = 0; i != 500; ++i) {
@@ -1202,6 +1227,9 @@ TEST_SUITE("read_secret from a terminal") {
 						WIFEXITED(status) ? WEXITSTATUS(status) : -1,
 						static_cast<long>(::getpgrp()),
 						static_cast<long>(::tcgetpgrp(STDIN_FILENO)));
+					// macOS can drop this line at the exit, the exit code stays
+					if (WIFSTOPPED(status)) return 100 + WSTOPSIG(status);
+					if (WIFSIGNALED(status)) return 81;
 					return 73;
 				}
 				termios now{};
@@ -1215,9 +1243,10 @@ TEST_SUITE("read_secret from a terminal") {
 			REQUIRE(::kill(::tcgetpgrp(c.master), SIGSTOP) == 0);
 			REQUIRE(wait_for_echo_on(c.master));
 			REQUIRE(write_all(c.master, "cmd\n"));
-			const int status = wait_for(c);
-			const std::string trace = output_of(c.master);
-			INFO("background trace: " << trace);
+			std::string trace;
+			const int status = wait_reading(c, trace);
+			INFO((std::string("status=") + std::to_string(status)
+				+ " trace=" + trace));
 			REQUIRE(WIFEXITED(status));
 			CHECK(WEXITSTATUS(status) == 80);
 		}
