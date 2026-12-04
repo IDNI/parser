@@ -42,6 +42,7 @@ extern "C" int __cdecl _get_stream_buffer_pointers(FILE* stream,
 #	include <limits.h>
 #	include <poll.h>
 #	include <signal.h>
+#	include <sys/stat.h>
 #	include <termios.h>
 #	include <unistd.h>
 #endif
@@ -414,6 +415,14 @@ inline int open_terminal() {
 	return STDIN_FILENO;
 }
 
+// True when @p fd is the terminal of stdin, which in_foreground() reads.
+inline bool same_terminal_as_stdin(int fd) {
+	struct stat own{}, in{};
+	return ::fstat(fd, &own) == 0 && ::fstat(STDIN_FILENO, &in) == 0
+		&& S_ISCHR(own.st_mode) && S_ISCHR(in.st_mode)
+		&& own.st_rdev == in.st_rdev;
+}
+
 // The terminal while a question reads it: it catches the signals, holds
 // the mode of the read, and gives the mode of the program back.
 struct terminal_prompt {
@@ -433,6 +442,7 @@ struct terminal_prompt {
 			if (ok) ++set;
 		}
 		fd = open_terminal();
+		stdin_terminal = same_terminal_as_stdin(fd);
 	}
 	// Reads with @p held, and gives it back after the read.
 	explicit terminal_prompt(const termios& held) : terminal_prompt() {
@@ -520,6 +530,9 @@ struct terminal_prompt {
 			const int ready = ::poll(fds, 2, timeout_ms);
 			if (ready < 0 && errno != EINTR) return read_failed;
 			if (ready < 0) continue;
+			// A handler can run after a poll that saw the descriptor ready.
+			if (prompt_cancelled()) return read_cancelled;
+			if (prompt_resumed) return read_restart;
 			if (ready == 0) return read_none;
 			if (!fds[1].revents) {
 				// Bytes from before a hangup are still read.
@@ -545,8 +558,19 @@ struct terminal_prompt {
 		for (;;) {
 			const int ready = wait_for(fd, POLLIN, timeout_ms);
 			if (ready != read_got) return ready;
+			// After a resume in the background, the stdin terminal gives
+			// EIO and the restart checks the foreground. stdin_terminal is
+			// set once from open_terminal(), so another terminal keeps SIGTTIN.
+			sigset_t ttin, old{};
+			sigemptyset(&ttin);
+			sigaddset(&ttin, SIGTTIN);
+			if (stdin_terminal) ::pthread_sigmask(SIG_BLOCK, &ttin, &old);
 			const ssize_t n = ::read(fd, &c, 1);
-			if (n < 0 && errno != EINTR && errno != EAGAIN)
+			const int error = errno;
+			if (stdin_terminal) ::pthread_sigmask(SIG_SETMASK, &old, nullptr);
+			if (n < 0 && error == EIO && stdin_terminal && !in_foreground())
+				return read_restart;
+			if (n < 0 && error != EINTR && error != EAGAIN)
 				return read_failed;
 			if (n < 0) continue;
 			// The line came with the echo on, so the screen shows it.
@@ -560,6 +584,8 @@ struct terminal_prompt {
 	termios quiet{}, after{};
 	// The descriptor of the poll and the read.
 	int fd = STDIN_FILENO;
+	// fd is the terminal of stdin, so a background read can restart.
+	bool stdin_terminal = false;
 	bool ok = false;
 	bool have_mode = false;
 private:
