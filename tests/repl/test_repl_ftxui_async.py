@@ -177,13 +177,14 @@ def check_keys_before_secret_dropped(fixture_bin):
             fail("the dialog took the keys typed before it", tester)
         wait_input_line(tester, "test>",
             "the keys typed before the dialog reached the input line")
-        tester._stabilize(0.3)
+        # a statement must not show, so only a time that covers a slow runner
+        tester._stabilize(1.0)
         if any("hunter2" in line for line in tester.render()):
             fail("the keys typed before the dialog ran as a statement",
                 tester)
         tester.send_text("\x1b[A")
-        tester._stabilize(0.1)
-        if not tester.get_input_line().endswith("slow secret"):
+        if not wait_for(tester,
+                lambda lines: input_line(lines).endswith("slow secret")):
             fail("the keys typed before the dialog are in the history",
                 tester)
     finally:
@@ -407,10 +408,73 @@ def read_screen(child, seconds, stop=None):
     return seen
 
 
+# The REPL takes a paste as ended when no key comes for secret_key_gap_ms
+# (100 ms). A later write is typing then, so the margin covers the delivery.
+PASTE_GAP_NS = 80_000_000
+
+
+def write_gap_ns(trace):
+    """The longest gap between the writes behind the secret command."""
+    starts = [at for at, operation, _ in trace if operation == "write-start"]
+    dones = [at for at, operation, _ in trace if operation == "write-done"]
+    gaps = [starts[i + 1] - dones[i] for i in range(1, len(starts) - 1)
+        if i < len(dones)]
+    return max(gaps, default=0)
+
+
+def paste_after_secret(fixture_bin, args, keys, pause, rest, answer):
+    """One run of a paste behind a question. Gives None when it passes,
+    else the reason, the trace and the screen."""
+    child = pexpect.spawn(fixture_bin, args, timeout=10, dimensions=(40, 80))
+    # the 0.05 s of pexpect would come close to the pause
+    child.delaybeforesend = None
+    started = time.monotonic_ns()
+    trace = []
+
+    class ReadTrace:
+        def write(self, data):
+            trace.append((time.monotonic_ns() - started, "read", len(data)))
+
+        def flush(self):
+            pass
+
+    child.logfile_read = ReadTrace()
+
+    def send(data):
+        trace.append((time.monotonic_ns() - started, "write-start",
+            len(data)))
+        count = child.send(data)
+        trace.append((time.monotonic_ns() - started, "write-done", count))
+
+    try:
+        child.expect_exact(b"test> ")
+        send(b"secret\r")
+        child.expect_exact(b"Secret:")
+        read_screen(child, 0.3)
+        send(keys)
+        for part in rest:
+            # a sleep of macOS can take 0.1 s or more, which ends the paste
+            end = time.monotonic() + pause
+            while time.monotonic() < end:
+                pass
+            send(part)
+        seen = read_screen(child, 5, answer) + read_screen(child, 0.5)
+        if answer in seen and b"leaked" not in seen:
+            return None
+        reason = ("answer=" + str(answer in seen)
+            + " leaked=" + str(b"leaked" in seen))
+    except (pexpect.TIMEOUT, pexpect.EOF) as error:
+        reason, seen = type(error).__name__, child.before or b""
+    finally:
+        if child.isalive():
+            child.kill(9)
+    return reason, trace, seen
+
+
 def check_paste_after_secret(fixture_bin):
-    """The lines of a paste behind the key that ends a question are no
-    statements, also in later writes. Guards: drop_paste() behind the Enter
-    and the cancel key, and the pause of run_screen_dialog."""
+    """A paste behind the key that ends a question, also in later writes, runs
+    no statement. Guards: drop_paste() and the pause of run_screen_dialog. A
+    leak with a gap of PASTE_GAP_NS or more runs again and then passes."""
     lines = tuple(b"leaked%d\r" % i for i in range(40))
     for args in ([], ["--plain"]):
         for keys, pause, rest, answer in (
@@ -419,67 +483,60 @@ def check_paste_after_secret(fixture_bin):
                 (b"ab\x03", 0.03, (b"cd\r", b"leaked\r"), b"secret: none"),
                 (b"ab\x04", 0.005, lines, b"secret: none"),
                 (b"x" * 4097 + b"\r", 0.03, (b"leaked\r",), b"secret: none")):
-            child = pexpect.spawn(fixture_bin, args, timeout=10,
-                dimensions=(40, 80))
-            # the 0.05 s of pexpect would come close to the pause
-            child.delaybeforesend = None
-            started = time.monotonic_ns()
-            trace = []
+            for run in range(1, 6):
+                failure = paste_after_secret(fixture_bin, args, keys, pause,
+                    rest, answer)
+                if (failure is None
+                        or failure[0] != "answer=True leaked=True"
+                        or write_gap_ns(failure[1]) < PASTE_GAP_NS):
+                    break
+            if failure is None:
+                continue
+            if (failure[0] == "answer=True leaked=True"
+                    and write_gap_ns(failure[1]) >= PASTE_GAP_NS):
+                # each run typed the rest after the paste window
+                print("paste not checked: write_gap_ns="
+                    + str(write_gap_ns(failure[1])), file=sys.stderr)
+                continue
+            reason, trace, screen = failure
+            print("paste diagnostic: " + reason + " mode="
+                + ("plain" if args else "dialog")
+                + " key_bytes=" + str(len(keys))
+                + " end_key=" + str(keys[-1])
+                + " pause=" + str(pause) + " runs=" + str(run)
+                + " write_gap_ns=" + str(write_gap_ns(trace)), file=sys.stderr)
+            for elapsed, operation, length in trace:
+                print(f"paste ns={elapsed} {operation} bytes={length}",
+                    file=sys.stderr)
+            print(screen.replace(b"hunter2", b"<secret>").decode(
+                errors="replace"), file=sys.stderr)
+            raise SystemExit(1)
 
-            class ReadTrace:
-                def write(self, data):
-                    trace.append((time.monotonic_ns() - started,
-                        "read", len(data)))
 
-                def flush(self):
-                    pass
+# The REPL ends a question when no key comes for secret_key_gap_ms (100 ms).
+KEY_GAP_NS = 100_000_000
 
-            child.logfile_read = ReadTrace()
 
-            def send(data):
-                trace.append((time.monotonic_ns() - started,
-                    "write-start", len(data)))
-                count = child.send(data)
-                trace.append((time.monotonic_ns() - started,
-                    "write-done", count))
-
-            def fail_paste(reason, screen):
-                print("paste diagnostic: " + reason + " mode="
-                    + ("plain" if args else "dialog")
-                    + " key_bytes=" + str(len(keys))
-                    + " end_key=" + str(keys[-1])
-                    + " pause=" + str(pause), file=sys.stderr)
-                for elapsed, operation, length in trace:
-                    print(f"paste ns={elapsed} {operation} bytes={length}",
-                        file=sys.stderr)
-                print(screen.replace(b"hunter2", b"<secret>").decode(
-                    errors="replace"), file=sys.stderr)
-                raise SystemExit(1)
-
-            try:
-                child.expect_exact(b"test> ")
-                send(b"secret\r")
-                child.expect_exact(b"Secret:")
-                read_screen(child, 0.3)
-                send(keys)
-                for part in rest:
-                    time.sleep(pause)
-                    send(part)
-                seen = read_screen(child, 5, answer) + read_screen(child, 0.5)
-                if answer not in seen or b"leaked" in seen:
-                    fail_paste("answer=" + str(answer in seen)
-                        + " leaked=" + str(b"leaked" in seen), seen)
-            except (pexpect.TIMEOUT, pexpect.EOF) as error:
-                fail_paste(type(error).__name__, child.before or b"")
-            finally:
-                if child.isalive():
-                    child.kill(9)
+def read_screen_clock(child, seconds):
+    """What @p child shows in @p seconds, read with no wait in select."""
+    seen = b""
+    # a sleep of macOS can take 0.1 s or more, which ends the question
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            seen += child.read_nonblocking(65536, timeout=0)
+        except pexpect.TIMEOUT:
+            pass
+        except pexpect.EOF:
+            break
+    return seen
 
 
 def check_endless_keys(fixture_bin):
     """Keys with no pause keep a question open, and a signal ends it with
     the mode of the terminal. Guards: the pause starts again at each key,
-    and the ended flag of run_screen_dialog."""
+    and the ended flag of run_screen_dialog. A question that ends after a
+    key gap of KEY_GAP_NS or more is not checked."""
     for args in ([], ["--plain"]):
         for number in (signal.SIGTERM, signal.SIGINT):
             child = pexpect.spawn(fixture_bin, args, timeout=10,
@@ -494,23 +551,34 @@ def check_endless_keys(fixture_bin):
                 child.expect_exact(b"Secret:")
                 read_screen(child, 0.3)
                 child.send(b"hunter2\r")
+                sent = [time.monotonic_ns()]
                 seen = b""
+                checked = True
                 for step in range(300):
                     if step == 50:
-                        if b"bytes, matches" in seen:
-                            print("the question did not wait: " + what,
+                        gap = max(b - a for a, b in zip(sent, sent[1:]))
+                        if b"bytes, matches" in seen and gap >= KEY_GAP_NS:
+                            print(f"keys not checked: key_gap_ns={gap}",
                                 file=sys.stderr)
+                            checked = False
+                            break
+                        if b"bytes, matches" in seen:
+                            print("the question did not wait: " + what
+                                + f" key_gap_ns={gap}", file=sys.stderr)
                             raise SystemExit(1)
                         send_signal(child.pid, number)
                     try:
                         child.send(b"k")
                     except OSError:
                         break
-                    seen += read_screen(child, 0.02)
+                    sent.append(time.monotonic_ns())
+                    seen += read_screen_clock(child, 0.02)
                     if b"bytes, matches" in seen and not ends:
                         break
                     if not child.isalive():
                         break
+                if not checked:
+                    continue
                 seen += read_screen(child, 1)
                 if not ends:
                     child.send(b"\x03")
