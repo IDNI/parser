@@ -516,7 +516,13 @@ struct terminal_prompt {
 			if (ready < 0 && errno != EINTR) return read_failed;
 			if (ready < 0) continue;
 			if (ready == 0) return read_none;
-			if (!fds[1].revents) return read_got;
+			if (!fds[1].revents) {
+				// Bytes from before a hangup are still read.
+				hung_up = (fds[0].revents
+					& (POLLHUP | POLLERR | POLLNVAL)) != 0;
+				return hung_up && !(fds[0].revents & events)
+					? read_failed : read_got;
+			}
 			char drop[16];
 			while (::read(prompt_wake_read, drop, sizeof(drop)) > 0) {}
 		}
@@ -541,8 +547,9 @@ struct terminal_prompt {
 			// The line came with the echo on, so the screen shows it.
 			if (prompt_resumed || echo_shown()) return read_restart;
 			if (n == 1) return read_got;
-			// A terminal that went away leaves a part of the line.
-			return ::isatty(fd) ? read_end : read_failed;
+			// A terminal that went away leaves a part of the line. Its
+			// device can still pass isatty, so the hangup decides first.
+			return !hung_up && ::isatty(fd) ? read_end : read_failed;
 		}
 	}
 	termios quiet{}, after{};
@@ -553,6 +560,8 @@ struct terminal_prompt {
 private:
 	// The terminal can have a mode of the read.
 	bool changed = false;
+	// The last wait saw a hangup or an error of its descriptor.
+	bool hung_up = false;
 	// The count of the handlers that are set.
 	size_t set = 0;
 };

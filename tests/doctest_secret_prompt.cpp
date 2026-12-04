@@ -1535,6 +1535,30 @@ TEST_SUITE("read_secret from a terminal") {
 		CHECK(wait_for(c) == 0);
 	}
 
+	TEST_CASE("the bytes before a hangup are read, then the read fails") {
+		pty_child c;
+		start_on_pty(c, [] {
+			using namespace secret_prompt_detail;
+			int fds[2];
+			if (::pipe(fds) != 0) return 2;
+			terminal_prompt t;
+			if (!t.ok || t.take_echo_off() != read_got) return 3;
+			if (::write(fds[1], "k", 1) != 1) return 4;
+			::close(fds[1]);
+			// a pipe with no writer reports POLLHUP, as a lost terminal does
+			const int own = t.fd;
+			t.fd = fds[0];
+			char ch = 0;
+			const int first = t.read_byte(ch, 1000);
+			const int second = t.read_byte(ch, 1000);
+			t.fd = own;
+			::close(fds[0]);
+			return first == read_got && ch == 'k' && second == read_failed
+				? 0 : 5;
+		});
+		CHECK(wait_for(c) == 0);
+	}
+
 	TEST_CASE("a closed stdin gives no empty secret") {
 		pty_child c;
 		start_on_pty(c, [] {
