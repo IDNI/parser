@@ -162,7 +162,7 @@ A `file_handle` is a raw handle, not an owning type. The caller that opens or cr
 
 `size`, `resize`, and `write` act on an already open handle. `write` on a handle never checks for a short write. The caller compares the returned count against the size of `content` itself, unlike `write(const path&, ...)`, which does check.
 
-`map` maps an open file into memory and returns a `mapping`. The file named by `f` must stay open for the life of the mapping. `sync` flushes a mapped region to disk. It needs `f` because Windows also flushes the file handle, not only the mapped view. `unmap` undoes a mapping and resets its fields to their default state on success.
+`map` maps an open file into memory and returns a `mapping`. The file named by `f` must stay open for the life of the mapping. `sync` flushes a mapped region to disk. It needs `f` because Windows also flushes the file handle, not only the mapped view. A map with `MMAP_READ` changes no data, so Windows flushes only its view. A read handle has no write access for the flush. `unmap` undoes a mapping and resets its fields to their default state on success.
 
 
 ## temp_file

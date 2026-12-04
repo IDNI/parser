@@ -344,6 +344,7 @@ struct mapping {
 	size_t size = 0;        ///< The mapped size, in bytes.
 #ifdef _WIN32
 	HANDLE mh = nullptr;    ///< The mapping object CreateFileMappingW returns.
+	bool read_only = false; ///< map made it with MMAP_READ.
 #endif
 };
 
