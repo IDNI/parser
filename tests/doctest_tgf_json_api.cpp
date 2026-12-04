@@ -1625,10 +1625,27 @@ TEST_SUITE("tgf json api: one-shot CLI") {
 		auto bt = member(member(vs[0], "result"), "bintree_totals");
 		REQUIRE(bt != nullptr);
 		CHECK(member(bt, "get_hits") != nullptr);
-		const jt* hist = member(bt, "chain_length_histogram");
-		REQUIRE(hist != nullptr);
-		CHECK(member(hist, "0") != nullptr);
-		CHECK(member(hist, "64+") != nullptr);
+		for (const char* key : { "entries", "buckets", "load_factor",
+			"chunks", "capacity", "free" })
+		{
+			INFO(key);
+			REQUIRE(member(bt, key) != nullptr);
+			CHECK(member(bt, key)->is_number());
+		}
+		const double entries = member(bt, "entries")->get_number();
+		const double buckets = member(bt, "buckets")->get_number();
+		const double load_factor = member(bt, "load_factor")->get_number();
+		const double chunks = member(bt, "chunks")->get_number();
+		const double capacity = member(bt, "capacity")->get_number();
+		const double free = member(bt, "free")->get_number();
+		CHECK(entries > 0);
+		REQUIRE(buckets > 0);
+		CHECK(load_factor == doctest::Approx(entries / buckets).epsilon(1e-5));
+		CHECK(chunks > 0);
+		CHECK(capacity == chunks * 4096);
+		CHECK(capacity >= entries + free);
+		CHECK(member(bt, "chain_length_histogram") == nullptr);
+		CHECK(member(bt, "max_chain") == nullptr);
 		const jt* groups = member(bt, "top_hash_groups");
 		REQUIRE(groups != nullptr);
 		CHECK(groups->children_size() == 5);

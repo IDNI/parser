@@ -319,13 +319,17 @@ struct bintree {
 	static size_t& geth_calls();
 	static size_t node_count();
 
-	/// bucket health of the intern map, for diagnosing lookup cost. The
-	/// index is open-addressing, so it has no chains: a non-empty index
-	/// reports max_chain = mean_chain = 1, and the histogram counts empty
-	/// buckets in bin 0 and entries in bin 1.
-	static void bucket_stats(size_t& buckets, size_t& entries,
-		double& load_factor, size_t& max_chain, double& mean_chain,
-		std::array<size_t, 8>* chain_len_histogram = nullptr);
+	/// The size of the node store, for diagnosing lookup and memory cost.
+	struct store_counts {
+		size_t entries = 0;      ///< the nodes in the store
+		size_t buckets = 0;      ///< the buckets of the index
+		double load_factor = 0.0;
+		size_t chunks = 0;       ///< the chunks of the arena
+		size_t capacity = 0;     ///< the node slots in all chunks
+		size_t free = 0;         ///< the slots on the free list
+	};
+	/// The counts of the store: the intern index and the node arena.
+	static store_counts store_stats();
 
 	/// One sample node of the largest hash group: its value and children,
 	/// and its stored and recomputed hashes.

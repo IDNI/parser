@@ -310,8 +310,16 @@ A null node is skipped. The schema is
 - `parse --json --grammar` adds the internal grammar under
   `internal_grammar`, in the shape of the `igrammar` command.
 - `parse --json --measure` writes no text and adds the bintree totals
-  under `bintree_totals` as numbers, plus `chain_length_histogram` (the
-  eight bins of the text), `top_hash_groups`
+  under `bintree_totals` as numbers. The node store gives these fields:
+  - `entries`: the nodes in the store.
+  - `buckets`: the buckets of the index of the store.
+  - `load_factor`: the entries for each bucket of the index.
+  - `chunks`: the chunks of the arena of the store.
+  - `capacity`: the entry slots in all chunks.
+  - `free`: the slots on the free list.
+
+  Before the first node, `chunks`, `capacity` and `free` are `0`.
+  The totals also have `top_hash_groups`
   (`[{"size":n,"triples":n}]`) and `largest_group_samples`
   (`[{"value":"...","range":[s,e],"left":...,"right":...,
   "stored_hash":"...","recomputed_hash":"..."}]`). A 64-bit hash is a

@@ -54,26 +54,17 @@ static tref range_value(const std::array<size_t, 2>& range) {
 // diagnostics::report counters.
 static void print_bintree_process_totals() {
 	using tree_t = tgf_repl_evaluator::parser_type::tree;
-	size_t buckets = 0, entries = 0, max_chain = 0;
-	double load_factor = 0.0, mean_chain = 0.0;
-	std::array<size_t, 8> chain_len_histogram{};
-	tree_t::bucket_stats(buckets, entries, load_factor, max_chain,
-		mean_chain, &chain_len_histogram);
+	const auto st = tree_t::store_stats();
 	cout << "bintree lookups (whole process): get hits: "
 		<< tree_t::get_hits() << ", get misses: "
 		<< tree_t::get_misses() << ", geth calls: "
 		<< tree_t::geth_calls() << "\n";
-	cout << "bintree M() buckets: " << buckets
-		<< ", entries: " << entries
-		<< ", load factor: " << load_factor
-		<< ", max chain: " << max_chain
-		<< ", mean chain: " << mean_chain << "\n";
-	static constexpr const char* bin_names[8] = {
-		"0", "1", "2", "3", "4-7", "8-15", "16-63", "64+" };
-	cout << "bintree M() chain length histogram:";
-	for (size_t i = 0; i != 8; ++i)
-		cout << " [" << bin_names[i] << "]=" << chain_len_histogram[i];
-	cout << "\n";
+	cout << "bintree M() entries: " << st.entries
+		<< ", buckets: " << st.buckets
+		<< ", load factor: " << st.load_factor << "\n";
+	cout << "bintree M() chunks: " << st.chunks
+		<< ", capacity: " << st.capacity
+		<< ", free: " << st.free << "\n";
 	size_t distinct_hashes = 0, largest_group_size = 0;
 	std::array<size_t, 5> top_group_sizes{}, top_group_triples{};
 	size_t distinct_values = 0, distinct_child_pairs = 0, leaf_count = 0;
@@ -114,11 +105,7 @@ static void print_bintree_process_totals() {
 // numbers for the --json data under bintree_totals.
 static tref bintree_process_totals_value() {
 	using tree_t = tgf_repl_evaluator::parser_type::tree;
-	size_t buckets = 0, entries = 0, max_chain = 0;
-	double load_factor = 0.0, mean_chain = 0.0;
-	std::array<size_t, 8> chain_len_histogram{};
-	tree_t::bucket_stats(buckets, entries, load_factor, max_chain,
-		mean_chain, &chain_len_histogram);
+	const auto st = tree_t::store_stats();
 	size_t distinct_hashes = 0, largest_group_size = 0;
 	std::array<size_t, 5> top_group_sizes{}, top_group_triples{};
 	size_t distinct_values = 0, distinct_child_pairs = 0, leaf_count = 0;
@@ -135,11 +122,6 @@ static tref bintree_process_totals_value() {
 	// A 64-bit hash exceeds the exact JSON number range, so it is text.
 	auto h = [](std::uint64_t x) {
 		return jt::build_string(std::to_string(x)); };
-	static constexpr const char* bin_names[8] = {
-		"0", "1", "2", "3", "4-7", "8-15", "16-63", "64+" };
-	trefs histogram;
-	for (size_t i = 0; i != 8; ++i) histogram.push_back(
-		jt::build_pair(bin_names[i], n(chain_len_histogram[i])));
 	trefs top_groups;
 	for (size_t i = 0; i != 5; ++i)
 		top_groups.push_back(jt::build_object({
@@ -163,11 +145,12 @@ static tref bintree_process_totals_value() {
 		jt::build_pair("get_hits", n(tree_t::get_hits())),
 		jt::build_pair("get_misses", n(tree_t::get_misses())),
 		jt::build_pair("geth_calls", n(tree_t::geth_calls())),
-		jt::build_pair("buckets", n(buckets)),
-		jt::build_pair("entries", n(entries)),
-		jt::build_pair("load_factor", jt::build_number(load_factor)),
-		jt::build_pair("max_chain", n(max_chain)),
-		jt::build_pair("mean_chain", jt::build_number(mean_chain)),
+		jt::build_pair("entries", n(st.entries)),
+		jt::build_pair("buckets", n(st.buckets)),
+		jt::build_pair("load_factor", jt::build_number(st.load_factor)),
+		jt::build_pair("chunks", n(st.chunks)),
+		jt::build_pair("capacity", n(st.capacity)),
+		jt::build_pair("free", n(st.free)),
 		jt::build_pair("distinct_hashes", n(distinct_hashes)),
 		jt::build_pair("largest_group_size", n(largest_group_size)),
 		jt::build_pair("distinct_values", n(distinct_values)),
@@ -178,8 +161,6 @@ static tref bintree_process_totals_value() {
 		jt::build_pair("largest_group_hash", h(largest_group_hash)),
 		jt::build_pair("largest_group_stale_count",
 			n(largest_group_stale_count)),
-		jt::build_pair("chain_length_histogram",
-			jt::build_object(histogram)),
 		jt::build_pair("top_hash_groups", jt::build_array(top_groups)),
 		jt::build_pair("largest_group_samples",
 			jt::build_array(sample_arr)) });
