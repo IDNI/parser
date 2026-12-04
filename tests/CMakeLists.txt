@@ -322,6 +322,10 @@ foreach(X IN LISTS DOCTESTS)
 	if(${N} STREQUAL "doctest_measure")
 		set_tests_properties(${N} PROPERTIES TIMEOUT 120)
 	endif()
+	# a hang runs into the limit of the CI job, which ends it with no output
+	if(${N} STREQUAL "doctest_memory_map")
+		set_tests_properties(${N} PROPERTIES TIMEOUT 120)
+	endif()
 	# add_dependencies(${N} ${TAU_PARSER_STATIC_LIB_NAME})
 endforeach()
 
