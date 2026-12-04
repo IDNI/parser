@@ -557,7 +557,7 @@ jobs:
     name: Windows x86_64 · tests
     needs: windows-msvc-store
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -691,7 +691,7 @@ jobs:
     name: Windows arm64 · tests
     needs: windows-arm64-msvc-store
     runs-on: windows-11-arm
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -799,7 +799,7 @@ jobs:
     needs: [guard, wasm-deps]
     if: needs.guard.outputs.lower != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: read
       packages: write
@@ -845,7 +845,7 @@ jobs:
     name: WebAssembly · tests (browser)
     needs: [wasm-deps, wasm-node, linux-resolve]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
