@@ -1939,3 +1939,37 @@ TEST_SUITE("diagnostics: a print with an open scope") {
 		CHECK(infos[1].starts_with("\trules:"));
 	}
 }
+
+TEST_SUITE("diagnostics: the index of the dynamic strings") {
+
+	TEST_CASE("a copy keeps the index, and a move takes it") {
+		static_assert(std::is_nothrow_move_constructible_v<report>);
+		static_assert(std::is_nothrow_move_assignable_v<report>);
+		static_assert(std::is_nothrow_move_constructible_v<result<int>>);
+		report empty;
+		report empty_copy(empty);
+		CHECK(empty_copy.intern_dynamic("new") == -1);
+		report a;
+		const auto first = a.intern_dynamic("first");
+		report b(a);
+		CHECK(b.intern_dynamic("first") == first);
+		CHECK(b.intern_dynamic("second") == -2);
+		CHECK(a.intern_dynamic("second") == -2);
+		report c;
+		c = b;
+		CHECK(c.intern_dynamic("second") == -2);
+		report& same = c;
+		c = same;
+		CHECK(c.intern_dynamic("first") == first);
+		c = empty;
+		CHECK(c.intern_dynamic("third") == -1);
+		report d(std::move(b));
+		CHECK(d.intern_dynamic("second") == -2);
+		CHECK(d.str(first) == "first");
+		report e;
+		e = std::move(d);
+		CHECK(e.intern_dynamic("first") == first);
+		e.clear();
+		CHECK(e.intern_dynamic("after") == -1);
+	}
+}
