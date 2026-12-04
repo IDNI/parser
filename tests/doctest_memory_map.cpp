@@ -16,6 +16,15 @@
 #include <new>
 #include <string>
 
+#ifdef _WIN32
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <thread>
+#include <windows.h>
+#include <dbghelp.h>
+#endif
+
 using namespace idni;
 using code = diagnostics::code;
 
@@ -42,6 +51,188 @@ void case_line(const char* name) {
 	std::fprintf(stderr, "case: %s\n", name);
 	std::fflush(stderr);
 }
+
+#ifdef _WIN32
+// A hang on Windows ends with no crash line, so a watchdog prints the stack.
+struct sweep_watchdog {
+	std::atomic<std::size_t> nth{ 0 };
+	std::atomic<bool> stop{ false };
+	HANDLE process = GetCurrentProcess();
+	HANDLE main = nullptr;
+	DWORD64 program = 0;
+	std::thread thread;
+
+	sweep_watchdog() {
+		DuplicateHandle(process, GetCurrentThread(), process, &main, 0, FALSE,
+			DUPLICATE_SAME_ACCESS);
+		// the raw frames name an offset in the program, which needs no symbols
+		program = static_cast<DWORD64>(
+			reinterpret_cast<std::uintptr_t>(GetModuleHandle(nullptr)));
+		SymSetOptions(SYMOPT_UNDNAME | SYMOPT_LOAD_LINES);
+		SymInitialize(process, nullptr, TRUE);
+		thread = std::thread([this] { watch(); });
+	}
+	~sweep_watchdog() {
+		stop = true;
+		thread.join();
+		SymCleanup(process);
+		CloseHandle(main);
+	}
+	sweep_watchdog(const sweep_watchdog&) = delete;
+	sweep_watchdog& operator=(const sweep_watchdog&) = delete;
+
+	// The loop allocates nothing, so it changes no count of the sweep.
+	void watch() {
+		std::size_t seen = nth.load();
+		auto since = std::chrono::steady_clock::now();
+		while (!stop) {
+			Sleep(100);
+			const auto now = std::chrono::steady_clock::now();
+			if (const std::size_t n = nth.load(); n != seen)
+				seen = n, since = now;
+			else if (now - since >= std::chrono::seconds(20))
+				print_stack_and_end(seen);
+		}
+	}
+
+	static void line(const char* text) {
+		DWORD written = 0;
+		WriteFile(GetStdHandle(STD_ERROR_HANDLE), text,
+			static_cast<DWORD>(std::strlen(text)), &written, nullptr);
+	}
+
+	static constexpr std::size_t max_frames = 64;
+
+	// a hand-made line needs no locale and no heap of the C runtime
+	void raw_line(std::size_t i, DWORD64 pc) const {
+		char text[96];
+		std::size_t n = 0;
+		auto put = [&](const char* s) { while (*s) text[n++] = *s++; };
+		auto number = [&](DWORD64 v, unsigned base) {
+			char digits[24];
+			std::size_t k = 0;
+			do digits[k++] = "0123456789abcdef"[v % base];
+			while ((v /= base) != 0);
+			while (k != 0) text[n++] = digits[--k];
+		};
+		put("frame ");
+		number(i, 10);
+		put(": pc 0x");
+		number(pc, 16);
+		put(pc >= program ? ", program+0x" : ", program-0x");
+		number(pc >= program ? pc - program : program - pc, 16);
+		put("\n");
+		DWORD written = 0;
+		WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, static_cast<DWORD>(n),
+			&written, nullptr);
+	}
+
+	// While the main thread is stopped, take no lock that it can hold.
+	std::size_t walk(CONTEXT& context, DWORD64 (&pcs)[max_frames]) {
+		std::size_t count = 0;
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) \
+	|| defined(__aarch64__)
+#if defined(_M_ARM64) || defined(__aarch64__)
+		DWORD64& pc = context.Pc;
+#else
+		DWORD64& pc = context.Rip;
+#endif
+		while (count != max_frames && pc != 0) {
+			const DWORD64 at = pc;
+			// a line goes out before the unwind, so a fault keeps it
+			raw_line(count, at);
+			pcs[count++] = at;
+			DWORD64 image = 0;
+			// the unwind tables of the images need no allocation
+			auto* entry = RtlLookupFunctionEntry(at, &image, nullptr);
+			if (entry) {
+				PVOID data = nullptr;
+				DWORD64 frame = 0;
+				RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, at, entry, &context,
+					&data, &frame, nullptr);
+			} else if (count == 1) {
+				// a leaf function returns through Lr or the top of the stack
+#if defined(_M_ARM64) || defined(__aarch64__)
+				pc = context.Lr;
+#else
+				pc = *reinterpret_cast<const DWORD64*>(
+					static_cast<std::uintptr_t>(context.Rsp));
+				context.Rsp += 8;
+#endif
+			} else {
+				// only frame 0 can be a leaf, so this frame ends the walk
+				break;
+			}
+			if (pc == at) break;
+		}
+#else
+		// x86 has no unwind tables, so this walk can still wait for a lock
+		STACKFRAME64 frame{};
+		frame.AddrPC.Offset = context.Eip;
+		frame.AddrFrame.Offset = context.Ebp;
+		frame.AddrStack.Offset = context.Esp;
+		frame.AddrPC.Mode = AddrModeFlat;
+		frame.AddrFrame.Mode = AddrModeFlat;
+		frame.AddrStack.Mode = AddrModeFlat;
+		while (count != max_frames && StackWalk64(IMAGE_FILE_MACHINE_I386,
+			process, main, &frame, &context, nullptr,
+			SymFunctionTableAccess64, SymGetModuleBase64, nullptr)
+			&& frame.AddrPC.Offset != 0)
+		{
+			raw_line(count, frame.AddrPC.Offset);
+			pcs[count++] = frame.AddrPC.Offset;
+		}
+#endif
+		return count;
+	}
+
+	[[noreturn]] void print_stack_and_end(std::size_t step) {
+		char text[1024];
+		std::snprintf(text, sizeof(text),
+			"watchdog: JSON sweep step %zu stopped for 20 s, its stack:\n",
+			step);
+		line(text);
+		DWORD64 pcs[max_frames] = {};
+		SuspendThread(main);
+		CONTEXT context{};
+		context.ContextFlags = CONTEXT_FULL;
+		const std::size_t count = GetThreadContext(main, &context)
+			? walk(context, pcs) : 0;
+		ResumeThread(main);
+		for (std::size_t i = 0; i != count; ++i) {
+			const DWORD64 pc = pcs[i];
+			const DWORD64 base = SymGetModuleBase64(process, pc);
+			char path[MAX_PATH] = "?";
+			if (base) GetModuleFileNameA(reinterpret_cast<HMODULE>(
+				static_cast<std::uintptr_t>(base)), path, MAX_PATH);
+			const char* slash = std::strrchr(path, '\\');
+			const char* module = slash ? slash + 1 : path;
+			alignas(SYMBOL_INFO) unsigned char storage[
+				sizeof(SYMBOL_INFO) + 512] = {};
+			auto* symbol = reinterpret_cast<SYMBOL_INFO*>(storage);
+			symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+			symbol->MaxNameLen = 512;
+			DWORD64 offset = 0;
+			IMAGEHLP_LINE64 source{};
+			source.SizeOfStruct = sizeof(source);
+			DWORD column = 0;
+			if (!SymFromAddr(process, pc, &offset, symbol))
+				std::snprintf(text, sizeof(text), "frame %zu: %s+0x%llx\n", i,
+					module, static_cast<unsigned long long>(pc - base));
+			else if (SymGetLineFromAddr64(process, pc, &column, &source))
+				std::snprintf(text, sizeof(text), "frame %zu: %s %s %s:%lu\n",
+					i, module, symbol->Name, source.FileName,
+					static_cast<unsigned long>(source.LineNumber));
+			else std::snprintf(text, sizeof(text), "frame %zu: %s %s+0x%llx\n",
+				i, module, symbol->Name,
+				static_cast<unsigned long long>(offset));
+			line(text);
+		}
+		TerminateProcess(process, 3);
+		std::abort();
+	}
+};
+#endif
 
 } // namespace
 
@@ -131,8 +322,14 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 	// doctest writes through std::cout, and unitbuf sends each write at once
 	std::cout << std::unitbuf;
 	std::cout.flush();
+#ifdef _WIN32
+	sweep_watchdog watchdog;
+#endif
 	for (std::size_t nth = 1; ; ++nth) {
 		CAPTURE(nth);
+#ifdef _WIN32
+		watchdog.nth = nth;
+#endif
 		if (nth > bound) FAIL(sweep_stop("JSON sweep", nth, last_calls));
 		// one line for each step, so a hang names its nth
 		sweep_line("JSON sweep step", nth, last_calls);
