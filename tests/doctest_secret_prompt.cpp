@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -746,6 +747,14 @@ TEST_SUITE("read_secret from a terminal") {
 	TEST_CASE("a signal in a stopped prompt loses no prompt and no output") {
 		for (int sig : { SIGSTOP, SIGUSR1 }) {
 			CAPTURE(sig);
+			const auto start = std::chrono::steady_clock::now();
+			std::ostringstream trace;
+			const auto mark = [&](const char* event) {
+				const auto elapsed = std::chrono::steady_clock::now() - start;
+				trace << event << " us=" << std::chrono::duration_cast<
+					std::chrono::microseconds>(elapsed).count() << '\n';
+			};
+			INFO("prompt trace: " << trace.str());
 			pty_child c;
 			start_on_pty(c, [] {
 				// no SA_RESTART
@@ -761,17 +770,27 @@ TEST_SUITE("read_secret from a terminal") {
 			REQUIRE(write_all(c.master, "\x13"));
 			REQUIRE(wait_for_echo_off(c.master));
 			::usleep(200000);
+			mark("signal send");
 			REQUIRE(::kill(c.pid, sig) == 0);
 			if (sig == SIGSTOP) {
 				REQUIRE(wait_for_stopped(c, SIGSTOP));
+				mark("stop observed");
+				mark("resume send");
 				REQUIRE(::kill(c.pid, SIGCONT) == 0);
 			}
 			::usleep(200000);
+			mark("output resume send");
 			REQUIRE(write_all(c.master, "\x11"));
 			std::string screen;
 			REQUIRE(wait_for_text(c.master, screen, "secret: "));
+			mark("prompt observed");
 			REQUIRE(write_all(c.master, "hunter2\n"));
 			CHECK(wait_for_text(c.master, screen, "later"));
+			size_t prompts = 0;
+			for (size_t at = 0; (at = screen.find("secret: ", at))
+					!= std::string::npos; at += 8) ++prompts;
+			trace << "prompts=" << prompts << '\n';
+			mark("output observed");
 			CHECK(screen.find("secret: ") == screen.rfind("secret: "));
 			CHECK(wait_for(c) == 0);
 			CHECK(screen.find("hunter2") == std::string::npos);
@@ -1170,7 +1189,21 @@ TEST_SUITE("read_secret from a terminal") {
 				::kill(-job, SIGCONT);
 				int status = 0;
 				if (::waitpid(job, &status, WUNTRACED) != job) return 72;
-				if (!WIFEXITED(status) || WEXITSTATUS(status) != 5) return 73;
+				if (!WIFEXITED(status) || WEXITSTATUS(status) != 5) {
+					std::fprintf(stderr,
+						"job status=%d WIFSTOPPED=%d WSTOPSIG=%d "
+						"WIFSIGNALED=%d WTERMSIG=%d WIFEXITED=%d "
+						"WEXITSTATUS=%d getpgrp=%ld tcgetpgrp=%ld\n",
+						status, WIFSTOPPED(status),
+						WIFSTOPPED(status) ? WSTOPSIG(status) : -1,
+						WIFSIGNALED(status),
+						WIFSIGNALED(status) ? WTERMSIG(status) : -1,
+						WIFEXITED(status),
+						WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+						static_cast<long>(::getpgrp()),
+						static_cast<long>(::tcgetpgrp(STDIN_FILENO)));
+					return 73;
+				}
 				termios now{};
 				if (::tcgetattr(STDIN_FILENO, &now) != 0) return 74;
 				if (!(now.c_lflag & ECHO) || !(now.c_lflag & NOFLSH))
@@ -1183,6 +1216,8 @@ TEST_SUITE("read_secret from a terminal") {
 			REQUIRE(wait_for_echo_on(c.master));
 			REQUIRE(write_all(c.master, "cmd\n"));
 			const int status = wait_for(c);
+			const std::string trace = output_of(c.master);
+			INFO("background trace: " << trace);
 			REQUIRE(WIFEXITED(status));
 			CHECK(WEXITSTATUS(status) == 80);
 		}

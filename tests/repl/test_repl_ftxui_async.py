@@ -15,19 +15,71 @@ import pexpect
 from test_repl_ftxui import ReplTester
 
 
+class IoTrace:
+    """Keeps the times of the writes to the REPL and of its output, so a
+    failed wait shows whether the REPL stopped to draw."""
+
+    def __init__(self, tester):
+        self.started = time.monotonic()
+        self.feeder = tester.child.logfile_read
+        self.events = []
+        self.wait = ""
+        tester.child.logfile_read = self
+        send = tester.child.send
+
+        def traced_send(data):
+            self.events.append((self.ms(), "write", len(data)))
+            return send(data)
+        tester.child.send = traced_send
+        tester.io_trace = self
+
+    def ms(self):
+        return int((time.monotonic() - self.started) * 1000)
+
+    def write(self, data):
+        if self.events and self.events[-1][1] == "read" \
+                and self.ms() - self.events[-1][0] < 50:
+            at, kind, length = self.events.pop()
+            self.events.append((at, kind, length + len(data)))
+        else:
+            self.events.append((self.ms(), "read", len(data)))
+        self.feeder.write(data)
+
+    def flush(self):
+        self.feeder.flush()
+
+    def print(self):
+        print("io trace: " + self.wait, file=sys.stderr)
+        for at, kind, length in self.events[-40:]:
+            print(f"io ms={at} {kind} bytes={length}", file=sys.stderr)
+
+
 def wait_for(tester, predicate, timeout=10.0):
     deadline = time.monotonic() + timeout
+    lines = tester.render()
+    changed = time.monotonic()
     while time.monotonic() < deadline:
         tester._drain()
-        if predicate(tester.render()):
+        now = tester.render()
+        if now != lines:
+            lines, changed = now, time.monotonic()
+        if predicate(now):
             return True
         time.sleep(0.02)
+    trace = getattr(tester, "io_trace", None)
+    if trace is not None:
+        trace.wait = (f"wait_end_ms={trace.ms()} timeout_s={timeout} "
+            f"screen_still_ms={int((time.monotonic() - changed) * 1000)} "
+            f"alive={tester.child.isalive()}")
     return False
 
 
 def fail(message, tester):
     print(message, file=sys.stderr)
     print("\n".join(tester.render()), file=sys.stderr)
+    trace = getattr(tester, "io_trace", None)
+    if trace is not None:
+        trace.print()
     raise SystemExit(1)
 
 
@@ -56,6 +108,7 @@ def input_line(lines):
 
 def start_tester(fixture_bin, mode="unused"):
     tester = ReplTester(fixture_bin, mode, prompt=b"test>")
+    IoTrace(tester)
     if not tester.wait_ready():
         tester.close()
         fail("initial prompt did not appear", tester)
@@ -323,24 +376,54 @@ def check_paste_after_secret(fixture_bin):
                 dimensions=(40, 80))
             # the 0.05 s of pexpect would come close to the pause
             child.delaybeforesend = None
+            started = time.monotonic_ns()
+            trace = []
+
+            class ReadTrace:
+                def write(self, data):
+                    trace.append((time.monotonic_ns() - started,
+                        "read", len(data)))
+
+                def flush(self):
+                    pass
+
+            child.logfile_read = ReadTrace()
+
+            def send(data):
+                trace.append((time.monotonic_ns() - started,
+                    "write-start", len(data)))
+                count = child.send(data)
+                trace.append((time.monotonic_ns() - started,
+                    "write-done", count))
+
+            def fail_paste(reason, screen):
+                print("paste diagnostic: " + reason + " mode="
+                    + ("plain" if args else "dialog")
+                    + " key_bytes=" + str(len(keys))
+                    + " end_key=" + str(keys[-1])
+                    + " pause=" + str(pause), file=sys.stderr)
+                for elapsed, operation, length in trace:
+                    print(f"paste ns={elapsed} {operation} bytes={length}",
+                        file=sys.stderr)
+                print(screen.replace(b"hunter2", b"<secret>").decode(
+                    errors="replace"), file=sys.stderr)
+                raise SystemExit(1)
+
             try:
                 child.expect_exact(b"test> ")
-                child.send(b"secret\r")
+                send(b"secret\r")
                 child.expect_exact(b"Secret:")
                 read_screen(child, 0.3)
-                child.send(keys)
+                send(keys)
                 for part in rest:
                     time.sleep(pause)
-                    child.send(part)
+                    send(part)
                 seen = read_screen(child, 5, answer) + read_screen(child, 0.5)
                 if answer not in seen or b"leaked" in seen:
-                    print("a paste behind a secret: " + " ".join(args) + " "
-                        + repr((keys[:8], pause, rest[:2])), file=sys.stderr)
-                    print(seen.decode(errors="replace"), file=sys.stderr)
-                    raise SystemExit(1)
+                    fail_paste("answer=" + str(answer in seen)
+                        + " leaked=" + str(b"leaked" in seen), seen)
             except (pexpect.TIMEOUT, pexpect.EOF) as error:
-                fail_plain("paste behind a secret: " + type(error).__name__,
-                    child)
+                fail_paste(type(error).__name__, child.before or b"")
             finally:
                 if child.isalive():
                     child.kill(9)
@@ -866,6 +949,7 @@ def main():
         raise SystemExit(1)
 
     tester = ReplTester(args.fixture_bin, "unused", prompt=b"test>")
+    IoTrace(tester)
     try:
         if not tester.wait_ready():
             fail("initial prompt did not appear", tester)
