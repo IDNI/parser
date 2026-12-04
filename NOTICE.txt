@@ -15,6 +15,30 @@ GCC Runtime Library Exception, version 3.1 (https://gcc.gnu.org/onlinedocs/libst
 Mingw-64: basic runtime for windows distributed under the terms of the mingw-64 license.
 
 --------------------------------------------------------------------------------------------------------------------------
+Unicode tables: src/utility/unicode/<version>/*.generated.h
+
+These headers hold tables of the character classes, the character properties
+and the Bidi_Class of the Unicode code points, for each supported Unicode
+version. The script tools/unicode/gen_charclasses.py generates them. It takes
+the data from the files of the Unicode Character Database of that version at
+https://www.unicode.org/Public/<version>/ucd/: UnicodeData.txt,
+DerivedCoreProperties.txt, PropList.txt, SpecialCasing.txt,
+extracted/DerivedNumericType.txt, extracted/DerivedBidiClass.txt,
+extracted/DerivedCombiningClass.txt, DerivedNormalizationProps.txt,
+NormalizationTest.txt and ReadMe.txt.
+The headers hold values that the script derives from these files. They do not
+hold the files.
+
+The normalization header holds tables of the canonical combining class, the
+canonical decomposition and the composition pairs.
+Hangul syllables use the algorithm
+of the Unicode Standard, not a table.
+
+The NormalizationTest.txt of each version is shipped under
+tests/fixtures/unicode/<version>/ as plain text, with the Unicode License V3
+text (see that directory).
+
+--------------------------------------------------------------------------------------------------------------------------
 Annexe: Ubuntu 24.04 libc-dev copyright notice
 
 This is the Debian prepackaged version of the GNU C Library version 2.23.

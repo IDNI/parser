@@ -2,20 +2,21 @@
 # To view the license please visit
 # https://github.com/IDNI/parser/blob/main/LICENSE.md
 
-"""Generate src/utility/charclasses_unicode.generated.h and
-src/utility/unicode_properties.generated.h from the Unicode Character
-Database (UCD).
+"""Generate Unicode table headers from the Unicode Character Database (UCD).
 
 The first header holds a two-stage lookup table that maps each code point to
 a bitmask of the 12 <cctype> classes. The second holds a two-stage table of
 the digit value, the space and the printable properties, and the lowercase
-mappings and the uppercase mappings. Do not edit the headers by hand: change this script and run it
-again.
+mappings and the uppercase mappings. The third holds a two-stage table of the
+Bidi_Class of each code point. The fourth header holds the tables for
+canonical normalization. Do not edit the headers by hand: change this
+script and run it again.
 """
 
 import argparse
 import os
 import re
+import shutil
 import sys
 import urllib.request
 from pathlib import Path
@@ -23,15 +24,28 @@ from pathlib import Path
 UNICODE_VERSION = "17.0.0"
 UCD_URL = "https://www.unicode.org/Public/{version}/ucd/{name}"
 UCD_FILES = ("UnicodeData.txt", "DerivedCoreProperties.txt", "PropList.txt",
-	"SpecialCasing.txt", "extracted/DerivedNumericType.txt", "ReadMe.txt")
+	"SpecialCasing.txt", "extracted/DerivedNumericType.txt",
+	"extracted/DerivedBidiClass.txt", "extracted/DerivedCombiningClass.txt",
+	"DerivedNormalizationProps.txt", "NormalizationTest.txt", "ReadMe.txt")
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUTPUT = ROOT / "src" / "utility" / "charclasses_unicode.generated.h"
-DEFAULT_PROPERTIES_OUTPUT = (ROOT / "src" / "utility"
-	/ "unicode_properties.generated.h")
+
+
+def default_output_paths(version):
+	base = ROOT / "src" / "utility" / "unicode" / version
+	return (base / "charclasses_unicode.generated.h",
+		base / "unicode_properties.generated.h",
+		base / "bidi_class.generated.h",
+		base / "normalization.generated.h")
 
 MAX_CP = 0x110000
 BLOCK_SIZE = 256
+SBase, LBase, VBase, TBase = 0xAC00, 0x1100, 0x1161, 0x11A7
+LCount, VCount, TCount = 19, 21, 28
+NCount = VCount * TCount
+SCount = LCount * NCount
+
+UNICODE_LICENSE_URL = "https://www.unicode.org/license.txt"
 
 UC_ALPHA = 1 << 0
 UC_UPPER = 1 << 1
@@ -156,7 +170,9 @@ def parse_range_file(path):
 
 
 VERSIONED_FILES = ("PropList.txt", "DerivedCoreProperties.txt",
-	"SpecialCasing.txt", "extracted/DerivedNumericType.txt")
+	"SpecialCasing.txt", "extracted/DerivedNumericType.txt",
+	"extracted/DerivedBidiClass.txt", "DerivedNormalizationProps.txt",
+	"extracted/DerivedCombiningClass.txt", "NormalizationTest.txt")
 # UnicodeData.txt has no version line, so ReadMe.txt of the same folder
 # gives its version.
 README_VERSION = re.compile(r"for Version (\S+) of the Unicode Standard")
@@ -194,6 +210,53 @@ def read_ucd(ucd_dir):
 	derived = parse_range_file(ucd_dir / "DerivedCoreProperties.txt")
 	proplist = parse_range_file(ucd_dir / "PropList.txt")
 	return gc, derived, proplist
+
+
+# The Bidi_Class values in the order of UAX #9 table 4: the short name of
+# the data lines and the long name of the @missing lines. The index is the
+# value of the generated table and of the C++ enum bidi_class.
+BIDI_CLASSES = (
+	("L", "Left_To_Right"), ("R", "Right_To_Left"), ("AL", "Arabic_Letter"),
+	("EN", "European_Number"), ("ES", "European_Separator"),
+	("ET", "European_Terminator"), ("AN", "Arabic_Number"),
+	("CS", "Common_Separator"), ("NSM", "Nonspacing_Mark"),
+	("BN", "Boundary_Neutral"), ("B", "Paragraph_Separator"),
+	("S", "Segment_Separator"), ("WS", "White_Space"),
+	("ON", "Other_Neutral"), ("LRE", "Left_To_Right_Embedding"),
+	("LRO", "Left_To_Right_Override"), ("RLE", "Right_To_Left_Embedding"),
+	("RLO", "Right_To_Left_Override"), ("PDF", "Pop_Directional_Format"),
+	("LRI", "Left_To_Right_Isolate"), ("RLI", "Right_To_Left_Isolate"),
+	("FSI", "First_Strong_Isolate"), ("PDI", "Pop_Directional_Isolate"),
+)
+BIDI_INDEX = {name: i for i, names in enumerate(BIDI_CLASSES)
+	for name in names}
+BIDI_MISSING = re.compile(
+	r"#\s*@missing:\s*([0-9A-Fa-f]+)\.\.([0-9A-Fa-f]+)\s*;\s*(\w+)")
+
+
+def parse_bidi_class(path):
+	"""Return the Bidi_Class index of each code point and the default of
+	the whole range. data_lines() drops the @missing comments, so they are
+	read first. A later line wins, so a data line wins over a default."""
+	classes = [None] * MAX_CP
+	default = None
+	with open(path, encoding="utf-8") as f:
+		for line in f:
+			m = BIDI_MISSING.match(line.strip())
+			if not m:
+				continue
+			lo, hi = int(m.group(1), 16), int(m.group(2), 16)
+			value = BIDI_INDEX[m.group(3)]
+			if lo == 0 and hi == MAX_CP - 1:
+				default = value
+			classes[lo:hi + 1] = [value] * (hi + 1 - lo)
+	for line in data_lines(path):
+		cps, value = (field.strip() for field in line.split(";"))
+		lo, _, hi = cps.partition("..")
+		lo = int(lo, 16)
+		hi = int(hi, 16) if hi else lo
+		classes[lo:hi + 1] = [BIDI_INDEX[value]] * (hi + 1 - lo)
+	return classes, default
 
 
 # The bits of a word of the properties table. The low four bits hold the
@@ -355,6 +418,8 @@ HEADER_TOP = """\
 
 namespace idni::charclasses {{
 
+inline constexpr const char* unicode_version = "{version}";
+
 // Property bitmask bits — one bit per <cctype> class
 enum unicode_prop : uint16_t {{
     UC_ALPHA  = 1 << 0,   // isalpha  (DerivedCoreProperties: Alphabetic)
@@ -404,6 +469,8 @@ PROPERTIES_TOP = """\
 
 namespace idni::charclasses::unicode::tables {{
 
+inline constexpr const char* unicode_version = "{version}";
+
 // The bits of a word of props_stage2. The low four bits hold the digit value.
 enum property_bit : uint16_t {{
     UP_DIGIT_VALUE = 0xF,     // the value of a UP_DIGIT code point
@@ -421,6 +488,89 @@ enum property_bit : uint16_t {{
 // {stage1_len} entries, {blocks} unique blocks.
 inline constexpr uint16_t props_stage1[{stage1_len}] = {{
 """
+
+
+BIDI_TOP = """\
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// Unicode Bidi_Class lookup tables for char32_t.
+// Unicode version: {version}
+
+#ifndef __IDNI__PARSER__UTILITY__BIDI_CLASS_GENERATED_H__
+#define __IDNI__PARSER__UTILITY__BIDI_CLASS_GENERATED_H__
+
+#include <cstdint>
+
+namespace idni::charclasses::unicode::tables {{
+
+inline constexpr const char* bidi_unicode_version = "{version}";
+
+// A value of bidi_stage2 is the index of a Bidi_Class in the order of
+// UAX #9 table 4:
+// {names}.
+inline constexpr uint8_t bidi_class_count = {count};
+
+// The class of a code point without a data line and outside each block
+// that has its own @missing line.
+inline constexpr uint8_t bidi_default = {default};
+
+// Stage 1: maps the high bits (cp >> 8) to a block index.
+// {stage1_len} entries, {blocks} unique blocks.
+inline constexpr uint16_t bidi_stage1[{stage1_len}] = {{
+"""
+
+
+def render_bidi_header(version, stage1, stage2, blocks, default):
+	out = [BIDI_TOP.format(version=version, stage1_len=len(stage1),
+		blocks=blocks, default=default, count=len(BIDI_CLASSES),
+		names=", ".join(short for short, _ in BIDI_CLASSES))]
+	emit_array(out, stage1)
+	out.append(f"\n}};\n\ninline constexpr uint8_t bidi_stage2[{len(stage2)}] = {{\n")
+	rows = []
+	for i in range(0, len(stage2), 16):
+		rows.append("    " + ", ".join(f"{v:2d}" for v in stage2[i:i + 16]))
+	out.append(",\n".join(rows))
+	out.append("\n};\n\n} // namespace idni::charclasses::unicode::tables\n\n"
+		"#endif //__IDNI__PARSER__UTILITY__BIDI_CLASS_GENERATED_H__\n")
+	return "".join(out)
+
+
+# (code point, the short name of its Bidi_Class) in both versions: one of
+# each class, and the @missing defaults of unassigned code points.
+BIDI_CHECKS = (
+	(0x0041, "L"), (0x05D0, "R"), (0x0627, "AL"), (0x0030, "EN"),
+	(0x002B, "ES"), (0x0023, "ET"), (0x0660, "AN"), (0x002C, "CS"),
+	(0x0300, "NSM"), (0x00AD, "BN"), (0x000A, "B"), (0x0009, "S"),
+	(0x0020, "WS"), (0x0021, "ON"), (0x202A, "LRE"), (0x202D, "LRO"),
+	(0x202B, "RLE"), (0x202E, "RLO"), (0x202C, "PDF"), (0x2066, "LRI"),
+	(0x2067, "RLI"), (0x2068, "FSI"), (0x2069, "PDI"), (0x0000, "BN"),
+	(0x05FF, "R"), (0x07BF, "AL"), (0x20CF, "ET"), (0x1EFFF, "R"),
+	(0xFDD0, "BN"), (0x10FFFF, "BN"), (0x30000, "L"),
+)
+
+
+def bidi_selftest(classes, default, stage1, stage2, fields_of):
+	errors = []
+	if default != BIDI_INDEX["L"]:
+		errors.append("the default of 0000..10FFFF is not Left_To_Right")
+	if None in classes:
+		errors.append(f"U+{classes.index(None):04X} has no Bidi_Class")
+	for cp in range(MAX_CP):
+		got = stage2[stage1[cp >> 8] * BLOCK_SIZE + (cp & (BLOCK_SIZE - 1))]
+		if got != classes[cp]:
+			errors.append(f"U+{cp:04X}: table {got}, computed {classes[cp]}")
+	# UnicodeData.txt field 4 is the Bidi_Class of an assigned code point.
+	for cp, f in fields_of.items():
+		if BIDI_INDEX[f[4]] != classes[cp]:
+			errors.append(f"U+{cp:04X}: Bidi_Class {f[4]} in UnicodeData.txt")
+	for cp, name in BIDI_CHECKS:
+		if classes[cp] != BIDI_INDEX[name]:
+			errors.append(f"U+{cp:04X}: Bidi_Class is not {name}")
+	if set(classes) != set(range(len(BIDI_CLASSES))):
+		errors.append("a Bidi_Class has no code point")
+	report_errors(errors)
+	return not errors
 
 
 def emit_hex32(out, values, per_row):
@@ -628,6 +778,181 @@ def report_errors(errors):
 		file=sys.stderr)
 
 
+def parse_canonical_decomp(s):
+	if not s or s.startswith("<"):
+		return None
+	return tuple(int(x, 16) for x in s.split())
+
+
+def hangul_decompose(syllable):
+	sindex = syllable - SBase
+	l = LBase + sindex // NCount
+	v = VBase + (sindex % NCount) // TCount
+	t = TBase + sindex % TCount
+	if t == TBase:
+		return (l, v)
+	return (l, v, t)
+
+
+def expanded_decomposition(fields_of, cp):
+	if SBase <= cp < SBase + SCount:
+		return hangul_decompose(cp)
+	fields = fields_of.get(cp)
+	if not fields:
+		return (cp,)
+	d = parse_canonical_decomp(fields[5])
+	if not d:
+		return (cp,)
+	out = []
+	for part in d:
+		out.extend(expanded_decomposition(fields_of, part))
+	return tuple(out)
+
+
+def build_normalization_data(fields_of, ucd_dir):
+	ccc = [0] * MAX_CP
+	classes = parse_range_file(
+		Path(ucd_dir) / "extracted" / "DerivedCombiningClass.txt")
+	for value, points in classes.items():
+		cc = int(value)
+		for cp in points:
+			ccc[cp] = cc
+	excluded = parse_range_file(
+		Path(ucd_dir) / "DerivedNormalizationProps.txt")["Full_Composition_Exclusion"]
+	decomps = []
+	for cp in range(MAX_CP):
+		if SBase <= cp < SBase + SCount:
+			continue
+		expanded = expanded_decomposition(fields_of, cp)
+		if expanded != (cp,):
+			decomps.append((cp, expanded))
+	compose = []
+	for cp, fields in fields_of.items():
+		d = parse_canonical_decomp(fields[5] if fields else "")
+		if not d or len(d) != 2 or cp in excluded:
+			continue
+		compose.append((d[0], d[1], cp))
+	compose.sort()
+	return ccc, decomps, compose
+
+
+def emit_decimal(out, values, per_row):
+	rows = []
+	for i in range(0, len(values), per_row):
+		rows.append("    " + ", ".join(f"{v:3d}" for v in values[i:i + per_row]))
+	out.append(",\n".join(rows))
+
+
+def render_normalization_header(version, ccc, decomps, compose):
+	c_stage1, c_stage2, _ = build_two_stage(ccc)
+	indices = [0] * MAX_CP
+	flat = []
+	for index, (cp, seq) in enumerate(decomps, 1):
+		if len(seq) > 4 or index > 0xFFFF:
+			raise ValueError("canonical decomposition exceeds table limits")
+		indices[cp] = index
+		padded = list(seq) + [0] * (4 - len(seq))
+		flat.extend((cp, len(seq), *padded))
+	d_stage1, d_stage2, _ = build_two_stage(indices)
+	compose_flat = []
+	for a, b, r in compose:
+		compose_flat.extend((a, b, r))
+	top = f"""\
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// Unicode normalization tables (canonical combining class, decomposition,
+// composition). Unicode version: {version}
+
+#ifndef __IDNI__PARSER__UTILITY__NORMALIZATION_GENERATED_H__
+#define __IDNI__PARSER__UTILITY__NORMALIZATION_GENERATED_H__
+
+#include <cstdint>
+
+namespace idni::charclasses::unicode::tables {{
+
+inline constexpr const char* normalization_unicode_version = "{version}";
+
+inline constexpr uint16_t ccc_stage1[{len(c_stage1)}] = {{
+"""
+	out = [top]
+	emit_decimal(out, c_stage1, 16)
+	out.append(f"\n}};\n\ninline constexpr uint8_t ccc_stage2[{len(c_stage2)}] = {{\n")
+	emit_decimal(out, c_stage2, 16)
+	out.append(f"\n}};\n\n// A zero index means no canonical decomposition.\n"
+		f"inline constexpr uint16_t decomp_stage1[{len(d_stage1)}] = {{\n")
+	emit_decimal(out, d_stage1, 16)
+	out.append(f"\n}};\n\ninline constexpr uint16_t decomp_stage2[{len(d_stage2)}] = {{\n")
+	emit_decimal(out, d_stage2, 16)
+	out.append(f"\n}};\n\n// Expanded canonical decompositions: code point, "
+		f"length, up to four code points.\n"
+		f"inline constexpr uint32_t decomp_full[{len(flat)}] = {{\n")
+	emit_hex32(out, flat, 6)
+	out.append(f"\n}};\n\n// Composition triples: starter, combiner, "
+		f"composite, sorted.\n"
+		f"inline constexpr uint32_t compose_triples[{len(compose_flat)}] = {{\n")
+	emit_hex32(out, compose_flat, 6)
+	out.append("\n};\n\n} // namespace idni::charclasses::unicode::tables\n\n"
+		"#endif // __IDNI__PARSER__UTILITY__NORMALIZATION_GENERATED_H__\n")
+	return "".join(out)
+
+
+def write_normalization_header(path, version, ccc, decomps, compose):
+	text = render_normalization_header(version, ccc, decomps, compose)
+	path = Path(path)
+	path.parent.mkdir(parents=True, exist_ok=True)
+	with open(path, "w", encoding="utf-8", newline="\n") as f:
+		f.write(text)
+	print(f"wrote {path}: {len(decomps)} decompositions, "
+		f"{len(compose)} composition pairs", file=sys.stderr)
+
+
+def ensure_unicode_license(dest):
+	dest = Path(dest)
+	if dest.is_file():
+		return
+	print(f"downloading {UNICODE_LICENSE_URL}", file=sys.stderr)
+	with urllib.request.urlopen(UNICODE_LICENSE_URL) as response:
+		dest.write_bytes(response.read())
+
+
+def write_normalization_fixture(ucd_dir, version, root):
+	fixture_dir = Path(root) / "tests" / "fixtures" / "unicode" / version
+	fixture_dir.mkdir(parents=True, exist_ok=True)
+	src = Path(ucd_dir) / "NormalizationTest.txt"
+	if not src.is_file():
+		raise FileNotFoundError(f"{src}: NormalizationTest.txt is missing")
+	dest = fixture_dir / "NormalizationTest.txt"
+	shutil.copyfile(src, dest)
+	ensure_unicode_license(fixture_dir / "LICENSE-UNICODE.txt")
+	print(f"wrote {dest} ({dest.stat().st_size} bytes)", file=sys.stderr)
+
+
+def normalization_selftest(fields_of, ccc, decomps, compose):
+	"""Spot-check tables against UCD-derived data."""
+	decomp_of = {cp: seq for cp, seq in decomps}
+	compose_map = {(a, b): r for a, b, r in compose}
+	errors = []
+	if ccc[0x0300] != 230:
+		errors.append("U+0300 combining class is not 230")
+	if (0x0041, 0x0308) not in compose_map:
+		errors.append("compose U+0041 U+0308 is missing")
+	exp = expanded_decomposition(fields_of, 0x00C7)
+	got = decomp_of.get(0x00C7)
+	if got != exp:
+		errors.append("U+00C7 decomposition differs from UCD")
+	for cp in (0x1100, 0x1161):
+		if ccc[cp] != 0:
+			errors.append(f"U+{cp:04X} Jamo combining class is not 0")
+	for msg in errors[:20]:
+		print(f"selftest: {msg}", file=sys.stderr)
+	if errors:
+		print(f"selftest: FAILED, {len(errors)} errors", file=sys.stderr)
+		return False
+	print("selftest: normalization passed", file=sys.stderr)
+	return True
+
+
 def main():
 	parser = argparse.ArgumentParser(description=__doc__,
 		formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -637,14 +962,31 @@ def main():
 		help="read the UCD files from this folder, do not download")
 	parser.add_argument("--cache-dir", default=default_cache_dir(),
 		help="folder for downloaded UCD files (default %(default)s)")
-	parser.add_argument("--output", default=DEFAULT_OUTPUT,
-		help="header to write (default %(default)s)")
+	parser.add_argument("--output",
+		help="header of the classes to write (default "
+		"src/utility/unicode/<version>/charclasses_unicode.generated.h)")
 	parser.add_argument("--properties-output",
-		default=DEFAULT_PROPERTIES_OUTPUT,
-		help="header of the properties to write (default %(default)s)")
+		help="header of the properties to write (default "
+		"src/utility/unicode/<version>/unicode_properties.generated.h)")
+	parser.add_argument("--bidi-output",
+		help="header of the Bidi_Class to write (default "
+		"src/utility/unicode/<version>/bidi_class.generated.h)")
+	parser.add_argument("--normalization-output",
+		help="header of the normalization tables to write (default "
+		"src/utility/unicode/<version>/normalization.generated.h)")
 	parser.add_argument("--selftest", action="store_true",
 		help="check the tables against the UCD files, do not write the header")
 	args = parser.parse_args()
+	(default_output, default_properties_output, default_bidi_output,
+		default_normalization_output) = default_output_paths(args.unicode_version)
+	if not args.output:
+		args.output = default_output
+	if not args.properties_output:
+		args.properties_output = default_properties_output
+	if not args.bidi_output:
+		args.bidi_output = default_bidi_output
+	if not args.normalization_output:
+		args.normalization_output = default_normalization_output
 
 	ucd_dir = args.ucd_dir or download_ucd(args.unicode_version, args.cache_dir)
 	error = check_ucd_version(ucd_dir, args.unicode_version)
@@ -664,20 +1006,29 @@ def main():
 	p_stage1, p_stage2, p_blocks = build_two_stage(words)
 	lower = compute_case(fields_of, special_lower, SIMPLE_LOWER_FIELD)
 	upper = compute_case(fields_of, special_upper, SIMPLE_UPPER_FIELD)
+	bidi, bidi_default = parse_bidi_class(
+		Path(ucd_dir) / "extracted" / "DerivedBidiClass.txt")
+	b_stage1, b_stage2, b_blocks = build_two_stage(bidi)
 
+	norm = build_normalization_data(fields_of, ucd_dir)
 	if args.selftest:
 		ok = selftest(props, stage1, stage2, gc, derived, proplist)
 		ok = properties_selftest(words, p_stage1, p_stage2, fields_of,
 			proplist, derived, numeric_type, lower, upper, special_lower,
 			special_upper) and ok
+		ok = bidi_selftest(bidi, bidi_default, b_stage1, b_stage2,
+			fields_of) and ok
+		ok = normalization_selftest(fields_of, *norm) and ok
 		return 0 if ok else 1
 
 	text = render_header(args.unicode_version, stage1, stage2, blocks)
+	Path(args.output).parent.mkdir(parents=True, exist_ok=True)
 	with open(args.output, "w", encoding="utf-8", newline="\n") as f:
 		f.write(text)
 	print(f"wrote {args.output}: {blocks} unique blocks", file=sys.stderr)
 	text = render_properties_header(args.unicode_version, p_stage1, p_stage2,
 		p_blocks, lower, upper)
+	Path(args.properties_output).parent.mkdir(parents=True, exist_ok=True)
 	with open(args.properties_output, "w", encoding="utf-8",
 			newline="\n") as f:
 		f.write(text)
@@ -685,6 +1036,16 @@ def main():
 		f"{len(lower[0])} simple and {len(lower[1])} full lowercase mappings, "
 		f"{len(upper[0])} simple and {len(upper[1])} full uppercase mappings",
 		file=sys.stderr)
+	text = render_bidi_header(args.unicode_version, b_stage1, b_stage2,
+		b_blocks, bidi_default)
+	Path(args.bidi_output).parent.mkdir(parents=True, exist_ok=True)
+	with open(args.bidi_output, "w", encoding="utf-8", newline="\n") as f:
+		f.write(text)
+	print(f"wrote {args.bidi_output}: {b_blocks} unique blocks",
+		file=sys.stderr)
+	write_normalization_header(args.normalization_output,
+		args.unicode_version, *norm)
+	write_normalization_fixture(ucd_dir, args.unicode_version, ROOT)
 	return 0
 
 

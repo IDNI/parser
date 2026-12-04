@@ -119,7 +119,8 @@ LF ends the line. A CR right before the LF or before the end of the input
 is dropped too. Each other byte is part of the secret. The end of the input
 ends the line, also in the middle of it. With no byte before it the value is
 empty. A POSIX terminal that goes away, before the read or during it, gives
-an error. A closed stdin gives an error too. A signal in the middle of a
+an error. The end of the input after a hangup is such an error, not an end
+of the line. A closed stdin gives an error too. A signal in the middle of a
 piped line does not end the read. The prompt goes to stderr after the echo
 is off, then one line end after the input. An error before that writes no
 prompt. A Windows console gives the secret as UTF-8. A NUL that comes right

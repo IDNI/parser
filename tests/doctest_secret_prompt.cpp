@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -195,9 +196,53 @@ struct pty_child {
 	int master = -1;
 	pid_t pid = -1;
 	~pty_child() {
-		if (pid > 0) { ::kill(pid, SIGKILL); ::waitpid(pid, nullptr, 0); }
+		if (pid > 0) {
+			pid_t got;
+			do got = ::waitpid(pid, nullptr, WNOHANG);
+			while (got < 0 && errno == EINTR);
+			if (got == 0) { ::kill(pid, SIGKILL); ::waitpid(pid, nullptr, 0); }
+		}
 		if (master >= 0) ::close(master);
 	}
+};
+
+struct setup_pipe {
+	setup_pipe() { REQUIRE(::pipe(fds) == 0); }
+	~setup_pipe() {
+		if (fds[0] >= 0) ::close(fds[0]);
+		if (fds[1] >= 0) ::close(fds[1]);
+	}
+	setup_pipe(const setup_pipe&) = delete;
+	setup_pipe& operator=(const setup_pipe&) = delete;
+	bool send(int code, int system_error = 0) const {
+		const int result[2] = { code, system_error };
+		ssize_t n;
+		do n = ::write(fds[1], result, sizeof(result));
+		while (n < 0 && errno == EINTR);
+		return n == static_cast<ssize_t>(sizeof(result));
+	}
+	bool receive() {
+		pollfd p{ fds[0], POLLIN, 0 };
+		int ready;
+		do ready = ::poll(&p, 1, 5000);
+		while (ready < 0 && errno == EINTR);
+		int result[2] = { -1, 0 };
+		ssize_t n = -1;
+		if (ready == 1) {
+			do n = ::read(fds[0], result, sizeof(result));
+			while (n < 0 && errno == EINTR);
+		}
+		step = result[0], error = result[1];
+		return n == static_cast<ssize_t>(sizeof(result)) && step == 0;
+	}
+	[[noreturn]] void fail(int at) const {
+		(void)send(at, errno);
+		::_exit(90);
+	}
+	void close_read() { ::close(fds[0]); fds[0] = -1; }
+	void close_write() { ::close(fds[1]); fds[1] = -1; }
+	int fds[2] = { -1, -1 };
+	int step = -1, error = 0;
 };
 
 template <typename F>
@@ -206,21 +251,36 @@ void start_on_pty(pty_child& c, F body, bool stderr_on_pty = false) {
 	REQUIRE(c.master >= 0);
 	REQUIRE(::grantpt(c.master) == 0);
 	REQUIRE(::unlockpt(c.master) == 0);
-	const std::string slave = ::ptsname(c.master);
+	const char* name = ::ptsname(c.master);
+	REQUIRE(name != nullptr);
+	const std::string slave = name;
+	setup_pipe setup;
 	c.pid = ::fork();
 	REQUIRE(c.pid >= 0);
-	if (c.pid != 0) return;
-	::setsid();
+	if (c.pid != 0) {
+		setup.close_write();
+		const bool ready = setup.receive();
+		INFO("PTY setup step=" << setup.step << " errno=" << setup.error);
+		REQUIRE(ready);
+		return;
+	}
+	setup.close_read();
+	if (::setsid() < 0) setup.fail(1);
 	const int s = ::open(slave.c_str(), O_RDWR);
-	if (s < 0) ::_exit(90);
+	if (s < 0) setup.fail(2);
 #ifdef TIOCSCTTY
-	::ioctl(s, TIOCSCTTY, 0);
+	if (::ioctl(s, TIOCSCTTY, 0) != 0) setup.fail(3);
 #endif
-	::dup2(s, STDIN_FILENO);
+	if (::dup2(s, STDIN_FILENO) < 0) setup.fail(4);
 	const int err = stderr_on_pty ? s : ::open("/dev/null", O_WRONLY);
-	if (err >= 0) ::dup2(err, STDERR_FILENO);
+	if (err < 0 || ::dup2(err, STDERR_FILENO) < 0) setup.fail(5);
 	::close(c.master);
-	::_exit(body());
+	if constexpr (std::is_invocable_v<F, setup_pipe&>) ::_exit(body(setup));
+	else {
+		if (!setup.send(0)) ::_exit(91);
+		setup.close_write();
+		::_exit(body());
+	}
 }
 
 // The master side reads the mode of the slave side.
@@ -231,7 +291,9 @@ bool echo_on(int fd) {
 
 bool wait_for_echo_off(int master) {
 	for (int i = 0; i != 500; ++i) {
-		if (!echo_on(master)) return true;
+		termios mode{};
+		if (::tcgetattr(master, &mode) == 0 && !(mode.c_lflag & ECHO))
+			return true;
 		::usleep(10000);
 	}
 	return false;
@@ -246,6 +308,25 @@ int wait_for(pty_child& c) {
 		::usleep(10000);
 	}
 	return -1;
+}
+
+// NO_MUTANT: pty_child and wait_for_stopped guard signals to owned children.
+bool wait_for_stopped(pty_child& c, int sig) {
+	for (int i = 0; i != 500; ++i) {
+		int status = 0;
+		const pid_t got = ::waitpid(c.pid, &status, WUNTRACED | WNOHANG);
+		if (got == c.pid) {
+			if (WIFSTOPPED(status)) return WSTOPSIG(status) == sig;
+			c.pid = -1;
+			return false;
+		}
+		if (got < 0 && errno != EINTR) {
+			if (errno == ECHILD) c.pid = -1;
+			return false;
+		}
+		::usleep(10000);
+	}
+	return false;
 }
 
 std::string output_of(int master) {
@@ -341,6 +422,9 @@ bool wait_for_text(int master, std::string& out, std::string_view text,
 	return false;
 }
 
+// macOS canonical input holds at most 1024 bytes.
+constexpr size_t canonical_line_size = 512;
+
 // The next line that the program reads is "cmd".
 bool next_line_is_cmd() {
 	char line[64] = {};
@@ -360,28 +444,47 @@ bool keep_input_on_signals() {
 // foreground. Its exit code is the code of @p stopped or of the job.
 template <typename F, typename G>
 void start_job_on_pty(pty_child& c, F body, G stopped) {
-	start_on_pty(c, [=] {
+	start_on_pty(c, [=](setup_pipe& setup) {
 		std::signal(SIGTTOU, SIG_IGN);
+		setup_pipe job_setup;
 		const pid_t job = ::fork();
-		if (job < 0) return 60;
+		if (job < 0) setup.fail(10);
 		if (job == 0) {
-			::setpgid(0, 0);
-			::tcsetpgrp(STDIN_FILENO, ::getpid());
+			job_setup.close_read();
+			setup.close_write();
+			if (::setpgid(0, 0) != 0) job_setup.fail(11);
+			if (::tcsetpgrp(STDIN_FILENO, ::getpid()) != 0)
+				job_setup.fail(12);
 			std::signal(SIGTTOU, SIG_DFL);
+			if (!job_setup.send(0)) ::_exit(91);
+			job_setup.close_write();
 			::_exit(body());
 		}
-		::setpgid(job, job);
+		pty_child owned_job;
+		owned_job.pid = job;
+		job_setup.close_write();
+		if (::setpgid(job, job) != 0) {
+			(void)setup.send(13, errno);
+			return 60;
+		}
+		if (!job_setup.receive()) {
+			(void)setup.send(job_setup.step, job_setup.error);
+			return 60;
+		}
+		if (!setup.send(0)) return 60;
+		setup.close_write();
 		int status = 0;
 		if (::waitpid(job, &status, WUNTRACED) != job) return 61;
-		if (!WIFSTOPPED(status)) return 62;
-		::tcsetpgrp(STDIN_FILENO, ::getpgrp());
+		if (!WIFSTOPPED(status)) { owned_job.pid = -1; return 62; }
+		if (::tcsetpgrp(STDIN_FILENO, ::getpgrp()) != 0) return 65;
 		if (const int rc = stopped(job); rc != 0) {
 			::kill(-job, SIGKILL);
 			return rc;
 		}
-		::tcsetpgrp(STDIN_FILENO, job);
-		::kill(-job, SIGCONT);
+		if (::tcsetpgrp(STDIN_FILENO, job) != 0) return 66;
+		if (::kill(-job, SIGCONT) != 0) return 67;
 		if (::waitpid(job, &status, 0) != job) return 63;
+		owned_job.pid = -1;
 		return WIFEXITED(status) ? WEXITSTATUS(status) : 64;
 	}, true);
 }
@@ -644,6 +747,14 @@ TEST_SUITE("read_secret from a terminal") {
 	TEST_CASE("a signal in a stopped prompt loses no prompt and no output") {
 		for (int sig : { SIGSTOP, SIGUSR1 }) {
 			CAPTURE(sig);
+			const auto start = std::chrono::steady_clock::now();
+			std::ostringstream trace;
+			const auto mark = [&](const char* event) {
+				const auto elapsed = std::chrono::steady_clock::now() - start;
+				trace << event << " us=" << std::chrono::duration_cast<
+					std::chrono::microseconds>(elapsed).count() << '\n';
+			};
+			INFO("prompt trace: " << trace.str());
 			pty_child c;
 			start_on_pty(c, [] {
 				// no SA_RESTART
@@ -659,14 +770,27 @@ TEST_SUITE("read_secret from a terminal") {
 			REQUIRE(write_all(c.master, "\x13"));
 			REQUIRE(wait_for_echo_off(c.master));
 			::usleep(200000);
+			mark("signal send");
 			REQUIRE(::kill(c.pid, sig) == 0);
-			if (sig == SIGSTOP) REQUIRE(::kill(c.pid, SIGCONT) == 0);
+			if (sig == SIGSTOP) {
+				REQUIRE(wait_for_stopped(c, SIGSTOP));
+				mark("stop observed");
+				mark("resume send");
+				REQUIRE(::kill(c.pid, SIGCONT) == 0);
+			}
 			::usleep(200000);
+			mark("output resume send");
 			REQUIRE(write_all(c.master, "\x11"));
 			std::string screen;
 			REQUIRE(wait_for_text(c.master, screen, "secret: "));
+			mark("prompt observed");
 			REQUIRE(write_all(c.master, "hunter2\n"));
 			CHECK(wait_for_text(c.master, screen, "later"));
+			size_t prompts = 0;
+			for (size_t at = 0; (at = screen.find("secret: ", at))
+					!= std::string::npos; at += 8) ++prompts;
+			trace << "prompts=" << prompts << '\n';
+			mark("output observed");
 			CHECK(screen.find("secret: ") == screen.rfind("secret: "));
 			CHECK(wait_for(c) == 0);
 			CHECK(screen.find("hunter2") == std::string::npos);
@@ -784,15 +908,16 @@ TEST_SUITE("read_secret from a terminal") {
 	}
 
 	TEST_CASE("after an end of input no typed byte reaches the next read") {
+		constexpr size_t size = canonical_line_size;
 		pty_child c;
 		start_on_pty(c, [] {
 			auto r = read_secret("secret: ");
-			if (!r.has_value() || r.value().size() != 3000) return 2;
+			if (!r.has_value() || r.value().size() != size) return 2;
 			return next_line_is_cmd() ? 0 : 1;
 		});
 		REQUIRE(wait_for_echo_off(c.master));
 		// The rest is there long before the read ends.
-		REQUIRE(write_all(c.master, std::string(3000, 'x') + "\x04\x04rest"));
+		REQUIRE(write_all(c.master, std::string(size, 'x') + "\x04\x04rest"));
 		REQUIRE(wait_for_echo_on(c.master));
 		REQUIRE(write_all(c.master, "cmd\n"));
 		CHECK(wait_for(c) == 0);
@@ -807,7 +932,8 @@ TEST_SUITE("read_secret from a terminal") {
 			return next_line_is_cmd() ? 0 : 1;
 		});
 		REQUIRE(wait_for_echo_off(c.master));
-		REQUIRE(write_all(c.master, std::string(3000, 'x') + "\nrest"));
+		REQUIRE(write_all(c.master,
+			std::string(canonical_line_size, 'x') + "\nrest"));
 		REQUIRE(wait_for_echo_on(c.master));
 		REQUIRE(write_all(c.master, "cmd\n"));
 		CHECK(wait_for(c) == 0);
@@ -868,6 +994,7 @@ TEST_SUITE("read_secret from a terminal") {
 			REQUIRE(wait_for_echo_off(c.master));
 			// The signals of a stopped process come together.
 			REQUIRE(::kill(c.pid, SIGSTOP) == 0);
+			REQUIRE(wait_for_stopped(c, SIGSTOP));
 			REQUIRE(::kill(c.pid, SIGTERM) == 0);
 			REQUIRE(::kill(c.pid, SIGINT) == 0);
 			REQUIRE(::kill(c.pid, SIGCONT) == 0);
@@ -1062,7 +1189,21 @@ TEST_SUITE("read_secret from a terminal") {
 				::kill(-job, SIGCONT);
 				int status = 0;
 				if (::waitpid(job, &status, WUNTRACED) != job) return 72;
-				if (!WIFEXITED(status) || WEXITSTATUS(status) != 5) return 73;
+				if (!WIFEXITED(status) || WEXITSTATUS(status) != 5) {
+					std::fprintf(stderr,
+						"job status=%d WIFSTOPPED=%d WSTOPSIG=%d "
+						"WIFSIGNALED=%d WTERMSIG=%d WIFEXITED=%d "
+						"WEXITSTATUS=%d getpgrp=%ld tcgetpgrp=%ld\n",
+						status, WIFSTOPPED(status),
+						WIFSTOPPED(status) ? WSTOPSIG(status) : -1,
+						WIFSIGNALED(status),
+						WIFSIGNALED(status) ? WTERMSIG(status) : -1,
+						WIFEXITED(status),
+						WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+						static_cast<long>(::getpgrp()),
+						static_cast<long>(::tcgetpgrp(STDIN_FILENO)));
+					return 73;
+				}
 				termios now{};
 				if (::tcgetattr(STDIN_FILENO, &now) != 0) return 74;
 				if (!(now.c_lflag & ECHO) || !(now.c_lflag & NOFLSH))
@@ -1075,6 +1216,8 @@ TEST_SUITE("read_secret from a terminal") {
 			REQUIRE(wait_for_echo_on(c.master));
 			REQUIRE(write_all(c.master, "cmd\n"));
 			const int status = wait_for(c);
+			const std::string trace = output_of(c.master);
+			INFO("background trace: " << trace);
 			REQUIRE(WIFEXITED(status));
 			CHECK(WEXITSTATUS(status) == 80);
 		}
@@ -1288,17 +1431,39 @@ TEST_SUITE("read_secret from a terminal") {
 				std::string(3000, 'x') }) {
 			const std::string whole(part.size(), 'y');
 			CAPTURE(part.size());
+			setup_pipe typed, consumed;
 			pty_child c;
-			start_on_pty(c, [whole] {
+			start_on_pty(c, [&typed, &consumed, whole] {
+				termios raw{};
+				if (::tcgetattr(STDIN_FILENO, &raw) != 0) return 2;
+				raw.c_lflag &= ~static_cast<tcflag_t>(ICANON);
+				raw.c_cc[VMIN] = 1, raw.c_cc[VTIME] = 0;
+				if (::tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0) return 3;
+				bool acknowledged = false;
+				std::thread observer([&] {
+					if (!typed.receive()) return;
+					for (int i = 0; i != 500; ++i) {
+						int unread = -1;
+						if (::ioctl(STDIN_FILENO, FIONREAD, &unread) != 0) return;
+						if (unread == 0) {
+							acknowledged = consumed.send(0);
+							return;
+						}
+						::usleep(10000);
+					}
+				});
 				auto r = read_secret("secret: ");
-				return r.has_value() && r.value().view() == whole ? 0 : 1;
+				observer.join();
+				return acknowledged && r.has_value()
+					&& r.value().view() == whole ? 0 : 1;
 			}, true);
 			std::string screen;
 			REQUIRE(wait_for_text(c.master, screen, "secret: "));
-			REQUIRE(write_all(c.master, part + "\x04"));
-			// The read takes the part before the stop.
-			::usleep(200000);
+			REQUIRE(write_all(c.master, part));
+			REQUIRE(typed.send(0));
+			REQUIRE(consumed.receive());
 			REQUIRE(::kill(c.pid, SIGSTOP) == 0);
+			REQUIRE(wait_for_stopped(c, SIGSTOP));
 			REQUIRE(::kill(c.pid, SIGCONT) == 0);
 			REQUIRE(wait_for_text(c.master, screen, "secret: ", 2));
 			REQUIRE(write_all(c.master, whole + "\n"));
@@ -1370,6 +1535,30 @@ TEST_SUITE("read_secret from a terminal") {
 		CHECK(wait_for(c) == 0);
 	}
 
+	TEST_CASE("the bytes before a hangup are read, then the read fails") {
+		pty_child c;
+		start_on_pty(c, [] {
+			using namespace secret_prompt_detail;
+			int fds[2];
+			if (::pipe(fds) != 0) return 2;
+			terminal_prompt t;
+			if (!t.ok || t.take_echo_off() != read_got) return 3;
+			if (::write(fds[1], "k", 1) != 1) return 4;
+			::close(fds[1]);
+			// a pipe with no writer reports POLLHUP, as a lost terminal does
+			const int own = t.fd;
+			t.fd = fds[0];
+			char ch = 0;
+			const int first = t.read_byte(ch, 1000);
+			const int second = t.read_byte(ch, 1000);
+			t.fd = own;
+			::close(fds[0]);
+			return first == read_got && ch == 'k' && second == read_failed
+				? 0 : 5;
+		});
+		CHECK(wait_for(c) == 0);
+	}
+
 	TEST_CASE("a closed stdin gives no empty secret") {
 		pty_child c;
 		start_on_pty(c, [] {
@@ -1392,12 +1581,17 @@ TEST_SUITE("read_secret from a terminal") {
 			const int s = ::open(::ptsname(m), O_RDWR | O_NOCTTY);
 			if (s < 0) return 3;
 			if (::isatty(m) == 0) return 0; // a pipe on this system
-			::dup2(m, STDIN_FILENO);
-			if (!write_all(s, "hunter2\n")) return 4;
+			if (::dup2(m, STDIN_FILENO) < 0) return 4;
+			bool wrote = false;
+			std::thread writer([&] {
+				if (wait_for_echo_off(m)) wrote = write_all(s, "hunter2\n");
+			});
 			::alarm(4);
 			auto r = read_secret("secret: ");
+			writer.join();
 			// the slave side can turn the LF into CR LF
-			return r.has_value() && r.value().view() == "hunter2" ? 0 : 1;
+			return wrote && r.has_value() && r.value().view() == "hunter2"
+				? 0 : 1;
 		});
 		CHECK(wait_for(c) == 0);
 	}

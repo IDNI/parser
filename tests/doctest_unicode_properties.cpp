@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 #include "utility/python_charclasses.h"
 #include "utility/unicode_properties.h"
+#include "utility/bidi_class.h"
 
 #include <string>
 #include <string_view>
@@ -13,9 +14,43 @@
 using namespace idni::charclasses::unicode;
 namespace python = idni::charclasses::python;
 
+#ifndef TAU_PARSER_TEST_UNICODE_VERSION
+#define TAU_PARSER_TEST_UNICODE_VERSION "17.0.0"
+#endif
+
+static constexpr std::string_view expected_unicode_version() {
+	return TAU_PARSER_TEST_UNICODE_VERSION;
+}
+
 // The expected values come from the Unicode Character Database. Python
 // unicodedata and the str methods give the same values for these points.
 TEST_SUITE("unicode properties") {
+
+	TEST_CASE("the selected Unicode table version is reported") {
+		CHECK(std::string_view(tables::unicode_version)
+			== expected_unicode_version());
+	}
+
+	TEST_CASE("code points that differ between Unicode 16.0.0 and 17.0.0") {
+		const auto version = expected_unicode_version();
+		if (version == "17.0.0") {
+			CHECK(is_letter(0x088F));
+			CHECK(python::isalpha(0x088F));
+			CHECK(decimal_digit_value(0x11DE0) == 0);
+			CHECK(has_digit_value(0x11DE0));
+			CHECK(has_numeric_value(0x11DE0));
+			return;
+		}
+		if (version == "16.0.0") {
+			CHECK_FALSE(is_letter(0x088F));
+			CHECK_FALSE(python::isalpha(0x088F));
+			CHECK_FALSE(decimal_digit_value(0x11DE0).has_value());
+			CHECK_FALSE(has_digit_value(0x11DE0));
+			CHECK_FALSE(has_numeric_value(0x11DE0));
+			return;
+		}
+		FAIL_CHECK("unsupported TAU_PARSER_TEST_UNICODE_VERSION");
+	}
 
 	TEST_CASE("decimal_digit_value") {
 		CHECK(decimal_digit_value(U'0') == 0);
@@ -267,5 +302,67 @@ TEST_SUITE("unicode properties") {
 		std::u32string out = U"x";
 		to_lower_full(U"\u0391\u03A3", out);
 		CHECK(out == U"x\u03B1\u03C2");
+	}
+}
+
+// The expected classes come from extracted/DerivedBidiClass.txt.
+TEST_SUITE("bidi class") {
+
+	TEST_CASE("the bidi table has the selected version") {
+		CHECK(std::string_view(tables::bidi_unicode_version)
+			== expected_unicode_version());
+	}
+
+	TEST_CASE("one code point of each class") {
+		const std::pair<char32_t, bidi_class> cases[] = {
+			{ 0x0041, bidi_class::L },   { 0x05D0, bidi_class::R },
+			{ 0x0627, bidi_class::AL },  { 0x0030, bidi_class::EN },
+			{ 0x002B, bidi_class::ES },  { 0x0023, bidi_class::ET },
+			{ 0x0660, bidi_class::AN },  { 0x002C, bidi_class::CS },
+			{ 0x0300, bidi_class::NSM }, { 0x00AD, bidi_class::BN },
+			{ 0x000A, bidi_class::B },   { 0x2029, bidi_class::B },
+			{ 0x0009, bidi_class::S },   { 0x0020, bidi_class::WS },
+			{ 0x0021, bidi_class::ON },  { 0x202A, bidi_class::LRE },
+			{ 0x202D, bidi_class::LRO }, { 0x202B, bidi_class::RLE },
+			{ 0x202E, bidi_class::RLO }, { 0x202C, bidi_class::PDF },
+			{ 0x2066, bidi_class::LRI }, { 0x2067, bidi_class::RLI },
+			{ 0x2068, bidi_class::FSI }, { 0x2069, bidi_class::PDI },
+		};
+		for (const auto& [cp, cls] : cases) {
+			CAPTURE(static_cast<uint32_t>(cp));
+			CHECK(bidi_class_of(cp) == cls);
+		}
+	}
+
+	TEST_CASE("an unassigned code point takes the default of its block") {
+		// no data line: the @missing line of the block gives the class
+		CHECK(bidi_class_of(0x05FF) == bidi_class::R);
+		CHECK(bidi_class_of(0x07BF) == bidi_class::AL);
+		CHECK(bidi_class_of(0x20CF) == bidi_class::ET);
+		CHECK(bidi_class_of(0x1EFFF) == bidi_class::R);
+		CHECK(bidi_class_of(0x0378) == bidi_class::L);
+	}
+
+	TEST_CASE("the ends of the code space") {
+		CHECK(bidi_class_of(0x0000) == bidi_class::BN);
+		CHECK(bidi_class_of(0x10FFFF) == bidi_class::BN);
+		CHECK(bidi_class_of(0xFDD0) == bidi_class::BN);
+		CHECK(bidi_class_of(0x110000) == bidi_class::L);
+		CHECK(bidi_class_of(0xFFFFFFFF) == bidi_class::L);
+	}
+
+	TEST_CASE("code points whose class differs between 16.0.0 and 17.0.0") {
+		const auto version = expected_unicode_version();
+		if (version == "17.0.0") {
+			CHECK(bidi_class_of(0x1ACF) == bidi_class::NSM);
+			CHECK(bidi_class_of(0x2B96) == bidi_class::ON);
+			return;
+		}
+		if (version == "16.0.0") {
+			CHECK(bidi_class_of(0x1ACF) == bidi_class::L);
+			CHECK(bidi_class_of(0x2B96) == bidi_class::L);
+			return;
+		}
+		FAIL_CHECK("unsupported TAU_PARSER_TEST_UNICODE_VERSION");
 	}
 }

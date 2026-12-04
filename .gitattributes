@@ -2,3 +2,4 @@
 # working-tree bytes, so a CRLF checkout would move a package id and trip
 # tau's shim provenance guard.
 * -text
+tests/fixtures/unicode/*/NormalizationTest.txt linguist-generated

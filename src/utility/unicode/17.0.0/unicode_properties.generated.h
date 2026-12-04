@@ -13,6 +13,8 @@
 
 namespace idni::charclasses::unicode::tables {
 
+inline constexpr const char* unicode_version = "17.0.0";
+
 // The bits of a word of props_stage2. The low four bits hold the digit value.
 enum property_bit : uint16_t {
     UP_DIGIT_VALUE = 0xF,     // the value of a UP_DIGIT code point
