@@ -34,7 +34,13 @@ struct allocation_scope {
 };
 
 void* allocate(std::size_t n) noexcept {
-	if (count_new && ++new_calls == fail_at) return nullptr;
+	if (count_new && ++new_calls == fail_at) {
+		// a log that ends in a hang names the size of the failed allocation
+		std::fprintf(stderr, "failed allocation: nth %zu, size %zu\n",
+			fail_at.load(), n);
+		std::fflush(stderr);
+		return nullptr;
+	}
 	if (fail_on_new) return nullptr;
 	return std::malloc(n ? n : 1);
 }
