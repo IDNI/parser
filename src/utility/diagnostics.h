@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -484,10 +485,34 @@ private:
 	std::vector<node> nodes_;
 	std::vector<attr> attrs_;
 	std::vector<std::string> dyn_strings_;
+	// The move of an unordered_map allocates on MSVC, so the map sits
+	// behind a pointer and the noexcept move of a result never allocates.
+	class string_index {
+	public:
+		using map_type = std::unordered_map<std::string, int_t>;
+		string_index() = default;
+		string_index(const string_index& o)
+			: map_(o.map_ ? std::make_unique<map_type>(*o.map_) : nullptr) {}
+		string_index& operator=(const string_index& o) {
+			if (this != &o) {
+				map_.reset();
+				if (o.map_) map_ = std::make_unique<map_type>(*o.map_);
+			}
+			return *this;
+		}
+		string_index(string_index&&) noexcept = default;
+		string_index& operator=(string_index&&) noexcept = default;
+		explicit operator bool() const noexcept { return bool(map_); }
+		void emplace() { map_ = std::make_unique<map_type>(); }
+		void reset() noexcept { map_.reset(); }
+		map_type* operator->() const noexcept { return map_.get(); }
+	private:
+		std::unique_ptr<map_type> map_;
+	};
 	// Side index for intern_dynamic: maps string content → its negative
 	// key. Keeps interning O(1); str(key) still indexes into dyn_strings_.
 	// Made at its first use, because MSVC allocates an empty unordered_map.
-	std::optional<std::unordered_map<std::string, int_t>> dyn_strings_index_;
+	string_index dyn_strings_index_;
 	std::vector<int32_t> scope_stack_;
 	// Set by push_tagged when a node with an error tag is added. Lets
 	// has_error() return in O(1). Reset by clear() / reset() / append().
