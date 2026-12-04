@@ -36,11 +36,18 @@ struct temp_folder {
 	}
 };
 
+// a test log that ends in a hang names the case
+void case_line(const char* name) {
+	std::fprintf(stderr, "case: %s\n", name);
+	std::fflush(stderr);
+}
+
 } // namespace
 
 TEST_SUITE("fs::memory_map") {
 
 TEST_CASE("a second close gives false and no report entry") {
+	case_line("a second close gives false and no report entry");
 	temp_folder t("doctest_memory_map_close.tmp");
 	const fs::path p = t.file("data.bin");
 	REQUIRE(fs::write(p, "x").has_value());
@@ -51,6 +58,7 @@ TEST_CASE("a second close gives false and no report entry") {
 }
 
 TEST_CASE("a read map syncs and closes, and a write map flushes its data") {
+	case_line("a read map syncs and closes, and a write map flushes its data");
 	temp_folder t("doctest_memory_map_sync.tmp");
 	const fs::path p = t.file("data.bin");
 	REQUIRE(fs::write(p, "ab").has_value());
@@ -75,6 +83,7 @@ TEST_CASE("a read map syncs and closes, and a write map flushes its data") {
 }
 
 TEST_CASE("the destructor of a closed map allocates nothing") {
+	case_line("the destructor of a closed map allocates nothing");
 	count_new = true;
 	new_calls = 0;
 	{ fs::memory_map mm; }
@@ -83,6 +92,7 @@ TEST_CASE("the destructor of a closed map allocates nothing") {
 }
 
 TEST_CASE("the destructor of an open map allocates nothing") {
+	case_line("the destructor of an open map allocates nothing");
 	temp_folder t("doctest_memory_map_release.tmp");
 	const fs::path p = t.file("data.bin");
 	REQUIRE(fs::write(p, "xy").has_value());
@@ -97,6 +107,7 @@ TEST_CASE("the destructor of an open map allocates nothing") {
 }
 
 TEST_CASE("the destructor allocates nothing when the temporary file is already deleted") {
+	case_line("the destructor allocates nothing when the temporary file is already deleted");
 	new_calls = 0;
 	{
 		fs::memory_map mm({}, 2, fs::MMAP_WRITE, true, true);
@@ -110,9 +121,16 @@ TEST_CASE("the destructor allocates nothing when the temporary file is already d
 }
 
 TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
+	case_line("each failed allocation of a JSON read gives out_of_memory");
 	using format::json::tree;
+	// about four times the longest known sweep, so a loop fails with its counts
+	constexpr std::size_t bound = 24000;
+	std::size_t last_calls = 0;
+	sweep_line("JSON sweep start", 0, 0);
 	for (std::size_t nth = 1; ; ++nth) {
 		CAPTURE(nth);
+		if (nth > bound) FAIL(sweep_stop("JSON sweep", nth, last_calls));
+		if (nth % 500 == 0) sweep_line("JSON sweep", nth, last_calls);
 		bool escaped = false;
 		bool success = false;
 		bool oom = false;
@@ -128,8 +146,10 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 		} catch (const std::bad_alloc&) {
 			escaped = true;
 		}
+		last_calls = calls;
 		REQUIRE_FALSE(escaped);
 		if (calls < nth) {
+			sweep_line("JSON sweep end", nth, calls);
 			std::printf("JSON allocation sweep: %zu failures, success after %zu allocations\n",
 				nth - 1, calls);
 			REQUIRE(success);
@@ -142,12 +162,14 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 }
 
 TEST_CASE("the destructor of a closed map survives operator new failure") {
+	case_line("the destructor of a closed map survives operator new failure");
 	fail_on_new = true;
 	{ fs::memory_map mm; }
 	fail_on_new = false;
 }
 
 TEST_CASE("a failed copy of a report gives no target key a source text") {
+	case_line("a failed copy of a report gives no target key a source text");
 	diagnostics::report source;
 	source.intern_dynamic("a first string of the source");
 	source.intern_dynamic("a second string of the source");

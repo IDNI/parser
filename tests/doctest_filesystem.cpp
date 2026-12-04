@@ -47,6 +47,9 @@ namespace {
 
 namespace sfs = std::filesystem;
 
+// about four times the longest known sweep, so a loop fails with its counts
+[[maybe_unused]] constexpr std::size_t sweep_bound = 100;
+
 // A fresh folder of the test, removed again when the case ends.
 struct temp_folder {
 	sfs::path dir;
@@ -264,8 +267,12 @@ TEST_CASE("no failed allocation of a Windows replace_below leaves a temp file") 
 	for (const bool failing : { false, true }) {
 		CAPTURE(failing);
 		REQUIRE(fs::write(p, "old").has_value());
+		std::size_t last_calls = 0;
 		for (std::size_t nth = 1; ; ++nth) {
 			CAPTURE(nth);
+			if (nth > sweep_bound) FAIL(sweep_stop(failing
+				? "Windows replace_below sweep with a failing rename"
+				: "Windows replace_below sweep", nth, last_calls));
 			HANDLE target = INVALID_HANDLE_VALUE;
 			if (failing) {
 				target = ::CreateFileW(p.c_str(), GENERIC_READ,
@@ -285,9 +292,11 @@ TEST_CASE("no failed allocation of a Windows replace_below leaves a temp file") 
 				calls = nth;
 			}
 			if (failing) ::CloseHandle(target);
+			last_calls = calls;
 			REQUIRE_FALSE(temp_left(p));
 			CHECK(read_text(p) == (success ? "new content" : "old"));
 			if (calls < nth) {
+				sweep_line("Windows replace_below sweep end", nth, calls);
 				CHECK(nth > 1);
 				CHECK(success == !failing);
 				break;
@@ -499,8 +508,12 @@ TEST_CASE("no failed allocation of replace_below leaves a temp file") {
 	for (const bool failing : { false, true }) {
 		CAPTURE(failing);
 		REQUIRE(fs::write(t.file("data"), "old").has_value());
+		std::size_t last_calls = 0;
 		for (std::size_t nth = 1; ; ++nth) {
 			CAPTURE(nth);
+			if (nth > sweep_bound) FAIL(sweep_stop(failing
+				? "replace_below sweep with a file size limit"
+				: "replace_below sweep", nth, last_calls));
 			std::size_t calls = 0;
 			bool success = false;
 			{
@@ -516,10 +529,12 @@ TEST_CASE("no failed allocation of replace_below leaves a temp file") {
 					calls = nth;
 				}
 			}
+			last_calls = calls;
 			REQUIRE_FALSE(temp_left(t.file("data")));
 			CHECK(read_text(t.file("data"))
 				== (success ? "new content" : "old"));
 			if (calls < nth) {
+				sweep_line("replace_below sweep end", nth, calls);
 				CHECK(nth > 1);
 				CHECK(success == !failing);
 				break;
@@ -1363,8 +1378,10 @@ TEST_CASE("a failed allocation of try_lock keeps no lock") {
 	temp_folder t("doctest_filesystem_lock_new.tmp");
 	// longer than the small buffer of a string
 	const fs::path p = t.file(std::string(80, 'l') + ".lock");
+	std::size_t last_calls = 0;
 	for (std::size_t nth = 1; ; ++nth) {
 		CAPTURE(nth);
+		if (nth > sweep_bound) FAIL(sweep_stop("try_lock sweep", nth, last_calls));
 		std::size_t calls = 0;
 		try {
 			allocation_scope allocations(nth);
@@ -1373,8 +1390,10 @@ TEST_CASE("a failed allocation of try_lock keeps no lock") {
 		} catch (const std::bad_alloc&) {
 			calls = nth;
 		}
+		last_calls = calls;
 		REQUIRE(fs::file_lock::try_lock(p).has_value());
 		if (calls < nth) {
+			sweep_line("try_lock sweep end", nth, calls);
 			CHECK(nth > 1);
 			break;
 		}
