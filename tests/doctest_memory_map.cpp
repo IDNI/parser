@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <iostream>
 #include <new>
 #include <string>
 
@@ -127,10 +128,14 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 	constexpr std::size_t bound = 24000;
 	std::size_t last_calls = 0;
 	sweep_line("JSON sweep start", 0, 0);
+	// doctest writes through std::cout, and unitbuf sends each write at once
+	std::cout << std::unitbuf;
+	std::cout.flush();
 	for (std::size_t nth = 1; ; ++nth) {
 		CAPTURE(nth);
 		if (nth > bound) FAIL(sweep_stop("JSON sweep", nth, last_calls));
-		if (nth % 500 == 0) sweep_line("JSON sweep", nth, last_calls);
+		// one line for each step, so a hang names its nth
+		sweep_line("JSON sweep step", nth, last_calls);
 		bool escaped = false;
 		bool success = false;
 		bool oom = false;
