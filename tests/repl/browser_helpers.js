@@ -61,6 +61,7 @@ async function focusTerminal(page) {
 
 module.exports = {
 	LOAD_TIMEOUT_MS,
+	POLL_INTERVAL_MS,
 	getScreenText,
 	readScreen,
 	readScreenText,

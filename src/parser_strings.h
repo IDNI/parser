@@ -108,6 +108,7 @@ using id_t = idni::int_t;
 	X(index,              "index") \
 	X(generated_name,     "generated name") \
 	X(reason,             "reason") \
+	X(option,             "option") \
 	X(rule,               "rule")
 
 // Human-readable labels for idni::diagnostics::code values.

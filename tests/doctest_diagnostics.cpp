@@ -110,6 +110,39 @@ static_assert(one_overload<uint8_t> && one_overload<uint16_t>
 	&& one_overload<uint32_t> && one_overload<uint64_t>);
 static_assert(one_overload<bool> && one_overload<plain_enum>);
 
+// Every member that takes a number value has one overload for T.
+template <typename T>
+constexpr bool one_value_overload = requires(report r, result<int> res,
+	T v, idni::int_t k, std::string_view m)
+{
+	r.count(k, v); r.count(m, v); r.kb(k, v); r.kb(m, v);
+	r.open(k, code::info_scope, v); r.open(m, code::info_scope, v);
+	r.open_if(true, k, code::info_scope, v);
+	r.open_if(true, m, code::info_scope, v);
+	report::scope_guard(r, k, code::info_scope, v);
+	r.error(code::io_error, k, v); r.error(code::io_error, m, v);
+	r.warning(k, v); r.warning(m, v);
+	r.warning(code::warning, k, v); r.warning(code::warning, m, v);
+	r.info(k, v); r.info(m, v);
+	r.info(code::info, k, v); r.info(code::info, m, v);
+	res.error(code::io_error, m, v); res.with_error(code::io_error, m, v);
+	res.with_assert_check_error(code::io_error, m, v);
+	res.warning(m, v); res.info(m, v);
+	res.open(k, code::info_scope, v); res.open(m, code::info_scope, v);
+	res.open_if(true, k, code::info_scope, v);
+	res.open_if(true, m, code::info_scope, v);
+	error<int>(code::io_error, m, v);
+};
+
+static_assert(one_value_overload<int> && one_value_overload<long>
+	&& one_value_overload<long long> && one_value_overload<unsigned>
+	&& one_value_overload<unsigned long>
+	&& one_value_overload<unsigned long long>);
+static_assert(one_value_overload<size_t> && one_value_overload<ptrdiff_t>
+	&& one_value_overload<int64_t> && one_value_overload<uint64_t>
+	&& one_value_overload<uint32_t> && one_value_overload<uint8_t>
+	&& one_value_overload<bool> && one_value_overload<plain_enum>);
+
 // The message of the first node and the printed tree, without colors.
 std::string message_and_print(const report& r) {
 	std::ostringstream os;
@@ -294,6 +327,120 @@ TEST_SUITE("diagnostics: an attr carries its own kind") {
 			{ { label::limit, std::numeric_limits<uint64_t>::max() } });
 		CHECK_FALSE(r.error_attr(label::limit).has_value());
 		CHECK_FALSE(r.num_attr(0, label::limit).has_value());
+	}
+}
+
+TEST_SUITE("diagnostics: a node value of any integer type") {
+
+	TEST_CASE("a 64-bit unsigned count keeps its bits above 2^32") {
+		report r;
+		r.count("n", uint64_t{ 1 } << 40);
+		REQUIRE(r.nodes().size() == 1);
+		CHECK(r.nodes()[0].value == int64_t{ 1 } << 40);
+	}
+
+	TEST_CASE("a count above INT64_MAX saturates" * doctest::skip(
+			idni::testing::skip_under_debug_assert)) {
+		report r;
+		r.count("n", std::numeric_limits<uint64_t>::max());
+		REQUIRE(r.nodes().size() == 1);
+		CHECK(r.nodes()[0].value == std::numeric_limits<int64_t>::max());
+	}
+
+	TEST_CASE("saturating_i64 gives INT64_MAX for UINT64_MAX") {
+		CHECK(saturating_i64(std::numeric_limits<uint64_t>::max())
+			== std::numeric_limits<int64_t>::max());
+	}
+}
+
+namespace {
+
+enum class signed_number : int64_t { negative = -9, positive = 7 };
+enum class unsigned_number : uint64_t {
+	positive = 7,
+	maximum = std::numeric_limits<uint64_t>::max()
+};
+
+template <typename U>
+void check_integer_nodes(U v, int64_t expected) {
+	report r;
+	const auto k = r.intern("n");
+	r.count(k, v); r.count("n", v);
+	r.kb(k, v); r.kb("n", v);
+	r.open(k, code::info_scope, v).close();
+	r.open("n", code::info_scope, v).close();
+	r.open_if(true, k, code::info_scope, v).close();
+	r.open_if(true, "n", code::info_scope, v).close();
+	report::scope_guard(r, k, code::info_scope, v).close();
+	r.error(code::io_error, k, v); r.error(code::io_error, "n", v);
+	r.warning(k, v); r.warning("n", v);
+	r.warning(code::warning, k, v); r.warning(code::warning, "n", v);
+	r.info(k, v); r.info("n", v);
+	r.info(code::info, k, v); r.info(code::info, "n", v);
+	REQUIRE(r.nodes().size() == 19);
+	for (const auto& n : r.nodes()) CHECK(n.value == expected);
+
+	result<int> res;
+	res.error(code::io_error, "n", v);
+	res.warning("n", v); res.info("n", v);
+	res.open(k, code::info_scope, v).close();
+	res.open("n", code::info_scope, v).close();
+	res.open_if(true, k, code::info_scope, v).close();
+	res.open_if(true, "n", code::info_scope, v).close();
+	REQUIRE(res.report().nodes().size() == 7);
+	for (const auto& n : res.report().nodes()) CHECK(n.value == expected);
+
+	result<int> with = result<int>{}.with_error(code::io_error, "n", v);
+	result<int> checked = result<int>{}.with_assert_check_error(
+		code::io_error, "n", v);
+	auto free = error<int>(code::io_error, "n", v);
+	for (const auto* rep : { &with.report(), &checked.report(), &free.report() }) {
+		REQUIRE(rep->nodes().size() == 1);
+		CHECK(rep->nodes()[0].value == expected);
+	}
+}
+
+} // namespace
+
+TEST_SUITE("diagnostics: integer template values") {
+	TEST_CASE("scoped enums, characters and bool reach every numeric member") {
+		check_integer_nodes(signed_number::positive, 7);
+		check_integer_nodes(unsigned_number::positive, 7);
+		check_integer_nodes(char{7}, 7);
+		check_integer_nodes(static_cast<signed char>(7), 7);
+		check_integer_nodes(static_cast<unsigned char>(7), 7);
+		check_integer_nodes(wchar_t{7}, 7);
+		check_integer_nodes(char8_t{7}, 7);
+		check_integer_nodes(char16_t{7}, 7);
+		check_integer_nodes(char32_t{7}, 7);
+		check_integer_nodes(true, 1);
+	}
+
+	TEST_CASE("a signed enum keeps its negative value") {
+		report r;
+		r.count("n", signed_number::negative);
+		REQUIRE(r.nodes().size() == 1);
+		CHECK(r.nodes()[0].value == -9);
+		const attr a(idni::parser_strings::label::actual, signed_number::negative);
+		CHECK(a.kind == attr_kind::i64);
+		CHECK(a.value == -9);
+	}
+
+	TEST_CASE("an unsigned enum keeps exact attribute bits") {
+		const auto k = idni::parser_strings::label::limit;
+		const attr a(k, unsigned_number::maximum);
+		const attr_in input(k, unsigned_number::maximum);
+		CHECK(a.kind == attr_kind::u64);
+		CHECK(std::bit_cast<uint64_t>(a.value)
+			== std::numeric_limits<uint64_t>::max());
+		CHECK(input.kind == attr_kind::u64);
+		CHECK(input.num == a.value);
+	}
+
+	TEST_CASE("an unsigned enum saturates every node value" * doctest::skip(
+			idni::testing::skip_under_debug_assert)) {
+		check_integer_nodes(unsigned_number::maximum,
+			std::numeric_limits<int64_t>::max());
 	}
 }
 
@@ -1185,6 +1332,168 @@ TEST_SUITE("diagnostics: append() remaps a text attribute's value") {
 		REQUIRE(dst.nodes().size() == 2);
 		CHECK(dst.format_message(1).find("exit code=-1")
 			!= std::string::npos);
+	}
+}
+
+namespace {
+
+void check_appended_command_attrs(report& merged, size_t first_node) {
+	const auto cmd = merged.intern("command");
+	REQUIRE(cmd < 0);
+	REQUIRE(merged.nodes().size() >= first_node + 2);
+	for (size_t i = first_node; i < first_node + 2; ++i) {
+		CHECK(merged.text_attr(i, cmd).has_value());
+	}
+}
+
+report make_command_attr_report(std::string_view value) {
+	report r;
+	const auto cmd = r.intern("command");
+	r.error(code::invalid_argument, "bad command",
+		{ { cmd, value } });
+	return r;
+}
+
+} // namespace
+
+TEST_SUITE("diagnostics: append() interns one id per text") {
+
+	TEST_CASE("two appended reports keep the command attribute") {
+		report a = make_command_attr_report("getgovernance");
+		report b = make_command_attr_report("setgovernance");
+		report merged;
+		merged.append(a);
+		merged.append(b);
+		check_appended_command_attrs(merged, 0);
+		CHECK(merged.text_attr(0, merged.intern("command"))
+			== "getgovernance");
+		CHECK(merged.text_attr(1, merged.intern("command"))
+			== "setgovernance");
+	}
+
+	TEST_CASE("the receiver already interned command before append") {
+		report merged;
+		const auto cmd = merged.intern("command");
+		REQUIRE(cmd < 0);
+		report a = make_command_attr_report("getgovernance");
+		report b = make_command_attr_report("setgovernance");
+		merged.append(a);
+		merged.append(b);
+		check_appended_command_attrs(merged, 0);
+		CHECK(merged.intern("command") == cmd);
+	}
+
+	TEST_CASE("a shared text attribute value keeps one id") {
+		using label = idni::parser_strings::label;
+		report a;
+		a.error(code::invalid_argument, "first",
+			{ { label::value, std::string_view("shared-text") } });
+		report b;
+		b.error(code::invalid_argument, "second",
+			{ { label::value, std::string_view("shared-text") } });
+		report merged;
+		merged.append(a);
+		merged.append(b);
+		REQUIRE(merged.nodes().size() == 2);
+		const auto& attrs = merged.attrs();
+		const size_t off0 = merged.nodes()[0].attr_off;
+		const size_t off1 = merged.nodes()[1].attr_off;
+		REQUIRE(attrs[off0].kind == attr_kind::text);
+		REQUIRE(attrs[off1].kind == attr_kind::text);
+		CHECK(attrs[off0].value == attrs[off1].value);
+		CHECK(merged.text_attr(0, label::value) == "shared-text");
+		CHECK(merged.text_attr(1, label::value) == "shared-text");
+	}
+
+	TEST_CASE("an rvalue append keeps the command attribute") {
+		report a = make_command_attr_report("getgovernance");
+		report b = make_command_attr_report("setgovernance");
+		report merged;
+		merged.append(std::move(a));
+		merged.append(std::move(b));
+		check_appended_command_attrs(merged, 0);
+	}
+}
+
+namespace {
+
+// A command error with two causes, and a second error.
+report make_nested_report() {
+	report r;
+	const auto cmd = r.intern("command");
+	r.push_node(code::invalid_argument, r.intern("bad command"), 0,
+		{ { cmd, std::string_view("getgovernance") } });
+	r.error(code::io_error, "first cause",
+		{ { cmd, std::string_view("first text") } });
+	r.error(code::parse_error, "second cause",
+		{ { cmd, std::string_view("second text") } });
+	r.pop_node();
+	r.error(code::runtime_error, "last error",
+		{ { cmd, std::string_view("last text") } });
+	return r;
+}
+
+void check_doubled(report& r, const report& once) {
+	const size_t n = once.nodes().size();
+	REQUIRE(n == 4);
+	REQUIRE(r.nodes().size() == 2 * n);
+	REQUIRE(r.attrs().size() == 2 * once.attrs().size());
+	const auto cmd = r.intern("command");
+	for (size_t i = 0; i != 2 * n; ++i) {
+		CAPTURE(i);
+		CHECK(r.nodes()[i].tag == once.nodes()[i % n].tag);
+		CHECK(r.format_message(i) == once.format_message(i % n));
+		CHECK(r.text_attr(i, cmd).has_value());
+	}
+	for (size_t i = 0; i != n; ++i) {
+		CAPTURE(i);
+		const int32_t parent = once.nodes()[i].parent;
+		CHECK(r.nodes()[i].parent == parent);
+		CHECK(r.nodes()[n + i].parent
+			== (parent < 0 ? parent : parent + static_cast<int32_t>(n)));
+	}
+	CHECK(r.has_error());
+}
+
+} // namespace
+
+TEST_SUITE("diagnostics: a report appends itself") {
+
+	TEST_CASE("an lvalue self append doubles the nodes") {
+		const report once = make_nested_report();
+		report r = make_nested_report();
+		r.append(r);
+		check_doubled(r, once);
+	}
+
+	TEST_CASE("an rvalue self append keeps the nodes and adds a copy") {
+		const report once = make_nested_report();
+		report r = make_nested_report();
+		report& same = r;
+		r.append(std::move(same));
+		check_doubled(r, once);
+	}
+
+	TEST_CASE("a result merges itself") {
+		const report once = make_nested_report();
+		idni::diagnostics::result<int> res(make_nested_report());
+		auto& same = res;
+		res.merge(std::move(same));
+		check_doubled(res.report(), once);
+	}
+
+	TEST_CASE("an empty report that appends itself stays empty") {
+		report r;
+		r.append(r);
+		CHECK(r.empty());
+	}
+
+	TEST_CASE("a self append keeps a recorded out_of_memory") {
+		report r;
+		r.set_out_of_memory();
+		r.append(r);
+		CHECK(r.out_of_memory());
+		CHECK(r.nodes().empty());
 	}
 }
 
