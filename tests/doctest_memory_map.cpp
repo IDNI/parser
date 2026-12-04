@@ -147,4 +147,26 @@ TEST_CASE("the destructor of a closed map survives operator new failure") {
 	fail_on_new = false;
 }
 
+TEST_CASE("a failed copy of a report gives no target key a source text") {
+	diagnostics::report source;
+	source.intern_dynamic("a first string of the source");
+	source.intern_dynamic("a second string of the source");
+	bool copied = false;
+	for (std::size_t nth = 1; nth <= 100 && !copied; ++nth) {
+		CAPTURE(nth);
+		diagnostics::report target;
+		target.intern_dynamic("a string of the target");
+		try {
+			allocation_scope allocations(nth);
+			target = source;
+			copied = true;
+		} catch (const std::bad_alloc&) {}
+		if (copied) break;
+		const auto key = target.intern_dynamic("a string of the target");
+		CHECK(target.str(key) != "a first string of the source");
+		CHECK(target.str(key) != "a second string of the source");
+	}
+	CHECK(copied);
+}
+
 }

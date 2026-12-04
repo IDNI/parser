@@ -1111,6 +1111,10 @@ result<T> result<T>::named(std::string_view name) {
 	return r;
 }
 
+// A throw in the noexcept moves of result below ends the process.
+static_assert(std::is_nothrow_move_constructible_v<report>
+	&& std::is_nothrow_move_assignable_v<report>);
+
 template <typename T>
 result<T>::result(result&& other) noexcept
 	: value_(std::move(other.value_)),
