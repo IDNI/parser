@@ -58,11 +58,14 @@ inline ::idni::char_class_fns<terminal_type>& char_classes() {
 	return v;
 }
 
-inline ::idni::grammar<char_type, terminal_type>::options&
-	grammar_options()
+// cl leaves the guard of a static in progress when its aggregate init throws
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#endif
+inline ::idni::grammar<char_type, terminal_type>::options
+	make_grammar_options()
 {
-	static struct ::idni::grammar<char_type, terminal_type>::options v
-{
+	return {
 	.transform_negation = false,
 	.auto_disambiguate = true,
 	.shaping = {
@@ -84,6 +87,13 @@ inline ::idni::grammar<char_type, terminal_type>::options&
 		.inline_char_classes = true
 	}
 };
+}
+
+inline ::idni::grammar<char_type, terminal_type>::options&
+	grammar_options()
+{
+	static ::idni::grammar<char_type, terminal_type>::options v =
+		make_grammar_options();
 	return v;
 }
 
