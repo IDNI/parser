@@ -299,6 +299,18 @@ bool wait_for_echo_off(int master) {
 	return false;
 }
 
+// A BSD terminal takes a write while its output is stopped. Linux makes it
+// wait.
+bool stopped_output_takes_writes(int master) {
+	const int slave = ::open(::ptsname(master),
+		O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+	if (slave < 0) return false;
+	pollfd p{ slave, POLLOUT, 0 };
+	const bool ready = ::poll(&p, 1, 0) == 1;
+	::close(slave);
+	return ready;
+}
+
 // The wait status of the child, or -1 when it runs past 5 seconds.
 int wait_for(pty_child& c) {
 	for (int i = 0; i != 500; ++i) {
@@ -795,6 +807,8 @@ TEST_SUITE("read_secret from a terminal") {
 			REQUIRE(write_all(c.master, "\x13"));
 			REQUIRE(wait_for_echo_off(c.master));
 			::usleep(200000);
+			const bool taken = stopped_output_takes_writes(c.master);
+			trace << "taken=" << taken << '\n';
 			mark("signal send");
 			REQUIRE(::kill(c.pid, sig) == 0);
 			if (sig == SIGSTOP) {
@@ -816,7 +830,8 @@ TEST_SUITE("read_secret from a terminal") {
 					!= std::string::npos; at += 8) ++prompts;
 			trace << "prompts=" << prompts << '\n';
 			mark("output observed");
-			CHECK(screen.find("secret: ") == screen.rfind("secret: "));
+			// A resume asks again after a prompt that the terminal took.
+			CHECK(prompts == (sig == SIGSTOP && taken ? 2u : 1u));
 			CHECK(wait_for(c) == 0);
 			CHECK(screen.find("hunter2") == std::string::npos);
 		}
