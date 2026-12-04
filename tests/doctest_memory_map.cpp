@@ -50,6 +50,30 @@ TEST_CASE("a second close gives false and no report entry") {
 	CHECK(mm.report().nodes().empty());
 }
 
+TEST_CASE("a read map syncs and closes, and a write map flushes its data") {
+	temp_folder t("doctest_memory_map_sync.tmp");
+	const fs::path p = t.file("data.bin");
+	REQUIRE(fs::write(p, "ab").has_value());
+	{
+		fs::memory_map mm(p, 0, fs::MMAP_READ, true, true);
+		REQUIRE(mm.data() != nullptr);
+		CHECK(mm.sync().has_value());
+		CHECK(mm.close().has_value());
+		CHECK_FALSE(mm.has_error());
+	}
+	{
+		fs::memory_map mm(p, 2, fs::MMAP_WRITE, true, true);
+		REQUIRE(mm.data() != nullptr);
+		static_cast<char*>(mm.data())[0] = 'x';
+		CHECK(mm.sync().has_value());
+		CHECK(mm.close().has_value());
+		CHECK_FALSE(mm.has_error());
+	}
+	auto text = fs::read(p);
+	REQUIRE(text.has_value());
+	CHECK(text.value() == "xb");
+}
+
 TEST_CASE("the destructor of a closed map allocates nothing") {
 	count_new = true;
 	new_calls = 0;

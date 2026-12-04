@@ -114,7 +114,9 @@ inline int close_error(file_handle f) noexcept {
 
 inline int sync_error(file_handle f, const mapping& m) noexcept {
 #ifdef _WIN32
-	if (!::FlushViewOfFile(m.data, m.size) || !::FlushFileBuffers(f))
+	// FlushFileBuffers needs write access, and a read map changes no data.
+	if (!::FlushViewOfFile(m.data, m.size)
+			|| (!m.read_only && !::FlushFileBuffers(f)))
 		return static_cast<int>(::GetLastError());
 	return 0;
 #else
@@ -1293,6 +1295,7 @@ inline result<mapping> map(file_handle f, size_t n, mmap_mode m) {
 	map_.data = data;
 	map_.size = n;
 	map_.mh = mh;
+	map_.read_only = m == MMAP_READ;
 	return r.with_value(map_);
 }
 
