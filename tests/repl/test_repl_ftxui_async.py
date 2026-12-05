@@ -15,6 +15,16 @@ import pexpect
 from test_repl_ftxui import ReplTester
 
 
+# A pid or group of 0 or less signals a whole group or all user processes.
+def send_signal(pid, number, group=False):
+    if not isinstance(pid, int) or pid <= 0:
+        raise SystemExit(f"refused to send signal {number} to pid {pid}")
+    if group:
+        os.killpg(pid, number)
+    else:
+        os.kill(pid, number)
+
+
 class IoTrace:
     """Keeps the times of the writes to the REPL and of its output, so a
     failed wait shows whether the REPL stopped to draw."""
@@ -525,7 +535,7 @@ def check_endless_keys(fixture_bin):
                             print("the question did not wait: " + what
                                 + f" key_gap_ns={gap}", file=sys.stderr)
                             raise SystemExit(1)
-                        os.kill(child.pid, number)
+                        send_signal(child.pid, number)
                     try:
                         child.send(b"k")
                     except OSError:
@@ -578,7 +588,7 @@ def sigterm_after_secret(fixture_bin, delay, at_prompt):
             seen += read_screen(child, 0.5)
         else:
             time.sleep(max(0.0, delay - (time.monotonic() - sent)))
-        os.kill(child.pid, signal.SIGTERM)
+        send_signal(child.pid, signal.SIGTERM)
         end = time.monotonic() + 5
         while time.monotonic() < end and child.isalive():
             seen += read_screen(child, 0.02)
@@ -601,7 +611,7 @@ def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
         child.expect_exact(b"Secret:")
         read_screen(child, 0.3)
         job = os.tcgetpgrp(child.child_fd)
-        os.killpg(job, signal.SIGTSTP)
+        send_signal(job, signal.SIGTSTP, group=True)
         stopped = time.monotonic()
         seen = b""
         if at_prompt:
@@ -609,7 +619,7 @@ def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
             seen += read_screen(child, 0.5)
         else:
             time.sleep(max(0.0, delay - (time.monotonic() - stopped)))
-        os.kill(job, signal.SIGTERM)
+        send_signal(job, signal.SIGTERM)
         end = time.monotonic() + 5
         while time.monotonic() < end and child.isalive():
             seen += read_screen(child, 0.02)
@@ -698,7 +708,7 @@ def check_plain_secret_stop(fixture_bin):
             child.expect_exact(b"Secret: ")
             child.send(b"xy")
             time.sleep(0.3)
-            os.kill(child.pid, signal.SIGSTOP)
+            send_signal(child.pid, signal.SIGSTOP)
             wait_stopped(child.pid)
             if echo_on:
                 mode = termios.tcgetattr(child.child_fd)
@@ -706,7 +716,7 @@ def check_plain_secret_stop(fixture_bin):
                 termios.tcsetattr(child.child_fd, termios.TCSANOW, mode)
             child.send(b"ab")
             time.sleep(0.1)
-            os.kill(child.pid, signal.SIGCONT)
+            send_signal(child.pid, signal.SIGCONT)
             child.expect_exact(b"Secret: ")
             child.send(b"hunter2\r")
             child.expect_exact(b"secret: 7 bytes, matches")
@@ -734,11 +744,11 @@ def check_plain_secret_signals(fixture_bin):
         child.expect_exact(b"test> ")
         child.sendline(b"secret")
         child.expect_exact(b"Secret: ")
-        os.kill(child.pid, signal.SIGINT)
+        send_signal(child.pid, signal.SIGINT)
         child.expect_exact(b"secret: none, stop: yes")
         child.sendline(b"secret")
         child.expect_exact(b"Secret: ")
-        os.kill(child.pid, signal.SIGTERM)
+        send_signal(child.pid, signal.SIGTERM)
         child.expect(pexpect.EOF)
         mode = termios.tcgetattr(child.child_fd)
         if not mode[3] & termios.ECHO or not mode[3] & termios.ICANON:
@@ -947,10 +957,10 @@ def check_dialog_stop(fixture_bin):
     tester = start_tester(fixture_bin)
     try:
         wait_secret_dialog(tester, "secret")
-        os.kill(tester.child.pid, signal.SIGSTOP)
+        send_signal(tester.child.pid, signal.SIGSTOP)
         wait_stopped(tester.child.pid)
         tester.send_text("leaked\r")
-        os.kill(tester.child.pid, signal.SIGCONT)
+        send_signal(tester.child.pid, signal.SIGCONT)
         if not wait_for(tester,
                 lambda lines: any("secret: none" in line for line in lines)):
             fail("a stop and a continue left the dialog open", tester)
@@ -970,7 +980,7 @@ def check_dialog_job_stop(fixture_bin):
         child.expect_exact(b"test>")
         child.send(b"secret\r")
         child.expect_exact(b"Secret:")
-        os.killpg(os.tcgetpgrp(child.child_fd), signal.SIGTSTP)
+        send_signal(os.tcgetpgrp(child.child_fd), signal.SIGTSTP, group=True)
         time.sleep(0.3)
         child.send(b"leaked")
         child.expect_exact(b"secret: none")
@@ -996,7 +1006,7 @@ def check_sigterm_ends_repl(fixture_bin):
                 wait_secret_dialog(tester, command)
             else:
                 start_eval(tester, command)
-            os.kill(tester.child.pid, signal.SIGTERM)
+            send_signal(tester.child.pid, signal.SIGTERM)
             try:
                 tester.child.expect(pexpect.EOF, timeout=5)
             except pexpect.TIMEOUT:
