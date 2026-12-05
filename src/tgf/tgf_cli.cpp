@@ -69,12 +69,11 @@ static void print_bintree_process_totals() {
 	size_t distinct_hashes = 0, largest_group_size = 0;
 	std::array<size_t, 5> top_group_sizes{}, top_group_triples{};
 	size_t distinct_values = 0, distinct_child_pairs = 0, leaf_count = 0;
-	std::vector<tree_t::hash_group_sample> samples;
 	size_t stale_hash_count = 0, largest_group_stale_count = 0;
 	std::uint64_t largest_group_hash = 0;
 	tree_t::hash_group_stats(distinct_hashes, largest_group_size,
 		top_group_sizes, top_group_triples, distinct_values,
-		distinct_child_pairs, leaf_count, samples,
+		distinct_child_pairs, leaf_count,
 		stale_hash_count, largest_group_hash,
 		largest_group_stale_count);
 	cout << "bintree M() hash groups: distinct hashes: " << distinct_hashes
@@ -88,14 +87,6 @@ static void print_bintree_process_totals() {
 		<< distinct_values << ", distinct child pairs: "
 		<< distinct_child_pairs << ", leaf count: " << leaf_count
 		<< "\n";
-	cout << "bintree M() largest hash group sample values:";
-	for (const auto& s : samples)
-		cout << " [" << s.value
-			<< " (l=" << (s.left == nullptr ? "null" : "set")
-			<< ", r=" << (s.right == nullptr ? "null" : "set")
-			<< ") stored hash=" << s.stored_hash
-			<< " recomputed hash=" << s.recomputed_hash << "]";
-	cout << "\n";
 	cout << "bintree M() stale hash check: stale_hash_count (whole map): "
 		<< stale_hash_count << ", largest_group_hash: "
 		<< largest_group_hash << ", largest_group_stale_count: "
@@ -110,12 +101,11 @@ static tref bintree_process_totals_value() {
 	size_t distinct_hashes = 0, largest_group_size = 0;
 	std::array<size_t, 5> top_group_sizes{}, top_group_triples{};
 	size_t distinct_values = 0, distinct_child_pairs = 0, leaf_count = 0;
-	std::vector<tree_t::hash_group_sample> samples;
 	size_t stale_hash_count = 0, largest_group_stale_count = 0;
 	std::uint64_t largest_group_hash = 0;
 	tree_t::hash_group_stats(distinct_hashes, largest_group_size,
 		top_group_sizes, top_group_triples, distinct_values,
-		distinct_child_pairs, leaf_count, samples,
+		distinct_child_pairs, leaf_count,
 		stale_hash_count, largest_group_hash,
 		largest_group_stale_count);
 	auto n = [](size_t x) { return jt::build_number(
@@ -128,20 +118,6 @@ static tref bintree_process_totals_value() {
 		top_groups.push_back(jt::build_object({
 			jt::build_pair("size", n(top_group_sizes[i])),
 			jt::build_pair("triples", n(top_group_triples[i])) }));
-	trefs sample_arr;
-	for (const auto& s : samples)
-		sample_arr.push_back(jt::build_object({
-			jt::build_pair("value", jt::build_string(
-				s.value.first.to_std_string())),
-			jt::build_pair("range", jt::build_array({
-				n(s.value.second[0]), n(s.value.second[1]) })),
-			jt::build_pair("left", s.left == nullptr ? jt::_null()
-				: h(tree_t::get(s.left).hash)),
-			jt::build_pair("right", s.right == nullptr
-				? jt::_null() : h(tree_t::get(s.right).hash)),
-			jt::build_pair("stored_hash", h(s.stored_hash)),
-			jt::build_pair("recomputed_hash",
-				h(s.recomputed_hash)) }));
 	return jt::build_object({
 		jt::build_pair("get_hits", n(tree_t::get_hits())),
 		jt::build_pair("get_misses", n(tree_t::get_misses())),
@@ -162,9 +138,8 @@ static tref bintree_process_totals_value() {
 		jt::build_pair("largest_group_hash", h(largest_group_hash)),
 		jt::build_pair("largest_group_stale_count",
 			n(largest_group_stale_count)),
-		jt::build_pair("top_hash_groups", jt::build_array(top_groups)),
-		jt::build_pair("largest_group_samples",
-			jt::build_array(sample_arr)) });
+		jt::build_pair("top_hash_groups",
+			jt::build_array(top_groups)) });
 }
 
 const std::string& tgf_repl_evaluator::filename() const noexcept {
@@ -353,7 +328,7 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 		const auto ambiguous = res.sorted_ambiguous_nodes();
 		using pnode = parser_type::pnode;
 		// the forest path keeps the alternatives of a nested __AMB__ in the
-		// hash order, which depends on the tables made before
+		// hash order, which changes with the hash function
 		const auto& amb = res.ambiguity_literal();
 		auto member = [&amb](tref m) -> const pnode& {
 			const auto& t = tree::get(m);

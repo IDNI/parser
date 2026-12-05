@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 #include "parser.h"
 
+#include <cstdint>
 #include <string>
 
 using namespace idni;
@@ -146,6 +147,61 @@ const std::string lifted_helper = R"(start[0,8]
 )";
 
 } // namespace
+
+TEST_CASE("a nonterminal literal hashes with no table identity") {
+	nonterminals<char> one, two;
+	REQUIRE(one("x").n() == two("x").n());
+	CHECK(one("x").hashit() == two("x").hashit());
+	CHECK(one("x") != two("x"));
+}
+
+TEST_CASE("a terminal hashes as its unsigned value") {
+	std::uint64_t want = grcprime;
+	hash_combine(want, false);
+	hash_combine(want, static_cast<unsigned char>(0xC3), false);
+	CHECK(lit<char, char>(static_cast<char>(0xC3)).hashit() == want);
+	CHECK(lit<char, signed char>(static_cast<signed char>(0xC3)).hashit()
+		== want);
+	CHECK(lit<char, unsigned char>(static_cast<unsigned char>(0xC3))
+		.hashit() == want);
+}
+
+// A parse keeps the packs of one production, so a tie of equal spans is
+// one pack there: this test builds the packs.
+TEST_CASE("a tie of equal spans picks the least pack by content") {
+	using pnode = parser<char>::pnode;
+	nonterminals<char> nts;
+	// b gets the least id, so the pick does not follow the id
+	const auto b = nts("b"), a = nts("a");
+	parser<char>::pnodes_set packs{ { pnode(a, { 0, 1 }) },
+		{ pnode(b, { 0, 1 }) } };
+	auto best = pick_best_pack(packs);
+	REQUIRE(best.size() == 1);
+	CHECK(best[0]->first == a);
+	// a shorter span wins also over a pack that is less by content
+	packs = { { pnode(a, { 0, 2 }) }, { pnode(b, { 1, 2 }) } };
+	best = pick_best_pack(packs);
+	REQUIRE(best.size() == 1);
+	CHECK(best[0]->first == b);
+}
+
+TEST_CASE("content_less orders a terminal as its unsigned value") {
+	auto check = [](auto zero) {
+		using T = decltype(zero);
+		using pn = pnode_type<char, T>;
+		const std::array<size_t, 2> r{ 0, 1 };
+		const pn null(lit<char, T>(), r);
+		const pn c3(lit<char, T>(static_cast<T>(0xC3)), r);
+		const pn a(lit<char, T>(static_cast<T>('a')), r);
+		CHECK(pn::content_less(null, c3));
+		CHECK_FALSE(pn::content_less(c3, null));
+		CHECK(pn::content_less(a, c3));
+		CHECK_FALSE(pn::content_less(c3, a));
+	};
+	check(char{});
+	check(static_cast<signed char>(0));
+	check(static_cast<unsigned char>(0));
+}
 
 TEST_CASE("a node that two alternatives share keeps its tree") {
 	nonterminals<char> nts;

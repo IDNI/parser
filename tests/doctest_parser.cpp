@@ -1960,8 +1960,7 @@ TEST_SUITE("parse_tree_path") {
 	}
 
 	TEST_CASE("print_ambiguous_nodes: the same order after other loads") {
-		// each earlier load makes a new nonterminals table, and the
-		// table id goes into the hash of each nonterminal node
+		// each earlier load makes a new nonterminals table
 		const string src = "@disable disambiguation.\n"
 			"start => S. S => A 'y' | B. A => C | D.\n"
 			"B => 'x' 'y'. C => 'x'. D => 'x'.\n";
