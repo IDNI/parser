@@ -295,6 +295,8 @@ idni::diagnostics::result<void> parser<C, T>::bind_options() {
 	// qualified, because parser::options names the struct of the fields
 	options_repository& repo = idni::options();
 	if (!r.merge_ok(repo.declare(parser_option_set()))) return r;
+	// a program of the parser sets the lock of its trees by name too
+	r.merge(bind_tree_options(repo));
 	r.merge(bind_to(repo));
 	return r;
 }
@@ -310,6 +312,11 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	auto& f = o.parse_opts;
 	// parse() reads po, and po holds o.parse_opts between parses
 	auto sync = [this] { po = o.parse_opts; };
+	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
+		o.parse_opts.build_shaping = build_grammar_shaping
+			? &g.opt().shaping : nullptr;
+		po = o.parse_opts;
+	}));
 	r.merge(repo.bind("gc", f.enable_gc, sync));
 	r.merge(repo.bind("gc-lag", f.gc_lag, sync));
 	r.merge(repo.bind("max-length", f.max_length, sync));
@@ -1848,6 +1855,14 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 
 	auto is_ebnf = [this](const pnode& n) { return is_ebnf_helper(n); };
 
+	const shaping_options* shaping = opts.build_shaping;
+	// The trim drops all children of such a node. A listed node keeps its
+	// alternatives, so only a node that the build disambiguates is a leaf.
+	auto childless = [&](const pnode& n) {
+		return shaping && n.first.nt() && check_allowed(n)
+			&& shaping->to_trim_children.contains(n.first.n());
+	};
+
 	std::set<pnode> visiting;
 
 	// collects the child packs of a node; sets ad_allowed for the node
@@ -1918,6 +1933,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		bool amb = false;        // one alternative node per pack
 		// EBNF helper: its packs become alternatives of the sink
 		bool lift = false;
+		// a cycle cut below: the subtree depends on the open frames
+		bool cut = false;
 		std::vector<pnodes> packs;
 		size_t pi = 0, ei = 0;
 		trefs children, alts;
@@ -1929,6 +1946,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	};
 	std::vector<frame> stack;
 	trefs result;
+	// Two packs of an ambiguous frame can share a node, so a finished node
+	// keeps its tree while such a frame is open.
+	std::unordered_map<pnode, tref> built;
+	size_t shared = 0;
 	auto sink_of = [&](size_t fi) -> trefs& {
 		return fi == SIZE_MAX ? result : stack[fi].children;
 	};
@@ -1938,16 +1959,30 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t sink = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
 		visiting.insert(n);
-		stack.push_back(frame{ n, sink, flatten, amb_node, false,
+		if (amb_node) ++shared;
+		stack.push_back(frame{ n, sink, flatten, amb_node, false, false,
 			std::move(packs), 0, 0, {}, {}, {}, {} });
+	};
+	// The frame of the node that takes the children of frame fi in the
+	// tree. A helper's children belong to the node of its sink.
+	auto tree_parent = [&](size_t fi) {
+		while (fi != SIZE_MAX && (stack[fi].flatten || stack[fi].lift))
+			fi = stack[fi].sink;
+		return fi;
+	};
+	// a helper has no node of its own, so its sink's directive decides
+	auto sink_lifts = [&](size_t si) {
+		return si != SIZE_MAX && listed(stack[si].node) && !stack[si].amb;
 	};
 	auto open_node = [&](const pnode& n, size_t from) {
 		bool ebnf = is_ebnf(n);
 		size_t si = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
-		// a helper has no node of its own, so its sink's directive decides
-		bool lift = ebnf && si != SIZE_MAX && listed(stack[si].node)
-			&& !stack[si].amb;
+		bool lift = ebnf && sink_lifts(si);
+		if (!ebnf && childless(n)) {
+			sink_of(si).push_back(tree::get(n));
+			return;
+		}
 		bool ad_allowed = false;
 		pnodes_set packs = collect_packs(n, ad_allowed, lift);
 		trefs& out = sink_of(si);
@@ -1960,8 +1995,18 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		else if (ad_allowed)
 			push_frame(n, from, ebnf, false, { pick_best(packs) });
 		else {
-			push_frame(n, from, false, true,
-				std::vector<pnodes>(packs.begin(), packs.end()));
+			// the set orders packs by hash, which differs by platform and
+			// by table id, so the alternatives take the order of the values,
+			// span first: a null literal holds 0, and char has no fixed sign
+			std::vector<pnodes> alts(packs.begin(), packs.end());
+			std::ranges::sort(alts, [](const pnodes& x, const pnodes& y) {
+				return std::ranges::lexicographical_compare(x, y,
+					[](const auto& a, const auto& b) {
+						return std::tie(a->second, a->first)
+							< std::tie(b->second, b->first);
+					});
+			});
+			push_frame(n, from, false, true, std::move(alts));
 			stack.back().lift = lift;
 		}
 	};
@@ -1976,9 +2021,21 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				if (f.ei < pack.size()) {
 					pnode nxt = pack[f.ei++];
 					trefs& out = sink_of(f.flatten ? f.sink : fi);
+					// a lifted helper gives its sink the alternatives, so
+					// it stays, and the stop set drops its children
+					if (shaping && !(sink_lifts(f.flatten ? f.sink : fi)
+						&& is_ebnf(nxt)))
+					{
+						const size_t pi = tree_parent(fi);
+						if (pi != SIZE_MAX && trimmable_child<C, T>(
+							stack[pi].node, nxt, *shaping)) continue;
+					}
 					if (!nxt.first.nt())
 						out.push_back(tree::get(nxt));
+					else if (auto hit = built.find(nxt); hit != built.end())
+						out.push_back(hit->second);
 					else if (visiting.count(nxt)) {
+						f.cut = true;
 						if (!is_ebnf(nxt))
 							out.push_back(tree::get(nxt));
 					} else open_node(nxt, fi);
@@ -2033,6 +2090,11 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				r = amb_of(alts);
 			} else if (!f.flatten) r = tree::get(f.node, f.children);
 			if (r) sink_of(f.sink).push_back(r);
+			// a helper's packs depend on its sink, so only nodes are kept
+			if (r && shared && !f.cut && !is_ebnf(f.node))
+				built.emplace(f.node, r);
+			if (f.cut && fi > 0) stack[fi - 1].cut = true;
+			if (f.amb && --shared == 0) built.clear();
 			visiting.erase(f.node);
 			stack.pop_back();
 		}

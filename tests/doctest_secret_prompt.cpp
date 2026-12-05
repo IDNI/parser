@@ -299,6 +299,18 @@ bool wait_for_echo_off(int master) {
 	return false;
 }
 
+// A BSD terminal takes a write while its output is stopped. Linux makes it
+// wait.
+bool stopped_output_takes_writes(int master) {
+	const int slave = ::open(::ptsname(master),
+		O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+	if (slave < 0) return false;
+	pollfd p{ slave, POLLOUT, 0 };
+	const bool ready = ::poll(&p, 1, 0) == 1;
+	::close(slave);
+	return ready;
+}
+
 // The wait status of the child, or -1 when it runs past 5 seconds.
 int wait_for(pty_child& c) {
 	for (int i = 0; i != 500; ++i) {
@@ -306,6 +318,31 @@ int wait_for(pty_child& c) {
 		const pid_t got = ::waitpid(c.pid, &status, WNOHANG);
 		if (got == c.pid) { c.pid = -1; return status; }
 		::usleep(10000);
+	}
+	return -1;
+}
+
+// A BSD pty keeps output until the master reads it, so a tcdrain of the
+// child waits for this read.
+int wait_reading(pty_child& c, std::string& out) {
+	char buf[256];
+	pollfd p{ c.master, POLLIN, 0 };
+	const auto read_some = [&](int timeout_ms) {
+		if (::poll(&p, 1, timeout_ms) <= 0) return false;
+		const ssize_t n = ::read(c.master, buf, sizeof(buf));
+		if (n <= 0) return false;
+		out.append(buf, static_cast<size_t>(n));
+		return true;
+	};
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (std::chrono::steady_clock::now() < end) {
+		int status = 0;
+		if (::waitpid(c.pid, &status, WNOHANG) == c.pid) {
+			c.pid = -1;
+			while (read_some(100)) {}
+			return status;
+		}
+		read_some(10);
 	}
 	return -1;
 }
@@ -770,6 +807,8 @@ TEST_SUITE("read_secret from a terminal") {
 			REQUIRE(write_all(c.master, "\x13"));
 			REQUIRE(wait_for_echo_off(c.master));
 			::usleep(200000);
+			const bool taken = stopped_output_takes_writes(c.master);
+			trace << "taken=" << taken << '\n';
 			mark("signal send");
 			REQUIRE(::kill(c.pid, sig) == 0);
 			if (sig == SIGSTOP) {
@@ -791,7 +830,8 @@ TEST_SUITE("read_secret from a terminal") {
 					!= std::string::npos; at += 8) ++prompts;
 			trace << "prompts=" << prompts << '\n';
 			mark("output observed");
-			CHECK(screen.find("secret: ") == screen.rfind("secret: "));
+			// A resume asks again after a prompt that the terminal took.
+			CHECK(prompts == (sig == SIGSTOP && taken ? 2u : 1u));
 			CHECK(wait_for(c) == 0);
 			CHECK(screen.find("hunter2") == std::string::npos);
 		}
@@ -1202,6 +1242,9 @@ TEST_SUITE("read_secret from a terminal") {
 						WIFEXITED(status) ? WEXITSTATUS(status) : -1,
 						static_cast<long>(::getpgrp()),
 						static_cast<long>(::tcgetpgrp(STDIN_FILENO)));
+					// macOS can drop this line at the exit, the exit code stays
+					if (WIFSTOPPED(status)) return 100 + WSTOPSIG(status);
+					if (WIFSIGNALED(status)) return 81;
 					return 73;
 				}
 				termios now{};
@@ -1215,12 +1258,127 @@ TEST_SUITE("read_secret from a terminal") {
 			REQUIRE(::kill(::tcgetpgrp(c.master), SIGSTOP) == 0);
 			REQUIRE(wait_for_echo_on(c.master));
 			REQUIRE(write_all(c.master, "cmd\n"));
-			const int status = wait_for(c);
-			const std::string trace = output_of(c.master);
-			INFO("background trace: " << trace);
+			std::string trace;
+			const int status = wait_reading(c, trace);
+			INFO((std::string("status=") + std::to_string(status)
+				+ " trace=" + trace));
 			REQUIRE(WIFEXITED(status));
 			CHECK(WEXITSTATUS(status) == 80);
 		}
+	}
+
+	TEST_CASE("a read that the background reaches stops at the foreground check") {
+		pty_child c;
+		start_on_pty(c, [](setup_pipe& setup) {
+			std::signal(SIGTTOU, SIG_IGN);
+			setup_pipe job_setup;
+			const pid_t job = ::fork();
+			if (job < 0) setup.fail(10);
+			if (job == 0) {
+				job_setup.close_read();
+				setup.close_write();
+				if (::setpgid(0, 0) != 0) job_setup.fail(11);
+				if (::tcsetpgrp(STDIN_FILENO, ::getpid()) != 0)
+					job_setup.fail(12);
+				std::signal(SIGTTOU, SIG_DFL);
+				if (!job_setup.send(0)) ::_exit(91);
+				job_setup.close_write();
+				::_exit(read_hunter2());
+			}
+			pty_child owned_job;
+			owned_job.pid = job;
+			job_setup.close_write();
+			if (::setpgid(job, job) != 0) {
+				(void)setup.send(13, errno);
+				return 60;
+			}
+			if (!job_setup.receive()) {
+				(void)setup.send(job_setup.step, job_setup.error);
+				return 60;
+			}
+			if (!setup.send(0)) return 60;
+			setup.close_write();
+			// the job waits in its read, and no SIGCONT tells it the change
+			if (!wait_for_echo_off(STDIN_FILENO)) return 70;
+			::usleep(200000);
+			if (::tcsetpgrp(STDIN_FILENO, ::getpgrp()) != 0) return 71;
+			int status = 0;
+			if (::waitpid(job, &status, WUNTRACED) != job) return 72;
+			if (!WIFSTOPPED(status)) { owned_job.pid = -1; return 73; }
+			return WSTOPSIG(status) == SIGTTOU ? 0 : 100 + WSTOPSIG(status);
+		}, true);
+		std::string screen;
+		REQUIRE(wait_for_text(c.master, screen, "secret: "));
+		const pid_t job = ::tcgetpgrp(c.master);
+		for (int i = 0; i != 500 && ::tcgetpgrp(c.master) == job; ++i)
+			::usleep(10000);
+		REQUIRE(::tcgetpgrp(c.master) != job);
+		REQUIRE(write_all(c.master, "x\n"));
+		const int status = wait_for(c);
+		REQUIRE(WIFEXITED(status));
+		CHECK(WEXITSTATUS(status) == 0);
+	}
+
+	TEST_CASE("a background read of another terminal stops with SIGTTIN") {
+		using namespace secret_prompt_detail;
+		pty_child in, other;
+		for (pty_child* p : { &in, &other }) {
+			p->master = ::posix_openpt(O_RDWR | O_NOCTTY);
+			REQUIRE(p->master >= 0);
+			REQUIRE(::grantpt(p->master) == 0);
+			REQUIRE(::unlockpt(p->master) == 0);
+		}
+		const std::string in_name = ::ptsname(in.master);
+		const std::string other_name = ::ptsname(other.master);
+		setup_pipe ready;
+		other.pid = ::fork();
+		REQUIRE(other.pid >= 0);
+		if (other.pid == 0) {
+			// the shell: stdin is a terminal that does not control it
+			ready.close_read();
+			if (::setsid() < 0) ready.fail(1);
+			const int ctty = ::open(other_name.c_str(), O_RDWR);
+			if (ctty < 0) ready.fail(2);
+#ifdef TIOCSCTTY
+			if (::ioctl(ctty, TIOCSCTTY, 0) != 0) ready.fail(3);
+#endif
+			const int s = ::open(in_name.c_str(), O_RDWR | O_NOCTTY);
+			if (s < 0 || ::dup2(s, STDIN_FILENO) < 0) ready.fail(4);
+			const pid_t job = ::fork();
+			if (job < 0) ready.fail(5);
+			if (job == 0) {
+				if (::setpgid(0, 0) != 0) ready.fail(6);
+				terminal_prompt t;
+				if (!t.ok || !t.stdin_terminal) ready.fail(7);
+				const int own = t.fd;
+				t.fd = ctty;
+				t.stdin_terminal = same_terminal_as_stdin(ctty);
+				if (t.stdin_terminal) ready.fail(8);
+				if (!ready.send(0)) ::_exit(91);
+				char ch = 0;
+				const int n = t.read_byte(ch, 5000);
+				t.fd = own;
+				::_exit(n == read_failed ? 20 : 21);
+			}
+			ready.close_write();
+			int status = 0;
+			if (::waitpid(job, &status, WUNTRACED) != job) ::_exit(60);
+			int rc = WIFEXITED(status) ? WEXITSTATUS(status) : 61;
+			if (WIFSTOPPED(status)) {
+				rc = WSTOPSIG(status) == SIGTTIN ? 0 : 100 + WSTOPSIG(status);
+				::kill(job, SIGKILL);
+				::waitpid(job, nullptr, 0);
+			}
+			::_exit(rc);
+		}
+		ready.close_write();
+		const bool started = ready.receive();
+		INFO("setup step=" << ready.step << " errno=" << ready.error);
+		REQUIRE(started);
+		REQUIRE(write_all(other.master, "x\n"));
+		const int status = wait_for(other);
+		REQUIRE(WIFEXITED(status));
+		CHECK(WEXITSTATUS(status) == 0);
 	}
 
 	TEST_CASE("a read with a mode of the caller keeps that mode") {

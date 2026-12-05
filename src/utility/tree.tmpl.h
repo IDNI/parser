@@ -102,10 +102,22 @@ template <typename T>
 tref bintree<T>::get() const { return reinterpret_cast<tref>(this); }
 
 template <typename T>
+std::shared_lock<std::shared_mutex> bintree<T>::read_lock() {
+	if (!tree_store_lock) return {};
+	return std::shared_lock(mutex());
+}
+
+template <typename T>
+std::unique_lock<std::shared_mutex> bintree<T>::write_lock() {
+	if (!tree_store_lock) return {};
+	return std::unique_lock(mutex());
+}
+
+template <typename T>
 const htref bintree<T>::geth(tref h) {
 	if (h == NULL) return htree::null();
 	MC(++geth_calls();)
-	std::unique_lock lock(mutex());
+	auto lock = write_lock();
 	auto& m = M();
 	auto res = m.find(reinterpret_cast<const bintree*>(h));
 	if (res == m.end()) {
@@ -135,9 +147,9 @@ tref bintree<T>::get(const T& v, tref l, tref r) {
 	bintree bn(v, l, r);
 	// a cached value hash that no longer matches its content poisons the map
 	DBG(if constexpr (requires { v.hash; v.hashit(); }) { assert(v.hash == v.hashit()); })
-	// Fast path: shared lock for the common case where the node already exists.
+	// Fast path: the node already exists. One thread takes no lock.
 	{
-		std::shared_lock lock(mutex());
+		auto lock = read_lock();
 		auto& m = M();
 		auto it = m.find(bn);
 		if (it != m.end()) {
@@ -148,7 +160,7 @@ tref bintree<T>::get(const T& v, tref l, tref r) {
 	// Slow path: exclusive lock; build the node in the arena and insert it,
 	// unless another thread inserted an equal node in between (then the
 	// new copy is destroyed and the existing node is returned).
-	std::unique_lock lock(mutex());
+	auto lock = write_lock();
 	auto& s = S();
 	const bintree* p = s.make(bn);
 	// destroys the new node unless the index takes it, also when the insert
@@ -181,7 +193,7 @@ void bintree<T>::dump() {
 // the lock makes a pause wait for a running gc, and the gc sees it
 template <typename T>
 bintree<T>::gc_pause::gc_pause() {
-	std::shared_lock lock(mutex());
+	auto lock = read_lock();
 	gc_pause_depth.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -195,7 +207,7 @@ void bintree<T>::gc() {
 template <typename T>
 void bintree<T>::gc(std::unordered_set<tref>& keep) {
 	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
-	std::unique_lock lock(mutex());
+	auto lock = write_lock();
 	// a pause opens under the lock, so this check sees every open pause
 	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
 	// DBG(dump();)
@@ -309,7 +321,7 @@ template <CacheType cache_t>
 cache_t& bintree<T>::create_cache(const cache_t& init) {
 	static std::deque<cache_t> caches;
 	// Protect both caches and the gc callback lists under the exclusive lock.
-	std::unique_lock lock(mutex());
+	auto lock = write_lock();
 	cache_t& cache = caches.emplace_back(init);
 
 	// Pre-sweep: once this entry's key is fully reachable, its value's
@@ -505,7 +517,7 @@ void bintree<T>::hash_group_stats(size_t& distinct_hashes,
 	std::uint64_t& largest_group_hash,
 	size_t& largest_group_stale_count)
 {
-	std::shared_lock lock(mutex());
+	auto lock = read_lock();
 	auto& m = M();
 	std::unordered_map<std::uint64_t, std::vector<const bintree*>> groups;
 	for (auto& [node, wp] : m) groups[node->hash].push_back(node);
@@ -740,7 +752,7 @@ tref lcrs_tree<T>::get(const T& v, const tref* ch, size_t len, tref r) {
 	// to avoid holding hook_mutex() while bintree::get() acquires mutex().
 	hook_function h;
 	{
-		std::shared_lock lock(hook_mutex());
+		auto lock = hook_read_lock();
 		if (!use_hooks || !hook) return get_raw(v, ch, len, r);
 		h = hook;
 	}
@@ -1209,20 +1221,32 @@ std::string dump_to_str(const subtree_map<node, tref>& m, bool subtree) {
 // hooks
 
 template <typename node>
+std::shared_lock<std::shared_mutex> lcrs_tree<node>::hook_read_lock() {
+	if (!tree_store_lock) return {};
+	return std::shared_lock(hook_mutex());
+}
+
+template <typename node>
+std::unique_lock<std::shared_mutex> lcrs_tree<node>::hook_write_lock() {
+	if (!tree_store_lock) return {};
+	return std::unique_lock(hook_mutex());
+}
+
+template <typename node>
 void lcrs_tree<node>::set_hook(hook_function h) {
-	std::unique_lock lock(hook_mutex());
+	auto lock = hook_write_lock();
 	hook = h;
 }
 
 template <typename node>
 void lcrs_tree<node>::reset_hook() {
-	std::unique_lock lock(hook_mutex());
+	auto lock = hook_write_lock();
 	hook = nullptr;
 }
 
 template <typename node>
 bool lcrs_tree<node>::is_hooked() {
-	std::shared_lock lock(hook_mutex());
+	auto lock = hook_read_lock();
 	return hook != nullptr;
 }
 

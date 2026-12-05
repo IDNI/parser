@@ -1504,3 +1504,29 @@ TEST_SUITE("tgf: code point ranges") {
 		CHECK_FALSE(parses("..d"));
 	}
 }
+
+TEST_SUITE("tgf: the load builds the shaped tree") {
+	// A load with no shaping in the build makes the raw tree and a shaped
+	// copy, as a parse and a shaping of a text of the same form do.
+	TEST_CASE("a load adds fewer store nodes than a parse and a shaping") {
+		using ptree = tgf_parser::tree;
+		ptree::gc_pause pause;
+		auto entries = [] { return ptree::store_stats().entries; };
+		const string a = "start => 'q' qread.\nqread => 'r' | 's'.\n";
+		const string b = "start => 'z' zdone.\nzdone => 'y' | 'w'.\n";
+		nonterminals<char> nts;
+		size_t before = entries();
+		REQUIRE(tgf<char>::from_string(nts, a).has_value());
+		const size_t by_load = entries() - before;
+		auto& p = tgf_parser::instance();
+		before = entries();
+		auto r = p.parse(b.c_str(), b.size(),
+			{ .start = tgf_parser::start });
+		REQUIRE(r.found);
+		REQUIRE(r.get_shaped_tree2() != nullptr);
+		const size_t by_parse = entries() - before;
+		CAPTURE(by_load);
+		CAPTURE(by_parse);
+		CHECK(by_load < by_parse);
+	}
+}
