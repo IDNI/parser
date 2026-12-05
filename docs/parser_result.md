@@ -244,9 +244,8 @@ Returns `true` if the parse forest is not ambiguous (contains only a single tree
 
 ### std::set<std::pair<pnode, pnodes_set>> ambiguous_nodes() const;
 
-Returns ambiguous nodes. The set order follows the node hashes. The hash of a
-nonterminal holds the id of its nonterminals table, so the order can change
-after other grammar loads in the same process.
+Returns ambiguous nodes. The set order follows the node hashes, so it can
+change when the hash function changes.
 
 
 ### std::vector<std::pair<pnode, std::vector<pnodes>>> sorted_ambiguous_nodes() const;

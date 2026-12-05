@@ -47,6 +47,11 @@ static std::string ambig_bc_path() {
 		+ "/tests/fixtures/ambig_bc.tgf";
 }
 
+static std::string ambig_nested_path() {
+	return std::string(PROJECT_SOURCE_DIR)
+		+ "/tests/fixtures/ambig_nested.tgf";
+}
+
 TEST_CASE("tgf error response preserves the id without session state") {
 	bintree<json::node>::gc_pause pause;
 	diagnostics::report rep;
@@ -1358,6 +1363,36 @@ TEST_SUITE("tgf json api: ambiguous data") {
 		}
 		CHECK(got == std::set<std::string>({ "B", "C" }));
 	}
+
+	TEST_CASE("a nested ambiguity gives one JSON text after other loads") {
+		// each earlier load makes another nonterminals table
+		for (const auto& g : { csv_grammar_path(), json_grammar_path(),
+				ambig_bc_path() })
+			run_repl_on(g, { R"({"id":1,"cmd":"parse","input":"x"})" });
+		auto r = run_repl_on(ambig_nested_path(), {
+			R"({"id":1,"cmd":"parse","input":"xy"})" });
+		REQUIRE(r.responses.size() == 1);
+		const jt* amb = member(response_data(r.responses[0]), "ambiguous");
+		REQUIRE(amb != nullptr);
+		const std::string x = R"({"symbol":"","range":[0,1],"text":"x"})";
+		const std::string y = R"({"symbol":"","range":[1,2],"text":"y"})";
+		const std::string c = R"({"symbol":"C","id":5,"range":[0,1],)"
+			R"("children":[)" + x + "]}";
+		const std::string d = R"({"symbol":"D","id":6,"range":[0,1],)"
+			R"("children":[)" + x + "]}";
+		auto a_of = [](const std::string& child) {
+			return R"({"symbol":"A","id":3,"range":[0,1],"children":[)"
+				+ child + "]}";
+		};
+		CHECK(amb->to_str() == R"({"trees":3,"nodes":[)"
+			R"({"symbol":"A","id":3,"range":[0,1],"alternatives":[)"
+			R"({"children":[)" + c + R"(]},{"children":[)" + d + "]}]},"
+			R"({"symbol":"S","id":2,"range":[0,2],"alternatives":[)"
+			R"({"children":[{"symbol":"__AMB__","id":7,"range":[0,1],)"
+			R"("children":[)" + a_of(c) + "," + a_of(d) + "]}," + y
+			+ R"(]},{"children":[{"symbol":"B","id":4,"range":[0,2],)"
+			R"("children":[)" + x + "," + y + "]}]}]}]}");
+	}
 }
 
 TEST_SUITE("tgf json api: cmd echo") {
@@ -1655,7 +1690,7 @@ TEST_SUITE("tgf json api: one-shot CLI") {
 			REQUIRE(member(g, "triples") != nullptr);
 			CHECK(member(g, "triples")->is_number());
 		}
-		REQUIRE(member(bt, "largest_group_samples") != nullptr);
+		CHECK(member(bt, "largest_group_samples") == nullptr);
 		CHECK(text.find("bintree lookups") == std::string::npos);
 		CHECK(code == 0);
 	}

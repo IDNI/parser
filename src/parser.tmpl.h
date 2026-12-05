@@ -12,6 +12,44 @@
 
 namespace idni {
 
+template <typename PackSet>
+typename PackSet::value_type pick_best_pack(const PackSet& packs) {
+	using pnode = std::remove_cvref_t<
+		decltype(*packs.begin()->front().operator->())>;
+	if (packs.size() <= 1)
+		return packs.empty() ? typename PackSet::value_type{}
+			: *packs.begin();
+	// iterator views of the set: the pack index is a container
+	// subscript for [k] and a signed difference for std::next, so
+	// only an iterator keeps both free of a sign conversion
+	std::vector<typename PackSet::const_iterator> cand;
+	for (auto it = packs.begin(); it != packs.end(); ++it)
+		cand.push_back(it);
+	size_t maxk = cand.front()->size();
+	for (auto it : cand)
+		if (it->size() < maxk) maxk = it->size();
+	size_t k = 0;
+	while (k < maxk && cand.size() > 1) {
+		size_t gspan = SIZE_MAX;
+		std::vector<typename PackSet::const_iterator> gi;
+		for (auto it : cand) {
+			const auto& s = (*it)[k]->second;
+			size_t span = s[1] - s[0];
+			if (span < gspan) {
+				gspan = span; gi.clear();
+				gi.push_back(it);
+			} else if (span == gspan)
+				gi.push_back(it);
+		}
+		cand = std::move(gi);
+		k++;
+	}
+	// the set orders by hash, so a tie takes the least pack by content
+	return **std::ranges::min_element(cand, [](auto a, auto b) {
+		return pnode::pack_content_less(*a, *b);
+	});
+}
+
 template <typename C, typename T>
 std::ostream& operator<<(std::ostream& os,
 	const std::pair<lit<C, T>, std::array<size_t, 2>>& obj)
@@ -1817,37 +1855,6 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			&& g.opt().nodisambig_list.count(n.first.n()) > 0;
 	};
 
-	auto pick_best = [](pnodes_set& packs) -> pnodes {
-		if (packs.size() <= 1)
-			return packs.empty() ? pnodes{} : *packs.begin();
-		// iterator views of the set: the pack index is a container
-		// subscript for [k] and a signed difference for std::next, so
-		// only an iterator keeps both free of a sign conversion
-		std::vector<typename pnodes_set::const_iterator> cand;
-		for (auto it = packs.begin(); it != packs.end(); ++it)
-			cand.push_back(it);
-		size_t maxk = cand.front()->size();
-		for (auto it : cand)
-			if (it->size() < maxk) maxk = it->size();
-		size_t k = 0;
-		while (k < maxk && cand.size() > 1) {
-			size_t gspan = SIZE_MAX;
-			std::vector<typename pnodes_set::const_iterator> gi;
-			for (auto it : cand) {
-				const pnode& n = (*it)[k];
-				size_t span = n.second[1] - n.second[0];
-				if (span < gspan) {
-					gspan = span; gi.clear();
-					gi.push_back(it);
-				} else if (span == gspan)
-					gi.push_back(it);
-			}
-			cand = std::move(gi);
-			k++;
-		}
-		return *cand.front();
-	};
-
 	auto is_ebnf = [this](const pnode& n) { return is_ebnf_helper(n); };
 
 	std::set<pnode> visiting;
@@ -1967,18 +1974,13 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		if (packs.size() == 1)
 			push_frame(n, from, ebnf, false, { *packs.begin() });
 		else if (ad_allowed)
-			push_frame(n, from, ebnf, false, { pick_best(packs) });
+			push_frame(n, from, ebnf, false, { pick_best_pack(packs) });
 		else {
-			// the set orders packs by hash, which differs by platform and
-			// by table id, so the alternatives take the order of the values,
-			// span first: a null literal holds 0, and char has no fixed sign
+			// the printed order of the alternatives is their content
+			// order, so it does not change with the hash function
 			std::vector<pnodes> alts(packs.begin(), packs.end());
 			std::ranges::sort(alts, [](const pnodes& x, const pnodes& y) {
-				return std::ranges::lexicographical_compare(x, y,
-					[](const auto& a, const auto& b) {
-						return std::tie(a->second, a->first)
-							< std::tie(b->second, b->first);
-					});
+				return pnode::pack_content_less(x, y);
 			});
 			push_frame(n, from, false, true, std::move(alts));
 			stack.back().lift = lift;
@@ -2387,11 +2389,12 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 			while(++k < maxk && gi.size() > 1);
 
 			cambset.clear();
-			if (ambset.size())
-				cambset.insert(
-					gi.size()
-						? *gi[0]
-						: *ambset.begin());
+			// the set orders by hash, so a tie takes the least pack by content
+			if (gi.size()) cambset.insert(**std::ranges::min_element(gi,
+				[](auto a, auto b) {
+					return pnode::pack_content_less(*a, *b);
+				}));
+			else if (ambset.size()) cambset.insert(*ambset.begin());
 
 		//std::cout <<" camb "<< cambset.size() << std::endl;
 			if (snodes.size()) {

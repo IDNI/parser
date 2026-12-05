@@ -811,10 +811,7 @@ std::vector<std::pair<typename parser<C, T>::pnode,
 		parser<C, T>::result::sorted_ambiguous_nodes() const
 {
 	auto pack_less = [](const pnodes& a, const pnodes& b) {
-		return pnode::pack_content_less(a, b,
-			[](const typename pforest::node& x) -> const pnode& {
-				return *x.operator->();
-			});
+		return pnode::pack_content_less(a, b);
 	};
 	const auto amb = ambiguous_nodes();
 	// a pnode cannot be assigned, so the sort moves set iterators
