@@ -472,44 +472,6 @@
 			],
 			"additionalProperties": false
 		},
-		"hash_group_sample": {
-			"type": "object",
-			"properties": {
-				"value": {
-					"type": "string"
-				},
-				"range": {
-					"$ref": "#/$defs/range"
-				},
-				"left": {
-					"type": [
-						"string",
-						"null"
-					]
-				},
-				"right": {
-					"type": [
-						"string",
-						"null"
-					]
-				},
-				"stored_hash": {
-					"type": "string"
-				},
-				"recomputed_hash": {
-					"type": "string"
-				}
-			},
-			"required": [
-				"value",
-				"range",
-				"left",
-				"right",
-				"stored_hash",
-				"recomputed_hash"
-			],
-			"additionalProperties": false
-		},
 		"bintree_totals": {
 			"type": "object",
 			"properties": {
@@ -605,12 +567,6 @@
 						],
 						"additionalProperties": false
 					}
-				},
-				"largest_group_samples": {
-					"type": "array",
-					"items": {
-						"$ref": "#/$defs/hash_group_sample"
-					}
 				}
 			},
 			"required": [
@@ -631,8 +587,7 @@
 				"stale_hash_count",
 				"largest_group_hash",
 				"largest_group_stale_count",
-				"top_hash_groups",
-				"largest_group_samples"
+				"top_hash_groups"
 			],
 			"additionalProperties": false
 		},

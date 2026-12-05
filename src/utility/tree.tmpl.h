@@ -512,7 +512,6 @@ void bintree<T>::hash_group_stats(size_t& distinct_hashes,
 	size_t& distinct_values,
 	size_t& distinct_child_pairs,
 	size_t& leaf_count,
-	std::vector<hash_group_sample>& samples,
 	size_t& stale_hash_count,
 	std::uint64_t& largest_group_hash,
 	size_t& largest_group_stale_count)
@@ -530,7 +529,6 @@ void bintree<T>::hash_group_stats(size_t& distinct_hashes,
 	distinct_values = 0;
 	distinct_child_pairs = 0;
 	leaf_count = 0;
-	samples.clear();
 	stale_hash_count = 0;
 	largest_group_hash = by_size.empty() ? 0 : by_size.begin()->second;
 	largest_group_stale_count = 0;
@@ -565,14 +563,6 @@ void bintree<T>::hash_group_stats(size_t& distinct_hashes,
 			}
 			distinct_values = values.size();
 			distinct_child_pairs = child_pairs.size();
-			for (size_t k = 0; k < nodes.size() && k < 3; ++k)
-				samples.push_back(hash_group_sample{
-					nodes[k]->value,
-					nodes[k]->l,
-					nodes[k]->r,
-					nodes[k]->hash,
-					nodes[k]->hashit(nodes[k]->value,
-						nodes[k]->l, nodes[k]->r)});
 		}
 	}
 }
@@ -588,8 +578,8 @@ template<typename T>
 size_t hash_lcrs_tref<T>::operator()(tref r) const {
 	const lcrs_tree<T>& n = lcrs_tree<T>::get(r);
 	std::uint64_t seed = 0;
-	const size_t hash_l = n.l == nullptr
-		? 0 : static_cast<size_t>(lcrs_tree<T>::get(n.l).hash);
+	const std::uint64_t hash_l = n.l == nullptr
+		? 0 : lcrs_tree<T>::get(n.l).hash;
 	if constexpr (requires { n.value.hash; })
 		hash_combine(seed, n.value.hash, hash_l);
 	else    hash_combine(seed, n.value, hash_l);
