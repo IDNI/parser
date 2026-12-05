@@ -4,6 +4,7 @@
 import argparse
 import os
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -598,11 +599,56 @@ def sigterm_after_secret(fixture_bin, delay, at_prompt):
             child.kill(9)
 
 
+def print_state_output(command, first_line=False):
+    try:
+        done = subprocess.run(command, capture_output=True, text=True,
+            timeout=10)
+        text = done.stdout + done.stderr
+    except (OSError, subprocess.SubprocessError) as error:
+        text = f"{command[0]}: {error}\n"
+    if first_line and text.strip():
+        text = text.splitlines()[0]
+    print(text.rstrip(), file=sys.stderr)
+
+
+def print_job_state(job, bash_pid):
+    """Prints the bash and the processes of a failed dialog job check. On
+    macOS the job state tells a bash that does not continue the job from a
+    stop that does not end."""
+    bash = shutil.which("bash")
+    print(f"job state: bash={bash} job={job} bash_pid={bash_pid}",
+        file=sys.stderr)
+    if bash:
+        print_state_output([bash, "--version"], first_line=True)
+    # -g selects a session on Linux, so the rows of the job are picked here
+    try:
+        done = subprocess.run(["ps", "-A", "-o",
+            "pid,ppid,pgid,tpgid,stat,wchan,command"], capture_output=True,
+            text=True, timeout=10)
+        lines = done.stdout.splitlines()
+        print("\n".join(lines[:1] + [line for line in lines[1:]
+            if line.split()[2:3] == [str(job)]
+            or line.split()[0:1] == [str(bash_pid)]]), file=sys.stderr)
+        if done.returncode != 0:
+            print(done.stderr.rstrip(), file=sys.stderr)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"ps: {error}", file=sys.stderr)
+    if sys.platform == "darwin":
+        print_state_output(["ps", "-M", "-p", str(job)])
+    else:
+        print_state_output(["ps", "-L", "-o", "pid,lwp,stat,wchan", "-p",
+            str(job)])
+
+
+# The echo shows whether bash ran fg and whether fg ended.
+JOB_STOP_FG = 'fg > /dev/null; echo "fg rc=$?" >&2'
+
+
 def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
     """Gives the screen when a SIGTERM @p delay seconds after a job stop of
     the secret dialog, or at the prompt behind it, does not end the REPL.
     bash continues the job at once, and the resume closes the dialog."""
-    child = pexpect.spawn("bash", ["-c", 'set -m; "$0"; fg > /dev/null',
+    child = pexpect.spawn("bash", ["-c", 'set -m; "$0"; ' + JOB_STOP_FG,
         fixture_bin], timeout=10, dimensions=(40, 80))
     child.delaybeforesend = None
     try:
@@ -623,7 +669,10 @@ def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
         end = time.monotonic() + 5
         while time.monotonic() < end and child.isalive():
             seen += read_screen(child, 0.02)
-        return seen if child.isalive() else None
+        if not child.isalive():
+            return None
+        print_job_state(job, child.pid)
+        return seen
     finally:
         if child.isalive():
             child.kill(9)
@@ -974,13 +1023,15 @@ def check_dialog_job_stop(fixture_bin):
     shows the keys typed in it. bash stops and continues the job as a
     shell does. Guard: dialog_resumed of run_screen_dialog."""
     child = pexpect.spawn("bash",
-        ["-c", 'set -m; "$0"; sleep 1; fg > /dev/null', fixture_bin],
+        ["-c", 'set -m; "$0"; sleep 1; ' + JOB_STOP_FG, fixture_bin],
         timeout=10, dimensions=(24, 80))
+    job = None
     try:
         child.expect_exact(b"test>")
         child.send(b"secret\r")
         child.expect_exact(b"Secret:")
-        send_signal(os.tcgetpgrp(child.child_fd), signal.SIGTSTP, group=True)
+        job = os.tcgetpgrp(child.child_fd)
+        send_signal(job, signal.SIGTSTP, group=True)
         time.sleep(0.3)
         child.send(b"leaked")
         child.expect_exact(b"secret: none")
@@ -988,6 +1039,8 @@ def check_dialog_job_stop(fixture_bin):
         child.expect_exact(b"Quit.")
         child.expect(pexpect.EOF)
     except (pexpect.TIMEOUT, pexpect.EOF) as error:
+        if job is not None:
+            print_job_state(job, child.pid)
         fail_plain("dialog job stop: " + type(error).__name__, child)
     finally:
         if child.isalive():
