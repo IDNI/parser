@@ -2,6 +2,7 @@
 """Exercise asynchronous evaluation in the FTXUI REPL."""
 
 import argparse
+import functools
 import os
 import select
 import shutil
@@ -611,15 +612,15 @@ def print_state_output(command, first_line=False):
     print(text.rstrip(), file=sys.stderr)
 
 
-def print_job_state(job, bash_pid):
-    """Prints the bash and the processes of a failed dialog job check. On
-    macOS the job state tells a bash that does not continue the job from a
+def print_job_state(job, shell_pid, shell="bash"):
+    """Prints the shell and the processes of a failed dialog job check. On
+    macOS the job state tells a shell that does not continue the job from a
     stop that does not end."""
-    bash = shutil.which("bash")
-    print(f"job state: bash={bash} job={job} bash_pid={bash_pid}",
+    shell_path = shutil.which(shell)
+    print(f"job state: shell={shell_path} job={job} shell_pid={shell_pid}",
         file=sys.stderr)
-    if bash:
-        print_state_output([bash, "--version"], first_line=True)
+    if shell_path:
+        print_state_output([shell_path, "--version"], first_line=True)
     # -g selects a session on Linux, so the rows of the job are picked here
     try:
         done = subprocess.run(["ps", "-A", "-o",
@@ -628,7 +629,7 @@ def print_job_state(job, bash_pid):
         lines = done.stdout.splitlines()
         print("\n".join(lines[:1] + [line for line in lines[1:]
             if line.split()[2:3] == [str(job)]
-            or line.split()[0:1] == [str(bash_pid)]]), file=sys.stderr)
+            or line.split()[0:1] == [str(shell_pid)]]), file=sys.stderr)
         if done.returncode != 0:
             print(done.stderr.rstrip(), file=sys.stderr)
     except (OSError, subprocess.SubprocessError) as error:
@@ -640,15 +641,70 @@ def print_job_state(job, bash_pid):
             str(job)])
 
 
-# The echo shows whether bash ran fg and whether fg ended.
+def terminal_group(child):
+    """The foreground group of the terminal of @p child, or the error text
+    when the shell closed the terminal."""
+    try:
+        return os.tcgetpgrp(child.child_fd)
+    except OSError as error:
+        return str(error)
+
+
+def print_after_sigchld(child, job, shell):
+    """Sends SIGCHLD to the shell of a failed job check. A group other than
+    the job, secret: none or fg rc= after it show that the shell saw the
+    stop now, so it only missed the SIGCHLD. Only the job in the list and
+    neither text show that wait4 does not report the stop."""
+    if not child.isalive():
+        return
+    send_signal(child.pid, signal.SIGCHLD)
+    seen = b""
+    groups = []
+    for _ in range(50):
+        seen += read_screen(child, 0.05)
+        groups.append(terminal_group(child))
+    fg_came = b"fg rc=" in seen
+    closed = b"secret: none" in seen
+    print("after a SIGCHLD to the shell: "
+        f"fg rc= {'came' if fg_came else 'did not come'}, "
+        f"secret: none {'came' if closed else 'did not come'}, "
+        f"terminal groups: {groups} job={job}", file=sys.stderr)
+    if fg_came or closed or any(isinstance(group, int) and group != job
+            for group in groups):
+        print("reading: the shell saw the stop after the SIGCHLD, so it "
+            "only missed the SIGCHLD", file=sys.stderr)
+    elif all(group == job for group in groups):
+        print("reading: wait4 does not report the stop", file=sys.stderr)
+    else:
+        print("reading: not known, the terminal group was not readable",
+            file=sys.stderr)
+    print_job_state(job, child.pid, shell)
+
+
+# The echo shows whether the shell ran fg and whether fg ended.
 JOB_STOP_FG = 'fg > /dev/null; echo "fg rc=$?" >&2'
 
 
-def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
+# cached, so a run prints the line of a missing zsh only once
+@functools.lru_cache(maxsize=None)
+def job_shells():
+    """The shells of the job checks: bash, and on macOS also zsh, because
+    the job control of zsh tells a fault of bash 3.2 from one of macOS."""
+    shells = [("bash", "set -m; ")]
+    if sys.platform == "darwin":
+        if os.path.exists("/bin/zsh"):
+            shells.append(("/bin/zsh", "setopt monitor; "))
+        else:
+            print("zsh not checked: no /bin/zsh", file=sys.stderr)
+    return tuple(shells)
+
+
+def sigterm_after_job_stop(fixture_bin, delay, at_prompt,
+        shell=("bash", "set -m; ")):
     """Gives the screen when a SIGTERM @p delay seconds after a job stop of
     the secret dialog, or at the prompt behind it, does not end the REPL.
-    bash continues the job at once, and the resume closes the dialog."""
-    child = pexpect.spawn("bash", ["-c", 'set -m; "$0"; ' + JOB_STOP_FG,
+    The shell continues the job at once, and the resume closes the dialog."""
+    child = pexpect.spawn(shell[0], ["-c", shell[1] + '"$0"; ' + JOB_STOP_FG,
         fixture_bin], timeout=10, dimensions=(40, 80))
     child.delaybeforesend = None
     try:
@@ -671,7 +727,8 @@ def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
             seen += read_screen(child, 0.02)
         if not child.isalive():
             return None
-        print_job_state(job, child.pid)
+        print_job_state(job, child.pid, shell[0])
+        print_after_sigchld(child, job, shell[0])
         return seen
     finally:
         if child.isalive():
@@ -703,19 +760,30 @@ def check_sigterm_after_dialog_resume(fixture_bin):
     """A SIGTERM ends the REPL also in the last loop turn of a secret dialog
     after a stop, which puts back the old handlers, and a resume. The delays
     cover the end of the drop. Guard: the watch of signals after a resume."""
+    # each shell runs, so a failure of bash still shows the result of zsh
+    failed = False
+    for shell in job_shells():
+        failed |= sigterm_after_resume_fails(fixture_bin, shell)
+    if failed:
+        raise SystemExit(1)
+
+
+def sigterm_after_resume_fails(fixture_bin, shell):
     for delay_ms in range(80, 201, 4):
-        seen = sigterm_after_job_stop(fixture_bin, delay_ms / 1000, False)
+        seen = sigterm_after_job_stop(fixture_bin, delay_ms / 1000, False,
+            shell)
         if seen is not None:
-            print("a SIGTERM after a dialog resume did not end the REPL: "
-                f"delay_ms={delay_ms}", file=sys.stderr)
+            print(f"a SIGTERM after a dialog resume did not end the REPL "
+                f"({shell[0]}): delay_ms={delay_ms}", file=sys.stderr)
             print(seen[-600:].decode(errors="replace"), file=sys.stderr)
-            raise SystemExit(1)
-    seen = sigterm_after_job_stop(fixture_bin, 0, True)
+            return True
+    seen = sigterm_after_job_stop(fixture_bin, 0, True, shell)
     if seen is not None:
         print("a SIGTERM at the prompt after a resumed dialog did not end "
-            "the REPL", file=sys.stderr)
+            f"the REPL ({shell[0]})", file=sys.stderr)
         print(seen[-600:].decode(errors="replace"), file=sys.stderr)
-        raise SystemExit(1)
+        return True
+    return False
 
 
 def key_ends_repl(fixture_bin, key):
@@ -1020,28 +1088,49 @@ def check_dialog_stop(fixture_bin):
 
 def check_dialog_job_stop(fixture_bin):
     """SIGTSTP to the job of the dialog closes the dialog, because the stop
-    shows the keys typed in it. bash stops and continues the job as a
-    shell does. Guard: dialog_resumed of run_screen_dialog."""
-    child = pexpect.spawn("bash",
-        ["-c", 'set -m; "$0"; sleep 1; ' + JOB_STOP_FG, fixture_bin],
+    shows the keys typed in it. A shell stops and continues the job.
+    Guard: dialog_resumed of run_screen_dialog."""
+    # each shell runs, so a failure of bash still shows the result of zsh
+    failed = False
+    for shell in job_shells():
+        failed |= dialog_job_stop_fails(fixture_bin, shell)
+    if failed:
+        raise SystemExit(1)
+
+
+def dialog_job_stop_fails(fixture_bin, shell):
+    child = pexpect.spawn(shell[0],
+        ["-c", shell[1] + '"$0"; sleep 1; ' + JOB_STOP_FG, fixture_bin],
         timeout=10, dimensions=(24, 80))
     job = None
+    # the shell takes the terminal when it sees the stop and gives it to
+    # sleep, so only the job in the list means that it did not see the stop
+    groups = []
     try:
         child.expect_exact(b"test>")
         child.send(b"secret\r")
         child.expect_exact(b"Secret:")
         job = os.tcgetpgrp(child.child_fd)
         send_signal(job, signal.SIGTSTP, group=True)
-        time.sleep(0.3)
+        for _ in range(6):
+            time.sleep(0.05)
+            groups.append(terminal_group(child))
         child.send(b"leaked")
         child.expect_exact(b"secret: none")
         child.send(b"quit\r")
         child.expect_exact(b"Quit.")
         child.expect(pexpect.EOF)
+        return False
     except (pexpect.TIMEOUT, pexpect.EOF) as error:
         if job is not None:
-            print_job_state(job, child.pid)
-        fail_plain("dialog job stop: " + type(error).__name__, child)
+            print(f"terminal groups after the stop: {groups} job={job}",
+                file=sys.stderr)
+            print_job_state(job, child.pid, shell[0])
+            print_after_sigchld(child, job, shell[0])
+        print(f"dialog job stop ({shell[0]}): {type(error).__name__}",
+            file=sys.stderr)
+        print(child.before.decode(errors="replace"), file=sys.stderr)
+        return True
     finally:
         if child.isalive():
             child.kill(9)
