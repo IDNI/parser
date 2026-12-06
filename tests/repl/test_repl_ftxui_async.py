@@ -2,7 +2,6 @@
 """Exercise asynchronous evaluation in the FTXUI REPL."""
 
 import argparse
-import functools
 import os
 import select
 import shutil
@@ -650,6 +649,23 @@ def terminal_group(child):
         return str(error)
 
 
+def valid_job_group(group, child):
+    """A terminal without a foreground group gives 0, and the group of the
+    child of pexpect is no job, so neither may get a signal."""
+    return isinstance(group, int) and group > 1 and group != child.pid
+
+
+def job_group(child, end):
+    """The first job group in the foreground of the terminal of @p child
+    before the time @p end, or else the last value read."""
+    while True:
+        group = terminal_group(child)
+        if valid_job_group(group, child) or time.monotonic() >= end:
+            return group
+        # the job owns the terminal only a few ms before a stop of its own
+        time.sleep(0.001)
+
+
 def print_after_sigchld(child, job, shell):
     """Sends SIGCHLD to the shell of a failed job check. A group other than
     the job, secret: none or fg rc= after it show that the shell saw the
@@ -685,34 +701,56 @@ def print_after_sigchld(child, job, shell):
 JOB_STOP_FG = 'fg > /dev/null; echo "fg rc=$?" >&2'
 
 
-# cached, so a run prints the line of a missing zsh only once
-@functools.lru_cache(maxsize=None)
-def job_shells():
-    """The shells of the job checks: bash, and on macOS also zsh, because
-    the job control of zsh tells a fault of bash 3.2 from one of macOS."""
-    shells = [("bash", "set -m; ")]
-    if sys.platform == "darwin":
-        if os.path.exists("/bin/zsh"):
-            shells.append(("/bin/zsh", "setopt monitor; "))
-        else:
-            print("zsh not checked: no /bin/zsh", file=sys.stderr)
-    return tuple(shells)
+# The path of job_control_helper, set by main() from --job-helper.
+JOB_HELPER = None
+JOB_HELPER_BOUND_MS = "20000"
 
 
-def sigterm_after_job_stop(fixture_bin, delay, at_prompt,
-        shell=("bash", "set -m; ")):
+def job_kind():
+    """bash 3.2 -c with set -m does not see a stop of its child on macOS, so
+    there the job control helper runs the job checks."""
+    return "helper" if sys.platform == "darwin" and JOB_HELPER else "bash"
+
+
+def job_program():
+    return JOB_HELPER if job_kind() == "helper" else "bash"
+
+
+def spawn_job(fixture_bin, pause_ms, dimensions):
+    """Starts the fixture as a job that stays stopped @p pause_ms after a
+    stop and then goes on in the foreground."""
+    if job_kind() == "helper":
+        args = ["--reset-sigchld", JOB_HELPER_BOUND_MS, str(pause_ms),
+            fixture_bin]
+    else:
+        pause = f"sleep {pause_ms / 1000:g}; " if pause_ms else ""
+        args = ["-c", 'set -m; "$0"; ' + pause + JOB_STOP_FG, fixture_bin]
+    return pexpect.spawn(job_program(), args, timeout=10,
+        dimensions=dimensions)
+
+
+def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
     """Gives the screen when a SIGTERM @p delay seconds after a job stop of
     the secret dialog, or at the prompt behind it, does not end the REPL.
-    The shell continues the job at once, and the resume closes the dialog."""
-    child = pexpect.spawn(shell[0], ["-c", shell[1] + '"$0"; ' + JOB_STOP_FG,
-        fixture_bin], timeout=10, dimensions=(40, 80))
+    The job control continues the job at once, and the resume closes the
+    dialog."""
+    child = spawn_job(fixture_bin, 0, (40, 80))
     child.delaybeforesend = None
     try:
-        child.expect_exact(b"test>")
-        child.send(b"secret\r")
-        child.expect_exact(b"Secret:")
+        try:
+            child.expect_exact(b"test>")
+            child.send(b"secret\r")
+            child.expect_exact(b"Secret:")
+        except (pexpect.TIMEOUT, pexpect.EOF) as error:
+            # the caller prints this as the screen of a failed run
+            return (f"the dialog did not open: {type(error).__name__}\n"
+                .encode() + child.before)
         read_screen(child, 0.3)
-        job = os.tcgetpgrp(child.child_fd)
+        job = job_group(child, time.monotonic() + 5)
+        if not valid_job_group(job, child):
+            print(f"SIGTERM after a job stop ({job_kind()}): no job group: "
+                f"{job}", file=sys.stderr)
+            return f"no job group: {job}\n".encode()
         send_signal(job, signal.SIGTSTP, group=True)
         stopped = time.monotonic()
         seen = b""
@@ -727,8 +765,9 @@ def sigterm_after_job_stop(fixture_bin, delay, at_prompt,
             seen += read_screen(child, 0.02)
         if not child.isalive():
             return None
-        print_job_state(job, child.pid, shell[0])
-        print_after_sigchld(child, job, shell[0])
+        print_job_state(job, child.pid, job_program())
+        if job_kind() == "bash":
+            print_after_sigchld(child, job, "bash")
         return seen
     finally:
         if child.isalive():
@@ -760,27 +799,22 @@ def check_sigterm_after_dialog_resume(fixture_bin):
     """A SIGTERM ends the REPL also in the last loop turn of a secret dialog
     after a stop, which puts back the old handlers, and a resume. The delays
     cover the end of the drop. Guard: the watch of signals after a resume."""
-    # each shell runs, so a failure of bash still shows the result of zsh
-    failed = False
-    for shell in job_shells():
-        failed |= sigterm_after_resume_fails(fixture_bin, shell)
-    if failed:
+    if sigterm_after_resume_fails(fixture_bin):
         raise SystemExit(1)
 
 
-def sigterm_after_resume_fails(fixture_bin, shell):
+def sigterm_after_resume_fails(fixture_bin):
     for delay_ms in range(80, 201, 4):
-        seen = sigterm_after_job_stop(fixture_bin, delay_ms / 1000, False,
-            shell)
+        seen = sigterm_after_job_stop(fixture_bin, delay_ms / 1000, False)
         if seen is not None:
             print(f"a SIGTERM after a dialog resume did not end the REPL "
-                f"({shell[0]}): delay_ms={delay_ms}", file=sys.stderr)
+                f"({job_kind()}): delay_ms={delay_ms}", file=sys.stderr)
             print(seen[-600:].decode(errors="replace"), file=sys.stderr)
             return True
-    seen = sigterm_after_job_stop(fixture_bin, 0, True, shell)
+    seen = sigterm_after_job_stop(fixture_bin, 0, True)
     if seen is not None:
         print("a SIGTERM at the prompt after a resumed dialog did not end "
-            f"the REPL ({shell[0]})", file=sys.stderr)
+            f"the REPL ({job_kind()})", file=sys.stderr)
         print(seen[-600:].decode(errors="replace"), file=sys.stderr)
         return True
     return False
@@ -1088,29 +1122,28 @@ def check_dialog_stop(fixture_bin):
 
 def check_dialog_job_stop(fixture_bin):
     """SIGTSTP to the job of the dialog closes the dialog, because the stop
-    shows the keys typed in it. A shell stops and continues the job.
+    shows the keys typed in it. The job control stops and continues the job.
     Guard: dialog_resumed of run_screen_dialog."""
-    # each shell runs, so a failure of bash still shows the result of zsh
-    failed = False
-    for shell in job_shells():
-        failed |= dialog_job_stop_fails(fixture_bin, shell)
-    if failed:
+    if dialog_job_stop_fails(fixture_bin):
         raise SystemExit(1)
 
 
-def dialog_job_stop_fails(fixture_bin, shell):
-    child = pexpect.spawn(shell[0],
-        ["-c", shell[1] + '"$0"; sleep 1; ' + JOB_STOP_FG, fixture_bin],
-        timeout=10, dimensions=(24, 80))
+def dialog_job_stop_fails(fixture_bin):
+    # the job stays stopped for 1 s, so the keys come during the stop
+    child = spawn_job(fixture_bin, 1000, (24, 80))
     job = None
-    # the shell takes the terminal when it sees the stop and gives it to
-    # sleep, so only the job in the list means that it did not see the stop
+    # the job control takes the terminal when it sees the stop, so only the
+    # job in the list means that it did not see the stop
     groups = []
     try:
         child.expect_exact(b"test>")
         child.send(b"secret\r")
         child.expect_exact(b"Secret:")
-        job = os.tcgetpgrp(child.child_fd)
+        job = job_group(child, time.monotonic() + 5)
+        if not valid_job_group(job, child):
+            print(f"dialog job stop ({job_kind()}): no job group: {job}",
+                file=sys.stderr)
+            return True
         send_signal(job, signal.SIGTSTP, group=True)
         for _ in range(6):
             time.sleep(0.05)
@@ -1122,12 +1155,13 @@ def dialog_job_stop_fails(fixture_bin, shell):
         child.expect(pexpect.EOF)
         return False
     except (pexpect.TIMEOUT, pexpect.EOF) as error:
-        if job is not None:
+        if valid_job_group(job, child):
             print(f"terminal groups after the stop: {groups} job={job}",
                 file=sys.stderr)
-            print_job_state(job, child.pid, shell[0])
-            print_after_sigchld(child, job, shell[0])
-        print(f"dialog job stop ({shell[0]}): {type(error).__name__}",
+            print_job_state(job, child.pid, job_program())
+            if job_kind() == "bash":
+                print_after_sigchld(child, job, "bash")
+        print(f"dialog job stop ({job_kind()}): {type(error).__name__}",
             file=sys.stderr)
         print(child.before.decode(errors="replace"), file=sys.stderr)
         return True
@@ -1265,7 +1299,11 @@ def check_plain_error(fixture_bin):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("fixture_bin")
+    # without the helper the dialog job checks use bash on each platform
+    parser.add_argument("--job-helper", default=None)
     args = parser.parse_args()
+    global JOB_HELPER
+    JOB_HELPER = args.job_helper
 
     check_plain_stop(args.fixture_bin)
     check_plain_error(args.fixture_bin)
