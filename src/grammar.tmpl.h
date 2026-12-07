@@ -828,6 +828,7 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  lookaround_nullables_(std::move(o.lookaround_nullables_)),
 	  lookaround_components_(std::move(o.lookaround_components_)),
 	  lookaround_component_members_(std::move(o.lookaround_component_members_)),
+	  first_sets_(std::move(o.first_sets_)),
 	  conjunctives(std::move(o.conjunctives)), G(std::move(o.G)),
 	  source_productions_(o.source_productions_),
 	  cc_char_prods_(std::move(o.cc_char_prods_)),
@@ -987,6 +988,7 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	for (const auto& [l, ps] : ntsm) if (l.nt()) ntsm_by_nt[l.n()] = ps;
 	apply_derived_char_classes();
 	compute_lookaround_nullables();
+	compute_first_sets();
 	// a guard change can open or close a cycle, and each grammar change
 	// ends here
 	check_negation_cycles();
@@ -1632,6 +1634,9 @@ bool grammar<C, T>::is_retired(size_t idx) const {
 template <typename C, typename T>
 void grammar<C, T>::link(size_t idx) {
 	auto& l = dynamic_[idx].l;
+	// A new dynamic head can change every set that depends on it.
+	if (l.nt() && !first_sets_.empty() && (l.n() >= first_sets_.size()
+		|| !first_sets_[l.n()].unknown)) first_sets_.clear();
 	ntsm[l].insert(idx);
 	// keep ntsm_by_nt in sync: predict() reads it instead of ntsm
 	if (l.nt()) {
@@ -1817,6 +1822,109 @@ void grammar<C, T>::compute_lookaround_nullables() {
 	lookaround_component_members_.resize(nts.size());
 	for (size_t n : lookaround_nullables_)
 		lookaround_component_members_[lookaround_components_[n]].push_back(n);
+}
+template <typename C, typename T>
+size_t grammar<C, T>::first_char_index(T ch) {
+	if constexpr (std::is_same_v<T, char>)
+		return static_cast<unsigned char>(ch);
+	else if constexpr (std::is_same_v<T, char32_t>)
+		return ch < 256 ? static_cast<size_t>(ch) : SIZE_MAX;
+	else return SIZE_MAX;
+}
+template <typename C, typename T>
+typename grammar<C, T>::first_set grammar<C, T>::first_set_of(
+	const lit<C, T>& l) const
+{
+	first_set r;
+	if (l.is_null()) { r.can_be_empty = true; return r; }
+	if (l.nt() && l.n() < first_sets_.size()) return first_sets_[l.n()];
+	if (!l.nt()) {
+		size_t k = first_char_index(l.t());
+		if (k != SIZE_MAX) { r.chars[k] = true; return r; }
+	}
+	r.chars.set(), r.unknown = true, r.can_be_empty = l.nt();
+	return r;
+}
+template <typename C, typename T>
+typename grammar<C, T>::first_set grammar<C, T>::first_set_of(
+	const lits<C, T>& seq) const
+{
+	first_set s;
+	s.can_be_empty = true;
+	for (const auto& l : seq) {
+		auto f = first_set_of(l);
+		s.chars |= f.chars;
+		s.unknown |= f.unknown;
+		if (!f.can_be_empty) { s.can_be_empty = false; break; }
+	}
+	return s;
+}
+template <typename C, typename T>
+typename grammar<C, T>::first_set grammar<C, T>::production_first_set(size_t p)
+	const
+{
+	first_set s;
+	s.chars.set();
+	s.can_be_empty = s.unknown = true;
+	for (const auto& conj : G[p].second) {
+		// Negation cannot narrow a positive partner's first set.
+		if (conj.neg) continue;
+		auto f = first_set_of(conj);
+		s.chars &= f.chars;
+		s.can_be_empty &= f.can_be_empty;
+		s.unknown &= f.unknown;
+	}
+	return s;
+}
+template <typename C, typename T>
+std::vector<bool> grammar<C, T>::initialize_first_sets() {
+	first_sets_.assign(nts.size(), first_set{});
+	std::vector<bool> fixed(nts.size(), false);
+	for (size_t n = 0; n != nts.size(); ++n) {
+		auto& s = first_sets_[n];
+		s.can_be_empty = nullables.contains(n)
+			|| lookaround_nullables_.contains(n);
+		if (!is_cc_fn(n)) continue;
+		fixed[n] = true;
+		if (is_eof_fn(n) || is_lookahead_fn(n)) {
+			s.can_be_empty = true;
+			continue;
+		}
+		if constexpr (std::is_same_v<T, char>
+			|| std::is_same_v<T, char32_t>) {
+			for (size_t k = 0; k != 256; ++k)
+				s.chars[k] = cc_fns.fns.at(n)(static_cast<T>(k));
+		} else s.chars.set(), s.unknown = true;
+	}
+	auto unknown = [&](size_t n) {
+		if (n >= first_sets_.size()) return;
+		first_sets_[n].chars.set(), first_sets_[n].unknown = true;
+		fixed[n] = true;
+	};
+	for (const auto& [name, values] : opt_.dynamic)
+		if (auto n = nts.find(name)) unknown(*n);
+	for (const auto& [l, values] : dynamic_idx_) unknown(l.n());
+	for (size_t n : cc_excluded_nts_) unknown(n);
+	return fixed;
+}
+template <typename C, typename T>
+void grammar<C, T>::compute_first_sets() {
+	auto fixed = initialize_first_sets();
+	for (bool changed = true; changed; ) {
+		changed = false;
+		for (const auto& [head, ps] : ntsm) {
+			if (!head.nt() || fixed[head.n()]) continue;
+			auto& s = first_sets_[head.n()];
+			first_set next = s;
+			for (size_t p : ps) {
+				auto f = production_first_set(p);
+				next.chars |= f.chars;
+				next.can_be_empty |= f.can_be_empty;
+				next.unknown |= f.unknown;
+			}
+			if (next != s) s = next, changed = true;
+		}
+	}
 }
 template <typename C, typename T>
 bool grammar<C, T>::lookaround_nullable(size_t n) const {
