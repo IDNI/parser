@@ -212,7 +212,7 @@ foreach(X IN LISTS DOCTESTS)
 		tauparser_emcc_setup(${N})
 		# emcc catches no exception by default, and a throw ends the program
 		if(X STREQUAL "guarded" OR X STREQUAL "memory_map"
-				OR X STREQUAL "unicode_normalization")
+				OR X STREQUAL "unicode_normalization" OR X STREQUAL "tree")
 			target_compile_options(${N} PRIVATE -fexceptions)
 			target_link_options(${N} PRIVATE -fexceptions)
 		endif()
