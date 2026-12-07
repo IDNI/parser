@@ -9,6 +9,7 @@
 #include "utility/repl_run.h"
 
 #include <algorithm>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <filesystem>
@@ -884,11 +885,14 @@ TEST_SUITE("repl: ask_secret") {
 			== parser_strings::messages::secret_too_long);
 		CHECK(term::input_buffer.empty());
 		// keys that come after the Enter, in less than the pause
+		using clock = std::chrono::steady_clock;
+		std::vector<clock::time_point> sent{ clock::now() };
 		std::thread late([&] {
 			for (int i = 0; i != 10; ++i) {
 				::Sleep(40);
 				DWORD written = 0;
 				::WriteConsoleInputW(term::hIn, &n, 1, &written);
+				sent.push_back(clock::now());
 			}
 		});
 		const auto a = console.ask({ h, n });
@@ -897,7 +901,20 @@ TEST_SUITE("repl: ask_secret") {
 		CHECK(a.value().view() == "hn");
 		DWORD left = 1;
 		::GetNumberOfConsoleInputEvents(term::hIn, &left);
-		CHECK(left == 0);
+		long long gap_ms = 0;
+		for (size_t k = 1; k < sent.size(); ++k)
+			gap_ms = std::max<long long>(gap_ms,
+				std::chrono::duration_cast<std::chrono::milliseconds>(
+					sent[k] - sent[k - 1]).count());
+		// a slow runner can sleep past the pause, and the key after
+		// such a gap is no paste, so it stays
+		if (left != 0 && gap_ms >= secret_key_gap_ms)
+			MESSAGE((std::string("keys not checked: key_gap_ms=")
+				+ std::to_string(gap_ms)));
+		else {
+			INFO((std::string("key_gap_ms=") + std::to_string(gap_ms)));
+			CHECK(left == 0);
+		}
 	}
 #endif
 

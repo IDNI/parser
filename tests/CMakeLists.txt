@@ -110,10 +110,6 @@ if(TAU_PARSER_IS_GNU_OR_CLANG)
 endif()
 add_compile_definitions(DOCTEST_CONFIG_ASSERTION_PARAMETERS_BY_VALUE)
 
-if (NOT EMSCRIPTEN AND TAU_PARSER_IS_GNU_OR_CLANG)
-	add_link_options("-flto")
-endif()
-
 enable_testing()
 
 set(_unicode_norm_fixture
@@ -150,6 +146,7 @@ set(DOCTESTS
 	relaxed_directives
 	boolean_grammar
 	negation_regression
+	bintree_build
 	parser
 	treemr
 	tgf
@@ -183,6 +180,11 @@ foreach(X IN LISTS DOCTESTS)
 	# through PROJECT_SOURCE_DIR and are not WASM-runnable.
 	if(EMSCRIPTEN AND (X STREQUAL "highlight"
 			OR X STREQUAL "char_classes"))
+		continue()
+	endif()
+	# their own operator new conflicts with the operator new of the TSan runtime
+	if(TAU_PARSER_THREAD_SANITIZER AND (X STREQUAL "guarded"
+			OR X STREQUAL "memory_map" OR X STREQUAL "filesystem"))
 		continue()
 	endif()
 	# The JSON API test drives the evaluator, so it needs tgf_cli_core.
@@ -616,6 +618,12 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 			"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_keybindings.py"
 			$<TARGET_FILE:tgf>
 			"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
+	# The job control of a shell with no shell, for the job checks on macOS.
+	set(job_helper_arg "")
+	if(NOT EMSCRIPTEN)
+		add_executable(job_control_helper job_control_helper.cpp)
+		set(job_helper_arg --job-helper $<TARGET_FILE:job_control_helper>)
+	endif()
 	if(TAU_PARSER_HAS_FTXUI_DEP)
 		add_test(NAME repl_ftxui_test
 			COMMAND "${TAU_PARSER_TEST_PYTHON}"
@@ -625,7 +633,7 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 		add_test(NAME repl_ftxui_async_test
 			COMMAND "${TAU_PARSER_TEST_PYTHON}"
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_async.py"
-				$<TARGET_FILE:repl_ftxui_async_fixture>)
+				$<TARGET_FILE:repl_ftxui_async_fixture> ${job_helper_arg})
 		add_test(NAME repl_ftxui_drain_test
 			COMMAND "${TAU_PARSER_TEST_PYTHON}"
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_drain.py"
@@ -639,6 +647,19 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 		set_tests_properties(repl_ftxui_test repl_ftxui_async_test
 				repl_ftxui_drain_test
 			PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
+	endif()
+	# The stop of the REPL must reach the shell, also on macOS.
+	if(NOT EMSCRIPTEN)
+		find_package(Threads REQUIRED)
+		add_executable(stop_report_probe stop_report_probe.cpp)
+		target_link_libraries(stop_report_probe PRIVATE Threads::Threads)
+		add_test(NAME stop_report_test
+			COMMAND "${TAU_PARSER_TEST_PYTHON}"
+				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_stop_report.py"
+				$<TARGET_FILE:stop_report_probe>
+				$<TARGET_FILE:job_control_helper>)
+		# 20 runs of at most 10 s, each with up to 30 s of ps output
+		set_tests_properties(stop_report_test PROPERTIES TIMEOUT 900)
 	endif()
 endif()
 

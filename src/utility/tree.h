@@ -20,6 +20,7 @@
 #include <sstream>
 #include <cassert>
 #include <iterator>
+#include <mutex>
 #include <shared_mutex>
 #include <atomic>
 #include "ankerl/unordered_dense.h"
@@ -155,6 +156,10 @@ requires(cache_t& cache, const typename cache_t::key_type& key,
 	{ cache.contains(key) } -> std::convertible_to<bool>;
 };
 
+/// Switch of the lock of the tree store of every node type, off by default.
+/// A program turns it on at its start, before a second thread.
+inline bool tree_store_lock = false;
+
 /**
  * @brief Binary tree (each node has left and right child)
  * @tparam T The type of the tree node stored as a value
@@ -249,6 +254,9 @@ struct bintree {
 		static std::shared_mutex value;
 		return value;
 	}
+	// A lock of mutex() that holds nothing while tree_store_lock is off.
+	static std::shared_lock<std::shared_mutex> read_lock();
+	static std::unique_lock<std::shared_mutex> write_lock();
 
 	/**
 	 * @brief Garbage collect tree nodes
@@ -331,22 +339,8 @@ struct bintree {
 	/// The counts of the store: the intern index and the node arena.
 	static store_counts store_stats();
 
-	/// One sample node of the largest hash group: its value and children,
-	/// and its stored and recomputed hashes.
-	struct hash_group_sample {
-		T value;
-		tref left = nullptr;
-		tref right = nullptr;
-		std::uint64_t stored_hash = 0;
-		std::uint64_t recomputed_hash = 0;
-	};
-
-	/// groups M() entries by stored hash, to tell whether the largest
-	/// chain is real hash_combine collisions or a missing hash input.
-	/// The last 4 params detail the largest group only, by real equality.
-	/// stale_hash_count/largest_group_hash/largest_group_stale_count check
-	/// stored node.hash against a freshly recomputed hashit(), whole map
-	/// and largest group respectively, to test for a stale cached hash.
+	/// Groups M() by stored hash, to tell real collisions from a missing
+	/// hash input. The stale counts compare node.hash with a new hashit().
 	static void hash_group_stats(size_t& distinct_hashes,
 		size_t& largest_group_size,
 		std::array<size_t, 5>& top_group_sizes,
@@ -354,7 +348,6 @@ struct bintree {
 		size_t& distinct_values,
 		size_t& distinct_child_pairs,
 		size_t& leaf_count,
-		std::vector<hash_group_sample>& samples,
 		size_t& stale_hash_count,
 		std::uint64_t& largest_group_hash,
 		size_t& largest_group_stale_count);
@@ -987,6 +980,9 @@ struct lcrs_tree : public bintree<T> {
 		static std::shared_mutex value;
 		return value;
 	}
+	// A lock of hook_mutex() that holds nothing while tree_store_lock is off.
+	static std::shared_lock<std::shared_mutex> hook_read_lock();
+	static std::unique_lock<std::shared_mutex> hook_write_lock();
 	inline static void set_hook(hook_function h);
 	inline static void reset_hook();
 	inline static bool is_hooked();

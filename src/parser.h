@@ -66,13 +66,8 @@ struct nonterminals : public std::vector<std::basic_string<C>> {
 	lit<C, T> operator()(const std::basic_string<C>& s);
 	/// Returns a non-terminal literal by it's id.
 	lit<C, T> operator()(size_t n);
-	/// Identifies this table across the process-wide node store, so two
-	/// tables with an equal-id nonterminal do not hash as equal.
-	size_t id() const { return id_; }
 private:
 	std::map<std::basic_string<C>, size_t> m;
-	static size_t next_id() { static size_t counter = 0; return counter++; }
-	size_t id_ = next_id();
 };
 
 /// Literal containing terminal (c where if c = 0 then null) or nonterminal (n)
@@ -120,14 +115,19 @@ struct lit {
 	T      t() const;
 	/// Returns true if the literal is null.
 	bool is_null() const;
-	size_t hashit() const {
+	// No table identity, as a table counter depends on the process state:
+	// operator== still compares the table. A terminal hashes unsigned,
+	// because the sign of char differs by platform.
+	std::uint64_t hashit() const {
 		std::uint64_t seed = grcprime;
 		hash_combine(seed, static_cast<bool>(nt()));
-		// hash what operator== compares: the table for a nonterminal,
-		// the null flag for a terminal
-		if (nt()) hash_combine(seed, n(), nts ? nts->id() : (size_t)0);
+		if (nt()) hash_combine(seed, n());
+		else if constexpr (std::is_integral_v<T>
+				&& !std::is_same_v<T, bool>)
+			hash_combine(seed, static_cast<std::make_unsigned_t<T>>(t()),
+				is_null_);
 		else hash_combine(seed, t(), is_null_);
-		return static_cast<size_t>(seed);
+		return seed;
 	}
 
 	// IDEA maybe we could use directly the default operator<=> for lit
@@ -899,7 +899,7 @@ private:
 		return instance;
 	}
 public:
-	const size_t hash;
+	const std::uint64_t hash;
 
 	pnode_type() : hash(hashit()) {}
 	pnode_type(const lit<C, T>& _f, const std::array<size_t, 2>& _s)
@@ -909,10 +909,51 @@ public:
 	}
 	friend std::ostream& operator<<<>(std::ostream& os, const node_type& n);
 	inline size_t _mpsize() const { return nid().size(); }
-	std::size_t hashit() const {
+	std::uint64_t hashit() const {
 		std::uint64_t seed = this->first.hashit();
 		hash_combine(seed, this->second[0], this->second[1]);
-		return static_cast<size_t>(seed);
+		return seed;
+	}
+	/// Orders by the nonterminal name or the terminal, then by the range,
+	/// so the order depends on no table id and no hash function.
+	static bool content_less(const node_type& a, const node_type& b) {
+		const lit<C, T>& x = a.first, & y = b.first;
+		if (x.nt() != y.nt()) return x.nt();
+		if (x.nt()) {
+			if (x != y) {
+				const auto c = x.nts->get(x.n()) <=> y.nts->get(y.n());
+				if (c != 0) return c < 0;
+			}
+		} else if (x != y) {
+			// unsigned, because the sign of char differs by platform
+			if constexpr (std::is_integral_v<T>
+					&& !std::is_same_v<T, bool>) {
+				using U = std::make_unsigned_t<T>;
+				const U u = static_cast<U>(x.t());
+				const U v = static_cast<U>(y.t());
+				if (u != v) return u < v;
+			} else if (x.t() != y.t()) return x.t() < y.t();
+			// null holds T(0), so only the null flag differs
+			return x.is_null();
+		}
+		return a.second < b.second;
+	}
+	/// Orders two packs child by child with content_less. @p get gives
+	/// the node of a pack member.
+	template <typename Pack, typename Get>
+	static bool pack_content_less(const Pack& a, const Pack& b, Get get) {
+		return std::lexicographical_compare(a.begin(), a.end(),
+			b.begin(), b.end(), [&get](const auto& x, const auto& y) {
+				return content_less(get(x), get(y));
+			});
+	}
+	/// Orders two packs of forest nodes with content_less.
+	template <typename Pack>
+	static bool pack_content_less(const Pack& a, const Pack& b) {
+		return pack_content_less(a, b,
+			[](const auto& x) -> const pnode_type& {
+				return *x.operator->();
+			});
 	}
 	//inline lit<C,T> &first() const { return this->first; }
 	//inline std::array<size_t, 2>& second() const { return this->second; }
@@ -1265,6 +1306,10 @@ public:
 		/// Values this parse can match, and where its confirmed grows
 		/// are kept. Null uses the parser's own internal container.
 		dynamic_context<C>* dynamic_ctx = nullptr;
+		/// The shaping that the build applies, on the bintree path. The
+		/// build does not make a node that the trim of these options
+		/// drops. Null builds the full tree.
+		const shaping_options* build_shaping = nullptr;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -1476,6 +1521,10 @@ public:
 		bool has_single_parse_tree() const;
 		/// Returns ambiguous nodes
 		std::set<std::pair<pnode, pnodes_set>> ambiguous_nodes() const;
+		/// The ambiguous nodes and their alternatives in the order of
+		/// pnode::content_less, which is the same in each process.
+		std::vector<std::pair<pnode, std::vector<pnodes>>>
+			sorted_ambiguous_nodes() const;
 		/// Number of distinct parse trees, the count the text prints as
 		/// "# n trees:". One when the parse is unambiguous.
 		size_t count_trees() const;
@@ -1545,6 +1594,10 @@ public:
 	/// Unbind every option that bind_options() bound.
 	void unbind_options();
 
+	/// The parse options of a parse call that gives none.
+	const parse_options& default_parse_options() const {
+		return o.parse_opts;
+	}
 	// parse call
 	result parse(const C* data, size_t size);
 	result parse(const C* data, size_t size, parse_options popts);
@@ -1761,6 +1814,9 @@ private:
 	size_t tid; /// id for temporary non-terminals
 	/// The repository of the bound options, or null when none is bound.
 	options_repository* options_repo_ = nullptr;
+	/// The value of the option build-shaping. It sets build_shaping of
+	/// the parse options to the shaping of the grammar.
+	bool build_grammar_shaping = false;
 
 	// helpers
 	// Shared body of the preprocess step in build_bintree() and
@@ -1895,13 +1951,22 @@ std::ostream& print_dictmap(std::ostream& os,
 	const std::map<std::basic_string<C>, size_t>& dm);
 #endif // DEBUG
 
+/// True when the trim of @p opts drops the node @p n.
+template <typename C, typename T>
+bool trimmable_node(const typename parser<C, T>::pnode& n,
+	const shaping_options& opts);
+/// True when the trim of @p opts drops the child @p c of the node @p n.
+template <typename C, typename T>
+bool trimmable_child(const typename parser<C, T>::pnode& n,
+	const typename parser<C, T>::pnode& c, const shaping_options& opts);
+
 } // idni namespace
 
 /// Hash specialization for lit
 template<typename C, typename T>
 struct std::hash<idni::lit<C, T>> {
 	size_t operator()(const idni::lit<C,T>& l) const noexcept {
-		return l.hashit();
+		return static_cast<size_t>(l.hashit());
 	}
 };
 
@@ -1909,13 +1974,14 @@ struct std::hash<idni::lit<C, T>> {
 template <typename C, typename T>
 struct std::hash<idni::pnode_type<C,T>> {
 	size_t operator()(const idni::pnode_type<C,T>& pn) const noexcept {
-		return pn.hash;
+		return static_cast<size_t>(pn.hash);
 	}
 };
 
 // template definitions
 #include "grammar.tmpl.h"       // for grammar and related
 #include "parser_options.h"
+#include "utility/tree_options.h"
 #include "parser.tmpl.h"        // for parser
 #include "parser_tree.tmpl.h" // for parser::tree
 #include "parser_result.tmpl.h" // for parser::result

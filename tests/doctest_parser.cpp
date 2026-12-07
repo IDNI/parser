@@ -1935,6 +1935,72 @@ TEST_SUITE("parse_tree_path") {
 		CHECK(r1.ambiguous_nodes() == r2.ambiguous_nodes());
 	}
 
+	TEST_CASE("pnode::content_less orders by name, terminal and range") {
+		using pn = parser<char>::pnode;
+		nonterminals<char> nts1, nts2;
+		const lit<char> b1 = nts1("b"), a2 = nts2("a"), b2 = nts2("b");
+		const std::array<size_t, 2> r01{ 0, 1 }, r02{ 0, 2 };
+		auto less = [](const pn& x, const pn& y) {
+			return pn::content_less(x, y);
+		};
+		// the name orders, not the table or the id
+		CHECK(less(pn(a2, r01), pn(b1, r01)));
+		CHECK_FALSE(less(pn(b1, r01), pn(a2, r01)));
+		CHECK_FALSE(less(pn(b1, r01), pn(b2, r01)));
+		CHECK(less(pn(b1, r01), pn(b1, r02)));
+		// a nonterminal comes before a terminal
+		CHECK(less(pn(b1, r01), pn(lit<char>('a'), r01)));
+		CHECK_FALSE(less(pn(lit<char>('a'), r01), pn(b1, r01)));
+		CHECK(less(pn(lit<char>('a'), r01), pn(lit<char>('b'), r01)));
+		CHECK(less(pn(lit<char>('a'), r01), pn(lit<char>('a'), r02)));
+		// null holds the terminal 0, so its flag keeps it apart
+		CHECK(less(pn(lit<char>(), r01), pn(lit<char>('\0'), r01)));
+		CHECK_FALSE(less(pn(lit<char>('\0'), r01),
+			pn(lit<char>(), r01)));
+	}
+
+	TEST_CASE("print_ambiguous_nodes: the same order after other loads") {
+		// each earlier load makes a new nonterminals table
+		const string src = "@disable disambiguation.\n"
+			"start => S. S => A 'y' | B. A => C | D.\n"
+			"B => 'x' 'y'. C => 'x'. D => 'x'.\n";
+		for (auto path : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+		{
+			const bool bintree = path == parse_tree_path::bintree_path;
+			INFO(bintree);
+			std::vector<std::unique_ptr<nonterminals<char>>> others;
+			string first;
+			for (size_t i = 0; i != 8; ++i) {
+				others.push_back(
+					std::make_unique<nonterminals<char>>());
+				REQUIRE(tgf<char>::from_string(*others.back(),
+					string("start => 'z'.\n")).has_value());
+				nonterminals<char> nts;
+				auto gr = tgf<char>::from_string(nts, src);
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				parser<char> p(g);
+				auto r = p.parse("xy", 2,
+					{ .tree_path = path, .enable_gc = false });
+				REQUIRE(r.found);
+				std::ostringstream os;
+				r.print_ambiguous_nodes(os);
+				if (i == 0) first = os.str();
+				INFO(i);
+				CHECK(os.str() == first);
+			}
+			CHECK(first == "# n trees: 3\n"
+				"# ambiguous nodes:\n"
+				"\t `A` [0,1]\n"
+				"\t\t 0\t `C`[0,1] \n"
+				"\t\t 1\t `D`[0,1] \n"
+				"\t `S` [0,2]\n"
+				"\t\t 0\t `A`[0,1]  `'y'`[1,2] \n"
+				"\t\t 1\t `B`[0,2] \n");
+		}
+	}
+
 	TEST_CASE("bintree_path ignores incr_gen_forest") {
 		nonterminals<char> nts;
 		auto start = nts("start");

@@ -932,4 +932,37 @@ TEST_SUITE("tgf cli: the REPL words parse_file and igrammar") {
 	}
 }
 
+TEST_SUITE("tgf cli: the build shaping of a parse") {
+
+	// True when a parse of @p src, after the REPL command @p cmd, shapes
+	// the tree during the build.
+	static bool shapes_in_build(const string& src, const string& cmd) {
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(opt);
+		REQUIRE(re.load_source("memory", src));
+		if (!cmd.empty()) re.eval(cmd);
+		return re.build_parse_options().build_shaping != nullptr;
+	}
+
+	const string plain = "start => 'a' b.\nb => 'b' | 'c'.\n";
+
+	TEST_CASE("a plain parse shapes the tree during the build") {
+		CHECK(shapes_in_build(plain, ""));
+	}
+
+	TEST_CASE("each reader of the raw tree turns the build shaping off") {
+		CHECK_FALSE(shapes_in_build(plain, "set print-tml-facts true"));
+		CHECK_FALSE(shapes_in_build("@ambiguous b.\n" + plain, ""));
+		CHECK_FALSE(shapes_in_build(plain, "set build-shaping false"));
+	}
+
+	TEST_CASE("a user value true keeps the build shaping") {
+		CHECK(shapes_in_build("@ambiguous b.\n" + plain,
+			"set build-shaping true"));
+	}
+}
+
 #endif // TAU_TEST_HAS_TGF_CLI && PROJECT_SOURCE_DIR
