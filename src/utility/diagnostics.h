@@ -377,6 +377,8 @@ struct report {
 	[[nodiscard]] bool empty() const noexcept;
 	/// True when the report holds an error node.
 	[[nodiscard]] bool has_error() const;
+	/// True when the report holds a warning node.
+	[[nodiscard]] bool has_warning() const;
 
 	/// The integer value of the first attribute @p k on an error node, or
 	/// nullopt when no error node has it. A text, a double or a u64 attr
@@ -514,9 +516,9 @@ private:
 	// Made at its first use, because MSVC allocates an empty unordered_map.
 	string_index dyn_strings_index_;
 	std::vector<int32_t> scope_stack_;
-	// Set by push_tagged when a node with an error tag is added. Lets
-	// has_error() return in O(1). Reset by clear() / reset() / append().
+	// Cache severity presence so both queries take constant time.
 	bool has_error_ = false;
+	bool has_warning_ = false;
 	// a fixed field, so a report records a failed allocation without one
 	bool out_of_memory_ = false;
 	mutable bool out_of_memory_printed_ = false;

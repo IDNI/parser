@@ -53,6 +53,7 @@ set(TAU_PARSER_HEADERS
 	utility/environment.h
 	utility/filesystem.h
 	utility/filesystem.tmpl.h
+	utility/graph.h
 	utility/measure.h
 	utility/memory_map.h
 	utility/memory_map.tmpl.h

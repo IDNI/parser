@@ -125,6 +125,7 @@ set(DOCTESTS
 	program_codes
 	dynamic_grow
 	escapes
+	graph
 	hashing
 	input
 	json
@@ -263,6 +264,7 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	if((N STREQUAL "doctest_highlight"
 			OR N STREQUAL "doctest_char_classes"
+			OR N STREQUAL "doctest_parser"
 			OR N STREQUAL "doctest_json_tree"
 			OR N STREQUAL "doctest_tgf_cli") AND NOT EMSCRIPTEN)
 		target_compile_definitions(${N} PRIVATE
@@ -547,6 +549,45 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	target_compile_definitions(${N} PRIVATE
 		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
+# A specialized binary embeds its grammar text. Here the text is longer than
+# one string literal may be, so the build must still give no warning.
+if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(_long_tgf "${CMAKE_CURRENT_BINARY_DIR}/long_text.tgf")
+	string(REPEAT "# a comment line that makes the grammar text long\n"
+		1500 _long_text)
+	file(WRITE "${_long_tgf}.in" "${_long_text}start => \"a\".\n")
+	# a copy only on a change, so the configure does not run again
+	configure_file("${_long_tgf}.in" "${_long_tgf}" COPYONLY)
+	include(specialize)
+	add_tgf_specialization_for("${_long_tgf}")
+	if(TAU_PARSER_IS_GNU_OR_CLANG)
+		target_compile_options(long_text_grammar PRIVATE
+			"-Werror=overlength-strings")
+	endif()
+	add_test(NAME specialize_long_text
+		COMMAND long_text_grammar parse -e a)
+	# One line longer than a part, with a two-byte character across the
+	# cut at byte 60000: each part of main.cpp must stay valid UTF-8.
+	set(_line_tgf "${CMAKE_CURRENT_BINARY_DIR}/long_line.tgf")
+	string(REPEAT "x" 59998 _line_text)
+	file(WRITE "${_line_tgf}.in"
+		"#${_line_text}é ends the long line\nstart => \"a\".\n")
+	configure_file("${_line_tgf}.in" "${_line_tgf}" COPYONLY)
+	add_tgf_specialization_for("${_line_tgf}")
+	if(TAU_PARSER_IS_GNU_OR_CLANG)
+		target_compile_options(long_line_grammar PRIVATE
+			"-Werror=overlength-strings")
+	endif()
+	add_test(NAME specialize_long_line
+		COMMAND long_line_grammar parse -e a)
+	if(Python3_EXECUTABLE)
+		add_test(NAME specialize_long_line_utf8
+			COMMAND "${Python3_EXECUTABLE}" -c
+				"import sys; open(sys.argv[1], 'rb').read().decode('utf-8')"
+				"${CMAKE_BINARY_DIR}/specialize/long_line_grammar/main.cpp")
+	endif()
 endif()
 
 # Parity between the native tgf and the MinGW build run under wine.
