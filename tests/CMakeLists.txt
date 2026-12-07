@@ -148,6 +148,8 @@ set(DOCTESTS
 	boolean_grammar
 	negation_regression
 	lookahead
+	tiebreak
+	text_position
 	bintree_build
 	parser
 	treemr

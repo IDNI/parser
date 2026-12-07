@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__PARSER_H__
 #include <array>
 #include <concepts>
+#include <exception>
 #include <variant>
 #include <iostream>
 #include <istream>
@@ -1299,6 +1300,9 @@ public:
 		/// Number of input positions known before the parse, or 0 for an
 		/// unbounded stream.
 		size_t known_length() const;
+		/// Number of input positions of a mapped or an in-memory input, or
+		/// 0 for a stream.
+		size_t fixed_length() const;
 		/// The terminal position of the first terminal that the decoder
 		/// gave as invalid input, SIZE_MAX when there is none.
 		size_t invalid_tpos() const;
@@ -1793,6 +1797,12 @@ private:
 	void prepare();
 	bool found(size_t start = SIZE_MAX);
 	error get_error();
+	/// A dense set allocates in its noexcept move, so the chart grows by
+	/// copy and never moves a row.
+	void ensure_chart_rows(size_t rows);
+	/// Replaces the indexes that an exception left without buckets.
+	void reset_indexes();
+	bool indexes_corrupt_ = false;
 	std::vector<container_t> S;
 	/// reused across fixpoint iterations so the item snapshot allocates once
 	std::vector<item> snapshot_ = {};
@@ -1855,6 +1865,14 @@ private:
 	static constexpr uint32_t dead_wait = static_cast<uint32_t>(-1);
 	/// items that wait for a nonterminal, grouped by position
 	std::vector<std::vector<wait_entry>> cache;
+	/// indexes into cache[pos] for each nonterminal, so a completion reads
+	/// only the waiters of its own head
+	ankerl::unordered_dense::map<std::pair<size_t, size_t>,
+		std::vector<uint32_t>> cache_nt;
+	/// the items of cache at the current position, the only position a
+	/// wait enters at; the literal at the dot of an item is the
+	/// nonterminal it waits for, so the item alone keys its entry
+	container_t waiting_;
 	void cache_insert(size_t nt, size_t pos, const item& i);
 	void cache_erase(size_t nt, size_t pos, const item& i);
 
@@ -1876,6 +1894,21 @@ private:
 	static_assert(alignof(cc_index_align_probe) == 64,
 		"the chart index must start on a cache line");
 	alignas(64) cc_index_t sorted_citem, rsorted_citem;
+	/// The tree builders read the index with this, because operator[]
+	/// adds an empty entry for each missing key.
+	static const std::vector<item>& citems(const cc_index_t& index,
+		size_t nt, size_t pos)
+	{
+		static const std::vector<item> none;
+		auto it = index.find({ nt, pos });
+		return it == index.end() ? none : it->second;
+	}
+	/// A debug parse reports the index size after the preprocess and
+	/// again after the tree build, so a test sees a build that grows it.
+	void report_citem_sizes() {
+		report_.info("sorted_citem", {{label::size, sorted_citem.size()}});
+		report_.info("rsorted_citem", {{label::size, rsorted_citem.size()}});
+	}
 
 	/// child scans read the item indexes instead of S
 	bool use_citem_index = false;

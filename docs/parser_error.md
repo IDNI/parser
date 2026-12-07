@@ -14,15 +14,17 @@ Call this if your input wasn't parsed successfully and you want to know more det
 
 ### size_t line
 
-`line` of the error
+`line` of the error, from 1. A line starts after each `\n`, so the `\r` of a `\r\n` end stays on the line
+before.
 
 ### size_t col
 
-`col` is a column of the error
+`col` is a column of the error, from 1. It counts the terminals from the start of the line.
 
 ### std::vector<T> ctxt
 
-Closest matching context. It shows a NUL as `\0` and a byte 0xFF as `\xff`.
+Closest matching context, from the start of the line of the error. It shows a NUL as `\0` and a byte 0xFF as
+`\xff`.
 
 ### T unexp
 

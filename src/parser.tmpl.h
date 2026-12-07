@@ -4,6 +4,7 @@
 #include <climits>
 
 #include "parser.h"
+#include "utility/text_position.h"
 
 #if defined(TAU_PARSER_MEASURE_SCOPES) \
 	|| defined(TAU_PARSER_MEASURE_COUNTERS)
@@ -12,6 +13,8 @@
 
 namespace idni {
 
+// A contract that tests/doctest_tiebreak.cpp pins: the pack whose first
+// child spans least wins, so a right-recursive list splits at each end.
 template <typename PackSet>
 typename PackSet::value_type pick_best_pack(const PackSet& packs) {
 	using pnode = std::remove_cvref_t<
@@ -49,6 +52,17 @@ typename PackSet::value_type pick_best_pack(const PackSet& packs) {
 		return pnode::pack_content_less(*a, *b);
 	});
 }
+
+namespace detail {
+template <typename Cont>
+concept rehashable = requires(Cont& c) { c.rehash(0); };
+// A dense table empties in place, because its move allocates in noexcept.
+template <typename Cont>
+void drop_container(Cont& c) {
+	if constexpr (rehashable<Cont>) c.clear(), c.rehash(0);
+	else { Cont e; std::swap(c, e); }
+}
+} // namespace detail
 
 template <typename C, typename T>
 std::ostream& operator<<(std::ostream& os,
@@ -236,6 +250,11 @@ size_t parser<C, T>::input::known_length() const {
 	return l;
 }
 template <typename C, typename T>
+size_t parser<C, T>::input::fixed_length() const {
+	if (isstream()) return 0;
+	return max_l && max_l < l ? max_l : l;
+}
+template <typename C, typename T>
 size_t parser<C, T>::input::invalid_tpos() const { return bad_tp; }
 template <typename C, typename T>
 size_t parser<C, T>::input::invalid_pos() const { return bad_n; }
@@ -296,7 +315,8 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  report_(std::move(other.report_)),
 	  owned_grammar_(std::move(other.owned_grammar_)), g(other.g),
 	  o(std::move(other.o)), po(std::move(other.po)),
-	  in_(std::move(other.in_)), S(std::move(other.S)),
+	  in_(std::move(other.in_)),
+	  indexes_corrupt_(other.indexes_corrupt_), S(std::move(other.S)),
 	  snapshot_(std::move(other.snapshot_)),
 	  revisit_(std::move(other.revisit_)),
 	  reprocess_epoch_(other.reprocess_epoch_),
@@ -305,9 +325,14 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  possible_nt_(std::move(other.possible_nt_)),
 	  possible_conj_(std::move(other.possible_conj_)),
 	  parked_next_(std::move(other.parked_next_)), pos_(other.pos_),
+	  pos_ch_(other.pos_ch_), pos_at_end_(other.pos_at_end_),
+	  pos_prev_(other.pos_prev_),
+	  empty_memo_(std::move(other.empty_memo_)),
+	  empty_memo_pos_(other.empty_memo_pos_),
 	  cycle_(std::move(other.cycle_)),
 	  fromS(std::move(other.fromS)), need_fromS(other.need_fromS),
-	  cache(std::move(other.cache)),
+	  cache(std::move(other.cache)), cache_nt(std::move(other.cache_nt)),
+	  waiting_(std::move(other.waiting_)),
 	  live_count(std::move(other.live_count)),
 	  live_items(std::move(other.live_items)),
 	  dead_rules(std::move(other.dead_rules)),
@@ -397,6 +422,34 @@ options_repository* parser<C, T>::release_options() {
 	options_repository* repo = options_repo_;
 	unbind_options();
 	return repo;
+}
+
+template <typename C, typename T>
+void parser<C, T>::reset_indexes() {
+	// A copy, because the move of a dense table allocates in noexcept.
+	auto reset = [](auto& c) {
+		const std::decay_t<decltype(c)> empty;
+		c = empty;
+	};
+	reset(groups_), reset(done_nts_), reset(possible_conj_),
+		reset(parked_next_), reset(fromS), reset(cache_nt),
+		reset(waiting_), reset(live_count), reset(live_items),
+		reset(gcready), reset(sorted_citem), reset(rsorted_citem),
+		reset(complete_memo), reset(dyn_child_span), reset(S);
+	snapshot_.clear(), revisit_.clear(), possible_nt_.clear(),
+		cache.clear(), dead_rules.clear(), bin_tnt.clear();
+}
+
+template <typename C, typename T>
+void parser<C, T>::ensure_chart_rows(size_t rows) {
+	if (rows <= S.size()) return;
+	if (rows > S.capacity()) {
+		std::vector<container_t> grown;
+		grown.reserve(std::max(rows, 2 * S.capacity()));
+		for (const container_t& row : S) grown.push_back(row);
+		S.swap(grown);
+	}
+	S.resize(rows);
 }
 
 template <typename C, typename T>
@@ -542,16 +595,17 @@ bool parser<C, T>::gives_children(const std::map<size_t, size_t>& leads,
 // waiting items of one position; the nt id groups them by symbol
 template <typename C, typename T>
 void parser<C, T>::cache_insert(size_t nt, size_t pos, const item& i) {
+	if (!waiting_.insert(i).second) return;
 	if (cache.size() <= pos) cache.resize(pos + 1);
 	auto& v = cache[pos];
-	for (const wait_entry& e : v)
-		if (e.nt == nt && e.it == i) return;
+	cache_nt[{ pos, nt }].push_back(static_cast<uint32_t>(v.size()));
 	v.push_back(wait_entry{ static_cast<uint32_t>(nt), i });
 }
 // Erasing tombstones the entry: moving it would break complete_memo.
 template <typename C, typename T>
 void parser<C, T>::cache_erase(size_t nt, size_t pos, const item& i) {
 	if (pos >= cache.size()) return;
+	waiting_.erase(i);
 	for (wait_entry& e : cache[pos])
 		if (e.nt == nt && e.it == i) { e.nt = dead_wait; return; }
 }
@@ -565,6 +619,14 @@ bool parser<C, T>::divert(const item& x) {
 	// the empty span does not depend on the input
 	if (fresh && x.from == pos_) grp.value = conjuncts_empty_here(x.prod)
 		? conj_value::yes : conj_value::no;
+	// a negated conjunct that matches the span fails it at once, so a
+	// negation open since an early position costs no solver run here
+	if (grp.value == conj_value::unknown && negative(x)) {
+		MC(count(cnt.conjunction_failures);)
+		grp.value = conj_value::no;
+		for (const item& y : grp.items) gc_uncount(y);
+		grp.items.clear();
+	}
 	if (grp.value == conj_value::yes) {
 		DBG(assert(!negative(x));)
 		return false;
@@ -834,11 +896,12 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 	//const container_t& cont = S[i.from];
 	auto smbl = get_nt(i);
 	if (any_conj && smbl.nt()) done_nts_.insert({ smbl.n(), i.from });
-	static const std::vector<wait_entry> no_waiters;
-	const std::vector<wait_entry>& vec = i.from < cache.size()
-		? cache[i.from] : no_waiters;
+	auto bucket = cache_nt.find({ i.from, smbl.n() });
+	if (bucket == cache_nt.end()) return;
+	const std::vector<wait_entry>& vec = cache[i.from];
+	const std::vector<uint32_t>& waiters = bucket->second;
 	// per-item memoization: only iterate wait entries new since last call
-	const size_t cur_size = vec.size();
+	const size_t cur_size = waiters.size();
 	size_t& last_idx = complete_memo[i];
 	if (last_idx >= cur_size) return;
 	const size_t start_idx = last_idx;
@@ -851,8 +914,8 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 	bool smbl_is_dyn_child = !o.dynamic_grow_nts.empty() && smbl.nt() &&
 		dyn_child_ids.count(smbl.n());
 	for (size_t k = start_idx; k < cur_size; k++) {
-		const wait_entry& we = vec[k];
-		if (we.nt == dead_wait || we.nt != smbl.n()) continue;
+		const wait_entry& we = vec[waiters[k]];
+		if (we.nt == dead_wait) continue;
 		const auto* it = &we.it;
 		if (n_literals(*it) <= it->dot) continue;
 		// gc may have evicted the predictor from S
@@ -1029,7 +1092,7 @@ void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
 	// the terminal is scanned and new item j comes next, so the previous
 	// item i can be marked for gc.
 	if (po.enable_gc) gcready.insert(i);
-	if (j.set >= S.size()) S.resize(j.set + 1);
+	ensure_chart_rows(j.set + 1);
 	DBGP(print(std::cout << " +  adding from scan into S[" << j.set <<
 		"]: \t", j) << std::endl;)
 	// a completed conjunct waits for its group, and its count keeps its
@@ -1083,7 +1146,7 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 	item k(n, p, 0, n - (zero_width ? 0 : 1), 1); // complete char functions's char
 	DBGP(print(std::cout << " +  adding from cc scan into S[" << k.set <<
 		"] \t", k) << "\n";)
-	if (S.size() <= k.set) S.resize(k.set + 1);
+	ensure_chart_rows(k.set + 1);
 	S[k.set].insert(k);
 	if (need_fromS) {
 		MC(count(cnt.fromS_writes);)
@@ -1197,6 +1260,18 @@ parser<C, T>::result parser<C, T>::_parse() {
 		po = o.parse_opts;
 		return r;
 	}
+	// An exception can leave a dense index without buckets, so the next
+	// parse replaces the indexes first.
+	if (indexes_corrupt_) reset_indexes(), indexes_corrupt_ = false;
+	struct unwind_mark {
+		parser& p;
+		const int pending = std::uncaught_exceptions();
+		~unwind_mark() {
+			if (std::uncaught_exceptions() <= pending) return;
+			p.indexes_corrupt_ = true;
+			p.po = p.o.parse_opts;
+		}
+	} mark{ *this };
 	std::optional<idni::diagnostics::report::scope_guard> parse_scope;
 	// The nodes of an input error stay, so a failing file open survives
 	// into the report of the parse it failed.
@@ -1257,7 +1332,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 	S.clear(), snapshot_.clear(), fromS.clear(),
 		bin_tnt.clear(), live_count.clear(), live_items.clear(),
 		dead_rules.clear(),
-		cache.clear(), gcready.clear(), sorted_citem.clear(),
+		cache.clear(), cache_nt.clear(), waiting_.clear(),
+		gcready.clear(), sorted_citem.clear(),
 		rsorted_citem.clear(), complete_memo.clear(),
 		dyn_child_span.clear(), groups_.clear(), done_nts_.clear(),
 		parked_next_.clear(), empty_memo_.clear();
@@ -1272,7 +1348,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 			dyn_child_ids.insert(ch);
 	//pnode::nid().clear();
 	tid = 0;
-	S.resize(1);
+	// A long input grows the chart by copy past this size, so an early
+	// parse error does not reserve a chart for the whole input.
+	constexpr size_t reserved_rows_max = size_t{1} << 20;
+	S.reserve(std::min(in_->fixed_length() + 2, reserved_rows_max));
+	ensure_chart_rows(1);
 	start_lit = po.start != SIZE_MAX ? g.nt(po.start)
 						: g.start_literal();
 	container_t t, c;
@@ -1290,7 +1370,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		ch = in_->tcur(), n = in_->tpos();
 		const bool at_end = in_->teof();
 		if (n > max_item_pos) { too_long = true; break; }
-		if (n >= S.size()) S.resize(n + 1);
+		ensure_chart_rows(n + 1);
 		if (debug && debug_at.second > 0) debug =
 			debug_at.first <= n && n <= debug_at.second;
 		DBGP(std::cout << "\n" << TC.RED() << "=================="
@@ -1308,7 +1388,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		// a lookbehind reads the character of the previous position
 		pos_prev_ = n && n == pos_ + 1 ? pos_ch_
 			: n ? in_->tat(n - 1) : static_cast<T>(0);
-		pos_ = n, groups_.clear(), done_nts_.clear();
+		pos_ = n, groups_.clear(), done_nts_.clear(), waiting_.clear();
 		pos_ch_ = ch, pos_at_end_ = at_end;
 		for (const item& x : parked_next_) t.insert(x);
 		parked_next_.clear();
@@ -1567,9 +1647,10 @@ parser<C, T>::result parser<C, T>::_parse() {
 // fragment the heap under the tree allocations.
 template <typename C, typename T>
 void parser<C, T>::release_recognition() {
-	auto drop = [](auto& c) { std::decay_t<decltype(c)> e; std::swap(c, e); };
+	auto drop = [](auto& c) { detail::drop_container(c); };
 	drop(snapshot_), drop(revisit_), drop(fromS),
-	drop(cache), drop(live_count), drop(live_items), drop(dead_rules),
+	drop(cache), drop(cache_nt), drop(waiting_), drop(live_count),
+	drop(live_items), drop(dead_rules),
 	drop(gcready), drop(complete_memo), drop(dyn_child_span), drop(groups_),
 	drop(done_nts_), drop(possible_nt_), drop(possible_conj_),
 	drop(parked_next_);
@@ -1579,7 +1660,7 @@ void parser<C, T>::release_recognition() {
 // staying in the parser until the next parse.
 template <typename C, typename T>
 void parser<C, T>::release_chart() {
-	auto drop = [](auto& c) { std::decay_t<decltype(c)> e; std::swap(c, e); };
+	auto drop = [](auto& c) { detail::drop_container(c); };
 	drop(S), drop(bin_tnt), drop(sorted_citem), drop(rsorted_citem);
 }
 template <typename C, typename T>
@@ -1904,11 +1985,10 @@ void parser<C, T>::locate(error& err) {
 		err.invalid_input = true, err.input_pos = in.invalid_pos();
 	err.line = 1;
 	if (err.loc != SIZE_MAX) {
-		size_t line_loc = 0;
-		for (size_t j = 0; j != err.loc; ++j)
-			if (in.tat(j) == (T)'\n') err.line++, line_loc = j;
-		err.col = err.loc - line_loc + 1;
-		err.ctxt = near_ctxt(line_loc, err.loc + 1);
+		const text_position at = position_at(
+			[&in](size_t j) { return in.tat(j); }, err.loc);
+		err.line = at.line, err.col = at.col;
+		err.ctxt = near_ctxt(at.line_start, err.loc + 1);
 	} else
 		err.ctxt = near_ctxt(0, 0);
 }
@@ -1981,8 +2061,11 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	use_citem_index = o.binarize;
 	if (use_citem_index) {
 		int preprocess_count = do_preprocess();
-		if (opts.debug) report_.info(messages::preprocess,
-			{{label::size, preprocess_count}});
+		if (opts.debug) {
+			report_.info(messages::preprocess,
+				{{label::size, preprocess_count}});
+			report_citem_sizes();
+		}
 	}
 
 	auto check_allowed = [this](const pnode& n) {
@@ -2033,7 +2116,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		const bool temp = use_citem_index
 			&& g.nts.get(nt).starts_with(bin_prefix);
 		if (temp)
-			for (const item& cur : sorted_citem[{ nt, from }])
+			for (const item& cur : citems(sorted_citem, nt, from))
 				if (cur.set == set) bin_items.push_back(cur);
 		const auto& cands = temp ? bin_items : S[set].values();
 		const auto leads = any_conj ? lead_conjuncts(cands, nt, from, set)
@@ -2261,6 +2344,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 
 	tref ret = report_.step(opts.measure_scopes && opts.measure_forest,
 		label::build_bintree, [&] { return build(root); });
+	if (opts.debug && use_citem_index) report_citem_sizes();
 
 	return ret;
 }
@@ -2284,12 +2368,12 @@ bool parser<C, T>::init_forest(pforest& f, const lit<C, T>& start_lit,
 	int preprocess_count = do_preprocess();
 	if (opts.debug) {
 		report_.info(messages::preprocess, {{label::size, preprocess_count}});
-		report_.info("sorted_citem", {{label::size, sorted_citem.size()}});
-		report_.info("rsorted_citem", {{label::size, rsorted_citem.size()}});
+		report_citem_sizes();
 	}
 
 	ret = report_.step(opts.measure_scopes && opts.measure_forest,
 		label::build_forest, [&] { return build_forest(f, root); });
+	if (opts.debug) report_citem_sizes();
 	// f.print_data(std::cout) << "\n";
 
 	return ret;
@@ -2329,7 +2413,7 @@ void parser<C, T>::sbl_chd_forest(const item& eitem,
 			curchd.resize(lastpos);
 		};
 		if (use_citem_index) {
-			for (auto& v : rsorted_citem[{ nxtlit.n(), xto }])
+			for (auto& v : citems(rsorted_citem, nxtlit.n(), xto))
 				try_item(v);
 		} else if (xto < S.size()) {
 			for (auto& v : S[xto])
@@ -2354,7 +2438,8 @@ bool parser<C, T>::binarize_comb(const item& eitem,
 		else return false;
 		rcomb.emplace_back(rightlit, std::array<size_t, 2>{ rfrom, rto });
 	} else {
-		auto &rightit = rsorted_citem[{ rightlit.n(), eitem.set }];
+		const auto& rightit = citems(rsorted_citem, rightlit.n(),
+			eitem.set);
 		for (auto& it : rightit) {
 			if (eitem.from <= it.from)
 				rcomb.emplace_back(rightlit,
@@ -2370,7 +2455,8 @@ bool parser<C, T>::binarize_comb(const item& eitem,
 		auto tnt = bin_tnt.find(v);
 		if (tnt == bin_tnt.end()) return false;
 		const lit<C, T>& leftlit = tnt->second;
-		auto &leftit = sorted_citem[{ leftlit.n(), eitem.from }];
+		const auto& leftit = citems(sorted_citem, leftlit.n(),
+			eitem.from);
 		// doing left right optimization
 		for (auto& it : leftit) for (auto& rit : rcomb) {
 			if (it.set == rit.second[0])
@@ -2394,7 +2480,7 @@ bool parser<C, T>::binarize_comb(const item& eitem,
 						{ lfrom, lto }), rit });
 		}
 		else {
-			auto &leftit = sorted_citem[{ l.n(), eitem.from }];
+			const auto& leftit = citems(sorted_citem, l.n(), eitem.from);
 			for (auto& it : leftit) for (auto& rit : rcomb) {
 				if (it.set == rit.second[0])
 					ambset.insert({ pnode(l,
@@ -2498,7 +2584,8 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 			&& !g.is_lookahead_fn(root.first.n());
 		bool fallback = false;
 		if (!recipe && cc_free) {
-			auto &ccset = sorted_citem[{ root.first.n(), root.second[0] }];
+			const auto& ccset = citems(sorted_citem, root.first.n(),
+				root.second[0]);
 			bool has = false;
 			for (auto& cur : ccset)
 				if (cur.set == root.second[1]) { has = true; break; }
@@ -2516,7 +2603,8 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 			snodes.insert(root);
 			f[root] = ambset;
 		} else {
-			auto &nxtset = sorted_citem[{ root.first.n(), root.second[0] }];
+			const auto& nxtset = citems(sorted_citem, root.first.n(),
+				root.second[0]);
 			const auto leads = any_conj ? lead_conjuncts(nxtset,
 				root.first.n(), root.second[0], root.second[1])
 				: std::map<size_t, size_t>{};
@@ -2569,43 +2657,8 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 
 			// resolve ambiguity if WITHIN production, where same production with same symbols
 			// of different individual span
-			// iterator views of the set: the pack index is a container
-			// subscript for [k] and a signed difference for std::next, so
-			// only an iterator keeps both free of a sign conversion
-			std::vector<typename pnodes_set::const_iterator> cand;
-			for (auto it = ambset.begin(); it != ambset.end(); ++it)
-				cand.push_back(it);
-			// smallest node count in ambset
-			size_t maxk = cand.empty() ? 0 : cand.front()->size();
-			for (auto it : cand)
-				if (it->size() < maxk) maxk = it->size();
-
-
-			//choose the one with the first smallest span from upto size of
-			// smallest set in ambset
-			size_t k = 0;
-			std::vector<typename pnodes_set::const_iterator> gi;
-			do {
-				gi.clear();
-				size_t gspan = SIZE_MAX;
-				for (auto it : cand) {
-					const pnode& n = (*it)[k];
-					size_t span = n.second[1] - n.second[0];
-					if (gspan == span) gi.push_back(it);
-					if (gspan > span) gspan = span,
-							gi.clear(), gi.push_back(it);
-				}
-				cand = gi;
-			}
-			while(++k < maxk && gi.size() > 1);
-
 			cambset.clear();
-			// the set orders by hash, so a tie takes the least pack by content
-			if (gi.size()) cambset.insert(**std::ranges::min_element(gi,
-				[](auto a, auto b) {
-					return pnode::pack_content_less(*a, *b);
-				}));
-			else if (ambset.size()) cambset.insert(*ambset.begin());
+			if (ambset.size()) cambset.insert(pick_best_pack(ambset));
 
 		//std::cout <<" camb "<< cambset.size() << std::endl;
 			if (snodes.size()) {
