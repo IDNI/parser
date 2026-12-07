@@ -445,6 +445,26 @@ TEST_CASE("connect: an unknown host gives the resolve error") {
 	CHECK(text.find("no-such-host.invalid") != std::string::npos);
 }
 
+TEST_CASE("connect: the FTXUI REPL path turns tree-lock on before the session") {
+	const connect_target nowhere{ .kind = line_transport_kind::tcp,
+		.host = "no-such-host.invalid", .port = 4101 };
+	for (bool json : { false, true }) {
+		CAPTURE(json);
+		options_repository repo;
+		options_scope scope(repo);
+		tree_store_lock = false;
+		tgf_connect_options opt;
+		opt.client = client_of(nowhere);
+		opt.client.json = json;
+		opt.client.legacy_repl = false;
+		// the session fails, so the lock comes before it
+		CHECK(tgf_connect_run(opt).report().has_error());
+		CHECK(tree_store_lock == !json);
+		if (!json) CHECK(repo.get<bool>("tree-lock"));
+		tree_store_lock = false;
+	}
+}
+
 TEST_CASE("connect: an address argument with --port is an error") {
 	tgf_serve_test::child_process proc;
 	REQUIRE(proc.start(tgf_serve_test::tgf_binary_path(), {
