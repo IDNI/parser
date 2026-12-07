@@ -646,6 +646,48 @@ repl_eval_widget<evaluator_t>::repl_eval_widget(evaluator_t& evaluator,
 	: evaluator_(evaluator), restore_(std::move(restore)) {}
 
 template <typename evaluator_t>
+repl_eval_widget<evaluator_t>::~repl_eval_widget() {
+	stop_worker();
+}
+
+template <typename evaluator_t>
+void repl_eval_widget<evaluator_t>::worker_loop() {
+	for (;;) {
+		std::function<void()> job;
+		{
+			std::unique_lock<std::mutex> lock(eval_mutex_);
+			eval_cv_.wait(lock,
+				[this] { return eval_queued_ || worker_exit_; });
+			if (!eval_queued_) return;
+			eval_queued_ = false;
+			job = std::move(eval_job_);
+		}
+		job();
+		{
+			std::lock_guard<std::mutex> lock(eval_mutex_);
+			eval_busy_ = false;
+		}
+		eval_cv_.notify_all();
+	}
+}
+
+template <typename evaluator_t>
+void repl_eval_widget<evaluator_t>::wait_eval() {
+	std::unique_lock<std::mutex> lock(eval_mutex_);
+	eval_cv_.wait(lock, [this] { return !eval_busy_; });
+}
+
+template <typename evaluator_t>
+void repl_eval_widget<evaluator_t>::stop_worker() {
+	{
+		std::lock_guard<std::mutex> lock(eval_mutex_);
+		worker_exit_ = true;
+	}
+	eval_cv_.notify_all();
+	if (worker_.joinable()) worker_.join();
+}
+
+template <typename evaluator_t>
 bool repl_eval_widget<evaluator_t>::active() const {
 	return active_.load(std::memory_order_relaxed);
 }
@@ -705,7 +747,7 @@ void repl_eval_widget<evaluator_t>::start(ftxui::ScreenInteractive* screen,
 	});
 	// the evaluator reads and sets the options of the thread that runs
 	// the REPL, which waits for the worker and leaves them alone meanwhile
-	worker_ = std::thread([this, repo = &idni::options()] {
+	auto job = [this, repo = &idni::options()] {
 		options_scope scope(*repo);
 		out_tsb_->set_routed_thread(std::this_thread::get_id());
 		err_tsb_->set_routed_thread(std::this_thread::get_id());
@@ -715,7 +757,18 @@ void repl_eval_widget<evaluator_t>::start(ftxui::ScreenInteractive* screen,
 		result_ = ran.has_value() ? ran.value() : 0;
 		done_.store(true, std::memory_order_release);
 		post_event(screen_);
-	});
+	};
+	{
+		std::lock_guard<std::mutex> lock(eval_mutex_);
+		eval_job_ = std::move(job);
+		eval_queued_ = true;
+		eval_busy_ = true;
+		// a run of the REPL after shutdown() starts a new worker
+		if (!worker_.joinable()) worker_exit_ = false;
+	}
+	if (!worker_.joinable())
+		worker_ = std::thread([this] { worker_loop(); });
+	eval_cv_.notify_all();
 }
 
 template <typename evaluator_t>
@@ -733,7 +786,7 @@ template <typename evaluator_t>
 void repl_eval_widget<evaluator_t>::finish() {
 	ticker_running_.store(false, std::memory_order_relaxed);
 	if (ticker_.joinable()) ticker_.join();
-	if (worker_.joinable()) worker_.join();
+	wait_eval();
 	drain_output(true);
 	std::cout.rdbuf(saved_cout_buf_);
 	std::cerr.rdbuf(saved_cerr_buf_);
@@ -865,10 +918,15 @@ void repl_eval_widget<evaluator_t>::shutdown() {
 	}
 	// the command that runs now ends with the loop
 	stop_requested_.store(true, std::memory_order_relaxed);
-	if (!worker_.joinable() && !ticker_.joinable()) return;
+	bool busy;
+	{
+		std::lock_guard<std::mutex> lock(eval_mutex_);
+		busy = eval_busy_;
+	}
+	if (!busy && !ticker_.joinable()) return stop_worker();
 	ticker_running_.store(false, std::memory_order_relaxed);
 	if (ticker_.joinable()) ticker_.join();
-	if (worker_.joinable()) worker_.join();
+	stop_worker();
 	drain_output(true);
 	if (saved_cout_buf_) std::cout.rdbuf(saved_cout_buf_);
 	if (saved_cerr_buf_) std::cerr.rdbuf(saved_cerr_buf_);

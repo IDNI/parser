@@ -2,6 +2,7 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -21,6 +22,7 @@
 
 #include "utility/diagnostics.h"
 #include "utility/repl_ftxui.h"
+#include "utility/tree.h"
 #include "secret_pages_test.h"
 
 using namespace std::chrono_literals;
@@ -72,6 +74,7 @@ struct slow_evaluator {
 	idni::repl_front* front = nullptr;
 	// the number of the question, so a test tells two equal answers apart
 	int asks = 0;
+	int thread_evals = 0;
 	key_injector* injector = nullptr;
 
 	void reprompt() {
@@ -155,6 +158,15 @@ struct slow_evaluator {
 			}
 			std::cout << (step < 100 ? "loop stopped" : "loop done")
 				<< "\n";
+			result = 0;
+		} else if (text == "thread") {
+			// the check of thread_instance(); a reused thread id hides a new
+			// thread from it, but not from a thread_local
+			assert(idni::thread_use_ok());
+			thread_local bool seen = false;
+			std::cout << "thread: " << (thread_evals++ == 0 ? "first"
+				: seen ? "same" : "new") << "\n";
+			seen = true;
 			result = 0;
 		} else if (text == "check") {
 			std::cout << "stop: " << stop_text() << "\n";
