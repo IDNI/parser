@@ -92,6 +92,10 @@ bool is_valid_codepoint(char32_t cp);
  * if it is a part of a multibyte codepoint
  */
 bool is_mb_codepoint(utf8char ch, uint8_t p = 0);
+/// The length of the UTF-8 sequence that @p lead starts: 1 for ASCII and
+/// for a byte that starts no sequence, else 2 to 4. Only 0xC2 to 0xF4 start
+/// a longer sequence, so a reader of that many bytes skips one bad byte only.
+size_t utf8_sequence_length(utf8char lead);
 /**
  * convert const utf8char* sequence s of 1-4 utf8 code units into codepoint &ch
  * @param s string of unsigned chars containing utf8 text

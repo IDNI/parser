@@ -83,6 +83,10 @@ inline ::idni::grammar<char_type, terminal_type>::options
 			111
 		},
 		.inline_char_classes = true
+	},
+	.highlights = {
+		{ "keyword", { "*_cmd", "*_sym", "statement", "option_name", "help_arg" } },
+		{ "string", { "quoted_string", "unescaped_s", "escaped_s", "filename" } }
 	}
 };
 }

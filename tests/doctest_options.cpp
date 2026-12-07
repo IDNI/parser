@@ -691,6 +691,42 @@ TEST_CASE("a stored value wins over the command default") {
 	CHECK(!repo.get<bool>("echo"));
 }
 
+TEST_CASE("a command default goes into a bound field") {
+	options_repository repo;
+	REQUIRE(repo.declare(echo_set()).has_value());
+	bool echo = false;
+	REQUIRE(repo.bind("echo", echo).has_value());
+	argv_of run{ "tool", "run" };
+	REQUIRE(repo.parse_args(run.argc(), run.argv()).has_value());
+	CHECK(echo);
+	echo = false;
+	argv_of show{ "tool", "show" };
+	REQUIRE(repo.parse_args(show.argc(), show.argv()).has_value());
+	CHECK(!echo);
+	argv_of given{ "tool", "run", "-e", "false" };
+	REQUIRE(repo.parse_args(given.argc(), given.argv()).has_value());
+	CHECK(!echo);
+	ostringstream help;
+	repo.help(help, "run");
+	CHECK(contains(help.str(), "echo the input (default: true)"));
+	repo.unbind("echo");
+}
+
+TEST_CASE("a reset gives the command default to the next run") {
+	options_repository repo;
+	REQUIRE(repo.declare(echo_set()).has_value());
+	bool echo = true;
+	REQUIRE(repo.bind("echo", echo).has_value());
+	argv_of first{ "tool", "run", "-e", "false" };
+	REQUIRE(repo.parse_args(first.argc(), first.argv()).has_value());
+	CHECK(!echo);
+	repo.reset("");
+	argv_of second{ "tool", "run" };
+	REQUIRE(repo.parse_args(second.argc(), second.argv()).has_value());
+	CHECK(echo);
+	repo.unbind("echo");
+}
+
 TEST_CASE("the help of a command shows its default") {
 	options_repository repo;
 	REQUIRE(repo.declare(echo_set()).has_value());

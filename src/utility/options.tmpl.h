@@ -791,6 +791,16 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 		r.merge(store_given(i, v));
 		out.values.emplace_back(cat.specs[i].name, std::move(v));
 	}
+	// a field binds before argv names the command, so the default of the
+	// command goes into the field now
+	for (std::size_t i = 0; i < cat.specs.size(); ++i) {
+		if (!bindings_[i] || given_[i]) continue;
+		for (const auto& sf : cat.specs[i].surfaces)
+			if (sf.command == command_ && sf.fallback) {
+				r.merge(store(i, option_value(*sf.fallback)));
+				break;
+			}
+	}
 	return r.with_value(std::move(out));
 }
 
@@ -829,12 +839,11 @@ inline void options_repository::help(std::ostream& os,
 			os << "\t" << o.help;
 			// the declared default: --help is set while the help prints
 			const option_value* declared = &o.fallback;
-			if (!bindings_[i])
-				for (const auto& surf : o.surfaces)
-					if (surf.command == cmd && surf.fallback) {
-						declared = &*surf.fallback;
-						break;
-					}
+			for (const auto& surf : o.surfaces)
+				if (surf.command == cmd && surf.fallback) {
+					declared = &*surf.fallback;
+					break;
+				}
 			const std::string def = detail::format_value(*declared);
 			if (!def.empty()) os << " (default: " << def << ")";
 			os << "\n";

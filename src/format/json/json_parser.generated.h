@@ -89,6 +89,12 @@ inline ::idni::grammar<char_type, terminal_type>::options
 	.enabled_guards = {
 		"standard"
 	},
+	.highlights = {
+		{ "keyword", { "true_sym", "false_sym", "null_sym", "nonfinite", "start" } },
+		{ "type", { "value", "arr", "object", "object_pair", "values" } },
+		{ "string", { "str", "q_str", "escaped", "unescaped" } },
+		{ "number", { "number", "digit", "integral", "fractional", "exponent", "zero", "nonzerodigit", "nzintegral", "xdigit", "ascii_digit", "ascii_xdigit" } }
+	},
 	.variants = {
 		{ "nonfinite", { "nonfinite" } },
 		{ "standard", { "standard" } }
