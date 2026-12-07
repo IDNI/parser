@@ -251,8 +251,8 @@ inline idni::prods<char_type, terminal_type>& productions() {
 	p(NT(42), (T(24)));
 //G61:  __N_1(56)            => '\x7f'.
 	p(NT(56), (T(25)));
-//G62:  __E_unescaped_13(42) => ~( __N_1(56) ) & ascii(3) & cntrl(5).	 # conjunctive
-	p(NT(42), ~(NT(56)) & (NT(3)) & (NT(5)));
+//G62:  __E_unescaped_13(42) => cntrl(5) & ascii(3) & ~( __N_1(56) ).	 # conjunctive
+	p(NT(42), (NT(5)) & (NT(3)) & ~(NT(56)));
 //G63:  __N_2(57)            => __E_unescaped_13(42).
 	p(NT(57), (NT(42)));
 //G64:  unescaped(39)        => any(2) & ~( __N_2(57) ).	 # conjunctive
@@ -281,8 +281,8 @@ inline idni::prods<char_type, terminal_type>& productions() {
 	p(NT(40), (NT(43)+NT(44)));
 //G76:  uni_cp(45)           => 'u' ascii_xdigit(46) ascii_xdigit(46) ascii_xdigit(46) ascii_xdigit(46).
 	p(NT(45), (T(7)+NT(46)+NT(46)+NT(46)+NT(46)));
-//G77:  ascii_xdigit(46)     => ascii(3) & xdigit(4).	 # conjunctive
-	p(NT(46), (NT(3)) & (NT(4)));
+//G77:  ascii_xdigit(46)     => xdigit(4) & ascii(3).	 # conjunctive
+	p(NT(46), (NT(4)) & (NT(3)));
 //G78:  __E_arr_15(47)       => values(48) _(7).
 	p(NT(47), (NT(48)+NT(7)));
 //G79:  __E_arr_15(47)       => null.

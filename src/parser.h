@@ -176,7 +176,25 @@ struct lits : public std::vector<lit<C, T>> {
 	 * does not match the input.
 	 */
 	bool neg = false;
+	/// Place of the conjunct in its conjunction in the grammar text. A
+	/// conjs set orders its conjuncts by value, so this keeps the text
+	/// order. It is not part of the comparison.
+	size_t ord = 0;
 };
+// a negated conjunct differs from its positive form, so a conjs set keeps
+// both and simplify() finds the contradiction
+template <typename C, typename T>
+bool operator<(const lits<C, T>& x, const lits<C, T>& y) {
+	using base = std::vector<lit<C, T>>;
+	const base& a = x, & b = y;
+	return a < b || (a == b && x.neg < y.neg);
+}
+template <typename C, typename T>
+bool operator==(const lits<C, T>& x, const lits<C, T>& y) {
+	using base = std::vector<lit<C, T>>;
+	return x.neg == y.neg
+		&& static_cast<const base&>(x) == static_cast<const base&>(y);
+}
 template <typename C = char, typename T = C>
 using conjs = std::set<lits<C, T>>; /// conjunctions of literals
 template <typename C = char, typename T = C>
@@ -1710,10 +1728,14 @@ private:
 	void cache_insert(size_t nt, size_t pos, const item& i);
 	void cache_erase(size_t nt, size_t pos, const item& i);
 
-	/// refcounter for the earley item
-	/// default value is 0, which means it can be garbaged
-	/// non-zero implies, its not to be collected
-	std::map<item, int_t> refi;
+	/// gc: a rule key is the head nonterminal id and the start position
+	using rule_key = std::pair<size_t, size_t>;
+	/// gc: the items of each rule that can still advance or still complete
+	/// a waiting item. A rule with none left frees its waiting items.
+	ankerl::unordered_dense::map<rule_key, size_t> live_count;
+	container_t live_items;
+	/// rules whose count fell to zero, checked at the end of a position
+	std::vector<rule_key> dead_rules;
 	/// items ready for collection
 	container_t gcready;
 	/// The tree builders scan these indexes by (nt, position) in their hot
@@ -1840,7 +1862,9 @@ private:
 	lit<C, T> get_nt(const item& i) const;
 	std::basic_string<C> get_fresh_tnt();
 	std::vector<item> back_track(const item& obj);
-	void remove_item(const item& i);
+	void gc_count(const item& i);
+	void gc_uncount(const item& i);
+	void gc_free_dead_rules();
 	// parsing
 	result _parse();
 	std::pair<container_iter, bool> add(container_t& t, const item& i);
@@ -1872,6 +1896,16 @@ private:
 	void confirm_dynamic_parent(const item& x);
 	bool completed(const item& i) const;
 	bool negative(const item& i) const;
+	/// For each conjunctive production among the completed @p items of
+	/// one node, the first positive conjunct in grammar order. Only that
+	/// conjunct gives the node its children. The others are checks.
+	template <typename R>
+	std::map<size_t, size_t> lead_conjuncts(const R& items, size_t nt,
+		size_t from, size_t set) const;
+	/// False for a conjunct of a production in @p leads that is not its
+	/// lead conjunct.
+	bool gives_children(const std::map<size_t, size_t>& leads,
+		const item& i) const;
 	/// returns number of literals for a given item
 	size_t n_literals(const item& i) const;
 	std::pair<item, bool> get_conj(size_t set, size_t prod, size_t con)

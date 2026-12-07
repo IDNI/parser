@@ -1,0 +1,40 @@
+# Conjunctions whose conjuncts all match the same text. The parse keeps
+# every alternative, so a conjunction must not show as an ambiguity.
+@disable disambiguation.
+start => one 'b' | two | neg | ng | hu | cy.
+one   => a & c.
+two   => p & q & ~r.
+a     => 'a'.
+c     => 'a'.
+p     => "cd".
+q     => 'c' 'd'.
+r     => "dd".
+# `nt` needs `nn` and `nu` needs `~nn`, so only one of them matches.
+neg   => nt | nu.
+nt    => nd & nn.
+nu    => nd & ~nn.
+nn    => nd & ~nc.
+nd    => nc | "int".
+nc    => "const".
+# `ng` needs `~gn` and `gn` needs `~gk`, and `gk` completes later.
+ng    => gd & ~gn.
+gn    => gd & ~gk.
+gk    => gkk.
+gkk   => gc & ge.
+ge    => "short".
+gd    => gc | "long".
+gc    => "short".
+# A chain of three negations.
+hu    => hd & ~hn.
+hn    => hd & ~hk.
+hk    => hd & ~hm.
+hm    => hmm.
+hmm   => hc & he.
+he    => "on".
+hd    => hc | "off".
+hc    => "on".
+# A negation cycle has no order, so both groups fail.
+cy    => ca | cb.
+ca    => cd & ~cb.
+cb    => cd & ~ca.
+cd    => "x".
