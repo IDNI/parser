@@ -14,6 +14,7 @@
 #include "parser_strings.h"
 #include "utility/diagnostics.h"
 #include "utility/repl_run.h"
+#include "utility/tree_options.h"
 
 namespace idni {
 
@@ -35,6 +36,13 @@ diagnostics::result<int> tgf_connect_run(const tgf_connect_options& opt) {
 		if (!res.report().has_error()) res.emplace(code);
 		return std::move(res);
 	};
+	// The session parses JSON on this thread, and the FTXUI REPL evaluates
+	// on its worker, a second thread of the tree store.
+	if (!opt.client.json && !opt.client.legacy_repl) {
+		auto& repo = idni::options();
+		if (!res.merge_ok(bind_tree_options(repo))) return res;
+		repo.set<bool>("tree-lock", true);
+	}
 	if (!re.open_session(opt.client)) {
 		res.report().append(re.take_report());
 		return res;

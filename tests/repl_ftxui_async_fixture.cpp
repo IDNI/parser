@@ -19,6 +19,7 @@
 #include <unistd.h>
 #endif
 
+#include "format/json/json.h"
 #include "utility/diagnostics.h"
 #include "utility/repl_ftxui.h"
 #include "utility/tree.h"
@@ -215,6 +216,16 @@ int main(int argc, char** argv) {
 	if (argc > 1 && std::string(argv[1]) == "--background-drop")
 		return drop_in_background();
 #endif
+	// --parse-first parses as tgf connect does before its REPL, and
+	// --tree-lock turns the lock on as tgf connect does
+	for (int i = 1; i < argc; ++i)
+		if (std::string(argv[i]) == "--tree-lock")
+			idni::tree_store_lock = true;
+	for (int i = 1; i < argc; ++i)
+		if (std::string(argv[i]) == "--parse-first"
+				&& !idni::format::json::tree::get(
+					std::string_view("{\"hello\": 1}")).has_value())
+			return 1;
 	slow_evaluator evaluator;
 	if (argc > 1 && std::string(argv[1]) == "--plain") {
 		idni::repl<slow_evaluator> repl(evaluator, "test> ", {});
