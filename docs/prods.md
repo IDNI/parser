@@ -122,3 +122,18 @@ This operator enables to compare `prods` to a literal `l`. This is usable when `
 prods nl('\n');
 // nl == lit('\n')
 ```
+
+## free functions
+
+### prods<C, T> ahead(const prods<C, T>& x), not_ahead(const prods<C, T>& x), behind(const prods<C, T>& x), not_behind(const prods<C, T>& x);
+
+These functions make the single literal of `x` a lookahead or a lookbehind. They are the forms `>X`, `!>X`, `<X` and `<!X` of TGF. The literal must match exactly one character, and the result must be the one conjunct of its own production.
+
+```
+nonterminals<char> nts;
+prods<char> ps, start(nts("start")), alnum(nts("alnum")), nb(nts("nb"));
+auto cc = predefined_char_classes<char>({ "alnum" }, nts);
+ps(nb, not_behind(alnum));
+ps(start, prods<char>('-') + nb + alnum);
+// "-a" parses: the character before 'a' is '-', which is not alnum
+```

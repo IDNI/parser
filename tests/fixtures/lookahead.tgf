@@ -1,0 +1,23 @@
+# Word boundaries of C++ keywords with a one-character lookahead.
+@use char class alnum, alpha, space, eof, any.
+start     => decl | scoped | ptr.
+word_char => alnum | '_'.
+_         => space*.
+decl      => "const" !>word_char _ "int" !>word_char.
+scoped    => "const" _ "::" _ ident.
+ptr       => "int" !>word_char _ '*' _ ident.
+ident     => (alpha | '_') word_char*.
+# a keyword at the end of the input
+kw_end    => "const" !>word_char.
+# a keyword before a letter
+kw_alpha  => "const" >alpha alpha.
+# a lookbehind at the start of the input and after a word
+lb_start  => <!word_char "x".
+lb_word   => "x" <word_char ';'.
+lb_none   => <word_char "x".
+# a lookaround of a range, of a rule of ranges and of a group with a range
+hexd      => '0'..'9' | 'a'..'f'.
+rg_ahead  => "q" >'a'..'z' any | "r" >'a'..'z'.
+rg_nahead => "q" !>hexd any | "r" !>hexd.
+rg_behind => any <('a'..'z' | '_') "q" | <('a'..'z' | '_') "r".
+rg_nbehind => any <!'à'..'å' "q" | <!'à'..'å' "r".

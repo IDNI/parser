@@ -1,0 +1,28 @@
+# Tests the one-character lookahead on C++ word boundaries.
+# To run: tgf fixtures/lookahead.tgf test lookahead.tgf.test
+
+start > decl : "const int", "const  int".
+start : ~"constint", ~"intx*p", ~"const intx".
+start > scoped : "const::x", "const :: x".
+start > ptr : "int*p", "int *p".
+
+# the end of the input
+kw_end : "const".
+kw_end : ~"consta".
+kw_alpha : "consta".
+kw_alpha : ~"const", ~"const1".
+
+# the lookbehind
+lb_start : "x".
+lb_word : "x;".
+lb_none : ~"x".
+
+# a lookaround of a range, at the end and at the start of the input
+rg_ahead : "qa", "qz".
+rg_ahead : ~"q`", ~"q{", ~"r".
+rg_nahead : "qg", "q/", "r".
+rg_nahead : ~"q0", ~"q9", ~"qa", ~"qf".
+rg_behind : "aq", "zq", "_q".
+rg_behind : ~"`q", ~"{q", ~"r".
+rg_nbehind : "ßq", "æq", "r".
+rg_nbehind : ~"àq", ~"åq".

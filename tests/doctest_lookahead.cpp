@@ -1,0 +1,876 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// `>X` holds when the next character is matched by X, `!>X` when it is not
+// or the input ends. `<X` and `<!X` check the previous character in the
+// same way, and the input start acts as the end. All match with zero width.
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "quiet_doctest.h"
+#include "parser.h"
+#include "testing.h"
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace std;
+using namespace idni;
+
+namespace {
+
+template <typename T = char>
+struct loaded {
+	unique_ptr<nonterminals<char, T>> nts =
+		make_unique<nonterminals<char, T>>();
+	optional<grammar<char, T>> g;
+	string report;
+};
+
+template <typename T = char>
+loaded<T> load(const string& src) {
+	loaded<T> L;
+	auto gr = tgf<char, T>::from_string(*L.nts, src);
+	ostringstream printed;
+	gr.report().print(printed);
+	L.report = printed.str();
+	if (gr.has_value()) L.g.emplace(std::move(gr).value());
+	return L;
+}
+
+template <typename T = char>
+string tree_print(tref t) {
+	if (!t) return "";
+	return parser<char, T>::tree::get(t).print_to_str();
+}
+
+struct outcome {
+	bool found = false;
+	string raw, shaped;
+};
+
+template <typename T = char>
+outcome parse_once(grammar<char, T>& g, const string& in, bool bin,
+	parse_tree_path tp, bool gc)
+{
+	typename parser<char, T>::options o = default_parser_options<char, T>();
+	o.binarize = bin;
+	o.parse_opts.tree_path = tp;
+	o.parse_opts.enable_gc = gc;
+	o.parse_opts.gc_lag = 1;
+	parser<char, T> p(g, o);
+	auto r = p.parse(in.data(), in.size(), o.parse_opts);
+	outcome out;
+	out.found = r.found;
+	if (r.found) {
+		out.raw = tree_print<T>(r.get_tree2());
+		out.shaped = tree_print<T>(r.get_shaped_tree2());
+	}
+	return out;
+}
+
+// doctest applies its message builder with `*`, which binds before `<<` and
+// `+`, so each message is one string
+string mode_name(const string& in, bool bin, bool gc, parse_tree_path tp) {
+	ostringstream os;
+	os << in << ", binarize " << (bin ? "on" : "off")
+		<< ", gc " << (gc ? "on" : "off") << ", "
+		<< (tp == parse_tree_path::bintree_path ? "bintree" : "forest")
+		<< " path";
+	return os.str();
+}
+
+// Every tree path, binarization and gc mode gives the same verdict and the
+// same shaped tree. Returns the outcome of the first mode.
+template <typename T = char>
+outcome parse_all(grammar<char, T>& g, const string& in) {
+	optional<outcome> first;
+	for (auto tp : { parse_tree_path::bintree_path,
+		parse_tree_path::forest_path })
+	for (bool bin : { false, true })
+	for (bool gc : { false, true }) {
+		outcome o = parse_once<T>(g, in, bin, tp, gc);
+		if (!first) { first = o; continue; }
+		const string name = mode_name(in, bin, gc, tp);
+		const string diff = name + "\n" + o.shaped
+			+ "\nexpected:\n" + first->shaped;
+		CHECK_MESSAGE(o.found == first->found, name);
+		CHECK_MESSAGE(o.shaped == first->shaped, diff);
+	}
+	return *first;
+}
+
+template <typename T = char>
+bool parses(grammar<char, T>& g, const string& in) {
+	return parse_all<T>(g, in).found;
+}
+
+bool has(const string& s, string_view part) {
+	return s.find(part) != string::npos;
+}
+
+const string cpp_grammar =
+	"@use char class alnum, alpha, space, eof.\n"
+	"start     => decl | scoped | ptr.\n"
+	"word_char => alnum | '_'.\n"
+	"_         => space*.\n"
+	"decl      => \"const\" !>word_char _ \"int\" !>word_char.\n"
+	"scoped    => \"const\" _ \"::\" _ ident.\n"
+	"ptr       => \"int\" !>word_char _ '*' _ ident.\n"
+	"ident     => (alpha | '_') word_char*.\n";
+
+void check_cpp_table(grammar<char>& g) {
+	CHECK_FALSE(parses(g, "constint"));
+	CHECK(parses(g, "const int"));
+	CHECK(parses(g, "const  int"));
+	CHECK(parses(g, "const::x"));
+	CHECK(parses(g, "const :: x"));
+	CHECK(parses(g, "int*p"));
+	CHECK(parses(g, "int *p"));
+	CHECK_FALSE(parses(g, "intx*p"));
+	CHECK_FALSE(parses(g, "const intx"));
+	CHECK_FALSE(parses(g, "const int_"));
+}
+
+} // namespace
+
+TEST_SUITE("lookahead") {
+
+TEST_CASE("the C++ word boundary cases") {
+	auto L = load(cpp_grammar);
+	REQUIRE(L.g.has_value());
+	check_cpp_table(*L.g);
+}
+
+TEST_CASE("the C++ cases with the derived classes off") {
+	auto L = load(cpp_grammar);
+	REQUIRE(L.g.has_value());
+	L.g->derive_char_classes(false);
+	check_cpp_table(*L.g);
+	L.g->derive_char_classes(true);
+	check_cpp_table(*L.g);
+}
+
+TEST_CASE("a not_ahead lookahead holds at the end of the input") {
+	auto L = load(
+		"@use char class alnum.\n"
+		"start => \"const\" !>(alnum | '_').\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "const"));
+	CHECK_FALSE(parses(*L.g, "consta"));
+}
+
+TEST_CASE("an ahead lookahead fails at the end of the input") {
+	auto L = load(
+		"@use char class alpha.\n"
+		"start => k1 | k2.\n"
+		"k1 => \"const\" >alpha alpha.\n"
+		"k2 => \"var\" >alpha.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "consta"));
+	CHECK_FALSE(parses(*L.g, "const1"));
+	CHECK_FALSE(parses(*L.g, "var"));
+}
+
+TEST_CASE("a lookahead as the first symbol of a rule") {
+	auto L = load(
+		"@use char class alnum, digit.\n"
+		"start => !>digit alnum+.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "a1"));
+	CHECK_FALSE(parses(*L.g, "1a"));
+}
+
+TEST_CASE("a rule that is only a lookahead") {
+	auto L = load(
+		"start => \"a\" e \"b\".\n"
+		"e => !>'c'.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "ab"));
+	CHECK_FALSE(parses(*L.g, "acb"));
+}
+
+TEST_CASE("two lookaheads in a row") {
+	auto L = load(
+		"@use char class any.\n"
+		"start => \"a\" !>'b' !>'c' any.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "ad"));
+	CHECK_FALSE(parses(*L.g, "ab"));
+	CHECK_FALSE(parses(*L.g, "ac"));
+}
+
+TEST_CASE("a lookahead inside a group") {
+	auto L = load(
+		"@use char class any.\n"
+		"start => \"a\" (!>'b') any.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "ad"));
+	CHECK_FALSE(parses(*L.g, "ab"));
+}
+
+TEST_CASE("a lookahead conjunct matches only an empty span") {
+	auto L = load(
+		"start => x & !>'b'.\n"
+		"x => null | \"a\".\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, ""));
+	CHECK_FALSE(parses(*L.g, "a"));
+}
+
+TEST_CASE("a lookahead after a conjunction ends a conjunct") {
+	auto L = load(
+		"@use char class any.\n"
+		"start => y & z | y any.\n"
+		"y => a !>'b'.\n"
+		"a => \"x\" & ~\"y\".\n"
+		"z => \"x\".\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "x"));
+	CHECK(parses(*L.g, "xc"));
+	CHECK_FALSE(parses(*L.g, "xb"));
+}
+
+TEST_CASE("a negation of a lookahead is a load error") {
+	auto L = load(
+		"@use char class any.\n"
+		"start => \"a\" ~(!>'b') any.\n");
+	CHECK_FALSE(L.g.has_value());
+	CHECK(has(L.report, parser_strings::messages::lookahead_negated));
+}
+
+TEST_CASE("a lookahead under an optional or a repetition warns") {
+	for (const string body : { "[!>'a']", "(!>'a')*", "(!>'a')+",
+		"(!>'a')?", "{!>'a'}" })
+	{
+		auto L = load("start => \"x\" " + body + " 'b'.\n");
+		REQUIRE_MESSAGE(L.g.has_value(), body);
+		CHECK_MESSAGE(has(L.report,
+			parser_strings::messages::lookahead_no_effect), body);
+	}
+	auto L = load("start => \"x\" !>'a' 'b'.\n");
+	REQUIRE(L.g.has_value());
+	CHECK_FALSE(has(L.report,
+		parser_strings::messages::lookahead_no_effect));
+}
+
+TEST_CASE("a recursion over a lookahead is a nullable recursion") {
+	auto L = load(
+		"start => x 'b'.\n"
+		"x => x !>'a' | 'b'.\n");
+	REQUIRE(L.g.has_value());
+	bool found = false;
+	for (const auto& [head, p] : L.g->nullable_recursive_productions())
+		if (head.to_std_string() == "x") found = true;
+	CHECK(found);
+}
+
+TEST_CASE("an argument that does not match one character is an error") {
+	for (const string arg : { "\"ab\"", "null", "eof", "two", "dyn" }) {
+		auto L = load(
+			"@use char class any, eof.\n"
+			"@dynamic dyn.\n"
+			"two => \"ab\".\n"
+			"start => 'x' !>" + arg + " any.\n");
+		CHECK_MESSAGE(has(L.report,
+			parser_strings::messages::lookahead_argument), arg);
+	}
+}
+
+TEST_CASE("a lookahead follows the enabled productions") {
+	auto L = load(
+		"@use char class any.\n"
+		"start => \"k\" !>w any.\n"
+		"w => 'c'.\n"
+		"w[g] => 'd'.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "kd"));
+	CHECK_FALSE(parses(*L.g, "kc"));
+	L.g->productions_enable("g");
+	CHECK_FALSE(parses(*L.g, "kd"));
+	CHECK_FALSE(parses(*L.g, "kc"));
+	CHECK(parses(*L.g, "ke"));
+	L.g->productions_disable("g");
+	CHECK(parses(*L.g, "kd"));
+}
+
+TEST_CASE("the shaped tree has no lookahead node") {
+	auto L = load(cpp_grammar);
+	REQUIRE(L.g.has_value());
+	for (auto tp : { parse_tree_path::bintree_path,
+		parse_tree_path::forest_path })
+	{
+		outcome o = parse_once(*L.g, "const int", false, tp, false);
+		REQUIRE(o.found);
+		CHECK(has(o.raw, "__L_"));
+		CHECK_FALSE(has(o.shaped, "__L_"));
+		CHECK(has(o.shaped, "decl"));
+	}
+}
+
+TEST_CASE("the tree paths give the same shaped tree") {
+	auto L = load(cpp_grammar);
+	REQUIRE(L.g.has_value());
+	for (const string in : { "const int", "const::x", "int*p" }) {
+		outcome b = parse_once(*L.g, in, false,
+			parse_tree_path::bintree_path, false);
+		outcome f = parse_once(*L.g, in, false,
+			parse_tree_path::forest_path, false);
+		CHECK(b.found);
+		CHECK_MESSAGE(b.shaped == f.shaped, in);
+	}
+}
+
+TEST_CASE("a lookahead removes one alternative of an ambiguity") {
+	auto L = load(
+		"@use char class any.\n"
+		"start => a | b.\n"
+		"a => \"x\" !>'y' any.\n"
+		"b => \"x\" any.\n");
+	REQUIRE(L.g.has_value());
+	set_grammar_option(*L.g, "auto-disambiguate", false);
+	auto trees = [&](const string& in) {
+		typename parser<char>::options o =
+			default_parser_options<char, char>();
+		o.parse_opts.tree_path = parse_tree_path::forest_path;
+		parser<char> p(*L.g, o);
+		auto r = p.parse(in.data(), in.size(), o.parse_opts);
+		REQUIRE(r.found);
+		return r.count_trees();
+	};
+	CHECK(trees("xz") == 2);
+	CHECK(trees("xy") == 1);
+}
+
+TEST_CASE("the prods functions build the same grammar as TGF") {
+	auto L = load(
+		"@use char class alnum.\n"
+		"start => \"const\" !>alnum | \"var\" >alnum alnum.\n");
+	REQUIRE(L.g.has_value());
+	nonterminals<char> nts;
+	prods<char> ps, start(nts("start")), alnum(nts("alnum")),
+		na(nts("na")), ah(nts("ah"));
+	auto cc = predefined_char_classes<char>({ "alnum" }, nts);
+	ps(na, not_ahead(alnum));
+	ps(ah, ahead(alnum));
+	ps(start, prods<char>(string("const")) + na
+		| prods<char>(string("var")) + ah + alnum);
+	diagnostics::report rep;
+	grammar<char> g(nts, ps, start, cc, {}, &rep);
+	CHECK_FALSE(rep.has_error());
+	for (const string in : { "const", "consta", "var", "varx", "var1",
+		"const1" })
+			CHECK_MESSAGE(parses(g, in) == parses(*L.g, in), in);
+	CHECK(parses(g, "const"));
+	CHECK(parses(g, "varx"));
+}
+
+TEST_CASE("a lookahead conjunct beside another conjunct is an error") {
+	nonterminals<char> nts;
+	prods<char> ps, start(nts("start")), x(nts("x"));
+	ps(x, not_ahead(prods<char>('a')) & prods<char>('b'));
+	ps(start, x);
+	diagnostics::report rep;
+	grammar<char> g(nts, ps, start, {}, {}, &rep);
+	CHECK(rep.has_error());
+	ostringstream printed;
+	rep.print(printed);
+	CHECK(has(printed.str(), parser_strings::messages::lookahead_shape));
+}
+
+TEST_CASE("a lookahead over a unicode class") {
+	auto L = load<char32_t>(
+		"@use char class unicode_alpha, any.\n"
+		"start => \"x\" !>unicode_alpha any.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses<char32_t>(*L.g, "x1"));
+	CHECK_FALSE(parses<char32_t>(*L.g, "x\xc3\xa9"));
+	CHECK(parses<char32_t>(*L.g, "x\xe2\x82\xac"));
+}
+
+TEST_CASE("a conjunct and its negation stay two conjuncts") {
+	lits<char> a({ lit<char>('a') });
+	conjs<char> c{ a, ~a };
+	CHECK(c.size() == 2);
+	lits<char> la = a;
+	la.la = lookahead::not_ahead;
+	CHECK_FALSE(la == a);
+	CHECK((a < la || la < a));
+	auto L = load("start => x.\nx => 'a' & ~'a'.\n");
+	REQUIRE(L.g.has_value());
+	CHECK_FALSE(parses(*L.g, "a"));
+}
+
+TEST_CASE("the lookahead operators do not clash with the arrow") {
+	for (const string src : { "a => b >c c.\nb => 'b'.\nc => 'c'.\n",
+		"a=>b >c c.b=>'b'.c=>'c'.\n" })
+	{
+		auto L = load(src);
+		REQUIRE_MESSAGE(L.g.has_value(), src);
+		set_grammar_option(*L.g, "start", string("a"));
+		CHECK_MESSAGE(parses(*L.g, "bc"), src);
+		CHECK_MESSAGE(!parses(*L.g, "bb"), src);
+	}
+}
+
+TEST_CASE("the char-classes option lists no lookahead class") {
+	auto L = load(cpp_grammar);
+	REQUIRE(L.g.has_value());
+	L.g->unbind_options();
+	{
+		options_repository repo;
+		options_scope scope(repo);
+		CHECK(L.g->bind_options().has_value());
+		auto names = repo.get<option_list>("char-classes");
+		CHECK_FALSE(names.empty());
+		for (const auto& n : names) CHECK_FALSE(has(n, "__L_"));
+		CHECK(repo.set("char-classes", option_value(names)).has_value());
+		L.g->unbind_options();
+	}
+	check_cpp_table(*L.g);
+}
+
+
+// A token sequence that splits between two tokens only where one side is
+// not a word character, as the generated C++ word places do.
+const string seq_grammar =
+	"@use char class alnum, alpha.\n"
+	"start     => seq.\n"
+	"word_char => alnum | '_'.\n"
+	"tok       => ident | punct.\n"
+	"ident     => (alpha | '_') word_char*.\n"
+	"punct     => '(' | ')' | '+'.\n"
+	"seq       => tok | seq ' ' tok | seq <!word_char tok\n"
+	"           | seq <word_char !>word_char tok.\n";
+
+TEST_CASE("a lookbehind checks the previous character") {
+	auto L = load(
+		"@use char class any.\n"
+		"start => k1 | k2.\n"
+		"k1 => \"ab\" <'b' 'c'.\n"
+		"k2 => \"xy\" <!'y' 'z'.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "abc"));
+	CHECK_FALSE(parses(*L.g, "xyz"));
+}
+
+TEST_CASE("at the start, a not_behind lookbehind holds and a behind fails") {
+	auto L = load(
+		"start => k1 | k2.\n"
+		"k1 => <!'a' \"x\".\n"
+		"k2 => <'a' \"y\".\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "x"));
+	CHECK_FALSE(parses(*L.g, "y"));
+}
+
+TEST_CASE("a lookbehind as the first symbol of a rule") {
+	auto L = load(
+		"start => x y | x z.\n"
+		"x => 'a' | 'b'.\n"
+		"y => <'a' 'c'.\n"
+		"z => <!'a' 'd'.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "ac"));
+	CHECK_FALSE(parses(*L.g, "bc"));
+	CHECK(parses(*L.g, "bd"));
+	CHECK_FALSE(parses(*L.g, "ad"));
+}
+
+TEST_CASE("the word boundary of a token sequence by lookbehind") {
+	auto L = load(seq_grammar);
+	REQUIRE(L.g.has_value());
+	for (const string in : { "a(b)", "a b", "a+b", "(a)+b", "ab" })
+		CHECK_MESSAGE(parses(*L.g, in), in);
+	CHECK_FALSE(parses(*L.g, "a  b"));
+	auto trees = [&](const string& in) {
+		parser<char> p(*L.g);
+		auto r = p.parse(in.data(), in.size());
+		REQUIRE(r.found);
+		return r.count_trees();
+	};
+	// two word characters never split into two tokens
+	CHECK(trees("ab") == 1);
+	CHECK(trees("a+b") == 1);
+}
+
+TEST_CASE("a lookbehind conjunct decides the empty span") {
+	auto L = load(
+		"@use char class any.\n"
+		"start => any e any.\n"
+		"e => x & <'a'.\n"
+		"x => null.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "ab"));
+	CHECK_FALSE(parses(*L.g, "bb"));
+}
+
+TEST_CASE("the lookbehind argument has the limits of the lookahead") {
+	for (const string arg : { "\"ab\"", "null", "eof", "two", "dyn" }) {
+		auto L = load(
+			"@use char class any, eof.\n"
+			"@dynamic dyn.\n"
+			"two => \"ab\".\n"
+			"start => 'x' <" + arg + " any.\n");
+		CHECK_MESSAGE(has(L.report,
+			parser_strings::messages::lookahead_argument), arg);
+	}
+	auto L = load(
+		"@use char class any.\n"
+		"start => \"a\" ~(<!'b') any.\n");
+	CHECK_FALSE(L.g.has_value());
+	CHECK(has(L.report, parser_strings::messages::lookahead_negated));
+}
+
+TEST_CASE("a lookbehind over a unicode class") {
+	auto L = load<char32_t>(
+		"@use char class unicode_alpha, any.\n"
+		"start => any <unicode_alpha \"x\".\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses<char32_t>(*L.g, "\xc3\xa9x"));
+	CHECK_FALSE(parses<char32_t>(*L.g, "\xe2\x82\xacx"));
+}
+
+TEST_CASE("the prods functions build the same lookbehind as TGF") {
+	auto L = load(
+		"@use char class alnum, any.\n"
+		"start => any <alnum \"!\" | any <!alnum \"?\".\n");
+	REQUIRE(L.g.has_value());
+	nonterminals<char> nts;
+	prods<char> ps, start(nts("start")), alnum(nts("alnum")),
+		any(nts("any")), bh(nts("bh")), nb(nts("nb"));
+	auto cc = predefined_char_classes<char>({ "alnum", "any" }, nts);
+	ps(bh, behind(alnum));
+	ps(nb, not_behind(alnum));
+	ps(start, any + bh + prods<char>('!') | any + nb + prods<char>('?'));
+	diagnostics::report rep;
+	grammar<char> g(nts, ps, start, cc, {}, &rep);
+	CHECK_FALSE(rep.has_error());
+	for (const string in : { "a!", "a?", ".!", ".?" })
+		CHECK_MESSAGE(parses(g, in) == parses(*L.g, in), in);
+	CHECK(parses(g, "a!"));
+	CHECK(parses(g, ".?"));
+}
+
+TEST_CASE("the lookbehind operators have one parse") {
+	for (const string src : {
+		"a => b <c c | b <!c d.\nb => 'b'.\nc => 'c'.\nd => 'd'.\n",
+		"a=>b <c c|b <!c d.b=>'b'.c=>'c'.d=>'d'.\n" })
+	{
+		auto L = load(src);
+		REQUIRE_MESSAGE(L.g.has_value(), src);
+		set_grammar_option(*L.g, "start", string("a"));
+		CHECK_MESSAGE(!parses(*L.g, "bc"), src);
+		CHECK_MESSAGE(parses(*L.g, "bd"), src);
+	}
+	auto L = load("start => 'b' <!'c' >'d' 'd' <'d'.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "bd"));
+	ostringstream os;
+	for (size_t p = 0; p != L.g->size(); ++p)
+		for (const auto& c : (*L.g)[p]) os << c << "\n";
+	CHECK(has(os.str(), "<!"));
+	CHECK(has(os.str(), "<"));
+}
+
+
+TEST_CASE("a rule that is empty only through a lookaround") {
+	for (const string src : {
+		"start => r & z.\nr => x !>'b'.\nx => null.\nz => null.\n",
+		"start => (x !>'b') & z.\nx => null.\nz => null.\n" })
+	{
+		auto L = load(src);
+		REQUIRE_MESSAGE(L.g.has_value(), src);
+		CHECK_MESSAGE(parses(*L.g, ""), src);
+	}
+	auto L = load(
+		"@use char class any.\n"
+		"start => any e any.\n"
+		"e => r & z.\n"
+		"r => x <'a'.\n"
+		"x => null.\n"
+		"z => null.\n");
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, "ab"));
+	CHECK_FALSE(parses(*L.g, "bb"));
+}
+
+TEST_CASE("lookaround empty span through a cycle in both rule orders") {
+	for (const string src : {
+		"start => a & b.\na => b | !>'x'.\nb => a.\n",
+		"start => a & b.\nb => a.\na => b | !>'x'.\n" })
+	{
+		auto L = load(src);
+		REQUIRE_MESSAGE(L.g.has_value(), src);
+		CHECK_MESSAGE(parses(*L.g, ""), src);
+	}
+}
+
+TEST_CASE("lookaround empty span with a shared nonterminal table") {
+	nonterminals<char> nts;
+	string prefix;
+	for (size_t i = 0; i != 50; ++i)
+		prefix += "padding" + to_string(i) + " => 'p'.\n";
+	auto first = tgf<char>::from_string(nts, prefix);
+	REQUIRE(first.has_value());
+	REQUIRE(first.value().size() == 50);
+	auto next = tgf<char>::from_string(nts,
+		"start => a & b. a => b | !>'x'. b => a.");
+	REQUIRE(next.has_value());
+	REQUIRE(next.value().get_start().n() >= 50);
+	REQUIRE(next.value().get_start().n() >= next.value().size());
+	CHECK(parses(next.value(), ""));
+}
+
+TEST_CASE("lookaround empty span negates a completed component") {
+	auto L = load("start => s 'y'.\ns => a & ~b.\n"
+		"a => b | !>'x'.\nb => a.\n");
+	REQUIRE(L.g.has_value());
+	CHECK_FALSE(parses(*L.g, "y"));
+}
+
+TEST_CASE("lookaround empty span ends on a negated self cycle") {
+	auto L = load("start => a 'y'.\na => c & ~a.\n"
+		"c => !>'x' | 'q'.\n");
+	REQUIRE(L.g.has_value());
+	CHECK_FALSE(parses(*L.g, "y"));
+}
+
+TEST_CASE("lookaround empty span ends on a negated mutual cycle") {
+	auto L = load("start => a 'y'.\na => e & ~d.\ne => !>'x'.\n"
+		"d => a | f.\nf => a.\n");
+	REQUIRE(L.g.has_value());
+	CHECK_FALSE(parses(*L.g, "y"));
+}
+
+TEST_CASE("lookaround empty span through a deep chain") {
+	string src = "start => n0 & cycle.\ncycle => n0.\n";
+	for (int i = 0; i != 200; ++i)
+		src += "n" + to_string(i) + " => n" + to_string(i + 1) + ".\n";
+	src += "n200 => cycle | !>'z'.\n";
+	auto L = load(src);
+	REQUIRE(L.g.has_value());
+	CHECK(parses(*L.g, ""));
+}
+
+TEST_CASE("the negation cycle check follows a lookaround") {
+	auto cycles = [](const string& e) {
+		auto L = load(
+			"start => a.\n"
+			"a => d & ~b.\n"
+			"b => c e.\n"
+			"c => d & ~a.\n"
+			"d => 'd'.\n"
+			"e => " + e + ".\n");
+		REQUIRE(L.g.has_value());
+		return L.g->negation_cycles().nodes().size();
+	};
+	CHECK(cycles("!>'x'") != 0);
+	CHECK(cycles("'x'") == 0);
+}
+
+const string forms_grammar =
+	"@use char class alnum, any.\n"
+	"word_char => alnum | '_'.\n"
+	"start => k1 | k2 | k3 | k4.\n"
+	"k1 => 'a' >'x' any.\n"
+	"k2 => 'b' !>word_char any.\n"
+	"k3 => any <alnum 'c'.\n"
+	"k4 => any <!(alnum | '_') 'd'.\n";
+
+TEST_CASE("the printers show the four lookaround forms") {
+	auto L = load(forms_grammar);
+	REQUIRE(L.g.has_value());
+	ostringstream os;
+	L.g->print_internal_grammar(os);
+	istringstream lines(os.str());
+	map<string, string> rules;
+	for (string line; getline(lines, line); ) {
+		line.erase(0, line.find_first_not_of(' '));
+		if (line.size() > 2 && line[0] == 'k' && line[2] == '(')
+			rules[line.substr(0, 2)] = line;
+	}
+	const map<string, string> forms = { { "k1", ">'x'" },
+		{ "k2", "!>word_char" }, { "k3", "<alnum" },
+		{ "k4", "<!(alnum | '_')" } };
+	for (const auto& [rule, form] : forms) {
+		CHECK_MESSAGE(has(rules[rule], form), rules[rule]);
+		CHECK_MESSAGE(!has(rules[rule], "__L_"), rules[rule]);
+	}
+}
+
+TEST_CASE("a printed lookaround reads back with the same meaning") {
+	auto L = load(forms_grammar);
+	REQUIRE(L.g.has_value());
+	vector<string> forms;
+	for (size_t n = 0; n != L.nts->size(); ++n)
+		if (L.g->is_lookahead_fn(n))
+			forms.push_back(L.g->lookaround_form(n));
+	REQUIRE(forms.size() == 4);
+	string src = "@use char class alnum, any.\n"
+		"word_char => alnum | '_'.\n"
+		"start => k1 | k2 | k3 | k4.\n";
+	// each rule keeps its own characters around the printed form
+	for (const string& f : forms) {
+		const char* rule = f == ">'x'" ? "k1 => 'a' " :
+			f == "!>word_char" ? "k2 => 'b' " :
+			f == "<alnum" ? "k3 => any " : "k4 => any ";
+		const char* tail = f == ">'x'" || f == "!>word_char"
+			? " any.\n" : f == "<alnum" ? " 'c'.\n" : " 'd'.\n";
+		src += rule + f + tail;
+	}
+	auto R = load(src);
+	REQUIRE_MESSAGE(R.g.has_value(), src);
+	for (const string in : { "ax", "ay", "b.", "bz", "1c", ".c", ".d",
+		"_d", "zd" })
+			CHECK_MESSAGE(parses(*R.g, in) == parses(*L.g, in), in);
+}
+
+string error_text(grammar<char>& g, const string& in) {
+	parser<char> p(g);
+	auto r = p.parse(in.data(), in.size());
+	REQUIRE_FALSE(r.found);
+	return r.parse_error.to_str();
+}
+
+TEST_CASE("an error report shows each lookaround in words") {
+	auto L = load(
+		"@use char class alnum, any.\n"
+		"word_char => alnum | '_'.\n"
+		"start => \"a\" k1 | \"b\" k2 | \".\" k3 | \"d\" k4.\n"
+		"k1 => >'x' any.\n"
+		"k2 => !>word_char any.\n"
+		"k3 => <alnum any.\n"
+		"k4 => <!word_char any.\n");
+	REQUIRE(L.g.has_value());
+	const vector<pair<string, string>> cases = {
+		{ "ay", "next is 'x'" }, { "bz", "next is not word_char" },
+		{ ".!", "previous is alnum" }, { "d!", "previous is not word_char" } };
+	for (const auto& [in, words] : cases) {
+		const string msg = error_text(*L.g, in);
+		CHECK_MESSAGE(has(msg, words), in << ": " << msg);
+		CHECK_MESSAGE(!has(msg, "__L_"), in << ": " << msg);
+	}
+}
+
+// A lookaround argument X with the TGF form the printers give, and the
+// characters X matches and does not match.
+struct range_arg {
+	string src, form;
+	vector<string> in, out;
+};
+
+const string range_rules =
+	"@use char class any.\n"
+	"hex => '0'..'9' | 'a'..'f'.\n";
+
+// `q` takes the character after a lookahead, before a lookbehind. `r`
+// stands at the end or at the start of the input.
+string range_start(const string& op, const string& look) {
+	return op.back() == '>'
+		? "start => 'q' " + look + " any | 'r' " + look + ".\n"
+		: "start => any " + look + " 'q' | " + look + " 'r'.\n";
+}
+
+template <typename T>
+string lookaround_form_of(const loaded<T>& L) {
+	string form;
+	for (size_t n = 0; n != L.nts->size(); ++n)
+		if (L.g->is_lookahead_fn(n)) form = L.g->lookaround_form(n);
+	return form;
+}
+
+template <typename T>
+void check_range_lookarounds(const vector<range_arg>& args) {
+	for (const string op : { ">", "!>", "<", "<!" })
+	for (const range_arg& a : args) {
+		const string look = op + a.src;
+		const bool ahead = op.back() == '>';
+		const bool neg = op.find('!') != string::npos;
+		auto L = load<T>(range_rules + range_start(op, look));
+		const string loaded_msg = look + "\n" + L.report;
+		REQUIRE_MESSAGE(L.g.has_value(), loaded_msg);
+		auto input = [&](const string& c) {
+			return ahead ? "q" + c : c + "q";
+		};
+		for (const string& c : a.in) {
+			const string m = look + ": " + input(c);
+			CHECK_MESSAGE(parses<T>(*L.g, input(c)) == !neg, m);
+		}
+		for (const string& c : a.out) {
+			const string m = look + ": " + input(c);
+			CHECK_MESSAGE(parses<T>(*L.g, input(c)) == neg, m);
+		}
+		const string edge = look + (ahead ? " at the end" : " at the start");
+		CHECK_MESSAGE(parses<T>(*L.g, "r") == neg, edge);
+		const string form = lookaround_form_of(L);
+		CHECK_MESSAGE(form == op + a.form, form);
+		// the printed form reads back with the same meaning
+		auto R = load<T>(range_rules + range_start(op, form));
+		const string read_msg = form + "\n" + R.report;
+		REQUIRE_MESSAGE(R.g.has_value(), read_msg);
+		vector<string> inputs{ "r" };
+		for (const string& c : a.in) inputs.push_back(input(c));
+		for (const string& c : a.out) inputs.push_back(input(c));
+		for (const string& in : inputs) {
+			const string m = form + ": " + in;
+			CHECK_MESSAGE(parses<T>(*R.g, in) == parses<T>(*L.g, in), m);
+		}
+	}
+}
+
+TEST_CASE("a lookaround of a range") {
+	check_range_lookarounds<char>({
+		{ "'a'..'z'", "'a'..'z'", { "a", "m", "z" }, { "`", "{", "A" } },
+		{ "hex", "hex", { "0", "9", "a", "f" }, { "/", ":", "g", "`" } },
+		{ "('a'..'z' | '_')", "('a'..'z' | '_')", { "a", "z", "_" },
+			{ "`", "{", "^" } } });
+}
+
+TEST_CASE("a lookaround of a range above ASCII") {
+	check_range_lookarounds<char32_t>({
+		{ "'\xc3\xa0'..'\xc3\xa5'", "'\xc3\xa0'..'\xc3\xa5'",
+			{ "\xc3\xa0", "\xc3\xa2", "\xc3\xa5" },
+			{ "\xc3\x9f", "\xc3\xa6", "a" } },
+		{ "('\xc3\xa0'..'\xc3\xa5' | '_')",
+			"('\xc3\xa0'..'\xc3\xa5' | '_')",
+			{ "\xc3\xa0", "\xc3\xa5", "_" }, { "\xc3\x9f", "\xc3\xa6" } } });
+}
+
+TEST_CASE("the printers show a lookaround of a range") {
+	auto L = load(range_rules
+		+ "start => 'q' k1 | 'r' k2.\n"
+		"k1 => >'a'..'z' any.\n"
+		"k2 => <!('a'..'z' | '_') any.\n");
+	REQUIRE(L.g.has_value());
+	ostringstream os;
+	L.g->print_internal_grammar(os);
+	CHECK_MESSAGE(has(os.str(), ">'a'..'z'"), os.str());
+	CHECK_MESSAGE(has(os.str(), "<!('a'..'z' | '_')"), os.str());
+	CHECK_MESSAGE(!has(os.str(), ">()"), os.str());
+	const string msg = error_text(*L.g, "q1");
+	CHECK_MESSAGE(has(msg, "next is 'a'..'z'"), msg);
+	CHECK_MESSAGE(!has(msg, "__E_range_"), msg);
+}
+
+TEST_CASE("a lookbehind on a stream input") {
+	auto L = load(
+		"@use char class alnum, any.\n"
+		"start => any <alnum '!' | any <!alnum '?'.\n");
+	REQUIRE(L.g.has_value());
+	for (const auto& [in, ok] : vector<pair<string, bool>>{
+		{ "a!", true }, { ".?", true }, { "a?", false }, { ".!", false } })
+	{
+		parser<char> p(*L.g);
+		istringstream is(in);
+		auto r = p.parse(is);
+		CHECK_MESSAGE(r.found == ok, in);
+		if (!ok) CHECK_MESSAGE(has(r.parse_error.to_str(),
+			"previous is"), in);
+	}
+}
+
+}

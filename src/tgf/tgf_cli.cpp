@@ -477,9 +477,13 @@ std::string tgf_repl_evaluator::production_string(size_t p) const {
 	for (const auto& c : g()[p]) {
 		if (j++ != 0) s += " &";
 		if (c.neg) s += " ~(";
+		const char* look = lookaround_op(c.la);
 		for (const auto& l : c) {
 			s += " ";
-			if (l.nt()) s += l.to_std_string();
+			s += look, look = "";
+			if (l.nt() && g().is_lookahead_fn(l.n()))
+				s += g().lookaround_form(l.n());
+			else if (l.nt()) s += l.to_std_string();
 			else if (l.is_null()) s += "null";
 			else s += l.to_std_string();
 		}

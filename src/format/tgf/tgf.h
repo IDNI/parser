@@ -989,11 +989,13 @@ private:
 		}
 		prods_t optional_group(const prods_t& sym, const trv& t)
 		{
+			warn_lookahead_only(sym, t);
 			auto nn = get_new_name(sym);
 			alternation(nn.to_lit(), t | tgf_parser::alternation);
 			return ps(nn, nul), nn;
 		}
 		prods_t repeat_group(const prods_t& sym, const trv& t) {
+			warn_lookahead_only(sym, t);
 			auto nn = get_new_name(sym);
 			auto nr = get_new_name(sym);
 			alternation(nr.to_lit(), t | tgf_parser::alternation);
@@ -1219,15 +1221,92 @@ private:
 			if (nt == tgf_parser::shorthand_rule)
 				return shorthand_rule(sym, f);
 			if (nt == tgf_parser::term) return term(sym, f);
-			auto trm = term(sym, f | tgf_parser::term);
+			auto tn = f | tgf_parser::term;
+			auto trm = term(sym, tn);
+			const bool zero_width = lookahead_only(tn | trv::only_child);
+			if (zero_width && nt == tgf_parser::neg) {
+				if (diag) diag->error(
+					idni::diagnostics::code::invalid_argument,
+					messages::lookahead_negated,
+					{{ label::name, sym.to_lit().to_std_string() }});
+				return trm;
+			}
+			if (zero_width && nt != tgf_parser::not_ahead
+				&& nt != tgf_parser::ahead
+				&& nt != tgf_parser::not_behind
+				&& nt != tgf_parser::behind)
+					warn_lookahead_only(sym);
 			switch (nt) {
 			case tgf_parser::optional:       return optional(sym, trm);
 			case tgf_parser::repeat:         return repeat(sym, trm);
 			case tgf_parser::none_or_repeat: return none_or_repeat(sym, trm);
 			case tgf_parser::neg:            return ~trm;
+			case tgf_parser::not_ahead:
+				return lookahead_rule(sym, trm, lookahead::not_ahead);
+			case tgf_parser::ahead:
+				return lookahead_rule(sym, trm, lookahead::ahead);
+			case tgf_parser::not_behind:
+				return lookahead_rule(sym, trm, lookahead::not_behind);
+			case tgf_parser::behind:
+				return lookahead_rule(sym, trm, lookahead::behind);
 			default: assert(false);
 			}
 			return {};
+		}
+		// The argument becomes one literal, so the grammar can check that
+		// it matches one character.
+		prods_t lookahead_rule(const prods_t& sym, const prods_t& t,
+			lookahead k)
+		{
+			prods_t arg = t;
+			const auto& d = top<C, T>(t);
+			if (!(d.size() == 1 && d.begin()->size() == 1
+				&& d.begin()->begin()->size() == 1
+				&& !d.begin()->begin()->neg))
+			{
+				arg = get_new_name(sym);
+				ps(arg, t);
+			}
+			auto nn = get_new_name(sym, "__L_");
+			ps(nn, k == lookahead::ahead ? ahead(arg)
+				: k == lookahead::not_ahead ? not_ahead(arg)
+				: k == lookahead::behind ? behind(arg) : not_behind(arg));
+			return nn;
+		}
+		/// True when @p x, a group, matches only by its lookaheads.
+		bool lookahead_only(const trv& x) {
+			auto k = x | trv::nonterminal;
+			if (k != tgf_parser::group && k != tgf_parser::optional_group
+				&& k != tgf_parser::repeat_group) return false;
+			std::vector<trv> todo{ x | tgf_parser::alternation };
+			while (!todo.empty()) {
+				trv a = todo.back();
+				todo.pop_back();
+				for (auto& c : (a || tgf_parser::conjunction)())
+				for (auto& cc : (c || tgf_parser::concatenation)())
+				for (auto& f : (cc || tgf_parser::factor)()) {
+					auto fc = f | trv::only_child;
+					auto fk = fc | trv::nonterminal;
+					if (fk == tgf_parser::not_ahead
+						|| fk == tgf_parser::ahead
+						|| fk == tgf_parser::not_behind
+						|| fk == tgf_parser::behind) continue;
+					if (fk != tgf_parser::term) return false;
+					auto grp = fc | trv::only_child;
+					if ((grp | trv::nonterminal) != tgf_parser::group)
+						return false;
+					todo.push_back(grp | tgf_parser::alternation);
+				}
+			}
+			return true;
+		}
+		/// A lookahead under an optional or a repetition always matches.
+		void warn_lookahead_only(const prods_t& sym) {
+			if (diag) diag->warning(messages::lookahead_no_effect,
+				{{ label::name, sym.to_lit().to_std_string() }});
+		}
+		void warn_lookahead_only(const prods_t& sym, const trv& t) {
+			if (lookahead_only(t)) warn_lookahead_only(sym);
 		}
 		prods_t concatenation(const prods_t& sym, const trv& t){
 			//print_node(std::cout << "concatenation: ", t.value()) << "\n";
@@ -1243,9 +1322,11 @@ private:
 				r = r & concatenation(sym, c);
 			return r;
 		}
-		prods_t get_new_name(const prods_t& sym) {
+		prods_t get_new_name(const prods_t& sym,
+			const char* prefix = "__E_")
+		{
 			std::stringstream ss;
-			ss << "__E_" << sym.to_lit().to_std_string()
+			ss << prefix << sym.to_lit().to_std_string()
 								<< "_" << id++;
 			//std::cout << "new name: " << id << " " << to_std_string(ss.str()) << "\n";
 			return prods_t(nts(from_str<C>(ss.str())));
