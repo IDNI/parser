@@ -1023,7 +1023,9 @@ struct pnode_type : public std::pair<lit<C, T>, std::array<size_t, 2>> {
 private:
 	static typename forest<pnode_type>::node ptrof(const pnode_type& p);
 	struct stored_hash {
-		size_t operator()(const pnode_type& p) const { return p.hash; }
+		size_t operator()(const pnode_type& p) const {
+			return static_cast<size_t>(p.hash);
+		}
 	};
 	/// A forest node points into this map, so its nodes must not move.
 	using node_ids = std::unordered_map<pnode_type,
