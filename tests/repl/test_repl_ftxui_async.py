@@ -809,15 +809,22 @@ def sigterm_after_resume_fails(fixture_bin):
         if seen is not None:
             print(f"a SIGTERM after a dialog resume did not end the REPL "
                 f"({job_kind()}): delay_ms={delay_ms}", file=sys.stderr)
-            print(seen[-600:].decode(errors="replace"), file=sys.stderr)
+            print_masked(seen)
             return True
     seen = sigterm_after_job_stop(fixture_bin, 0, True)
     if seen is not None:
         print("a SIGTERM at the prompt after a resumed dialog did not end "
             f"the REPL ({job_kind()})", file=sys.stderr)
-        print(seen[-600:].decode(errors="replace"), file=sys.stderr)
+        print_masked(seen)
         return True
     return False
+
+
+# the screen after a stop can redraw the dialog many times, so the whole
+# output shows where it stopped
+def print_masked(seen):
+    print(seen.replace(b"hunter2", b"<secret>").decode(errors="replace"),
+        file=sys.stderr)
 
 
 def key_ends_repl(fixture_bin, key):
@@ -1196,6 +1203,56 @@ def check_sigterm_ends_repl(fixture_bin):
             tester.close()
 
 
+def check_sigterm_then_enter(fixture_bin):
+    """SIGTERM at an idle prompt ends the REPL also when an Enter comes
+    right after it. The key thread can post the Enter after the loop took
+    its exit. Guard: the FTXUI patch ftxui-signal-exit.patch."""
+    for delay_ms in range(0, 31):
+        tester = start_tester(fixture_bin)
+        tester.child.delaybeforesend = None
+        try:
+            send_signal(tester.child.pid, signal.SIGTERM)
+            time.sleep(delay_ms / 1000)
+            try:
+                tester.send_text("x\r")
+            except OSError:
+                pass
+            expect_clean_end(tester, "a SIGTERM before an Enter: "
+                f"delay_ms={delay_ms}")
+        finally:
+            tester.close()
+
+
+def check_sigterm_and_stop(fixture_bin):
+    """SIGTERM at an idle prompt ends the REPL also when a SIGTSTP comes in
+    the same loop step, before or after it. The stop task of FTXUI installs
+    the screen again. Guard: the FTXUI patch ftxui-signal-exit.patch."""
+    for first, second in ((signal.SIGTERM, signal.SIGTSTP),
+            (signal.SIGTSTP, signal.SIGTERM)):
+        for delay_ms in range(0, 6):
+            tester = start_tester(fixture_bin)
+            try:
+                send_signal(tester.child.pid, first)
+                time.sleep(delay_ms / 1000)
+                send_signal(tester.child.pid, second)
+                expect_clean_end(tester, f"{first.name} then {second.name}: "
+                    f"delay_ms={delay_ms}")
+            finally:
+                tester.close()
+
+
+def expect_clean_end(tester, what):
+    end = time.monotonic() + 3
+    while time.monotonic() < end and tester.child.isalive():
+        tester._drain()
+    if tester.child.isalive():
+        fail(what + ": the REPL did not end", tester)
+    tester.child.close()
+    if tester.child.exitstatus != 0:
+        fail(f"{what}: the REPL ended with status {tester.child.exitstatus}"
+            f", signal {tester.child.signalstatus}", tester)
+
+
 def check_secret_dialog_ctrl_d(fixture_bin):
     """Ctrl-D cancels the secret dialog, as in the legacy front. Guard: the
     CtrlD case of ask_secret_in_dialog."""
@@ -1321,7 +1378,9 @@ def main():
     for check in (check_keys_kept, check_keys_before_secret_dropped,
             check_queued_keys_dropped, check_keys_after_secret_dropped,
             check_dialog_stop, check_dialog_job_stop,
-            check_sigterm_ends_repl, check_secret_dialog_ctrl_d,
+            check_sigterm_ends_repl, check_sigterm_then_enter,
+            check_sigterm_and_stop,
+            check_secret_dialog_ctrl_d,
             check_background_drop, check_sigterm_near_dialog_end,
             check_sigterm_after_dialog_resume, check_ctrl_d_ends_repl,
             check_ctrl_c_ends_repl, check_dialog_keys,
