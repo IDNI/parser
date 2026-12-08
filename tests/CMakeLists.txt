@@ -151,6 +151,7 @@ set(DOCTESTS
 	tiebreak
 	text_position
 	first_sets
+	chart
 	bintree_build
 	parser
 	treemr

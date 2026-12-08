@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <unordered_map>
 
 #include "ankerl/unordered_dense.h"
@@ -1514,8 +1515,9 @@ public:
 		const bool found;
 		/// Contains error information if the parse was unsuccessful
 		const error parse_error;
-		/// Tree shaping options from grammar
-		const shaping_options shaping;
+		/// Tree shaping options of the grammar. A result holds its parser,
+		/// so a reference is safe, and a copy for each parse is costly.
+		const shaping_options& shaping;
 		/// Whether parse recorded timed scopes. Copied at construction
 		/// from parse_options because `parser::po` may be overwritten by
 		/// a subsequent parse before the result is consumed lazily.
@@ -1801,6 +1803,11 @@ private:
 public:
 	/// The items that gc counts as live. Valid in on_recognition_end.
 	size_t live_item_count() const { return live_items.size(); }
+	/// True when a closed set keeps only its completed items. Valid in
+	/// on_recognition_end.
+	bool packs_chart() const { return pack_chart_; }
+	/// The items of chart set @p n. Valid in on_recognition_end.
+	std::vector<item> chart_set(size_t n) const;
 	std::ostream& print(std::ostream& os, const item& i) const;
 	std::ostream& print(std::ostream& os, const container_t& c,
 		bool only_completed = false) const;
@@ -1833,6 +1840,12 @@ private:
 	void reset_indexes();
 	bool indexes_corrupt_ = false;
 	std::vector<container_t> S;
+	/// the completed items of each closed set, by head and start, when
+	/// pack_chart_ drops the other items of a closed set
+	std::vector<std::vector<item>> packed_;
+	/// True when no reader of this run needs the incomplete items of a
+	/// closed set. The error report and binarization read them.
+	bool pack_chart_ = false;
 	/// reused across fixpoint iterations so the item snapshot allocates once
 	std::vector<item> snapshot_ = {};
 	/// indices into S[n] of the completed empty-span items the position
@@ -2027,6 +2040,15 @@ private:
 	// pre_process(), wrapped in a measured scope. Returns the
 	// number of items visited (for the caller's debug printing).
 	int do_preprocess();
+	/// Keeps only the completed items of the closed set @p n.
+	void pack_set(size_t n);
+	/// The completed items of the closed set @p set with head @p nt and a
+	/// start from @p from_lo to @p from_hi.
+	std::span<const item> packed_items(size_t set, size_t nt,
+		size_t from_lo, size_t from_hi) const;
+	size_t head_of(const item& i) const { return g.G[i.prod].first.n(); }
+	/// The items of chart set @p n that this run keeps.
+	std::span<const item> chart_items(size_t n) const;
 	void release_recognition();
 	void release_chart();
 
