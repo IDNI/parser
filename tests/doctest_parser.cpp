@@ -250,6 +250,25 @@ TEST_SUITE("parser: basic") {
 			"Unexpected 'd' at 1:1 (1)");
 	}
 
+	TEST_CASE("report_syntax_error false keeps the syntax error out of the report") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), b('b');
+		ps(start, a + b);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		const string in = "ax";
+		for (const bool report : { true, false }) {
+			CAPTURE(report);
+			parser<char> p(g, make_parser_options<char>());
+			auto r = p.parse(in.c_str(), in.size(),
+				{ .report_syntax_error = report });
+			REQUIRE_FALSE(r.found);
+			CHECK_FALSE(r.parse_error.ctxt.empty());
+			CHECK(r.parse_error.loc == 1);
+			CHECK(r.report().has_error() == report);
+		}
+	}
+
 	TEST_CASE("unexpected at middle") {
 		nonterminals<char> nts;
 		auto start = nts("start");
