@@ -156,6 +156,27 @@ requires(cache_t& cache, const typename cache_t::key_type& key,
 	{ cache.contains(key) } -> std::convertible_to<bool>;
 };
 
+/// The nodes that a garbage collection keeps, as a gc callback sees them.
+/// A callback that takes a `std::unordered_set<tref>` still works: the
+/// conversion makes one copy of the set for each collection.
+class gc_live {
+public:
+	using marks_t = ankerl::unordered_dense::set<tref>;
+	// keeps no node
+	gc_live() = default;
+	gc_live(const std::unordered_set<tref>& s) : set(&s) {}
+	explicit gc_live(const marks_t& m) : marks(&m) {}
+	gc_live(const gc_live&) = delete;
+	gc_live& operator=(const gc_live&) = delete;
+	bool contains(tref t) const;
+	size_t count(tref t) const { return contains(t) ? 1 : 0; }
+	operator const std::unordered_set<tref>&() const;
+private:
+	const marks_t* marks = nullptr;
+	const std::unordered_set<tref>* set = nullptr;
+	mutable std::unique_ptr<std::unordered_set<tref>> copy;
+};
+
 /// Switch of the lock of the tree store of every node type, off by default.
 /// A program turns it on at its start, before a second thread.
 inline bool tree_store_lock = false;
@@ -269,8 +290,7 @@ struct bintree {
 	 */
 	static void gc(std::unordered_set<tref>& keep);
 
-	using gc_callback =
-		std::function<void(const std::unordered_set<tref>& kept)>;
+	using gc_callback = std::function<void(const gc_live& kept)>;
 	/**
 	 * @brief Vector of functions to be used during a call to garbage
 	 * collection in order to clean created caches from invalid references
@@ -278,8 +298,7 @@ struct bintree {
 	inline static std::vector<gc_callback> gc_callbacks{};
 
 	using gc_expand_callback = std::function<void(
-		const std::unordered_set<tref>& reachable,
-		std::unordered_set<tref>& to_mark)>;
+		const gc_live& reachable, std::unordered_set<tref>& to_mark)>;
 	/**
 	 * @brief Vector of functions consulted, to a fixpoint, BEFORE the sweep
 	 * phase of gc. Each is given the currently-reachable set and may add
@@ -445,6 +464,13 @@ protected:
 	 * @brief The intern index of all live nodes and their handles
 	 */
 	static index_t& M();
+
+	// The nodes that geth() gave a handle, once each. gc() reads its roots
+	// here, so it does not walk the whole M(). The list keeps nodes, not
+	// entries, because the index moves its entries on an erase.
+	static std::vector<const bintree*>& handled();
+
+	static void collect(std::unordered_set<tref>* keep);
 };
 
 template <typename T> struct pre_order;
