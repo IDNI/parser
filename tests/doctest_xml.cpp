@@ -8,11 +8,16 @@
 #include "parser_strings.h"
 #include "utility/options.h"
 
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <tuple>
 #include <vector>
+
+#ifndef TAU_XML_RDF_MINI_FILE
+#define TAU_XML_RDF_MINI_FILE ""
+#endif
 
 using namespace idni;
 using namespace idni::format::xml;
@@ -60,7 +65,7 @@ static const tree& root_element(const document& d) {
 		if (tree::get(c).is(xml_parser::element))
 			return tree::get(c);
 	FAIL("no root element");
-	__builtin_unreachable();
+	std::abort();
 }
 
 TEST_SUITE("xml reader: slice 1") {
@@ -232,12 +237,8 @@ TEST_SUITE("xml reader: slice 1") {
 
 	TEST_CASE("rdf mini fixture") {
 		// Simplified from the test data of OWL API (Apache-2.0).
-#ifdef PROJECT_SOURCE_DIR
-		const std::string path = std::string(PROJECT_SOURCE_DIR)
-			+ "/tests/data/xml/rdf_mini.xml";
-#else
-		const std::string path = "tests/data/xml/rdf_mini.xml";
-#endif
+		const std::string path = TAU_XML_RDF_MINI_FILE;
+		REQUIRE_FALSE(path.empty());
 		std::ifstream in(path, std::ios::binary);
 		REQUIRE(in.good());
 		std::ostringstream ss;
