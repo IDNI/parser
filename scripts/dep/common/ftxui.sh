@@ -20,6 +20,8 @@ FTXUI_DEFAULT_REPO="https://github.com/ArthurSonzogni/FTXUI.git"
 FTXUI_DEFAULT_COMMIT="5cfed50702f52d51c1b189b5f97f8beaf5eaa2a6"
 # FTXUI's libraries declare cxx_std_17. Pin it so the standard is an input.
 FTXUI_CXX_STANDARD=17
+# The same patch that cmake/ftxui.cmake applies on the FetchContent path.
+FTXUI_SIGNAL_PATCH="${DEV_ROOT}/cmake/ftxui-signal-exit.patch"
 
 # A target file that patches the source or adds id fields defines these first.
 declare -F _dep_ftxui_target_fields > /dev/null || _dep_ftxui_target_fields() { :; }
@@ -32,6 +34,7 @@ _dep_ftxui_compiler_id() {
 _dep_ftxui_field_block() {
 	local build_helper publish_helper manifest store
 	local recipe_hash recipe_common_hash build_hash publish_hash manifest_hash store_hash
+	local signal_patch_hash
 	build_helper="${__devrc_dir}/dep-build"
 	publish_helper="${__devrc_dir}/devrc"
 	manifest="${__devrc_dir}/../cmake/tau-manifest.cmake"
@@ -42,6 +45,7 @@ _dep_ftxui_field_block() {
 	publish_hash="$(dep_sha256 "$publish_helper")" || return 1
 	manifest_hash="$(dep_sha256 "$manifest")" || return 1
 	store_hash="$(dep_sha256 "$store")" || return 1
+	signal_patch_hash="$(dep_sha256 "$FTXUI_SIGNAL_PATCH")" || return 1
 	printf '%s\n' \
 		"dep=ftxui" \
 		"target=${DEP_FTXUI_TARGET:-$(dep_host_target)}" \
@@ -73,7 +77,8 @@ _dep_ftxui_field_block() {
 		"pic=ON" \
 		"lto=OFF" \
 		"sanitizer=OFF" \
-		"deps=none"
+		"deps=none" \
+		"signal_exit_patch_hash=${signal_patch_hash}"
 	_dep_ftxui_target_fields
 }
 
@@ -95,6 +100,12 @@ _dep_ftxui_producer() {
 	head="$(git -C "$work" rev-parse HEAD)"
 	if [ "$head" != "$FTXUI_COMMIT" ]; then
 		echo "dep-ftxui: checkout is ${head}, expected ${FTXUI_COMMIT}" >&2
+		rm -rf "$work"
+		return 1
+	fi
+	if ! (cd "$work" && "$DEP_FTXUI_CMAKE" -DPATCH="$FTXUI_SIGNAL_PATCH" \
+			-P "${__devrc_dir}/../cmake/ftxui-apply-patch.cmake"); then
+		echo "dep-ftxui: cannot apply ${FTXUI_SIGNAL_PATCH}" >&2
 		rm -rf "$work"
 		return 1
 	fi
