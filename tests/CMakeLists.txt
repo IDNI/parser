@@ -268,6 +268,20 @@ foreach(X IN LISTS DOCTESTS)
 		target_compile_definitions(${N} PRIVATE
 			TAU_NORMALIZATION_TEST_FILE="${_unicode_norm_test_file}")
 	endif()
+	if(${N} STREQUAL "doctest_xml")
+		set(_xml_rdf_mini_fixture
+			"${PROJECT_SOURCE_DIR}/tests/data/xml/rdf_mini.xml")
+		set(_xml_rdf_mini_test_file "${_xml_rdf_mini_fixture}")
+		if(EMSCRIPTEN)
+			set(_xml_rdf_mini_test_file "/rdf_mini.xml")
+			target_link_options(${N} PRIVATE
+				"SHELL:--embed-file \"${_xml_rdf_mini_fixture}@${_xml_rdf_mini_test_file}\"")
+			set_property(TARGET ${N} APPEND PROPERTY LINK_DEPENDS
+				"${_xml_rdf_mini_fixture}")
+		endif()
+		target_compile_definitions(${N} PRIVATE
+			TAU_XML_RDF_MINI_FILE="${_xml_rdf_mini_test_file}")
+	endif()
 	if((N STREQUAL "doctest_highlight"
 			OR N STREQUAL "doctest_char_classes"
 			OR N STREQUAL "doctest_parser"
