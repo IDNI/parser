@@ -32,7 +32,7 @@ using trv  = parse_tree::traverser;
 struct read_options {
 	bool keep_comments = false;
 	size_t max_depth = 0;
-	size_t max_entity_expansion = 0;
+	size_t max_entity_expansion = default_max_entity_expansion;
 	size_t max_input = 0;
 	static read_options lenient(size_t max_depth, size_t max_entity_expansion);
 };
