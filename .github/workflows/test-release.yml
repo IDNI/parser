@@ -116,7 +116,7 @@ jobs:
     name: Linux x86_64 · tests
     needs: linux-resolve
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 40
     permissions:
       contents: read
       packages: read
@@ -215,7 +215,7 @@ jobs:
     name: Linux arm64 · tests
     needs: linux-arm64-resolve
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 40
     env:
       # ubuntu-24.04-arm runners are 4-core
       BUILD_JOBS: 4
@@ -295,7 +295,7 @@ jobs:
     name: macOS x86_64 · tests
     needs: macos-x86_64-store
     runs-on: macos-15-intel
-    timeout-minutes: 240
+    timeout-minutes: 40
     env:
       # macos-15-intel runners are 4-core x86_64
       TAU_BUILD_JOBS: 4
@@ -391,7 +391,7 @@ jobs:
     name: macOS arm64 · tests
     needs: macos-arm64-store
     runs-on: macos-15
-    timeout-minutes: 240
+    timeout-minutes: 40
     env:
       # macos-15 runners are 3-core arm64
       TAU_BUILD_JOBS: 3
@@ -498,7 +498,7 @@ jobs:
     name: Windows x86_64 · tests
     needs: windows-msvc-store
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -631,7 +631,7 @@ jobs:
     name: Windows arm64 · tests
     needs: windows-arm64-msvc-store
     runs-on: windows-11-arm
-    timeout-minutes: 90
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
