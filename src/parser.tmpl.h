@@ -1226,7 +1226,7 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 			add(t, j);
 			continue;
 		}
-		if (S.size() <= n + k) S.resize(n + k + 1);
+		ensure_chart_rows(n + k + 1);
 		// Each future end keeps the rule alive until its completion set closes.
 		if (S[n + k].insert(j).second) gc_count(j);
 		if (need_fromS) fromS[n].insert(n + k);
