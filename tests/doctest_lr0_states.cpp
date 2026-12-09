@@ -11,15 +11,79 @@
 #include "recoders.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <new>
 #include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "utility/diagnostics.h"
+
 using namespace std;
 using namespace idni;
+
+using code = diagnostics::code;
+
+namespace {
+
+namespace lr0_alloc {
+
+std::atomic<std::size_t> new_calls = 0;
+std::atomic<bool> count_new = false;
+std::atomic<std::size_t> fail_at = 0;
+
+struct allocation_scope {
+	explicit allocation_scope(std::size_t nth) {
+		new_calls = 0;
+		fail_at = nth;
+		count_new = true;
+	}
+	~allocation_scope() {
+		count_new = false;
+		fail_at = 0;
+	}
+};
+
+void* allocate(std::size_t n) noexcept {
+	if (count_new && ++new_calls == fail_at) return nullptr;
+	return std::malloc(n ? n : 1);
+}
+
+} // namespace lr0_alloc
+
+} // namespace
+
+void* operator new(std::size_t n) {
+	if (void* p = lr0_alloc::allocate(n)) return p;
+	throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) {
+	if (void* p = lr0_alloc::allocate(n)) return p;
+	throw std::bad_alloc();
+}
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
+	return lr0_alloc::allocate(n);
+}
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
+	return lr0_alloc::allocate(n);
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace {
 
@@ -83,25 +147,25 @@ struct tally {
 // Parses each input with the option off, on, and on in the check mode,
 // with the regular scan on and off. It compares the accept, the tree, the
 // error and the report.
-template <typename T = char>
+template<typename Tt = char>
 void compare(const string& src, const vector<string>& inputs, tally& t,
 	const string& variant = "", bool first_sets = true)
 {
 	options_repository repo;
 	options_scope scope(repo);
-	nonterminals<char, T> nts;
-	auto gr = tgf<char, T>::from_string(nts, src);
+	nonterminals<char, Tt> nts;
+	auto gr = tgf<char, Tt>::from_string(nts, src);
 	ostringstream rep;
 	gr.report().print(rep);
 	INFO(rep.str());
 	REQUIRE(gr.has_value());
-	grammar<char, T> g(std::move(gr).value());
+	grammar<char, Tt> g(std::move(gr).value());
 	if (!variant.empty()) REQUIRE_FALSE(g.set_variant(variant).has_error());
 	REQUIRE(g.bind_options().has_value());
-	typename parser<char, T>::options popt{};
-	if constexpr (std::is_same_v<T, char32_t>)
+	typename parser<char, Tt>::options popt{};
+	if constexpr (std::is_same_v<Tt, char32_t>)
 		popt = default_parser_options<char, char32_t>();
-	parser<char, T> p(g, popt);
+	parser<char, Tt> p(g, popt);
 	REQUIRE(p.bind_options().has_value());
 	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
 	REQUIRE(repo.set("first-sets", option_value(first_sets)).has_value());
@@ -112,19 +176,19 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 		REQUIRE(repo.set("lr0-states", option_value(false)).has_value());
 		// a tref of one parse is not valid after the next parse
 		auto off = p.parse(in.data(), in.size());
-		const string off_tree = text<T>(off.found ? off.get_bintree()
+		const string off_tree = text<Tt>(off.found ? off.get_bintree()
 			: nullptr);
 		const string off_error = error_text(off);
 		REQUIRE(repo.set("lr0-states", option_value(true)).has_value());
 		auto on = p.parse(in.data(), in.size());
-		const string on_tree = text<T>(on.found ? on.get_bintree()
+		const string on_tree = text<Tt>(on.found ? on.get_bintree()
 			: nullptr);
 		const string on_error = error_text(on);
 		const size_t runs = counter(on.report(), "lr0 runs");
 		const size_t accepts = counter(on.report(), "lr0 accepts");
 		REQUIRE(repo.set("lr0-check", option_value(true)).has_value());
 		auto both = p.parse(in.data(), in.size());
-		const string both_tree = text<T>(both.found ? both.get_bintree()
+		const string both_tree = text<Tt>(both.found ? both.get_bintree()
 			: nullptr);
 		REQUIRE(repo.set("lr0-check", option_value(false)).has_value());
 		t.runs += runs, t.found += off.found, t.failed += !off.found;
@@ -401,6 +465,49 @@ TEST_SUITE("lr0 states: the cases") {
 		CHECK(t.dead > text.size());
 	}
 
+	TEST_CASE("a kept automaton gives the trees and the errors of a new one") {
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, "start => line+.\n"
+			"line => w (' ' w)* '\\n'.\n"
+			"w => 'a' 'b' | 'a' w 'b'.\n"
+			"w[g] => 'c'.\n"
+			"w[h] => 'd' w.\n");
+		g.productions_disable("g"), g.productions_disable("h");
+		parser<char> kept(g);
+		auto parse = [&g](parser<char>& p, const string& in, const char* s) {
+			return p.parse(in.data(), in.size(), { .start = g.nt(s).n(),
+				.measure_counters = true, .lr0_states = true });
+		};
+		// the new states of the kept parser
+		auto same = [&](const string& in, const char* s) {
+			auto k = parse(kept, in, s);
+			const string kt = text(k.found ? k.get_bintree() : nullptr);
+			const string ke = error_text(k);
+			CHECK(counter(k.report(), "lr0 runs") == 1);
+			parser<char> fresh(g);
+			auto f = parse(fresh, in, s);
+			INFO(in);
+			CHECK(k.found == f.found);
+			CHECK(kt == text(f.found ? f.get_bintree() : nullptr));
+			CHECK(ke == error_text(f));
+			return counter(k.report(), "lr0 new states");
+		};
+		CHECK(same("ab aabb\n", "start") > 0);
+		CHECK(same("ab aabb\n", "start") == 0);
+		CHECK(same("aabb", "w") > 0);
+		CHECK(same("ab aabb\n", "start") == 0);
+		CHECK(same("aabb", "w") == 0);
+		same("aab ab\n", "start");
+		same("c ab\n", "start");
+		// a guard change drops the automata
+		g.productions_enable("g");
+		CHECK(same("c ab\n", "start") > 0);
+		CHECK(same("acb", "w") > 0);
+		g.productions_disable("g"), g.productions_enable("h");
+		CHECK(same("dab ddab\n", "start") > 0);
+		same("c ab\n", "start");
+	}
+
 	TEST_CASE("a conjunct that completes another group at its origin") {
 		tally t;
 		compare("start => r.\n"
@@ -534,6 +641,94 @@ TEST_SUITE("lr0 states: the cases") {
 		p.unbind_options();
 		g.unbind_options();
 	}
+}
+
+namespace {
+
+const char* words_src =
+	"@use char classes alpha.\n"
+	"start => stmt ('.' stmt)*.\n"
+	"stmt => word.\n"
+	"word => alpha+.\n";
+const string words_input = "ex.ab.cd.exa.b.a.ex.b.ex.ab.cd.exa.b.a.ex.b";
+
+// Fails each allocation of a parse in turn, until a parse needs no more.
+void sweep(parser<char>& p, const string& in,
+	const parser<char>::parse_options& po, const string& tree)
+{
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		bool escaped = false;
+		bool success = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		string got;
+		try {
+			lr0_alloc::allocation_scope allocations(nth);
+			auto r = diagnostics::guarded<bool>([&] {
+				diagnostics::result<bool> R;
+				auto pr = p.parse(in.data(), in.size(), po);
+				R.append(std::move(pr.report()));
+				if (!pr.found) return R;
+				got = text(pr.get_bintree());
+				return std::move(R).with_value(true);
+			}, code::internal_error,
+				diagnostics::code_name(code::internal_error));
+			calls = lr0_alloc::new_calls;
+			success = r.has_value();
+			oom = r.report().first_error_code() == code::out_of_memory;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			REQUIRE(success);
+			CHECK(got == tree);
+			return;
+		}
+		REQUIRE_FALSE(success);
+		REQUIRE(oom);
+	}
+}
+
+void sweep_twice(const parser<char>::parse_options& po) {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, words_src);
+	parser<char> p(g);
+	string tree;
+	{
+		auto r = p.parse(words_input.data(), words_input.size(), po);
+		REQUIRE(r.found);
+		tree = text(r.get_bintree());
+	}
+	sweep(p, words_input, po, tree);
+	sweep(p, words_input, po, tree);
+}
+
+} // namespace
+
+TEST_SUITE("lr0 states: allocation failure") {
+
+TEST_CASE("each failed allocation gives out_of_memory and the next parse accepts") {
+	sweep_twice({ .lr0_states = true });
+}
+
+TEST_CASE("each failed allocation in a compaction gives out_of_memory") {
+	const parser<char>::parse_options po{ .regular_scan = false,
+		.lr0_states = true, .lr0_compact_min = 16 };
+	{
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, words_src);
+		parser<char> p(g);
+		auto measured = po;
+		measured.measure_counters = true;
+		auto r = p.parse(words_input.data(), words_input.size(), measured);
+		REQUIRE(r.found);
+		REQUIRE(counter(r.report(), "lr0 compactions") > 0);
+	}
+	sweep_twice(po);
+}
+
 }
 
 #ifdef PROJECT_SOURCE_DIR

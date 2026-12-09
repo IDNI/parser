@@ -445,7 +445,9 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  dyn_child_span(std::move(other.dyn_child_span)),
 	  dyn_child_ids(std::move(other.dyn_child_ids)),
 	  internal_dynamic_ctx(std::move(other.internal_dynamic_ctx)),
-	  bin_tnt(std::move(other.bin_tnt)), tid(other.tid)
+	  bin_tnt(std::move(other.bin_tnt)), tid(other.tid),
+	  lr0_automata_(std::move(other.lr0_automata_)),
+	  lr0_changes_(other.lr0_changes_)
 {
 	MC(cnt = std::move(other.cnt);)
 	if (!repo) return;
@@ -547,6 +549,8 @@ void parser<C, T>::reset_indexes() {
 	}
 	snapshot_.clear(), revisit_.clear(), possible_nt_.clear(),
 		cache.clear(), dead_rules.clear(), bin_tnt.clear();
+	// the kept LR(0) automata hold dense tables too
+	lr0_.reset(), detail::drop_container(lr0_automata_);
 }
 
 template <typename C, typename T>

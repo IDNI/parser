@@ -47,6 +47,7 @@
 #define DEFAULT_INCR_GEN_FOREST false
 #define DEFAULT_ENABLE_GC false
 #define DEFAULT_GC_LAG 1
+#define DEFAULT_LR0_COMPACT_MIN 65536
 
 namespace idni {
 
@@ -842,6 +843,9 @@ public:
 		std::ostream& os) const;
 	/// Guard name of production @p p, or nullptr when it is not guarded.
 	const std::string* production_guard(size_t p) const;
+	/// The count of the changes of the enabled productions. A parser keeps
+	/// what it derives from them while the count stays the same.
+	size_t changes() const { return changes_; }
 	/// Prints a production rule with index p into ostream os.
 	std::ostream& print_production(std::ostream& os,
 		size_t p, bool print_ids = false,
@@ -1020,6 +1024,7 @@ private:
 	/// The names that a parse adds, apart from the shared table nts. Made
 	/// on first use, so a grammar whose parses add no name makes no table.
 	std::unique_ptr<nonterminals<C, T>> runtime_nts_;
+	size_t changes_ = 0;
 	/// One cached `A => ch` production per derived class and character,
 	/// shared by every guard state. Keyed by nonterminal then character.
 	std::map<size_t, std::map<T, size_t>> cc_char_prods_ = {};
@@ -1332,7 +1337,8 @@ private:
 	uint32_t closure(std::vector<size_t> todo);
 	grammar<C, T>& g;
 	std::function<bool(size_t)> scanned;
-	std::vector<state> states;
+	// a growth moves no state, because a moved go map can fail in noexcept
+	std::deque<state> states;
 	ankerl::unordered_dense::map<std::vector<std::uint64_t>, uint32_t,
 		items_hash> ids;
 	ankerl::unordered_dense::map<size_t, uint32_t> starts;
@@ -1734,6 +1740,8 @@ public:
 		/// A test mode of lr0_states: the item engine also runs and gives
 		/// the result, and a different accept is an error.
 		bool lr0_check = false;
+		/// A test sets it lower, so a short input reaches the LR(0) compaction.
+		size_t lr0_compact_min = DEFAULT_LR0_COMPACT_MIN;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -2472,6 +2480,17 @@ private:
 	/// The chart of the recognizer with LR(0) states, which the build
 	/// reads in place of S.
 	std::unique_ptr<lr0_recognizer<C, T>> lr0_ = {};
+	/// The LR(0) automaton of a start and the regular scan that it reads.
+	struct lr0_kept {
+		std::vector<bool> scanned;
+		std::unique_ptr<lr0_automaton<C, T>> a;
+	};
+	/// The automata of the starts for the grammar changes lr0_changes_.
+	/// A parse makes only the states that it reads, so the next parse
+	/// reads them again.
+	ankerl::unordered_dense::map<size_t, lr0_kept> lr0_automata_ = {};
+	size_t lr0_changes_ = 0;
+	lr0_automaton<C, T>& lr0_automaton_of(size_t start);
 	/// A span parse keeps all trees of its root, so the root of a helper
 	/// gives its children.
 	bool span_root_ = false;

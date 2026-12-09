@@ -862,7 +862,7 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  nt_kinds_(std::move(o.nt_kinds_)),
 	  conjunctives(std::move(o.conjunctives)), G(std::move(o.G)),
 	  runtime_base_(o.runtime_base_),
-	  runtime_nts_(std::move(o.runtime_nts_)),
+	  runtime_nts_(std::move(o.runtime_nts_)), changes_(o.changes_),
 	  cc_char_prods_(std::move(o.cc_char_prods_)),
 	  cc_char_prod_ids_(std::move(o.cc_char_prod_ids_)),
 	  regular_leaf_prods_(std::move(o.regular_leaf_prods_)),
@@ -1016,7 +1016,7 @@ idni::diagnostics::result<void> grammar<C, T>::set_variant(
 template <typename C, typename T>
 void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	// the class analysis below changes cc_fns
-	nt_kinds_.clear();
+	nt_kinds_.clear(), ++changes_;
 	opt_.enabled_guards = grds;
 	std::set<size_t> gids; // ids of enabled guards
 	for (size_t gid = 0; gid != guards.size(); ++gid)
@@ -1733,7 +1733,7 @@ void grammar<C, T>::link(size_t idx) {
 	// A new dynamic head can change every set that depends on it.
 	if (l.nt() && !first_sets_.empty() && (l.n() >= first_sets_.size()
 		|| !first_sets_[l.n()].unknown)) first_sets_.clear();
-	ntsm[l].insert(idx);
+	ntsm[l].insert(idx), ++changes_;
 	// keep ntsm_by_nt in sync: predict() reads it instead of ntsm
 	if (l.nt()) {
 		if (ntsm_by_nt.size() <= l.n()) ntsm_by_nt.resize(l.n() + 1);
@@ -1746,7 +1746,7 @@ void grammar<C, T>::retire(size_t idx) {
 	if (auto it = ntsm.find(e.l); it != ntsm.end()) it->second.erase(idx);
 	if (e.l.nt() && e.l.n() < ntsm_by_nt.size())
 		ntsm_by_nt[e.l.n()].erase(idx);
-	e.st = dynamic_entry::state::retired;
+	e.st = dynamic_entry::state::retired, ++changes_;
 }
 template <typename C, typename T>
 void grammar<C, T>::unpend(size_t idx) {
