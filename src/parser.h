@@ -3094,8 +3094,14 @@ struct std::hash<idni::pnode_type<C,T>> {
 
 #ifndef TAU_PARSER_BUILD_HEADER_ONLY
 // explicit template instantiations to avoid recompilation
+extern template struct idni::grammar<char, char>;
+extern template struct idni::grammar<char, char32_t>;
 extern template class idni::parser<char, char>;
 extern template class idni::parser<char, char32_t>;
+extern template class idni::parser<char32_t, char32_t>;
+extern template struct idni::lr0_recognizer<char, char>;
+extern template struct idni::lr0_recognizer<char, char32_t>;
+extern template struct idni::lr0_recognizer<char32_t, char32_t>;
 #endif
 
 #endif // __IDNI__PARSER__PARSER_H__
