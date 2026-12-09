@@ -3082,7 +3082,12 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	struct frame {
 		pnode node;
 		size_t sink;             // frame index that takes the output
+		// the frame whose children list takes the children of this frame
+		size_t to;
 		bool flatten = false;    // EBNF helper: no node of its own
+		// a node to inline: no node of its own, but it stays the tree
+		// parent for the trim of its children
+		bool inl = false;
 		bool amb = false;        // one alternative node per pack
 		// EBNF helper: its packs become alternatives of the sink
 		bool lift = false;
@@ -3106,15 +3111,30 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	auto sink_of = [&](size_t fi) -> trefs& {
 		return fi == SIZE_MAX ? result : stack[fi].children;
 	};
+	auto to_of = [&](size_t fi) {
+		return fi == SIZE_MAX ? SIZE_MAX : stack[fi].to;
+	};
+	// A node to inline under a parent that inlines its children gives its
+	// children to that parent at once. A node of its own would copy all
+	// children lifted from below again on each level.
+	auto inlines = [&](const pnode& n, size_t from, bool flatten) {
+		if (!shape || flatten || from == SIZE_MAX || !to_inline(n)
+			|| listed(n)) return false;
+		const size_t t = to_of(from);
+		return t != SIZE_MAX && !stack[t].amb;
+	};
 	auto push_frame = [&](const pnode& n, size_t from, bool flatten,
 		bool amb_node, std::vector<std::vector<pnode>>&& packs)
 	{
 		size_t sink = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
+		const bool inl = !amb_node && inlines(n, from, flatten);
 		visiting.insert(n);
 		if (amb_node) ++shared;
-		stack.push_back(frame{ n, sink, flatten, amb_node, false, false,
-			std::move(packs), 0, 0, {}, {}, {}, {} });
+		stack.push_back(frame{ n, sink,
+			flatten || inl ? to_of(sink) : stack.size(), flatten, inl,
+			amb_node, false, false, std::move(packs), 0, 0,
+			{}, {}, {}, {} });
 	};
 	// The frame of the node that takes the children of frame fi in the
 	// tree. A helper's children belong to the node of its sink.
@@ -3132,11 +3152,12 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t si = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
 		bool lift = ebnf && sink_lifts(si);
+		const size_t to = to_of(from);
 		// a scanned match has no items below it: a leaf where the trim
 		// drops its children, else the trees of a parse of its span
 		if (n.first.nt() && regular_leaf(n.first.n())) {
 			if (!ebnf && childless(n)) {
-				sink_of(si).push_back(leaf_at(n));
+				sink_of(to).push_back(leaf_at(n));
 				return;
 			}
 			// the children of a helper meet the trim of their tree parent
@@ -3146,16 +3167,16 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				if (!(ebnf && shaping && pi != SIZE_MAX
 					&& trimmable_child<C, T>(stack[pi].node,
 						tree::get(c).value, *shaping)))
-							sink_of(si).push_back(c);
+							sink_of(to).push_back(c);
 			return;
 		}
 		if (!ebnf && childless(n)) {
-			sink_of(si).push_back(leaf_at(n));
+			sink_of(to).push_back(leaf_at(n));
 			return;
 		}
 		bool ad_allowed = false;
 		value_packs packs = collect_packs(n, ad_allowed, lift);
-		trefs& out = sink_of(si);
+		trefs& out = sink_of(to);
 		if (packs.empty()) {
 			if (!ebnf) out.push_back(leaf_at(n));
 			return;
@@ -3186,7 +3207,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				const std::vector<pnode>& pack = f.packs[f.pi];
 				if (f.ei < pack.size()) {
 					pnode nxt = pack[f.ei++];
-					trefs& out = sink_of(f.flatten ? f.sink : fi);
+					trefs& out = sink_of(f.to);
 					// a lifted helper gives its sink the alternatives, so
 					// it stays, and the stop set drops its children
 					if (shaping && !(sink_lifts(f.flatten ? f.sink : fi)
@@ -3255,8 +3276,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 					}
 				}
 				r = amb_of(alts);
-			} else if (!f.flatten) r = make(f.node, f.children);
-			if (r) sink_of(f.sink).push_back(r);
+			} else if (!f.flatten && !f.inl) r = make(f.node, f.children);
+			if (r) sink_of(to_of(f.sink)).push_back(r);
 			// a helper's packs depend on its sink, so only nodes are kept
 			if (r && shared && !f.cut && !is_ebnf(f.node))
 				built.emplace(f.node, r);

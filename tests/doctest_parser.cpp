@@ -2258,6 +2258,120 @@ TEST_SUITE("bintree trim of a deep tree") {
 	}
 }
 
+TEST_SUITE("bintree inline of a deep tree") {
+	// The first-set test parser shapes each tree in its parse, so it makes
+	// the inlined nodes before the step that a case measures.
+	using plain_parser = idni::parser<char>;
+	using tree = plain_parser::tree;
+
+	static const char* nested_inline_tgf =
+		"@inline n.\nstart => n.\nn => '(' n ')' | 'x'.\n";
+
+	static string nested_input(size_t depth) {
+		string input(depth, '(');
+		input += 'x';
+		input += string(depth, ')');
+		return input;
+	}
+
+	TEST_CASE("inline_bintree_nodes inlines a tree 100000 levels deep") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(nested_inline_tgf));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const size_t depth = 100000;
+		const string input = nested_input(depth);
+		plain_parser p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), { .tree_path =
+			parse_tree_path::bintree_path, .enable_gc = false });
+		REQUIRE(r.found);
+		tref t = r.inline_bintree_nodes(r.get_bintree());
+		REQUIRE(t != nullptr);
+		REQUIRE(tree::get(t).value.first == nts("start"));
+		// each n gives its children to start, so start keeps the input
+		string kept;
+		for (tref c : tree::get(t).children()) {
+			REQUIRE(tree::get(c).is_t());
+			kept += tree::get(c).value.first.t();
+		}
+		CHECK(kept == input);
+	}
+
+	TEST_CASE("inline_bintree_nodes makes a linear count of nodes") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(nested_inline_tgf));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		plain_parser p(g, make_parser_options());
+		auto made = [&p](size_t depth) {
+			const string input = nested_input(depth);
+			auto r = p.parse(input.c_str(), input.size(), {
+				.tree_path = parse_tree_path::bintree_path,
+				.enable_gc = false });
+			REQUIRE(r.found);
+			tref b = r.get_bintree();
+			const size_t before = tree::node_count();
+			REQUIRE(r.inline_bintree_nodes(b) != nullptr);
+			return tree::node_count() - before;
+		};
+		const size_t made_1000 = made(1000);
+		const size_t made_2000 = made(2000);
+		CHECK(made_1000 > 0);
+		CHECK(made_2000 <= made_1000 * 5 / 2);
+	}
+
+	TEST_CASE("the build with build shaping inlines a tree 100000 levels deep") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(nested_inline_tgf));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		const string input = nested_input(100000);
+		plain_parser p(g, make_parser_options());
+		auto r = p.parse(input.c_str(), input.size(), {
+			.tree_path = parse_tree_path::bintree_path,
+			.enable_gc = false, .build_shaping = &g.opt().shaping });
+		REQUIRE(r.found);
+		tref t = r.get_bintree();
+		REQUIRE(t != nullptr);
+		REQUIRE(tree::get(t).value.first == nts("start"));
+		string kept;
+		for (tref c : tree::get(t).children()) {
+			REQUIRE(tree::get(c).is_t());
+			kept += tree::get(c).value.first.t();
+		}
+		CHECK(kept == input);
+	}
+
+	TEST_CASE("the build with build shaping makes a linear count of nodes") {
+		// other characters than the cases above, so the store holds none
+		// of the shaped trees of this case before its count
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@inline m.\nstart => m.\nm => '[' m ']' | 'y'.\n"));
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		plain_parser p(g, make_parser_options());
+		auto made = [&p, &g](size_t depth) {
+			string input(depth, '[');
+			input += 'y';
+			input += string(depth, ']');
+			const size_t before = tree::node_count();
+			auto r = p.parse(input.c_str(), input.size(), {
+				.tree_path = parse_tree_path::bintree_path,
+				.enable_gc = false,
+				.build_shaping = &g.opt().shaping });
+			REQUIRE(r.found);
+			REQUIRE(r.get_bintree() != nullptr);
+			return tree::node_count() - before;
+		};
+		const size_t made_1000 = made(1000);
+		const size_t made_2000 = made(2000);
+		// the root keeps 2001 terminals
+		CHECK(made_1000 > 2001);
+		CHECK(made_2000 <= made_1000 * 5 / 2);
+	}
+}
+
 TEST_SUITE("bintree tree path inline of a deep tree") {
 	TEST_CASE("inline_bintree_paths inlines a tree 100000 levels deep") {
 		using tree = parser<char>::tree;
