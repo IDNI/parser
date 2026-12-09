@@ -2,6 +2,7 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 #include <climits>
+#include <cstdio>
 
 #include "parser.h"
 #include "utility/text_position.h"
@@ -76,6 +77,35 @@ void drop_container(Cont& c) {
 	if constexpr (rehashable<Cont>) c.clear(), c.rehash(0);
 	else { Cont e; std::swap(c, e); }
 }
+inline size_t peek_error_utf8(std::string_view s, size_t at, char32_t& cp) {
+	if (at >= s.size()) return 0;
+	return peek_codepoint(
+		reinterpret_cast<const utf8char*>(s.data()) + at,
+		s.size() - at, cp);
+}
+
+// The escapes of a byte literal keep the text of an unexpected ASCII token.
+inline void append_error_bytes(std::string& out, std::string_view s,
+	bool escape_ascii)
+{
+	for (size_t i = 0; i < s.size(); ) {
+		const unsigned char c = static_cast<unsigned char>(s[i]);
+		char32_t cp = 0;
+		const size_t n = peek_error_utf8(s, i, cp);
+		if (escape_ascii && n == 1) out += escapes::encode(
+			s.substr(i, 1), escapes::tgf_char);
+		else if (c == 0) out += "\\0";
+		else if (n != SIZE_MAX && n != 0) out.append(s.data() + i, n);
+		else {
+			char hex[5];
+			std::snprintf(hex, sizeof hex, "\\x%02x", c);
+			out += hex, i += 1;
+			continue;
+		}
+		i += n;
+	}
+}
+
 } // namespace detail
 
 template <typename C, typename T>
@@ -1875,9 +1905,13 @@ std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 	if (ctxt.size() == 0) return "";
 	std::stringstream ss;
 	bool eof = at_eof();
-	if (!eof && !invalid_input) for (const auto& t : unexp) {
-		std::string s = t.to_std_string();
-		if (s.size() >= 2) ss << s.substr(1, s.size() - 2);
+	if (!eof && !invalid_input) {
+		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>)
+			ss << unexp_display;
+		else for (const auto& t : unexp) {
+			std::string s = t.to_std_string();
+			if (s.size() >= 2) ss << s.substr(1, s.size() - 2);
+		}
 	}
 	std::string s{ ss.str() }; ss = {};
 	ss << "Syntax Error";
@@ -1889,7 +1923,16 @@ std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 	}
 	ss << " at " << (line_start+line) << ":" << col << " (" << loc+1 << ")";
 	ss << ": ";
-	for (size_t i = ctxt.size(); i-- > 1; ) {
+	// Byte error text is valid UTF-8 so callers can decode it as UTF-8.
+	if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
+		std::string ctx;
+		ctx.reserve(ctxt.size());
+		for (size_t i = ctxt.size(); i-- > 1; )
+			ctx.push_back(static_cast<char>(ctxt[i]));
+		std::string ctx_out;
+		detail::append_error_bytes(ctx_out, ctx, false);
+		ss << ctx_out;
+	} else for (size_t i = ctxt.size(); i-- > 1; ) {
 		const T c = ctxt[i];
 		// a NUL and a byte 0xFF are input, so they show as escapes
 		if constexpr (std::is_same_v<T, bool>
@@ -1985,10 +2028,19 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 	error err;
 	auto& in = *in_;
 	std::stringstream es;
-	auto item2_ept = [this, &es](const item& t) {
+	// A byte literal of the grammar can hold any byte, as the input can.
+	auto field = [](std::string s) {
+		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
+			std::string out;
+			detail::append_error_bytes(out, s, false);
+			return out;
+		} else return s;
+	};
+	auto item2_ept = [this, &es, &field](const item& t) {
 		typename error::exp_prod_t ept;
-		es.str(""), es << lit_words(get_lit(t)), ept.exp = es.str(),
-		es.str(""), es << get_nt(t), ept.prod_nt = es.str(), es.str("");
+		es.str(""), es << lit_words(get_lit(t)), ept.exp = field(es.str()),
+		es.str(""), es << get_nt(t), ept.prod_nt = field(es.str()),
+		es.str("");
 		if (negative(t)) es << "~( ";
 		es << lookaround_op(g[t.prod][t.con].la);
 		for (size_t i = 0; i < n_literals(t); i++) {
@@ -1998,7 +2050,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		}
 		if (negative(t)) es << " )";
 		es << " ["<< t.from << "," << t.set << "]";
-		ept.prod_body = es.str();
+		ept.prod_body = field(es.str());
 		return ept;
 	};	// find error location and build error stream
 	in.clear();
@@ -2121,6 +2173,22 @@ void parser<C, T>::locate(error& err) {
 		err.ctxt = near_ctxt(at.line_start, err.loc + 1);
 	} else
 		err.ctxt = near_ctxt(0, 0);
+	if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
+		err.unexp_display.clear();
+		std::string bytes;
+		for (const auto& t : err.unexp)
+			bytes.push_back(static_cast<char>(t.t()));
+		// one refused byte can be the lead byte of a longer character
+		if (bytes.size() == 1 && err.loc != SIZE_MAX) {
+			for (size_t j = err.loc + 1;
+				j < in.tpos() && bytes.size() < 4; ++j)
+				bytes.push_back(static_cast<char>(in.tat(j)));
+			char32_t cp = 0;
+			const size_t n = detail::peek_error_utf8(bytes, 0, cp);
+			bytes.resize(n > 1 && n != SIZE_MAX ? n : 1);
+		}
+		detail::append_error_bytes(err.unexp_display, bytes, true);
+	}
 }
 template <typename C, typename T>
 int parser<C, T>::do_preprocess() {
@@ -2519,7 +2587,8 @@ bool parser<C, T>::pack_less::operator()(const std::vector<pnode>& a,
 {
 	return std::lexicographical_compare(a.begin(), a.end(),
 		b.begin(), b.end(), [](const pnode& x, const pnode& y) {
-			return x.hash != y.hash ? x.hash < y.hash : x < y;
+			return x.hash != y.hash ? (x.hash) < (y.hash)
+				: x < y;
 		});
 }
 // collects all possible variations of the given item's rhs while respecting the

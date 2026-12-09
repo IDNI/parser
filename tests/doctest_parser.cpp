@@ -3528,6 +3528,205 @@ TEST_SUITE("parser: every input byte") {
 			parser<char>::error::info_lvl::INFO_BASIC).starts_with(
 			"Syntax Error: Unexpected 'd' at 1:1 (1):"));
 	}
+
+	TEST_CASE("a refused e acute shows the whole character from each source") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), b('b');
+		ps(start, a + b);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		for (source s : sources) {
+			auto r = parse_bytes(p, std::string("a\xc3\xa9", 3), s);
+			REQUIRE_FALSE(r.found);
+			CHECK(r.msg == "Syntax Error: Unexpected 'é' at 1:2 (2): a\\xc3");
+		}
+	}
+}
+
+TEST_SUITE("parser: error text is valid UTF-8") {
+
+	static void check_msg_utf8(const std::string& msg) {
+		CHECK(idni::is_valid_utf8(msg));
+	}
+
+	static std::string basic_msg(parser<char>& p, const std::string& in) {
+		auto r = p.parse(in.data(), in.size());
+		REQUIRE_FALSE(r.found);
+		return r.parse_error.to_str(parser<char>::error::INFO_BASIC);
+	}
+
+	TEST_CASE("e acute refused shows the whole character") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a');
+		ps(start, a);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const std::string msg = basic_msg(p, std::string("\xc3\xa9", 2));
+		check_msg_utf8(msg);
+		CHECK(msg.find("'é'") != std::string::npos);
+	}
+
+	TEST_CASE("e acute before the error in context") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), c('c');
+		ps(start, a + c);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const std::string in = std::string("a\xc3\xa9", 3);
+		const std::string msg = basic_msg(p, in);
+		check_msg_utf8(msg);
+		CHECK(msg.find("é") != std::string::npos);
+	}
+
+	TEST_CASE("a stray byte at the left edge of the context shows as hex") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, x('x'), nl('\n'), a9('\xa9'), z('z');
+		ps(start, x + nl + a9 + z);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const std::string msg = basic_msg(p, std::string("x\n\xa9y", 4));
+		check_msg_utf8(msg);
+		CHECK(msg == "Syntax Error: Unexpected 'y' at 2:2 (4): \\xa9y");
+	}
+
+	TEST_CASE("a stray byte in the middle of the context shows as hex") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), ff('\xff');
+		ps(start, a + ff + a);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const std::string msg = basic_msg(p, std::string("a\xff" "b", 3));
+		check_msg_utf8(msg);
+		CHECK(msg == "Syntax Error: Unexpected 'b' at 1:3 (3): a\\xffb");
+	}
+
+	TEST_CASE("an overlong form and a surrogate show as hex") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), b('b');
+		ps(start, a + b);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		std::string msg = basic_msg(p, std::string("a\xc0\xaf", 3));
+		check_msg_utf8(msg);
+		CHECK(msg == "Syntax Error: Unexpected '\\xc0' at 1:2 (2): a\\xc0");
+		msg = basic_msg(p, std::string("a\xed\xa0\x80", 4));
+		check_msg_utf8(msg);
+		CHECK(msg == "Syntax Error: Unexpected '\\xed' at 1:2 (2): a\\xed");
+	}
+
+	// start => (A c) & ~(B c), so a token of B followed by c is refused
+	static std::string negation_msg(const prods<char>& a_body,
+		const prods<char>& b_body, const std::string& in)
+	{
+		nonterminals<char> nts;
+		auto start_lit = nts("start");
+		prods<char> ps, start(start_lit), A(nts("A")), B(nts("B")), c('c');
+		ps(start, (A + c) & ~(B + c));
+		ps(A, a_body);
+		ps(B, b_body);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		return basic_msg(p, in);
+	}
+
+	TEST_CASE("a token refused by a negation shows each of its characters") {
+		prods<char> e1('\xc3'), e2('\xa9'), x('x');
+		const std::string msg = negation_msg(e1 + e2 | x, e1 + e2,
+			std::string("\xc3\xa9" "c", 3));
+		check_msg_utf8(msg);
+		CHECK(msg == "Syntax Error: Unexpected \"éc\" at 1:1 (1): \\xc3");
+	}
+
+	TEST_CASE("a stray byte in a token refused by a negation shows as hex") {
+		prods<char> a('a'), ff('\xff'), x('x');
+		const std::string msg = negation_msg(a + ff | x, a + ff,
+			std::string("a\xff" "c", 3));
+		check_msg_utf8(msg);
+		CHECK(msg == "Syntax Error: Unexpected \"a\\xffc\" at 1:1 (1): a");
+	}
+
+	// The text of each information level, from one parse of @p in.
+	static std::vector<std::string> level_msgs(parser<char>& p,
+		const std::string& in)
+	{
+		using e = parser<char>::error;
+		auto r = p.parse(in.data(), in.size());
+		REQUIRE_FALSE(r.found);
+		std::vector<std::string> msgs;
+		for (auto lvl : { e::INFO_BASIC, e::INFO_DETAILED, e::INFO_ROOT_CAUSE })
+			msgs.push_back(r.parse_error.to_str(lvl));
+		return msgs;
+	}
+
+	TEST_CASE("an expected stray byte shows as hex at each level") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), ff('\xff');
+		ps(start, a + ff);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const auto msgs = level_msgs(p, "ax");
+		for (const auto& msg : msgs) check_msg_utf8(msg);
+		CHECK(msgs[1] == "Syntax Error: Unexpected 'x' at 1:2 (2): ax\n"
+			"...expecting '\\xff' due to (start => 'a' • '\\xff' [0,1])");
+	}
+
+	TEST_CASE("an expected character in two byte literals shows as hex") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), e1('\xc3'), e2('\xa9');
+		ps(start, a + e1 + e2);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const auto msgs = level_msgs(p, "ax");
+		for (const auto& msg : msgs) check_msg_utf8(msg);
+		CHECK(msgs[1] == "Syntax Error: Unexpected 'x' at 1:2 (2): ax\n"
+			"...expecting '\\xc3' due to "
+			"(start => 'a' • '\\xc3' '\\xa9' [0,1])");
+	}
+
+	TEST_CASE("a lead byte at the right edge of the context shows as hex") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), b('b');
+		ps(start, a + b);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const std::string msg = basic_msg(p, std::string("ab\xc3", 3));
+		check_msg_utf8(msg);
+		CHECK(msg.find("\\xc3") != std::string::npos);
+		CHECK(msg.find(": ab") != std::string::npos);
+	}
+
+	TEST_CASE("a stray continuation byte shows as hex") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a');
+		ps(start, a);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const std::string msg = basic_msg(p, std::string("\x80", 1));
+		check_msg_utf8(msg);
+		CHECK(msg.find("\\x80") != std::string::npos);
+	}
+
+	TEST_CASE("a truncated sequence at end of input shows as hex") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), b('b'), c('c');
+		ps(start, a + b + c);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		const std::string msg = basic_msg(p, std::string("ab\xc3!", 4));
+		check_msg_utf8(msg);
+		CHECK(msg.find("\\xc3") != std::string::npos);
+	}
 }
 
 TEST_SUITE("parser tree: terminal collection") {
