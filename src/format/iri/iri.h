@@ -15,6 +15,7 @@
 #include "../../utility/characters.h"
 #include "../../utility/diagnostics.h"
 #include "../../utility/tree.h"
+#include "../../utility/utf8_offsets.h"
 #include "../../parser_strings.h"
 #include "iri_parser.generated.h"
 
@@ -220,36 +221,14 @@ inline bool is_rtl(char32_t cp) {
 	return c == bidi_class::R || c == bidi_class::AL;
 }
 
-// Half-open code-point span [cp_from, cp_to) as byte offsets in UTF-8 @p text.
-inline std::optional<std::pair<size_t, size_t>> byte_span_for_code_points(
-	std::string_view text, size_t cp_from, size_t cp_to)
-{
-	if (cp_from > cp_to) return std::nullopt;
-	const auto* bytes = reinterpret_cast<const utf8char*>(text.data());
-	size_t i = 0, cp = 0;
-	auto advance = [&]() -> bool {
-		if (i >= text.size()) return false;
-		char32_t ch;
-		const size_t n = peek_codepoint(bytes + i, text.size() - i, ch);
-		if (!n) return false;
-		i += n;
-		++cp;
-		return true;
-	};
-	while (cp < cp_from) if (!advance()) return std::nullopt;
-	const size_t byte_from = i;
-	while (cp < cp_to) if (!advance()) return std::nullopt;
-	return std::pair{ byte_from, i };
-}
-
 // A substring of @p text for one parse node. Node spans count decoded code
 // points; the slice is the matching UTF-8 byte range in @p text.
 inline std::optional<std::string_view> text_slice(std::string_view text,
-	tref n)
+	const utf8_offsets& offsets, tref n)
 {
 	if (!n) return std::nullopt;
 	const auto& loc = iri_parser::tree::get(n).value.second;
-	auto span = byte_span_for_code_points(text, loc[0], loc[1]);
+	auto span = offsets.byte_span(loc[0], loc[1]);
 	if (!span) return std::nullopt;
 	return text.substr(span->first, span->second - span->first);
 }
@@ -300,9 +279,10 @@ inline uri_parts uri_parts_from_tree(tref root, std::string_view text) {
 		}
 	};
 	pre_order<pnode>(root).visit(visit);
+	const utf8_offsets offsets(text);
 	auto require_slice = [&](tref n) -> std::string_view {
 		assert(n);
-		const auto s = text_slice(text, n);
+		const auto s = text_slice(text, offsets, n);
 		assert(s.has_value());
 		if (!s.has_value()) return {};
 		return *s;
