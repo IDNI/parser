@@ -783,6 +783,9 @@ public:
 	bool has_pending_dynamic() const { return !pending_.empty(); }
 	/// Returns indexes of all production rules for a nonterminal l.
 	const std::set<size_t>& prod_ids_of_literal(const lit<C, T>& l) const;
+	/// True when a production of @p start has only negated conjuncts. Such
+	/// a start accepts an input that no item of the chart reaches.
+	bool start_has_negation_only(const lit<C, T>& start) const;
 	/// Returns the starting nonterminal literal.
 	const lit<C, T>& start_literal() const;
 	/// Returns true if the production rule with index p is a character class function.
@@ -1147,6 +1150,10 @@ private:
 	/// The results of regular() by the start nonterminal, SIZE_MAX for a
 	/// start that is not a nonterminal. A node of the map does not move.
 	mutable std::map<size_t, regular_info<T>> regular_ = {};
+	/// The results of start_has_negation_only() for the count changes_
+	/// in negation_only_changes_.
+	mutable std::map<size_t, bool> negation_only_ = {};
+	mutable size_t negation_only_changes_ = SIZE_MAX;
 	void compute_regular(regular_info<T>& ri, const lit<C, T>& from) const;
 	/// Proves the regular nonterminals whose scan can give the longest end
 	/// only, with the lookaround sets and the class sets of compute_regular.
@@ -1599,6 +1606,9 @@ public:
 		/// Number of input positions of a mapped or an in-memory input, or
 		/// 0 for a stream.
 		size_t fixed_length() const;
+		/// True when a decoder makes the terminals, so the count of the
+		/// terminals is known only after a read.
+		bool has_decoder() const { return static_cast<bool>(decoder); }
 		/// The terminal position of the first terminal that the decoder
 		/// gave as invalid input, SIZE_MAX when there is none.
 		size_t invalid_tpos() const;
@@ -1751,6 +1761,10 @@ public:
 		/// A test mode of lr0_states: the item engine also runs and gives
 		/// the result, and a different accept is an error.
 		bool lr0_check = false;
+		/// Stop a failed parse at the first position where no item is
+		/// alive. The error stays the same. A stream keeps the rest of
+		/// its input unread.
+		bool stop_at_dead = parse_defaults().stop_at_dead;
 		/// A test sets it lower, so a short input reaches the LR(0) compaction.
 		size_t lr0_compact_min = DEFAULT_LR0_COMPACT_MIN;
 	};
@@ -2209,6 +2223,9 @@ private:
 	ankerl::unordered_dense::set<std::pair<size_t, size_t>> possible_conj_;
 	/// completed conjuncts that a scan ends at the next position
 	container_t parked_next_;
+	/// The largest chart row that got an item in this run. A regular scan
+	/// fills a far row, so the next row alone does not show a live chart.
+	size_t chart_reach_ = 0;
 	/// the current position
 	size_t pos_ = 0;
 	/// the character at the current position, and whether the input ends

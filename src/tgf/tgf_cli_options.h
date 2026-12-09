@@ -265,6 +265,7 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "regular-longest-end", { "parse", "repl" } },
 		{ "lr0-states", { "parse" } },
 		{ "lr0-check", { "parse" } },
+		{ "stop-at-dead", { "parse" } },
 		{ "build-shaping", { "parse" } },
 		{ "print-terminals", { "parse" }, 't' },
 		{ "print-ambiguity", { "parse", "repl" }, 'a' },
