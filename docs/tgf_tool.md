@@ -29,6 +29,7 @@ parse      parse an input string, file or stdin, exit with 1 when it does not pa
 highlight  print the highlight tokens of an input, one JSON line for each token, or the input in colors with --colors
 grammar    show information about grammar
 test       run tester (requires a .tgf.test file)
+regular    show the regular nonterminals, the reasons of the others and the longest-end proof
 ```
 
 Options for `repl` command:
@@ -63,6 +64,11 @@ tgf <tgf file> [ repl ] [ <options> ]
         --print-graphs     -p      print the parsed graph (default: true)
         --print-tml-facts          print the forest as TML facts (default: false)
         --print-tml-rules          print the forest as TML rules (default: false)
+        --regular                  nonterminals that must be regular
+        --regular-except           regular nonterminals that the DFA scan skips
+        --regular-longest-end
+                                   give only the longest end of a scan that the grammar proves (default: true)
+        --regular-scan             scan the regular nonterminals with their DFA (default: true)
         --session                  session id of a tgf serve session
         --start            -s      starting literal (default: start)
         --stop-on-error            stop a text at its first failed statement (default: false)
@@ -104,6 +110,9 @@ tgf <tgf file> gen [ <options> ]
         --nodisambig-list  -A      nonterminals whose ambiguity is kept
         --output           -o      output file for the parser
         --output-dir       -O      output directory
+        --regular                  nonterminals that must be regular
+        --regular-except           regular nonterminals that the DFA scan skips
+        --regular-scan             scan the regular nonterminals with their DFA (default: true)
         --start            -s      starting literal (default: start)
         --terminal-type    -T      terminal character type (e.g. char, char32_t) (default: char)
         --treemr                   add a matcher() member built on idni::treemr::matcher_for (default: false)
@@ -142,6 +151,7 @@ tgf <tgf file> parse [ <options> ]
         --enabled-productions
                            -G      comma-separated enabled productions
         --error-verbosity  -v      parse error verbosity: basic, detailed, root-cause (default: detailed)
+        --first-sets               skip predictions with a first-character set that cannot match (default: true)
         --grammar          -g      print the grammar (default: false)
         --help             -h      detailed information about options (default: false)
         --highlight                highlight types, each entry written as type: nonterminal
@@ -160,6 +170,13 @@ tgf <tgf file> parse [ <options> ]
         --print-terminals  -t      print the parsed terminals (default: true)
         --print-tml-facts          print the forest as TML facts (default: false)
         --print-tml-rules          print the forest as TML rules (default: false)
+        --regular                  nonterminals that must be regular
+        --regular-end-filter
+                                   advance past a scanned end only when the next character fits (default: true)
+        --regular-except           regular nonterminals that the DFA scan skips
+        --regular-longest-end
+                                   give only the longest end of a scan that the grammar proves (default: true)
+        --regular-scan             scan the regular nonterminals with their DFA (default: true)
         --start            -s      starting literal (default: start)
         --tree-path        -P      parse tree path: bintree or forest (default: bintree)
         --trim                     nonterminals to trim from the tree
@@ -221,6 +238,9 @@ tgf <tgf file> grammar [ <options> ]
         --measure          -m      measure parse time and counters, turns every measure flag on (default: false)
         --nodisambig-list          nonterminals whose ambiguity is kept
         --nullable         -N      report nullable recursive productions (default: false)
+        --regular                  nonterminals that must be regular
+        --regular-except           regular nonterminals that the DFA scan skips
+        --regular-scan             scan the regular nonterminals with their DFA (default: true)
         --start            -s      starting literal (default: start)
         --trim                     nonterminals to trim from the tree
         --trim-children            nonterminals whose children are trimmed
@@ -251,6 +271,9 @@ tgf <tgf file> test [ <options> ]
         --inline-char-classes
                                    inline character classes (default: false)
         --nodisambig-list          nonterminals whose ambiguity is kept
+        --regular                  nonterminals that must be regular
+        --regular-except           regular nonterminals that the DFA scan skips
+        --regular-scan             scan the regular nonterminals with their DFA (default: true)
         --start                    starting literal (default: start)
         --trim                     nonterminals to trim from the tree
         --trim-children            nonterminals whose children are trimmed
@@ -262,6 +285,30 @@ tgf <tgf file> test [ <options> ]
 ```
 
 See [`TGF test files`](tgf.test.md) for the `.tgf.test` file format that this command runs.
+
+## regular
+
+`regular` shows the regular test of the grammar (see [`@regular`](tau_grammar_format.md#regular)). The test covers all rules, so its result is the same for each start.
+
+```
+tgf <tgf file> regular [ <name> ... ] [ <options> ]
+```
+
+The first line gives four counts: the rules, the regular rules, the rules that are not regular and the regular rules that a rule that is not regular uses. With no name, the command then prints four lists:
+- `predicted`: these regular rules, with the size of the expression, the DFA states, the count of references and the name.
+- `not regular`: each rule that is not regular, with its reason.
+- `longest end`: each regular rule whose scan gives only its longest end.
+- `all ends`: each other regular rule, with the reason why its scan keeps all ends.
+
+With names, the command prints the expression of each named rule, or its reason when it is not regular. A regular rule also gets the line `longest end` or the line `all ends` with its reason.
+
+The scan gives only the longest end of a rule when the grammar proves that no parse uses a shorter end. The proof fails when a character that continues the rule can come after a use of the rule, or when a complement can end after the rule.
+
+Two parse options control the ends of a scan. Both are `true` by default.
+- `--regular-end-filter` (command `parse`): a rule that waits for the scanned rule continues only when the next character can start the rest of that rule.
+- `--regular-longest-end` (commands `parse` and `repl`): the scan of a proven rule gives only its longest end.
+
+Set an option to `false` to compare a parse with the full Earley result.
 
 ## Negation cycles
 
@@ -516,6 +563,8 @@ A list option can be additionally updated by `add` and `del` commands.
   debug                     print debug diagnostics                                                       flag
   error-verbosity           parse error verbosity: basic, detailed, root-cause                            text
   tree-path                 parse tree path: bintree or forest                                            text
+  regular-end-filter        advance past a scanned end only when the next character fits                  flag
+  regular-longest-end       give only the longest end of a scan that the grammar proves                   flag
 ```
 
 ### repl options

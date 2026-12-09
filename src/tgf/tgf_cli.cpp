@@ -1375,14 +1375,17 @@ static int show_command(tgf_repl_evaluator& re) {
 	return 0;
 }
 
-// Print the regular nonterminals that Earley predicts and the reasons of the
-// others, or the expression of each named nonterminal.
+// Print the regular nonterminals that Earley predicts, the reasons of the
+// others and the proof of the longest end, or the expression of each named
+// nonterminal.
 static int regular_command(const parsed_args& args, tgf_repl_evaluator& re) {
 	if (!re.require_grammar()) return re.flush_report(), 1;
 	const auto& g = re.g();
 	auto& ri = g.regular();
 	auto name = [&](size_t n) { return to_std_string(g.get_nts().get(n)); };
-	cout << "reachable " << ri.reachable.size() << ", regular "
+	// a parse decides a rule on first use, so decide the others here
+	for (const auto& [n, e] : ri.exprs) g.regular_longest(n);
+	cout << "rules " << ri.rules.size() << ", regular "
 		<< ri.exprs.size() << ", not regular " << ri.reasons.size()
 		<< ", predicted " << ri.predicted.size() << "\n";
 	if (args.inputs.empty()) {
@@ -1408,12 +1411,24 @@ static int regular_command(const parsed_args& args, tgf_repl_evaluator& re) {
 		cout << "not regular (name: reason):\n";
 		for (const auto& [n, why] : fails)
 			cout << "\t" << n << ": " << why << "\n";
+		vector<string> longest;
+		for (size_t n : ri.longest) longest.push_back(name(n));
+		sort(longest.begin(), longest.end());
+		cout << "longest end (name):\n";
+		for (const auto& n : longest) cout << "\t" << n << "\n";
+		vector<pair<string, string>> all;
+		for (const auto& [n, why] : ri.all_ends)
+			all.emplace_back(name(n), why);
+		sort(all.begin(), all.end());
+		cout << "all ends (name: reason):\n";
+		for (const auto& [n, why] : all)
+			cout << "\t" << n << ": " << why << "\n";
 	}
 	for (const auto& s : args.inputs) {
-		auto it = find_if(ri.reachable.begin(), ri.reachable.end(),
+		auto it = find_if(ri.rules.begin(), ri.rules.end(),
 			[&](size_t n) { return name(n) == s; });
-		if (it == ri.reachable.end()) {
-			cout << s << ": not reachable\n";
+		if (it == ri.rules.end()) {
+			cout << s << ": not a rule\n";
 			continue;
 		}
 		if (auto r = ri.reasons.find(*it); r != ri.reasons.end()) {
@@ -1424,6 +1439,9 @@ static int regular_command(const parsed_args& args, tgf_repl_evaluator& re) {
 		cout << s << " (size " << ri.store.count(e) << ", DFA states "
 			<< ri.store.automaton(e).complete() << ") =\n\t"
 			<< ri.store.show(e) << "\n";
+		if (auto a = ri.all_ends.find(*it); a != ri.all_ends.end())
+			cout << "\tall ends: " << a->second << "\n";
+		else if (ri.longest.contains(*it)) cout << "\tlongest end\n";
 	}
 	re.flush_report();
 	return 0;

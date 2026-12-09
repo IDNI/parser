@@ -474,6 +474,8 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	// parse() reads po, and po holds o.parse_opts between parses
 	auto sync = [this] { po = o.parse_opts; };
 	r.merge(repo.bind("first-sets", f.first_sets, sync));
+	r.merge(repo.bind("regular-end-filter", f.regular_end_filter, sync));
+	r.merge(repo.bind("regular-longest-end", f.regular_longest_end, sync));
 	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
 		o.parse_opts.build_shaping = build_grammar_shaping
 			? &g.opt().shaping : nullptr;
@@ -1011,6 +1013,12 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 	// registered child, so an unused hook still costs nothing.
 	bool smbl_is_dyn_child = !o.dynamic_grow_nts.empty() && smbl.nt() &&
 		dyn_child_ids.count(smbl.n());
+	// The start set of a scanned end is closed, so it has every waiter.
+	const bool filter = po.regular_end_filter && i.from < i.set
+		&& i.set == pos_ && smbl.nt() && regular_leaf(smbl.n())
+		&& i.prod == regular_scan_[smbl.n()].prod
+		&& o.dynamic_grow_nts.empty() && !o.binarize;
+	bool waited = false, advanced = false;
 	for (size_t k = start_idx; k < cur_size; k++) {
 		const wait_entry& we = vec[waiters[k]];
 		if (we.nt == dead_wait) continue;
@@ -1018,6 +1026,15 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 		if (n_literals(*it) <= it->dot) continue;
 		DBGP(print(std::cout << " ?  checking \t\t\t\t", *it) << "\n";)
 		item j(*it); ++j.dot, j.set = i.set;
+		if (filter) {
+			waited = true;
+			if (!end_can_advance(j)) {
+				MC(count(cnt.regular_end_dropped);)
+				continue;
+			}
+			advanced = true;
+			MC(count(cnt.regular_end_kept);)
+		}
 		// a character class completes once, so its waiter is spent
 		if (po.enable_gc && g.is_cc_fn(smbl.n()))
 			gcready.insert(*it), gc_uncount(*it);
@@ -1059,7 +1076,25 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 				" +  adding to t2 \t\t\t", j) << TC.CLEAR() << "\n";)
 		}
 	}
+	MC(if (waited && !advanced) count(cnt.regular_end_drops);)
+	(void) waited, (void) advanced;
 	//gcready.insert(i);
+}
+template <typename C, typename T>
+bool parser<C, T>::end_can_advance(const item& j) {
+	const size_t k = pos_at_end_ ? SIZE_MAX : g.first_char_index(pos_ch_);
+	// The memo holds no position, no end of the input and no grow hook.
+	if (!po.first_sets || k >= 256 || j.con >= 1 << 12 || j.dot >= 1 << 12
+		|| (o.on_dynamic_grow && !o.dynamic_grow_nts.empty()))
+		return first_can_match(j.prod, j.con, j.set, pos_ch_,
+			pos_at_end_, j.dot);
+	const std::uint64_t key = std::uint64_t(j.prod) << 32
+		| std::uint64_t(j.con) << 20 | std::uint64_t(j.dot) << 8 | k;
+	auto [it, fresh] = rest_fits_.try_emplace(key);
+	if (fresh) it->second = first_fit_of(j.prod, j.con, pos_ch_, j.dot);
+	return it->second == first_fit::yes
+		|| (it->second == first_fit::at_position && first_can_match(
+			j.prod, j.con, j.set, pos_ch_, pos_at_end_, j.dot));
 }
 template <typename C, typename T>
 bool parser<C, T>::look_holds(size_t nt, size_t pos, T ch, bool at_end)
@@ -1070,13 +1105,13 @@ bool parser<C, T>::look_holds(size_t nt, size_t pos, T ch, bool at_end)
 }
 template <typename C, typename T>
 bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
-	bool at_end) const
+	bool at_end, size_t from) const
 {
 	const auto& conj = g[p][c];
 	// A grow hook can change later predictions through its side effects.
 	if (!po.first_sets || (o.on_dynamic_grow && !o.dynamic_grow_nts.empty())) {
-		if (conj.empty()) return true;
-		const lit<C, T>& l = conj[0];
+		if (conj.size() <= from) return true;
+		const lit<C, T>& l = conj[from];
 		if (l.is_null()) return true;
 		if (!l.nt()) return !at_end && l.t() == ch;
 		const uint8_t kind = g.nt_kinds(l.n());
@@ -1086,7 +1121,8 @@ bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
 			return look_holds(l.n(), pos, ch, at_end);
 		return !at_end && !g.char_class_check(l, ch);
 	}
-	for (const lit<C, T>& l : conj) {
+	for (size_t x = from; x < conj.size(); ++x) {
+		const lit<C, T>& l = conj[x];
 		if (l.is_null()) continue;
 		if (!l.nt()) return !at_end && l.t() == ch;
 		const uint8_t kind = g.nt_kinds(l.n());
@@ -1111,9 +1147,11 @@ bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
 }
 template <typename C, typename T>
 typename parser<C, T>::first_fit parser<C, T>::first_fit_of(size_t p,
-	size_t c, T ch) const
+	size_t c, T ch, size_t from) const
 {
-	for (const lit<C, T>& l : g[p][c]) {
+	const auto& conj = g[p][c];
+	for (size_t x = from; x < conj.size(); ++x) {
+		const lit<C, T>& l = conj[x];
 		if (l.is_null()) continue;
 		if (!l.nt()) return l.t() == ch ? first_fit::yes : first_fit::no;
 		const uint8_t kind = g.nt_kinds(l.n());
@@ -1155,30 +1193,45 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 		|| !o.dynamic_grow_nts.empty()
 		|| po.tree_path != parse_tree_path::bintree_path) return;
 	auto& ri = g.regular();
-	std::vector<bool> bounded(ri.store.size()), complement(ri.store.size());
-	for (size_t x = 0; x != ri.store.size(); ++x) {
-		const auto& node = ri.store[static_cast<regular::expr>(x)];
-		using regular::kind;
-		bool bound = node.k != kind::neg && node.k != kind::star;
-		bool neg = node.k == kind::neg && x != ri.store.all();
-		if (node.k == kind::conj) bound = false;
-		for (auto a : node.args) {
-			if (node.k == kind::conj) bound = bound || bounded[a];
-			else bound = bound && bounded[a];
-			neg = neg || complement[a];
+	// Earley and the DFA give a rule with complements only other spans, so
+	// a rule that uses one, also in a group or a complement, stays with Earley.
+	std::vector<bool> fixed(g.nts.size());
+	for (const auto& [nt, e] : ri.exprs) fixed[nt] = true;
+	auto fixed_lit = [&](const lit<C, T>& l) {
+		return !l.nt() || g.nt_kinds(l.n())
+			|| (l.n() < fixed.size() && fixed[l.n()]);
+	};
+	auto fixed_rule = [&](size_t nt) {
+		for (size_t p : g.prod_ids_of_literal(g.nt(nt))) {
+			bool positive = false;
+			for (size_t c = 0; c != g.n_conjs(p); ++c) {
+				const auto& conj = g[p][c];
+				positive = positive || !conj.neg;
+				for (const auto& l : conj) if (!fixed_lit(l)) return false;
+			}
+			if (!positive) return false;
 		}
-		bounded[x] = bound;
-		complement[x] = !bound && neg;
+		return true;
+	};
+	// a repetition helper uses itself, so the flags shrink to a fixpoint
+	for (bool changed = true; changed; ) {
+		changed = false;
+		for (const auto& [nt, e] : ri.exprs)
+			if (fixed[nt] && !fixed_rule(nt))
+				fixed[nt] = false, changed = true;
 	}
 	for (const auto& [nt, e] : ri.exprs) {
 		// the parser scans a class itself
 		if ((start_lit.nt() && nt == start_lit.n()) || g.nt_kinds(nt)
 			|| g.opt().regular_except.contains(nt)) continue;
-		// An unbounded complement needs Earley's span context.
-		if (e == ri.store.all() || complement[e]) continue;
+		if (e == ri.store.all() || !fixed[nt]) continue;
 		auto& d = ri.store.automaton(e);
 		if (regular_scan_.size() <= nt) regular_scan_.resize(nt + 1);
-		regular_scan_[nt] = { &d, g.regular_leaf_production(nt) };
+		const std::uint8_t longest = !po.regular_longest_end ? 2
+			: ri.longest.contains(nt) ? 1 : ri.undecided.contains(nt) ? 0 : 2;
+		regular_scan_[nt] = { &d, g.regular_leaf_production(nt), false,
+			longest };
+		MC(if (longest == 1) count(cnt.regular_longest_rules);)
 	}
 }
 
@@ -1210,6 +1263,14 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	// Earley handles every continuation without a scan of the whole suffix.
 	if (universal) { r.earley = true; return false; }
 	cache_insert(nt, n, i);
+	if (!r.longest) {
+		r.longest = g.regular_longest(nt) ? 1 : 2;
+		MC(if (r.longest == 1) count(cnt.regular_longest_rules);)
+	}
+	if (r.longest == 1 && ends.size() > 1) {
+		MC(count(cnt.regular_longest_dropped, ends.size() - 1);)
+		ends.erase(ends.begin(), ends.end() - 1);
+	}
 	for (size_t k : ends) {
 		MC(count(cnt.regular_scan_ends);)
 		const item j(n + k, r.prod, 0, n, 1);
@@ -1680,6 +1741,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	dyn_child_ids.clear();
 	// a variant or a grown rule changes the productions between parses
 	predictions_by_first.clear();
+	rest_fits_.clear();
 	cycle_ = {};
 	// no callback to grow anything means no annotation work is needed
 	// either, so a registered pair alone never calls an empty

@@ -529,19 +529,29 @@ template <typename C, typename T> struct grammar_inspector;
 template <typename C, typename T> class parser;
 
 /// The regular nonterminals of a grammar and their expressions. The test
-/// covers the enabled productions reachable from the start.
+/// covers all enabled productions, so it holds for each parse start.
 template <typename T = char>
 struct regular_info {
 	regular::store<T> store;
-	/// Nonterminals with productions, reachable from the start
-	std::set<size_t> reachable = {};
+	/// Nonterminals with productions, other than lookarounds
+	std::set<size_t> rules = {};
 	/// The expression of each regular nonterminal
 	std::map<size_t, regular::expr> exprs = {};
-	/// The reason of each reachable nonterminal that is not regular
+	/// The reason of each rule that is not regular
 	std::map<size_t, std::string> reasons = {};
 	/// Each regular nonterminal that a nonterminal that is not regular
 	/// references, with these references
 	std::map<size_t, std::set<size_t>> predicted = {};
+	/// The regular nonterminals whose shorter ends no complete parse uses,
+	/// so a scan gives only the longest end
+	std::set<size_t> longest = {};
+	/// The first reason of each other regular nonterminal
+	std::map<size_t, std::string> all_ends = {};
+	/// The rules that the walk of their DFA decides on first use: the
+	/// characters that can follow each, and the ones that its alphabet
+	/// shares with them
+	std::map<size_t, std::pair<regular::char_set, regular::char_set>>
+		undecided = {};
 	bool is_regular(size_t n) const { return exprs.contains(n); }
 };
 
@@ -806,6 +816,9 @@ public:
 	/// The regular test of the enabled productions, computed on first use
 	/// and kept until the productions change.
 	regular_info<T>& regular() const;
+	/// True when a scan of the regular nonterminal nt can give its longest
+	/// end only. The first call for a rule may walk its DFA.
+	bool regular_longest(size_t nt) const;
 	/// An error for each nonterminal of the option regular that is not
 	/// regular, with the reason.
 	[[nodiscard]] idni::diagnostics::result<void> check_regular() const;
@@ -1109,6 +1122,11 @@ private:
 	/// The result of regular(), null until its first use.
 	mutable std::unique_ptr<regular_info<T>> regular_ = {};
 	void compute_regular(regular_info<T>& ri) const;
+	/// Proves the regular nonterminals whose scan can give the longest end
+	/// only, with the lookaround sets and the class sets of compute_regular.
+	template <typename L, typename S>
+	void compute_longest(regular_info<T>& ri, L& look_set, S& chars_of)
+		const;
 	/// The repository of the bound options, or null when none is bound.
 	options_repository* options_repo_ = nullptr;
 };
@@ -1593,6 +1611,12 @@ public:
 		/// Scan the regular nonterminals when the grammar option
 		/// regular-scan is on. A span parse of the build turns it off.
 		bool regular_scan = true;
+		/// Advance a waiter past a scanned end only when the next
+		/// character can start the rest of its rule.
+		bool regular_end_filter = true;
+		/// Give only the longest end of a scan whose grammar proves that
+		/// no complete parse uses a shorter one.
+		bool regular_longest_end = true;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -1907,6 +1931,9 @@ public:
 #endif
 	grammar<C, T>& get_grammar() { return g; }
 	const grammar<C, T>& get_grammar() const { return g; }
+	/// True when the last parse gave the nonterminal @p nt a DFA scan.
+	/// A failed parse replays its error without the scan.
+	bool regular_scans(size_t nt) const { return regular_leaf(nt); }
 	/**
 	 * Sets the dynamic grow hook (options::on_dynamic_grow and
 	 * options::dynamic_grow_nts) on a parser already constructed, such
@@ -2263,10 +2290,10 @@ private:
 	/// Predict the productions of the nonterminal after the dot of `i`.
 	/// A first-character check avoids predictions that cannot match here.
 	void predict(const item& i, container_t& t, T ch, bool at_end);
-	/// true iff conjunct `c` of production `p` may start with `ch`, or
-	/// with the end of the input when `at_end`.
+	/// true iff conjunct `c` of production `p`, from literal `from`, may
+	/// start with `ch`, or with the end of the input when `at_end`.
 	bool first_can_match(size_t p, size_t c, size_t pos, T ch,
-		bool at_end) const;
+		bool at_end, size_t from = 0) const;
 	/// True when the lookahead class nt holds at pos, before ch.
 	bool look_holds(size_t nt, size_t pos, T ch, bool at_end) const;
 	/// A conjunct that can start with a character. A conjunct with a
@@ -2289,6 +2316,8 @@ private:
 		regular::dfa<T>* d = nullptr;
 		size_t prod = 0;
 		bool earley = false;
+		// the longest end only: 0 when not asked, 1 yes, 2 no
+		std::uint8_t longest = 2;
 	};
 	std::vector<regular_scan_entry> regular_scan_ = {};
 	/// The (nonterminal, position) pairs that the scan ran for.
@@ -2316,7 +2345,13 @@ private:
 	/// The first-set check of first_can_match for a character that is not
 	/// the end of the input, without the position.
 	enum class first_fit : uint8_t { no, yes, at_position };
-	first_fit first_fit_of(size_t p, size_t c, T ch) const;
+	first_fit first_fit_of(size_t p, size_t c, T ch, size_t from = 0) const;
+	/// The first_fit_of the rest of a rule, by production, conjunct, dot
+	/// and first character index.
+	ankerl::unordered_dense::map<std::uint64_t, first_fit> rest_fits_ = {};
+	/// True when the advanced waiter j of a scanned end can go on at the
+	/// current position.
+	bool end_can_advance(const item& j);
 	/// Predict, without lookahead, everything predictable at set `n`,
 	/// so an error report lists every alternative the lookahead skipped.
 	void predict_all_at(size_t n);

@@ -12,6 +12,8 @@
 #include "grammar_inspector.h"
 
 #include <fstream>
+#include <map>
+#include <set>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -23,7 +25,7 @@ using namespace idni;
 namespace {
 
 struct tally {
-	size_t inputs = 0, found = 0, bad = 0, span_parses = 0;
+	size_t inputs = 0, found = 0, bad = 0, span_parses = 0, end_drops = 0;
 	string first;
 };
 
@@ -42,14 +44,23 @@ string tree_text(tref t) {
 	return t ? parser<char, Tt>::tree::get(t).print_to_str() : string();
 }
 
+// A scan that accepts a span its rule rejects fails in the build.
+bool internal_error(const diagnostics::report& rep) {
+	for (const auto& node : rep.nodes())
+		if (node.tag == diagnostics::code::internal_error) return true;
+	return false;
+}
+
 string text(tref t) {
 	return tree_text<char>(t);
 }
 
-// Parses each input with the scan off and on, and compares the trees.
-template<typename Tt>
+// Parses each input with the scan off, on, on without the end filter, and on
+// with all ends, and compares the trees.
+template<typename Tt = char>
 void compare(const string& src, const vector<string>& inputs, tally& t,
-	bool build_shaping = false)
+	bool build_shaping = false, const string& variant = "",
+	const string& start = "")
 {
 	options_repository repo;
 	options_scope scope(repo);
@@ -60,10 +71,12 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 	INFO(rep.str());
 	REQUIRE(gr.has_value());
 	grammar<char, Tt> g(std::move(gr).value());
+	if (!variant.empty()) REQUIRE_FALSE(g.set_variant(variant).has_error());
 	REQUIRE(g.bind_options().has_value());
 	typename parser<char, Tt>::options popt{};
 	if constexpr (std::is_same_v<Tt, char32_t>)
 		popt = default_parser_options<char, char32_t>();
+	if (!start.empty()) popt.parse_opts.start = g.nt(start).n();
 	parser<char, Tt> p(g, popt);
 	REQUIRE(p.bind_options().has_value());
 	REQUIRE(repo.set("build-shaping", option_value(build_shaping))
@@ -84,15 +97,44 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 			on.found ? on.get_bintree() : nullptr);
 		const string on_shaped = tree_text<Tt>(on.found
 			? on.get_shaped_bintree() : nullptr);
+		REQUIRE(repo.set("regular-end-filter", option_value(false))
+			.has_value());
+		auto all = p.parse(in.data(), in.size());
+		const string all_raw = tree_text<Tt>(
+			all.found ? all.get_bintree() : nullptr);
+		const string all_shaped = tree_text<Tt>(all.found
+			? all.get_shaped_bintree() : nullptr);
+		REQUIRE(repo.set("regular-end-filter", option_value(true))
+			.has_value());
+		REQUIRE(repo.set("regular-longest-end", option_value(false))
+			.has_value());
+		auto every = p.parse(in.data(), in.size());
+		const string every_raw = tree_text<Tt>(every.found
+			? every.get_bintree() : nullptr);
+		const string every_shaped = tree_text<Tt>(every.found
+			? every.get_shaped_bintree() : nullptr);
+		REQUIRE(repo.set("regular-longest-end", option_value(true))
+			.has_value());
 		t.span_parses += counter(on.report(), "regular span parses");
+		t.end_drops += counter(on.report(),
+			"regular end filter dropped advances");
 		t.found += off.found;
 		if ((off.found != on.found || off_raw != on_raw
-			|| off_shaped != on_shaped) && !t.bad++)
+			|| internal_error(on.report()) || internal_error(all.report())
+			|| off_shaped != on_shaped || all.found != on.found
+			|| all_raw != on_raw || all_shaped != on_shaped
+			|| every.found != on.found || every_raw != on_raw
+			|| every_shaped != on_shaped || internal_error(every.report()))
+			&& !t.bad++)
 		{
 			ostringstream detail;
 			detail << '"' << in << "\" in " << src.substr(0, 80)
 				<< "\noff found " << off.found << ", on found " << on.found
-				<< "\noff tree:\n" << off_raw << "\non tree:\n" << on_raw;
+				<< ", on without the end filter found " << all.found
+				<< ", on with all ends found " << every.found
+				<< "\noff tree:\n" << off_raw << "\non tree:\n" << on_raw
+				<< "\non tree without the end filter:\n" << all_raw
+				<< "\non tree with all ends:\n" << every_raw;
 			on.report().print(detail);
 			t.first = detail.str();
 		}
@@ -105,6 +147,7 @@ void check(const tally& t, bool spans = true) {
 	ostringstream os;
 	os << "inputs " << t.inputs << ", parsed " << t.found
 		<< ", span parses " << t.span_parses
+		<< ", dropped advances " << t.end_drops
 		<< ", first difference " << t.first;
 	MESSAGE(os.str());
 	CHECK(t.bad == 0);
@@ -193,6 +236,40 @@ TEST_SUITE("regular scan: the grammar test files") {
 		}
 		check(t);
 		check(ts, false);
+	}
+
+	TEST_CASE("the end filter keeps the tree of each other grammar test file") {
+		struct suite { string grammar, tests, variant; };
+		const suite files[] = {
+			{ "src/format/csv/csv.tgf", "tests/format/csv/csv.tgf.test", "" },
+			{ "src/format/csv/csv.tgf", "tests/format/csv/csv-tab.tgf.test",
+				"tab" },
+			{ "src/format/csv/csv.tgf", "tests/format/csv/csv-lf.tgf.test",
+				"lf" },
+			{ "src/format/csv/csv.tgf",
+				"tests/format/csv/csv-tab-lf.tgf.test", "tab_lf" },
+			{ "src/format/csv/csv.tgf",
+				"tests/format/csv/csv-header.tgf.test", "header" },
+			{ "src/format/json/json.tgf",
+				"tests/format/json/json-nonfinite.tgf.test", "nonfinite" },
+		};
+		tally t, ts;
+		for (const auto& f : files) {
+			const auto inputs = test_inputs(f.tests);
+			CAPTURE(f.tests);
+			CHECK(!inputs.empty());
+			compare(read_file(f.grammar), inputs, t, false, f.variant);
+			compare(read_file(f.grammar), inputs, ts, true, f.variant);
+		}
+		// A range above a byte needs code point terminals.
+		const auto ranges = test_inputs("tests/range.tgf.test");
+		CHECK(!ranges.empty());
+		compare<char32_t>(read_file("tests/fixtures/range.tgf"), ranges, t);
+		compare<char32_t>(read_file("tests/fixtures/range.tgf"), ranges, ts,
+			true);
+		check(t, false);
+		check(ts, false);
+		CHECK(t.end_drops > 0);
 	}
 }
 #endif // PROJECT_SOURCE_DIR
@@ -356,6 +433,293 @@ TEST_SUITE("regular scan: the cases") {
 		compare<char>(g, words("ab -", 4), ts, true);
 		check(t);
 		check(ts, false);
+	}
+}
+
+// True when a parse with the scan on gives w a DFA scan.
+static bool scans_w(const string& src) {
+	options_repository repo;
+	options_scope scope(repo);
+	nonterminals<char> nts;
+	auto gr = tgf<char>::from_string(nts, src);
+	REQUIRE(gr.has_value());
+	grammar<char> g(std::move(gr).value());
+	REQUIRE(g.bind_options().has_value());
+	REQUIRE(repo.set("regular-scan", option_value(true)).has_value());
+	parser<char> p(g);
+	// the error replay of a failed parse turns the scan off
+	REQUIRE(p.parse(";", 1).found);
+	const bool scans = p.regular_scans(g.nt("w").n());
+	g.unbind_options();
+	return scans;
+}
+
+TEST_SUITE("regular scan: the complement guard") {
+
+	static void guard_case(const string& w, bool scanned) {
+		const string g = "@use char class alpha.\n"
+			"@regular except kw.\n"
+			"start => w ';' | ';'.\n"
+			"w => " + w + ".\n"
+			"kw => \"if\" | \"do\".\n"
+			"nb => ~'b'.\n";
+		CAPTURE(w);
+		CHECK(scans_w(g) == scanned);
+		tally t, ts;
+		compare(g, words("ifdab;", 3), t);
+		compare(g, words("ifdab;", 3), ts, true);
+		check(t, false);
+		check(ts, false);
+	}
+
+	TEST_CASE("a complement alone goes to Earley") {
+		guard_case("~'b'", false);
+	}
+
+	TEST_CASE("a complement with a positive operand uses its DFA") {
+		guard_case("alpha+ & ~kw", true);
+	}
+
+	TEST_CASE("two complements without a positive operand go to Earley") {
+		guard_case("~kw & ~'a'", false);
+	}
+
+	TEST_CASE("a complement inside a sequence goes to Earley") {
+		guard_case("'a' nb", false);
+		guard_case("(alpha+ & ~kw) nb", false);
+	}
+
+	TEST_CASE("a complement under a star goes to Earley") {
+		guard_case("(~'b')+", false);
+	}
+
+	TEST_CASE("a conjunction under a star uses its DFA") {
+		guard_case("(alpha & ~'d')+", true);
+	}
+
+	TEST_CASE("a nested conjunction with a positive operand uses its DFA") {
+		guard_case("(alpha+ & ~kw) & ~\"ab\"", true);
+	}
+
+	TEST_CASE("a group of complements inside a conjunction goes to Earley") {
+		guard_case("alpha+ & (~kw & ~\"ab\")", false);
+	}
+
+	TEST_CASE("a nested conjunction of complements goes to Earley") {
+		guard_case("(~kw & ~\"ab\") & ~'i'", false);
+	}
+
+	TEST_CASE("a complement of a complement in a sequence goes to Earley") {
+		guard_case("alpha+ & ~('a' nb)", false);
+	}
+}
+
+// The proof of the longest end of each regular nonterminal, by name.
+struct longest_proof {
+	set<string> proven;
+	map<string, string> reasons;
+};
+static longest_proof prove(const string& src) {
+	nonterminals<char> nts;
+	auto gr = tgf<char>::from_string(nts, src);
+	REQUIRE(gr.has_value());
+	grammar<char> g(std::move(gr).value());
+	longest_proof r;
+	const auto& ri = g.regular();
+	for (const auto& [n, e] : ri.exprs) g.regular_longest(n);
+	for (size_t n : ri.longest) r.proven.insert(nts.get(n));
+	for (const auto& [n, why] : ri.all_ends) r.reasons[nts.get(n)] = why;
+	return r;
+}
+
+// The ends that one parse with the scan on does not give.
+static size_t dropped_ends(const string& src, const string& in, bool on) {
+	options_repository repo;
+	options_scope scope(repo);
+	nonterminals<char> nts;
+	auto gr = tgf<char>::from_string(nts, src);
+	REQUIRE(gr.has_value());
+	grammar<char> g(std::move(gr).value());
+	REQUIRE(g.bind_options().has_value());
+	REQUIRE(repo.set("regular-scan", option_value(true)).has_value());
+	parser<char> p(g);
+	REQUIRE(p.bind_options().has_value());
+	REQUIRE(repo.set("regular-longest-end", option_value(on)).has_value());
+	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
+	auto r = p.parse(in.data(), in.size());
+	CHECK(r.found);
+	p.unbind_options();
+	g.unbind_options();
+	return counter(r.report(), "regular longest end dropped ends");
+}
+
+TEST_SUITE("regular scan: the longest end") {
+
+	// the count of inputs that the parse with the scan off finds
+	static size_t same_trees(const string& g, const vector<string>& inputs,
+		const string& start = "")
+	{
+		tally t, ts;
+		compare(g, inputs, t, false, "", start);
+		compare(g, inputs, ts, true, "", start);
+		check(t, false);
+		check(ts, false);
+		return t.found;
+	}
+
+	TEST_CASE("a word before a separator gives its longest end only") {
+		const string g = "@use char class alpha.\n"
+			"start => id (' ' id)* ';'.\n"
+			"id => alpha+.\n";
+		CHECK(prove(g).proven.contains("id"));
+		// the scan of the first id drops the ends after a and ab
+		CHECK(dropped_ends(g, "abc de;", true) >= 2);
+		CHECK(dropped_ends(g, "abc de;", false) == 0);
+		same_trees(g, words("ab ;", 5));
+	}
+
+	TEST_CASE("a nullable rest takes the characters of the rule above") {
+		const string g = "@use char class alpha.\n"
+			"start => a ';' | a ',' a ';'.\n"
+			"a => id [' '].\n"
+			"id => alpha+.\n";
+		CHECK(prove(g).proven.contains("id"));
+		same_trees(g, words("ab ;,", 4));
+	}
+
+	TEST_CASE("a lookahead after the rule takes part in the proof") {
+		const string g = "@use char class alpha.\n"
+			"start => toks.\n"
+			"toks => id | id ' ' toks | (id & ~kw) >punct toks"
+				" | punct toks | punct.\n"
+			"id => alpha+.\n"
+			"punct => ';' | ','.\n"
+			"kw => \"if\".\n";
+		const auto r = prove(g);
+		CHECK(r.proven.contains("id"));
+		CHECK(r.reasons.contains("kw"));
+		same_trees(g, words("if ;", 4));
+	}
+
+	TEST_CASE("a next rule that starts with the same letters keeps all ends") {
+		const string g = "start => w x.\n"
+			"w => 'a'+.\n"
+			"x => 'a' 'b'.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("w"));
+		REQUIRE(r.reasons.contains("w"));
+		CHECK(r.reasons.at("w").find("continues") != string::npos);
+		same_trees(g, words("ab", 5));
+	}
+
+	TEST_CASE("a slash before a line comment gives its longest end") {
+		// only '=' continues a '/', and no rule starts with '='
+		const string g = "@use char class any.\n"
+			"start => (tok | comment | ' ')*.\n"
+			"tok => '/' | \"/=\".\n"
+			"comment => \"//\" (any & ~'\\n')* '\\n'.\n";
+		CHECK(prove(g).proven.contains("tok"));
+		same_trees(g, { "/", "/=", "/ //x\n", "///x\n", "/=//\n", "//\n/" });
+	}
+
+	TEST_CASE("a slash that the next slash can continue keeps all ends") {
+		const string g = "start => (op | ' ')*.\n"
+			"op => '/' | \"//\" | '='.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("op"));
+		REQUIRE(r.reasons.contains("op"));
+		CHECK(r.reasons.at("op").find("continues") != string::npos);
+		same_trees(g, words("/= ", 4));
+	}
+
+	TEST_CASE("a rule that can end a complement keeps all ends") {
+		const string g = "start => x & ~w.\n"
+			"x => 'a'+.\n"
+			"w => 'a'+.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("w"));
+		REQUIRE(r.reasons.contains("w"));
+		CHECK(r.reasons.at("w").find("complement") != string::npos);
+		same_trees(g, words("a", 4));
+	}
+
+	TEST_CASE("a use after another parse start keeps all ends") {
+		const string g = "start => r.\n"
+			"s2 => r 'b'.\n"
+			"r => 'a' | 'a' 'b'.\n";
+		CHECK_FALSE(prove(g).proven.contains("r"));
+		CHECK(same_trees(g, { "ab" }, "s2") == 1);
+		same_trees(g, words("ab", 3), "s2");
+	}
+
+	TEST_CASE("a use below a parse start that the start does not reach") {
+		// only val, under pair, puts a letter after id
+		const string g = "@use char class alpha.\n"
+			"start => id ';'.\n"
+			"pair => id '=' val.\n"
+			"val => id 'x' | id.\n"
+			"id => alpha+.\n";
+		CHECK_FALSE(prove(g).proven.contains("id"));
+		CHECK(same_trees(g, { "a=bx", "ab=cdx" }, "pair") == 2);
+		same_trees(g, words("ax=", 4), "pair");
+	}
+
+	TEST_CASE("a rule that the start does not reach can keep all ends") {
+		const string g = "@use char class alpha.\n"
+			"start => id ';'.\n"
+			"dead => id 'x'.\n"
+			"id => alpha+.\n";
+		CHECK_FALSE(prove(g).proven.contains("id"));
+		CHECK(dropped_ends(g, "abc;", true) == 0);
+		same_trees(g, words("ax;", 4));
+	}
+
+	TEST_CASE("a grammar with no regular rule") {
+		const string g = "start => '(' start ')' | 'a'.\n";
+		CHECK(prove(g).proven.empty());
+		same_trees(g, words("()a", 5));
+	}
+}
+
+TEST_SUITE("regular scan: the end filter") {
+
+	TEST_CASE("a prefix end that the next character cannot follow is dropped") {
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, "@use char class alpha.\n"
+			"start => id ';' | id '.' id.\n"
+			"id => alpha+.\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		REQUIRE(g.bind_options().has_value());
+		REQUIRE(repo.set("regular-scan", option_value(true)).has_value());
+		parser<char> p(g);
+		REQUIRE(p.bind_options().has_value());
+		REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
+		// a proven id gives no shorter end to filter
+		REQUIRE(repo.set("regular-longest-end", option_value(false))
+			.has_value());
+		string expected;
+		for (bool filter : { false, true }) {
+			REQUIRE(repo.set("regular-end-filter", option_value(filter))
+				.has_value());
+			auto r = p.parse("abc;", 4);
+			REQUIRE(r.found);
+			const string tree = text(r.get_bintree());
+			if (expected.empty()) expected = tree;
+			CHECK(tree == expected);
+			// Two waiters see the ends after a, ab and abc. Only the
+			// ';' rule goes on after abc.
+			CHECK(counter(r.report(), "regular end filter dropped ends")
+				== (filter ? 2u : 0u));
+			CHECK(counter(r.report(), "regular end filter dropped advances")
+				== (filter ? 5u : 0u));
+			CHECK(counter(r.report(), "regular end filter kept advances")
+				== (filter ? 1u : 0u));
+		}
+		p.unbind_options();
+		g.unbind_options();
 	}
 }
 
