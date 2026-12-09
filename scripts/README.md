@@ -158,7 +158,7 @@ Default preset name is `release` if omitted. Every build-type preset has
 | `release-arm64-tests` (+ `debug-`, `devel-`) | Linux arm64 cross-compile + tests under qemu | `build/release-arm64` |
 | `release-wasm`, `debug-wasm` (+ `devel-wasm`) | Emscripten (`EMSCRIPTEN_DIR` defaults via `TAU_SHARED_PREFIX`) | `build/release-wasm`, … |
 | `release-wasm-tests` (+ `debug-`, `devel-`) | Emscripten + tests, run under Node.js | `build/release-wasm` |
-| `release-wasm-tests-pthreads` (+ `debug-`, `devel-`) | the same tests with `TAU_PARSER_WASM_PTHREADS=ON`, so their thread cases run | `build/release-wasm` |
+| `release-wasm-tests-pthreads` (+ `debug-`, `devel-`) | only the tests with the `THREADS` mark and the label `threads`, with `TAU_PARSER_WASM_PTHREADS=ON` | `build/release-wasm` |
 | `release-wasm-tgf`, `debug-wasm-tgf` | Emscripten + the tgf FTXUI REPL, run by `./dev tgf-node` | `build/release-wasm`, … |
 | `release-wasm-tests-browser` | Emscripten tests + tgf, the browser REPL page and the headless Chrome tests | `build/release-wasm` |
 | `release-msvc-clang-cl` (+ `debug-`, `devel-`) | Native MSVC with clang-cl, the default MSVC toolchain (static lib) | `build/release-msvc`, … |
@@ -170,8 +170,9 @@ Default preset name is `release` if omitted. Every build-type preset has
 | `release-msvc-packages`, `release-msvc-packages-zip` | TGF + examples + NSIS/ZIP, clang-cl | `build/release-msvc` |
 | `release-msvc-cl` (+ `debug-`, `devel-`; `-tgf`, `-tests`, `-examples`, `-all`) | the same with cl.exe | `build/release-msvc-cl`, … |
 
-`TAU_PARSER_WASM_PTHREADS` (default `OFF`, Emscripten only) compiles and
-links the wasm test targets with `-pthread` and a pool of node workers. It
+`TAU_PARSER_WASM_PTHREADS` (default `OFF`, Emscripten only) builds only the
+wasm test targets with the `THREADS` mark in `tests/CMakeLists.txt`. It
+compiles and links them with `-pthread` and a pool of node workers. It
 does not change the library flags, so the store id of the parser package
 stays the same. `ON` in a native build is a configure error.
 
