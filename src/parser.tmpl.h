@@ -2361,6 +2361,52 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		return shaping && n.first.nt() && check_allowed(n)
 			&& shaping->to_trim_children.contains(n.first.n());
 	};
+	// The build also inlines the nodes and trims the terminals of each node
+	// it makes. A tree path in to_inline is not local to one node.
+	const bool shape = shaping && !shaping->has_inline_path();
+	static const shaping_options no_shaping{};
+	inline_table<C, T> to_inline(shape ? *shaping : no_shaping);
+	const size_t amb_id = g.ambiguity_nt().n();
+	auto trims_terminals = [&](const pnode& v) {
+		if (!v.first.nt()) return false;
+		const size_t n = v.first.n();
+		return (shaping->trim_terminals
+				&& !shaping->dont_trim_terminals_of.contains(n))
+			|| shaping->to_trim_children_terminals.contains(n);
+	};
+	auto without_terminals = [](trefs& ch) {
+		std::erase_if(ch, [](tref c) {
+			const auto& t = tree::get(c);
+			return !t.is_nt() && !t.is_null();
+		});
+	};
+	// A node to inline keeps its terminals until its parent takes them.
+	// An __AMB__ node keeps its children, so it trims their terminals.
+	auto drop_terminals = [&](tref c) {
+		const auto& t = tree::get(c);
+		if (!trims_terminals(t.value)) return c;
+		trefs ch;
+		for (tref cc : t.children()) ch.push_back(cc);
+		const size_t n = ch.size();
+		without_terminals(ch);
+		return ch.size() == n ? c : tree::get(t.value, ch);
+	};
+	// The children come trimmed from the frame loop.
+	auto make = [&](const pnode& v, const trefs& ch) -> tref {
+		if (!shape) return tree::get(v, ch);
+		const bool amb = v.first.nt() && v.first.n() == amb_id;
+		trefs out;
+		out.reserve(ch.size());
+		for (tref c : ch) {
+			const auto& ct = tree::get(c);
+			if (!to_inline(ct.value)) out.push_back(c);
+			else if (amb) out.push_back(drop_terminals(c));
+			else for (tref cc : ct.children()) out.push_back(cc);
+		}
+		if (!amb && !to_inline(v) && trims_terminals(v))
+			without_terminals(out);
+		return tree::get(v, out);
+	};
 
 	std::set<pnode> visiting;
 
@@ -2561,7 +2607,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				}
 				if (f.lift) f.lifted.push_back(std::move(f.children));
 				else if (f.amb) {
-					if (auto alt = tree::get(f.node, f.children); alt)
+					if (auto alt = make(f.node, f.children); alt)
 						f.alts.push_back(alt);
 				}
 				if (f.amb) f.children.clear();
@@ -2571,8 +2617,8 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			tref r = nullptr;
 			auto amb_of = [&](const trefs& alts) {
 				bintree_amb_ = true;
-				return tree::get(pnode(g.ambiguity_nt(),
-					f.node.second), alts);
+				return make(pnode(g.ambiguity_nt(), f.node.second),
+					alts);
 			};
 			if (f.lift) {
 				frame& s = stack[f.sink];
@@ -2598,7 +2644,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 						from = pos;
 					}
 					ch.insert(ch.end(), at(from), f.children.end());
-					if (auto alt = tree::get(f.node, ch); alt)
+					if (auto alt = make(f.node, ch); alt)
 						alts.push_back(alt);
 					for (k = pick.size(); k != 0; --k) {
 						if (++pick[k - 1] < f.lifts[k - 1].second.size())
@@ -2607,7 +2653,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 					}
 				}
 				r = amb_of(alts);
-			} else if (!f.flatten) r = tree::get(f.node, f.children);
+			} else if (!f.flatten) r = make(f.node, f.children);
 			if (r) sink_of(f.sink).push_back(r);
 			// a helper's packs depend on its sink, so only nodes are kept
 			if (r && shared && !f.cut && !is_ebnf(f.node))
@@ -2617,7 +2663,11 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			visiting.erase(f.node);
 			stack.pop_back();
 		}
-		return result.empty() ? nullptr : result[0];
+		if (result.empty()) return nullptr;
+		// a root to inline has no parent to take its terminals
+		if (shape && to_inline(tree::get(result[0]).value))
+			return drop_terminals(result[0]);
+		return result[0];
 	};
 
 	tref ret = report_.step(opts.measure_scopes && opts.measure_forest,
