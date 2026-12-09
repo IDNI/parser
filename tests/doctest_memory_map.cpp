@@ -327,7 +327,7 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 	sweep_watchdog watchdog;
 #endif
 	for (std::size_t nth = 1; ; ++nth) {
-		CAPTURE(nth);
+		INFO((std::string("nth=") + std::to_string(nth)));
 #ifdef _WIN32
 		watchdog.nth = nth;
 #endif
@@ -367,7 +367,7 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 TEST_CASE("each failed allocation of a JSON syntax error gives out_of_memory") {
 	using format::json::tree;
 	for (std::size_t nth = 1; ; ++nth) {
-		CAPTURE(nth);
+		INFO((std::string("nth=") + std::to_string(nth)));
 		bool escaped = false;
 		code first = code::unknown;
 		std::size_t calls = 0;
@@ -402,7 +402,7 @@ TEST_CASE("a failed copy of a report gives no target key a source text") {
 	source.intern_dynamic("a second string of the source");
 	bool copied = false;
 	for (std::size_t nth = 1; nth <= 100 && !copied; ++nth) {
-		CAPTURE(nth);
+		INFO((std::string("nth=") + std::to_string(nth)));
 		diagnostics::report target;
 		target.intern_dynamic("a string of the target");
 		try {
@@ -423,7 +423,7 @@ TEST_CASE("each failed allocation of a JSON read still parses the next document"
 	using format::json::tree;
 	const char* doc2 = R"({"next":true})";
 	for (std::size_t nth = 1; ; ++nth) {
-		CAPTURE(nth);
+		INFO((std::string("nth=") + std::to_string(nth)));
 		bool escaped = false;
 		bool oom = false;
 		std::size_t calls = 0;

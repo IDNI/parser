@@ -176,9 +176,8 @@ bool parser<C, T>::tree::is_t() const { return !this->value.first.nt(); }
 
 template <typename C, typename T>
 std::string parser<C, T>::tree::get_terminals() const {
-	std::stringstream ss;
 	// A partial terminal string is not a valid parse value.
-	ss.exceptions(std::ios::badbit);
+	string_out ss;
 	auto terminal_printer = [&ss](tref n) {
 		if (n && get(n).is_t() && !get(n).value.first.is_null()) {
 			T t = get(n).value.first.t();
