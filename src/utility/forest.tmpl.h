@@ -255,13 +255,21 @@ bool forest<NodeT>::_extract_graph_uniq_node(std::set<node>& done,
 	while (todo.size() && no_stop) {
 		const node root = todo.back();
 		todo.pop_back();
+		MC(++last_extract_steps;)
 		if (!root->first.nt()) continue;
 		const auto& it = g.find(root);
 		if (it == g.end() || !done.insert(root).second) continue;
 		const nodes_set& packs = it->second;
-		auto curgraph = graphs[trid];
-		auto curdone = done;
-		auto curtodo = todo;
+		// Only a pack after the first reads the state before this node,
+		// so a copy for each node would make the walk square in its size.
+		graph curgraph;
+		std::set<node> curdone;
+		std::vector<node> curtodo;
+		if (packs.size() > 1) {
+			curgraph = graphs[trid], curdone = done, curtodo = todo;
+			MC(last_extract_steps += curgraph.size() + curdone.size()
+				+ curtodo.size();)
+		}
 		size_t ambpid = 0;
 		for (auto& pack : packs) {
 			if (ambpid == 0) {
@@ -293,19 +301,29 @@ bool forest<NodeT>::_extract_graph_uniq_edge(std::map<node, size_t>& ndmap,
 	while (todo.size() && no_stop) {
 		const NodeT root = todo.back();
 		todo.pop_back();
+		MC(++last_extract_steps;)
 		if (!root.first.nt()) continue;
 		const auto& it = g.find(root);
 		if (it == g.end()) continue;
 		const nodes_set& packs = it->second;
-		graph curgraph = graphs[gid];
-		std::set<edge> curdone(done);
-		nodes curtodo(todo);
+		// Only a pack after the first reads the state before this node,
+		// so a copy for each node would make the walk square in its size.
+		const bool alts = packs.size() > 1;
+		graph curgraph;
+		std::set<edge> curdone;
+		nodes curtodo;
+		if (alts) {
+			curgraph = graphs[gid], curdone = done, curtodo = todo;
+			MC(last_extract_steps += curgraph.size() + curdone.size()
+				+ curtodo.size();)
+		}
+		const std::set<edge>& before = alts ? curdone : done;
 		size_t rootid = ndmap[root], ambpid = SIZE_MAX; // first ++ambpid gives 0
 		bool derived = false;
 		for (auto& pack : packs) {
 			++ambpid;
-			if (curdone.find({ rootid, rootid + ambpid + 1 })
-				!= curdone.end()) continue;
+			if (before.find({ rootid, rootid + ambpid + 1 })
+				!= before.end()) continue;
 			if (!derived) {
 				done.insert({ rootid, rootid + ambpid + 1 }),
 				derived = true;
@@ -404,6 +422,7 @@ typename forest<NodeT>::graphv forest<NodeT>::extract_graphs(
 		id += it.second.size(); // ambig node ids;
 	}
 	bool no_stop = true;
+	MC(last_extract_steps = 0;)
 	if (unique_edge) _extract_graph_uniq_edge(ndmap, de, todo, graphs, 0,
 						cb_next_graph, no_stop);
 	else _extract_graph_uniq_node(dn, todo, graphs,0,cb_next_graph,no_stop);
