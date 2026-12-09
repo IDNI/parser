@@ -724,7 +724,9 @@ std::size_t dfa<C>::complete() {
 }
 
 template <typename C>
-std::optional<char_set> dfa<C>::continuations(std::size_t& steps) {
+std::optional<char_set> dfa<C>::continuations(std::size_t& steps,
+	std::optional<code> stop)
+{
 	// A byte DFA has a class for each byte. Bytes in the same sets step
 	// alike, so one byte of each such group is enough.
 	std::vector<std::uint32_t> reps, group(nclass_);
@@ -743,9 +745,26 @@ std::optional<char_set> dfa<C>::continuations(std::size_t& steps) {
 		}
 	} else for (std::uint32_t c = 0; c != nclass_; ++c)
 		reps.push_back(c), group[c] = c;
+	const std::uint32_t stop_class = stop && *stop <= store<C>::max_code
+		? group[class_of(static_cast<C>(*stop))] : nclass_;
+	std::vector<bool> done, cont(nclass_);
+	auto result = [&] {
+		char_set r;
+		auto add = [&r](code lo, code hi) {
+			if (!r.ranges.empty() && r.ranges.back().second + 1 == lo)
+				r.ranges.back().second = hi;
+			else r.ranges.push_back({ lo, hi });
+		};
+		if constexpr (sizeof(C) == 1) {
+			for (code x = 0; x <= store<C>::max_code; ++x)
+				if (cont[group[class_of(static_cast<C>(x))]]) add(x, x);
+		} else for (size_t i = 0; i != bounds_.size(); ++i)
+			if (cont[bound_class_[i]]) add(bounds_[i], i + 1 < bounds_.size()
+				? bounds_[i + 1] - 1 : store<C>::max_code);
+		return r;
+	};
 	std::vector<state_id> todo;
 	for (std::uint32_t p = 0; p <= nclass_; ++p) todo.push_back(start(p));
-	std::vector<bool> done, cont(nclass_);
 	while (!todo.empty()) {
 		const state_id s = todo.back();
 		todo.pop_back();
@@ -768,22 +787,13 @@ std::optional<char_set> dfa<C>::continuations(std::size_t& steps) {
 				if (!steps) return std::nullopt;
 				--steps, a = accepts(s, c);
 			}
-			if (a) cont[c] = true;
+			if (a) {
+				cont[c] = true;
+				if (c == stop_class) return result();
+			}
 		}
 	}
-	char_set r;
-	auto add = [&r](code lo, code hi) {
-		if (!r.ranges.empty() && r.ranges.back().second + 1 == lo)
-			r.ranges.back().second = hi;
-		else r.ranges.push_back({ lo, hi });
-	};
-	if constexpr (sizeof(C) == 1) {
-		for (code x = 0; x <= store<C>::max_code; ++x)
-			if (cont[group[class_of(static_cast<C>(x))]]) add(x, x);
-	} else for (size_t i = 0; i != bounds_.size(); ++i)
-		if (cont[bound_class_[i]]) add(bounds_[i], i + 1 < bounds_.size()
-			? bounds_[i + 1] - 1 : store<C>::max_code);
-	return r;
+	return result();
 }
 
 template <typename C>
