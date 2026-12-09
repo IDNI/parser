@@ -539,8 +539,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # The name holds no matrix value: GitHub appends "(cl)" or "(clang-cl)" to
-  # a run, and a skipped job shows no unexpanded expression.
+  # The name holds no matrix value: GitHub appends "(cl, 1)", "(cl, 2)" or
+  # "(clang-cl, all)" to a run, and a skipped job shows no unexpanded
+  # expression.
   windows-msvc:
     name: Windows x86_64 · tests
     needs: windows-msvc-store
@@ -553,10 +554,19 @@ jobs:
       # windows-latest runners are 4-core
       TAU_BUILD_JOBS: 4
       PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-clang-cl' || 'release-msvc-cl-all' }}
+      TEST_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
+    # cl builds the tests in about 47 minutes, so each of its two jobs builds
+    # one part of them. The mark PART2 in tests/CMakeLists.txt gives the part.
     strategy:
       fail-fast: false
       matrix:
-        compiler: [cl, clang-cl]
+        include:
+          - compiler: cl
+            part: 1
+          - compiler: cl
+            part: 2
+          - compiler: clang-cl
+            part: all
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -603,7 +613,7 @@ jobs:
       - name: Build and test
         run: |
           ./dev preset ${{ env.PRESET }} run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
-            -DTAU_PARSER_DEPS_FROM_STORE=ON
+            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PART=${{ env.TEST_PART }}
 
       - name: Save the dependency store (~/.tau/store)
         if: always()
@@ -680,8 +690,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # The name holds no matrix value: GitHub appends "(cl)" or "(clang-cl)" to
-  # a run, and a skipped job shows no unexpanded expression.
+  # The name holds no matrix value: GitHub appends "(cl, 1)", "(cl, 2)" or
+  # "(clang-cl, all)" to a run, and a skipped job shows no unexpanded
+  # expression.
   windows-arm64-msvc:
     name: Windows arm64 · tests
     needs: windows-arm64-msvc-store
@@ -694,10 +705,19 @@ jobs:
       # windows-11-arm runners are 4-core
       TAU_BUILD_JOBS: 4
       PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-clang-cl' || 'release-msvc-cl-all' }}
+      TEST_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
+    # cl builds the tests in about 47 minutes, so each of its two jobs builds
+    # one part of them. The mark PART2 in tests/CMakeLists.txt gives the part.
     strategy:
       fail-fast: false
       matrix:
-        compiler: [cl, clang-cl]
+        include:
+          - compiler: cl
+            part: 1
+          - compiler: cl
+            part: 2
+          - compiler: clang-cl
+            part: all
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -745,7 +765,7 @@ jobs:
       - name: Build and test
         run: |
           ./dev preset ${{ env.PRESET }} run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
-            -DTAU_PARSER_DEPS_FROM_STORE=ON
+            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PART=${{ env.TEST_PART }}
 
       - name: Save the dependency store (~/.tau/store)
         if: always()
