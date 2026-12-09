@@ -286,3 +286,71 @@ TEST_CASE("first sets preserve the cpp grammar rows and their trees") {
 	CHECK(rows > 0);
 }
 #endif
+
+namespace {
+
+// The prediction index gives the parse of the full first-set check.
+template <typename T = char>
+void check_index(grammar<char, T>& g, const std::vector<std::string>& inputs)
+{
+	for (bool gc : { false, true }) {
+		idni::parser<char, T> p(g);
+		for (const auto& input : inputs) {
+			INFO(input);
+			INFO(gc);
+			auto full = p.parse(input.data(), input.size(),
+				{ .enable_gc = gc, .predict_index = false });
+			auto expected = snapshot<char, T>(full);
+			auto indexed = p.parse(input.data(), input.size(),
+				{ .enable_gc = gc, .predict_index = true });
+			CHECK(snapshot<char, T>(indexed) == expected);
+		}
+	}
+}
+
+} // namespace
+
+TEST_CASE("the prediction index keeps lookaheads, negations and conjunctions") {
+	const std::vector<std::pair<std::string, std::vector<std::string>>> rows = {
+		{ "start => x. x => >'a' 'a' 'b' | !>'a' 'b' 'c'.",
+			{ "ab", "bc", "ax", "bx", "", "a" } },
+		{ "start => 'a' x 'b'. x => <'a' | <!'a'.",
+			{ "ab", "aab", "bb", "a", "" } },
+		{ "start => e 'b'. e => r & z. r => x !>'c'. x => null. z => null.",
+			{ "b", "cb", "", "bb" } },
+		{ "start => r. r => x & ~n. x => \"ab\" | \"ac\". n => \"ac\".",
+			{ "ab", "ac", "ax", "", "a" } },
+		{ "start => r. r => \"ab\" & \"cd\" | \"ab\" & x. x => 'a' 'b'.",
+			{ "ab", "cd", "az", "", "a" } },
+		{ "start => s+. s => w | ' '. w => x & ~k | k. "
+			"x => 'a'+. k => \"aa\".", { "a", "aa", "a aa aaa", " ", "" } },
+		{ "@use char class eof. start => x. x => eof 'a' | 'a' eof.",
+			{ "a", "aa", "", "b" } },
+		{ "@use char class digit, alpha. start => x+. "
+			"x => digit 'x' | alpha 'b' | 'a' 'c'.",
+			{ "1x", "ab", "acab1x", "1a", "ax", "", "1" } }
+	};
+	for (const auto& [source, inputs] : rows) {
+		INFO(source);
+		nonterminals<char> nts;
+		auto loaded = tgf<char>::from_string(nts, source);
+		REQUIRE(loaded.has_value());
+		auto g = std::move(loaded).value();
+		for (bool derived : { false, true }) {
+			g.derive_char_classes(derived);
+			check_index(g, inputs);
+		}
+	}
+}
+
+TEST_CASE("the prediction index keeps characters above 255") {
+	nonterminals<char, char32_t> nts;
+	auto loaded = tgf<char, char32_t>::from_string(nts,
+		"@use char class unicode_alpha. start => x+. "
+		"x => '\\u00E9' 'a' | '\\u03B1' 'b' | '\\u4E2D' 'c' "
+		"| unicode_alpha 'd' | >'\\u03B1' unicode_alpha 'e'.");
+	REQUIRE(loaded.has_value());
+	auto g = std::move(loaded).value();
+	check_index(g, { "éa", "αb", "中c", "αd", "αe", "éxαb", "éa中cαe",
+		"éx", "αx", "", "a" });
+}

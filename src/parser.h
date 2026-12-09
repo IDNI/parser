@@ -1521,6 +1521,9 @@ public:
 		std::function<void(const parser&)> on_recognition_end = {};
 		/// Skip predictions whose first-character set cannot match.
 		bool first_sets = true;
+		/// Keep the first-set result of each nonterminal and character
+		/// for the parse, so a prediction checks each conjunct once.
+		bool predict_index = true;
 		/// The shaping that the build applies, on the bintree path. The
 		/// build does not make a node that the trim of these options
 		/// drops. Null builds the full tree.
@@ -2192,6 +2195,24 @@ private:
 		bool at_end) const;
 	/// True when the lookahead class nt holds at pos, before ch.
 	bool look_holds(size_t nt, size_t pos, T ch, bool at_end) const;
+	/// A conjunct that can start with a character. A conjunct with a
+	/// lookahead first gets the full check at its position.
+	struct predict_entry {
+		uint32_t prod;
+		uint16_t con;
+		bool check;
+	};
+	/// The conjuncts of a nonterminal, keyed by nonterminal and first
+	/// character index, whose first set can hold that character.
+	ankerl::unordered_dense::map<size_t, std::vector<predict_entry>>
+		predictions_by_first;
+	/// The entry of predictions_by_first for @p nt and @p ch. The first
+	/// call fills it.
+	const std::vector<predict_entry>& predict_candidates(size_t nt, T ch);
+	/// The first-set check of first_can_match for a character that is not
+	/// the end of the input, without the position.
+	enum class first_fit : uint8_t { no, yes, at_position };
+	first_fit first_fit_of(size_t p, size_t c, T ch) const;
 	/// Predict, without lookahead, everything predictable at set `n`,
 	/// so an error report lists every alternative the lookahead skipped.
 	void predict_all_at(size_t n);
