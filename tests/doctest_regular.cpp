@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 #include "utility/regular.h"
 
+#include <map>
 #include <memory>
 #include <random>
 #include <set>
@@ -34,6 +35,155 @@ TEST_CASE("a universal state stops a bounded scan before the next read") {
 }
 
 namespace {
+
+template <typename C>
+expr fresh_deriv(store<C>& rs, expr r, symbol prev, code c) {
+	const node n = rs[r];
+	switch (n.k) {
+	case kind::empty: case kind::eps: case kind::ahead: case kind::behind:
+		return rs.empty_set();
+	case kind::set:
+		return rs.set_of(n.set).contains(c) ? rs.epsilon() : rs.empty_set();
+	case kind::cat: {
+		const expr a = n.args[0], b = n.args[1];
+		expr d = rs.cat(fresh_deriv(rs, a, prev, c), b);
+		return rs.nullable(a, prev, c)
+			? rs.alt({ d, fresh_deriv(rs, b, prev, c) }) : d;
+	}
+	case kind::star: return rs.cat(fresh_deriv(rs, n.args[0], prev, c), r);
+	case kind::neg: return rs.neg(fresh_deriv(rs, n.args[0], prev, c));
+	case kind::alt: case kind::conj: {
+		vector<expr> ds;
+		for (expr a : n.args) ds.push_back(fresh_deriv(rs, a, prev, c));
+		return n.k == kind::alt ? rs.alt(std::move(ds)) : rs.conj(std::move(ds));
+	}
+	}
+	return rs.empty_set();
+}
+
+template <typename C>
+void check_deriv_memo(code high) {
+	store<C> rs;
+	const expr a = rs.chars('a', 'a'), b = rs.chars('b', 'b');
+	const expr look = rs.alt({ rs.ahead(char_set::of('a')),
+		rs.behind(char_set::at_edge()), rs.behind(char_set::of(high)) });
+	const expr shared = rs.conj({ look, rs.neg(rs.ahead(char_set::of('b'))) });
+	const expr prefix = rs.alt({ shared, rs.cat(a, rs.star(b)) });
+	const expr root = rs.alt({ rs.seq({ prefix, prefix, a }),
+		rs.cat(prefix, rs.neg(rs.cat(b, look))),
+		rs.seq({ rs.ahead(char_set::at_edge()), b }),
+		rs.seq({ rs.ahead(char_set::of(high)), rs.chars(high, high) }) });
+	const size_t initial = rs.size();
+	vector<expr> roots{ root };
+	for (expr r = 0; r < initial; ++r) roots.push_back(r);
+	for (symbol prev : { edge, symbol('a'), symbol('b'), symbol(high) })
+		for (code c : { code('a'), code('b'), high }) {
+			const size_t count = roots.size();
+			for (size_t i = 0; i < count; ++i) {
+				const expr r = roots[i];
+				CAPTURE(prev);
+				CAPTURE(c);
+				CAPTURE(r);
+				const expr actual = rs.deriv(r, prev, c);
+				CHECK(actual == fresh_deriv(rs, r, prev, c));
+				if (i == 0) roots.push_back(actual);
+			}
+		}
+	CHECK(rs.size() > initial);
+}
+
+TEST_CASE("derivatives equal fresh nullable calls across contexts and new nodes") {
+	check_deriv_memo<char>(0xe9);
+	check_deriv_memo<char32_t>(0x1f600);
+}
+
+// [a-c] and [d-f] fall into one lookahead group, so a test of one class
+// fills the other class
+template <typename C>
+expr grouped_looks(store<C>& rs, code high, bool back) {
+	const expr word = rs.seq({ rs.chars('d', 'f'), rs.star(rs.chars('a', 'c')),
+		rs.ahead(char_set::of('x').unite(char_set::at_edge())) });
+	vector<expr> xs{ rs.cat(rs.chars('a', 'c'), rs.ahead(char_set::of('x'))),
+		word, rs.chars('x', 'x'), rs.chars(high, high) };
+	if (back) xs.push_back(rs.seq({ rs.behind(char_set::of('a')),
+		rs.chars(high, high), rs.ahead(char_set::of(high)) }));
+	return rs.star(rs.alt(std::move(xs)));
+}
+
+template <typename C>
+void check_group_accepts(code high) {
+	store<C> rs;
+	const expr root = grouped_looks(rs, high, true);
+	auto& d = rs.automaton(root);
+	const vector<code> alphabet{ 'a', 'b', 'd', 'e', 'x', high, 'q' };
+	mt19937 rng(11);
+	for (int n = 0; n != 300; ++n) {
+		basic_string<C> in;
+		const size_t len = rng() % 7;
+		for (size_t i = 0; i != len; ++i)
+			in.push_back(static_cast<C>(alphabet[rng() % alphabet.size()]));
+		for (size_t start = 0; start <= in.size(); ++start) {
+			set<size_t> direct;
+			expr r = root;
+			symbol prev = start ? store<C>::to_code(in[start - 1]) : edge;
+			for (size_t e = start; ; ++e) {
+				const symbol next = e < in.size() ? store<C>::to_code(in[e]) : edge;
+				if (rs.nullable(r, prev, next)) direct.insert(e);
+				if (e == in.size()) break;
+				r = rs.deriv(r, prev, store<C>::to_code(in[e]));
+				prev = next;
+			}
+			set<size_t> ends;
+			d.ends(basic_string_view<C>(in), start,
+				[&](size_t e) { ends.insert(e); });
+			CAPTURE(n);
+			CAPTURE(start);
+			CHECK(ends == direct);
+		}
+	}
+}
+
+TEST_CASE("accept tests of a lookahead group equal direct nullable calls") {
+	check_group_accepts<char>(0xe9);
+	check_group_accepts<char32_t>(0x1f600);
+}
+
+TEST_CASE("a lookahead group keeps the steps of continuations") {
+	store<char> rs;
+	const expr root = grouped_looks(rs, 0xe9, false);
+	// the classes of continuations: one byte for each group of the sets
+	vector<uint32_t> sets, behind;
+	rs.sets_of(root, sets, behind);
+	std::map<vector<bool>, code> sig;
+	vector<code> reps;
+	for (code c = 0; c != 256; ++c) {
+		vector<bool> key;
+		for (auto id : sets) key.push_back(rs.set_of(id).contains(c));
+		if (sig.try_emplace(std::move(key), c).second) reps.push_back(c);
+	}
+	// each live state takes one step for each class, and one accept test
+	// for each class that does not step to the dead state
+	size_t expected = 0, transitions = 0;
+	std::set<expr> seen{ root };
+	vector<expr> todo{ root };
+	while (!todo.empty()) {
+		const expr r = todo.back();
+		todo.pop_back();
+		if (r == rs.empty_set()) continue;
+		for (code c : reps) {
+			const expr t = rs.deriv(r, edge, c);
+			++expected, ++transitions;
+			if (t == rs.empty_set()) continue;
+			++expected;
+			if (seen.insert(t).second) todo.push_back(t);
+		}
+	}
+	auto& d = rs.automaton(root);
+	size_t steps = 1 << 16;
+	REQUIRE(d.continuations(steps));
+	CHECK((1 << 16) - steps == expected);
+	CHECK(d.derivs() == transitions);
+}
 
 // An expression tree of the test, apart from the store, so that the naive
 // matcher also checks the similarity rules of the store.
@@ -334,6 +484,28 @@ TEST_SUITE("regular: similarity rules") {
 		CHECK(build_twice() == a);
 		CHECK(rs.size() == m);
 		CHECK(m > n);
+	}
+
+	TEST_CASE("each kind of node made two times gets the same id") {
+		store<char> rs;
+		auto build = [&] {
+			const expr a = rs.chars('a', 'c'), b = rs.chars('x', 'x');
+			const expr look = rs.ahead(char_set::of('y')),
+				back = rs.behind(char_set::at_edge());
+			const expr ab = rs.cat(a, b), ba = rs.cat(b, a);
+			return vector<expr>{ a, b, look, back, ab, ba,
+				rs.cat(ab, rs.cat(ba, look)), rs.alt({ ab, ba, back }),
+				rs.conj({ ab, rs.neg(ba) }), rs.star(ab), rs.neg(look),
+				rs.alt({ rs.star(a), rs.conj({ back, look }) }) };
+		};
+		const vector<expr> first = build();
+		const size_t count = rs.size();
+		CHECK(build() == first);
+		CHECK(rs.size() == count);
+		// equal operands in another order, kind or set make another node
+		CHECK(first[4] != first[5]);
+		CHECK(rs.alt({ first[4], first[5] }) != rs.conj({ first[4], first[5] }));
+		CHECK(rs.ahead(char_set::of('y')) != rs.ahead(char_set::of('z')));
 	}
 }
 

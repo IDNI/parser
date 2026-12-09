@@ -99,14 +99,14 @@ inline std::uint64_t char_set_hash::operator()(const char_set& s) const {
 
 // ---- node -------------------------------------------------------------------
 
-inline std::uint64_t node_hash::operator()(const node& n) const {
-	std::uint64_t h = portable_hash(n.args);
-	hash_combine(h, n.k, n.set);
-	return h;
-}
-
-inline bool node_eq::operator()(const node& a, const node& b) const {
-	return a.k == b.k && a.set == b.set && a.args == b.args;
+template <typename C>
+bool store<C>::slot_equal::operator()(const probe& p, const slot& x) const
+	noexcept
+{
+	if (p.hash != x.hash) return false;
+	const node& n = p.nodes[x.id];
+	return n.k == p.k && n.set == p.set
+		&& std::ranges::equal(n.args, p.args);
 }
 
 // The table holds the new element and the index gets it last. A throw of the
@@ -126,38 +126,42 @@ template <typename C>
 store<C>::store() {
 	empty_ = make(kind::empty, 0, {});
 	eps_ = make(kind::eps, 0, {});
-	all_ = make(kind::neg, 0, { empty_ });
+	const expr none[] = { empty_ };
+	all_ = make(kind::neg, 0, none);
 	any_ = set(char_set::range(0, max_code));
 }
 
 template <typename C>
-expr store<C>::make(kind k, std::uint32_t set, std::vector<expr> args) {
-	node n{ k, set, std::move(args), false, false, false };
+expr store<C>::make(kind k, std::uint32_t set, std::span<const expr> args) {
+	bool look = false, back = false, null = false;
 	// children exist before their parent, so the attributes need no walk
-	for (expr a : n.args)
-		n.look = n.look || nodes_[a].look,
-		n.back = n.back || nodes_[a].back;
+	for (expr a : args)
+		look = look || nodes_[a].look, back = back || nodes_[a].back;
 	switch (k) {
 	case kind::empty: case kind::set: break;
-	case kind::eps: case kind::star: n.null = true; break;
-	case kind::ahead: n.look = true; break;
-	case kind::behind: n.look = n.back = true; break;
-	case kind::cat:
-		n.null = nodes_[n.args[0]].null && nodes_[n.args[1]].null;
-		break;
+	case kind::eps: case kind::star: null = true; break;
+	case kind::ahead: look = true; break;
+	case kind::behind: look = back = true; break;
+	case kind::cat: null = nodes_[args[0]].null && nodes_[args[1]].null; break;
 	case kind::alt:
-		for (expr a : n.args) n.null = n.null || nodes_[a].null;
+		for (expr a : args) null = null || nodes_[a].null;
 		break;
 	case kind::conj:
-		n.null = true;
-		for (expr a : n.args) n.null = n.null && nodes_[a].null;
+		null = true;
+		for (expr a : args) null = null && nodes_[a].null;
 		break;
-	case kind::neg: n.null = !nodes_[n.args[0]].null; break;
+	case kind::neg: null = !nodes_[args[0]].null; break;
 	}
-	if (auto it = ids_.find(n); it != ids_.end()) return it->second;
+	std::uint64_t h = args.size();
+	for (expr a : args) hash_combine(h, a);
+	hash_combine(h, k, set);
+	if (auto it = ids_.find(probe{ h, k, set, args, nodes_ });
+			it != ids_.end())
+		return it->id;
 	const expr id = static_cast<expr>(nodes_.size());
-	nodes_.push_back(n);
-	index_last(nodes_, [&] { ids_.emplace(std::move(n), id); });
+	nodes_.push_back({ k, set, std::vector<expr>(args.begin(), args.end()),
+		look, back, null });
+	index_last(nodes_, [&] { ids_.insert(slot{ h, id }); });
 	return id;
 }
 
@@ -200,14 +204,20 @@ expr store<C>::cat(expr a, expr b) {
 	if (a == eps_) return b;
 	if (b == eps_) return a;
 	if (a == all_ && b == all_) return all_;
+	if (nodes_[a].k != kind::cat) {
+		const expr ab[] = { a, b };
+		return make(kind::cat, 0, ab);
+	}
 	// (x y) b is x (y b), so a chain stays right-nested
 	std::vector<expr> chain;
 	while (nodes_[a].k == kind::cat)
 		chain.push_back(nodes_[a].args[0]), a = nodes_[a].args[1];
 	chain.push_back(a);
 	expr r = b;
-	for (size_t i = chain.size(); i-- > 0; )
-		r = make(kind::cat, 0, { chain[i], r });
+	for (size_t i = chain.size(); i-- > 0; ) {
+		const expr xr[] = { chain[i], r };
+		r = make(kind::cat, 0, xr);
+	}
 	return r;
 }
 
@@ -235,7 +245,8 @@ expr store<C>::conj(std::vector<expr> xs) { return nary(kind::conj, std::move(xs
 template <typename C>
 expr store<C>::neg(expr a) {
 	if (nodes_[a].k == kind::neg) return nodes_[a].args[0];
-	return make(kind::neg, 0, { a });
+	const expr x[] = { a };
+	return make(kind::neg, 0, x);
 }
 
 template <typename C>
@@ -243,7 +254,8 @@ expr store<C>::star(expr a) {
 	if (a == empty_ || a == eps_) return eps_;
 	if (nodes_[a].k == kind::star) return a;
 	if (a == any_ || a == all_) return all_;
-	return make(kind::star, 0, { a });
+	const expr x[] = { a };
+	return make(kind::star, 0, x);
 }
 
 template <typename C>
@@ -287,7 +299,7 @@ expr store<C>::nary(kind k, std::vector<expr> xs) {
 			return zero;
 	if (f.empty()) return unit;
 	if (f.size() == 1) return f[0];
-	return make(k, 0, std::move(f));
+	return make(k, 0, f);
 }
 
 template <typename C>
@@ -295,8 +307,15 @@ bool store<C>::nullable(expr r, symbol prev, symbol next) {
 	if (!nodes_[r].look) return nodes_[r].null;
 	if (++null_gen_ == 0)
 		std::fill(null_stamp_.begin(), null_stamp_.end(), 0), null_gen_ = 1;
+	return nullable_memo(r, prev, next);
+}
+
+template <typename C>
+bool store<C>::nullable_memo(expr r, symbol prev, symbol next) {
+	if (!nodes_[r].look) return nodes_[r].null;
 	null_stamp_.resize(nodes_.size(), 0);
 	null_val_.resize(nodes_.size(), 0);
+	if (null_stamp_[r] == null_gen_) return null_val_[r];
 	auto value = [&](expr x) -> bool {
 		return nodes_[x].look ? null_val_[x] : nodes_[x].null;
 	};
@@ -336,6 +355,9 @@ bool store<C>::nullable(expr r, symbol prev, symbol next) {
 
 template <typename C>
 expr store<C>::deriv(expr r, symbol prev, code c) {
+	// Every nullable query in this call has the same previous and next symbols.
+	if (++null_gen_ == 0)
+		std::fill(null_stamp_.begin(), null_stamp_.end(), 0), null_gen_ = 1;
 	if (++der_gen_ == 0)
 		std::fill(der_stamp_.begin(), der_stamp_.end(), 0), der_gen_ = 1;
 	// the nodes made below are never derived in this call
@@ -362,7 +384,7 @@ expr store<C>::deriv(expr r, symbol prev, code c) {
 			case kind::cat: {
 				const expr a = nodes_[x].args[0], b = nodes_[x].args[1];
 				der_stack_.push_back({ a, false });
-				if (nullable(a, prev, c)) der_stack_.push_back({ b, false });
+				if (nullable_memo(a, prev, c)) der_stack_.push_back({ b, false });
 				break;
 			}
 			default:
@@ -377,7 +399,7 @@ expr store<C>::deriv(expr r, symbol prev, code c) {
 		case kind::cat: {
 			const expr a = nodes_[x].args[0], b = nodes_[x].args[1];
 			d = cat(der_val_[a], b);
-			if (nullable(a, prev, c)) d = alt({ d, der_val_[b] });
+			if (nullable_memo(a, prev, c)) d = alt({ d, der_val_[b] });
 			break;
 		}
 		case kind::star: d = cat(der_val_[nodes_[x].args[0]], x); break;
@@ -397,7 +419,7 @@ expr store<C>::deriv(expr r, symbol prev, code c) {
 
 template <typename C>
 void store<C>::sets_of(expr r, std::vector<std::uint32_t>& all,
-	std::vector<std::uint32_t>& behind) const
+	std::vector<std::uint32_t>& behind, std::vector<std::uint32_t>* ahead) const
 {
 	std::vector<bool> seen(nodes_.size(), false);
 	std::vector<expr> st{ r };
@@ -408,10 +430,12 @@ void store<C>::sets_of(expr r, std::vector<std::uint32_t>& all,
 		if (n.k == kind::set || n.k == kind::ahead || n.k == kind::behind)
 			all.push_back(n.set);
 		if (n.k == kind::behind) behind.push_back(n.set);
+		if (n.k == kind::ahead && ahead) ahead->push_back(n.set);
 		for (expr a : n.args)
 			if (!seen[a]) seen[a] = true, st.push_back(a);
 	}
-	for (auto* v : { &all, &behind }) {
+	for (auto* v : { &all, &behind, ahead }) {
+		if (!v) continue;
 		std::sort(v->begin(), v->end());
 		v->erase(std::unique(v->begin(), v->end()), v->end());
 	}
@@ -507,8 +531,8 @@ std::string store<C>::show(expr r, std::size_t max) const {
 
 template <typename C>
 dfa<C>::dfa(store<C>& rs, expr root) : rs_(rs), root_(root) {
-	std::vector<std::uint32_t> sets, behind;
-	rs_.sets_of(root_, sets, behind);
+	std::vector<std::uint32_t> sets, behind, ahead;
+	rs_.sets_of(root_, sets, behind, &ahead);
 	if constexpr (sizeof(C) == 1) {
 		nclass_ = 256;
 		rep_.resize(256);
@@ -560,6 +584,25 @@ dfa<C>::dfa(store<C>& rs, expr root) : rs_(rs), root_(root) {
 		prev_sig_.push_back(sigs.try_emplace(std::move(key),
 			static_cast<std::uint32_t>(sigs.size())).first->second);
 	}
+	// a derivative makes no lookahead, so the next character matters to
+	// nullable only through the lookahead sets of the root
+	std::map<std::vector<bool>, std::uint32_t> looks;
+	for (std::uint32_t c = 0; c <= nclass_; ++c) {
+		std::vector<bool> key;
+		for (auto id : ahead) key.push_back(rs_.set_of(id).contains(
+			rep_symbol(c)));
+		look_group_.push_back(looks.try_emplace(std::move(key),
+			static_cast<std::uint32_t>(looks.size())).first->second);
+	}
+	group_first_.assign(looks.size() + 1, 0);
+	for (auto g : look_group_) ++group_first_[g + 1];
+	for (size_t g = 1; g != group_first_.size(); ++g)
+		group_first_[g] += group_first_[g - 1];
+	group_classes_.resize(look_group_.size());
+	std::vector<std::uint32_t> fill(group_first_.begin(),
+		group_first_.end() - 1);
+	for (std::uint32_t c = 0; c <= nclass_; ++c)
+		group_classes_[fill[look_group_[c]]++] = c;
 	starts_.assign(nclass_ + 1, -1);
 	dead_ = get(rs_.empty_set(), nclass_);
 }
@@ -610,12 +653,21 @@ typename dfa<C>::state_id dfa<C>::step(state_id s, std::uint32_t c) {
 	return t;
 }
 
-// an entry of acc_ is 0 or 1 when known, 2 when not computed
+// An entry of acc_ is 0 or 1 when known, 2 when not computed, and 3 or 4
+// when the test of another class of its lookahead group gave 0 or 1. Each
+// class still takes its own accept test, so the step counts stay the same.
 template <typename C>
 std::uint8_t dfa<C>::accepts(state_id s, std::uint32_t c) {
+	std::uint8_t* row = acc_.data() + static_cast<size_t>(s) * (stride() + 1);
+	if (row[c] > 2) return row[c] -= 3;
 	const state& st = states_[static_cast<size_t>(s)];
 	const std::uint8_t a = rs_.nullable(st.r, st.prep, rep_symbol(c)) ? 1 : 0;
-	acc_[static_cast<size_t>(s) * (stride() + 1) + c] = a;
+	const std::uint32_t g = look_group_[c];
+	for (auto i = group_first_[g]; i != group_first_[g + 1]; ++i) {
+		std::uint8_t& e = row[group_classes_[i]];
+		if (e == 2) e = static_cast<std::uint8_t>(a + 3);
+	}
+	row[c] = a;
 	return a;
 }
 
