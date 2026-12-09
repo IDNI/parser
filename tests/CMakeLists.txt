@@ -7,6 +7,35 @@ set(TESTS
 	tree
 )
 
+# The word THREADS after a test name marks a test that starts a thread. This
+# moves the marked names of the list into a second list.
+function(tau_parser_thread_marks list_var marked_var)
+	set(names "")
+	set(marked "")
+	foreach(X IN LISTS ${list_var})
+		if(X STREQUAL "THREADS")
+			list(GET names -1 last)
+			list(APPEND marked ${last})
+		else()
+			list(APPEND names ${X})
+		endif()
+	endforeach()
+	set(${list_var} ${names} PARENT_SCOPE)
+	set(${marked_var} ${marked} PARENT_SCOPE)
+endfunction()
+
+# A wasm build with pthreads builds only the marked tests. The label
+# "threads" selects them in the pthreads test presets.
+function(tau_parser_thread_test target)
+	if(NOT EMSCRIPTEN OR TAU_PARSER_WASM_PTHREADS)
+		find_package(Threads REQUIRED)
+		target_link_libraries(${target} PRIVATE Threads::Threads)
+	endif()
+	set_property(TEST ${target} APPEND PROPERTY LABELS threads)
+endfunction()
+
+tau_parser_thread_marks(TESTS THREAD_TESTS)
+
 set(TEST_LIBS tauparser)
 if(EMSCRIPTEN)
 	# Emscripten produces .js files; run via node
@@ -48,6 +77,10 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
 endif()
 
 foreach(X IN LISTS TESTS)
+	if(EMSCRIPTEN AND TAU_PARSER_WASM_PTHREADS
+			AND NOT X IN_LIST THREAD_TESTS)
+		continue()
+	endif()
 	set(N "test_${X}")
 	add_executable(${N} "${N}.cpp")
 	if(EMSCRIPTEN)
@@ -72,6 +105,9 @@ foreach(X IN LISTS TESTS)
 		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>
 	)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+	if(X IN_LIST THREAD_TESTS)
+		tau_parser_thread_test(${N})
+	endif()
 endforeach()
 
 set(DOCTEST_HEADER "${PROJECT_SOURCE_DIR}/src/doctest.h" CACHE PATH "Doctest header")
@@ -140,12 +176,12 @@ set(DOCTESTS
 	xml
 	iri
 	measure
-	memory_map
+	memory_map THREADS
 	repl_history
 	repl_evaluator_base
-	repl_evaluator_threads
+	repl_evaluator_threads THREADS
 	repl_json
-	tree
+	tree THREADS
 	tree_traversal1
 	tree_traversal2
 	tree_rewriter
@@ -172,8 +208,8 @@ set(DOCTESTS
 	char_classes
 	tgf_json_api
 	grammar_ownership
-	options
-	program_args
+	options THREADS
+	program_args THREADS
 	term_colors
 )
 
@@ -188,12 +224,27 @@ if(TARGET tgf_connect_core AND NOT EMSCRIPTEN)
 endif()
 
 # The JSON document tree on the tree library, and its reads on threads.
-list(APPEND DOCTESTS json_tree json_threads forest_threads grammar_threads)
+list(APPEND DOCTESTS
+	json_tree THREADS
+	json_threads THREADS
+	forest_threads THREADS
+	grammar_threads THREADS
+)
 
-list(APPEND DOCTESTS secret_bytes process_hardening filesystem
-	secret_prompt)
+list(APPEND DOCTESTS
+	secret_bytes
+	process_hardening
+	filesystem THREADS
+	secret_prompt
+)
+
+tau_parser_thread_marks(DOCTESTS THREAD_DOCTESTS)
 
 foreach(X IN LISTS DOCTESTS)
+	if(EMSCRIPTEN AND TAU_PARSER_WASM_PTHREADS
+			AND NOT X IN_LIST THREAD_DOCTESTS)
+		continue()
+	endif()
 	# The highlight and char class tests read host grammar files
 	# through PROJECT_SOURCE_DIR and are not WASM-runnable.
 	if(EMSCRIPTEN AND (X STREQUAL "highlight"
@@ -369,15 +420,6 @@ foreach(X IN LISTS DOCTESTS)
 				PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
 		endif()
 	endif()
-	# The options tests run a few threads. A wasm build without
-	# TAU_PARSER_WASM_PTHREADS skips its thread cases instead.
-	if((${N} STREQUAL "doctest_options"
-			OR ${N} STREQUAL "doctest_program_args"
-			OR ${N} STREQUAL "doctest_repl_evaluator_threads")
-			AND (NOT EMSCRIPTEN OR TAU_PARSER_WASM_PTHREADS))
-		find_package(Threads REQUIRED)
-		target_link_libraries(${N} PRIVATE Threads::Threads)
-	endif()
 	# The fsync of a worker waits for the event loop of the main thread,
 	# so main runs in a worker and the main thread keeps its event loop.
 	if(${N} STREQUAL "doctest_filesystem" AND EMSCRIPTEN
@@ -386,6 +428,9 @@ foreach(X IN LISTS DOCTESTS)
 			"SHELL:-s PROXY_TO_PTHREAD" "SHELL:-s EXIT_RUNTIME=1")
 	endif()
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+	if(X IN_LIST THREAD_DOCTESTS)
+		tau_parser_thread_test(${N})
+	endif()
 	if(${N} STREQUAL "doctest_tgf_serve"
 			OR ${N} STREQUAL "doctest_tgf_connect")
 		# The Windows fixture starts the real tgf; ctest passes its path

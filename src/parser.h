@@ -2243,6 +2243,36 @@ private:
 	void prepare();
 	bool found(size_t start = SIZE_MAX);
 	error get_error();
+	/// The rules that the start reaches outside a negated conjunct.
+	std::set<size_t> positive_rules() const;
+	/// The facts that tell a positive item from an item of a negated
+	/// conjunct. The error report builds them after a rejection only.
+	struct positive_support {
+		size_t start = SIZE_MAX;
+		/// positive_rules(), and the rules of them that a negated
+		/// conjunct reaches too
+		std::set<size_t> rules, shared;
+		/// for each set, the shared rules that a supported item waits for
+		std::map<size_t, std::set<size_t>> waits;
+	};
+	positive_support support_facts() const;
+	/// Whether a chain of positive parents reaches x.
+	bool supported(const item& x, positive_support& s);
+	const std::set<size_t>& supported_waits(size_t k, positive_support& s);
+	/// Whether a supported item reaches S[j].
+	bool positive_reach(size_t j, positive_support& s);
+	/// The last set with an item, or SIZE_MAX.
+	size_t last_set();
+	/// The last set that a supported item reaches, or the read position.
+	size_t error_set();
+	/// Only a negated conjunct reaches the last set.
+	bool negation_tail();
+	/// A completed item of a negated span.
+	bool negation_item(const item& t) const;
+	/// Whether conjunct c of p ends over the span from f to i.
+	bool conjunct_ended(size_t p, size_t c, size_t f, size_t i);
+	/// A negated span of the last set starts before the error window.
+	bool negation_before_window();
 	/// A dense set allocates in its noexcept move, so the chart grows by
 	/// copy and never moves a row.
 	void ensure_chart_rows(size_t rows);
@@ -2399,6 +2429,8 @@ private:
 	/// True iff any production in `g` is conjunctive. The conjunction
 	/// solver is skipped when this is false.
 	bool any_conj = false;
+	/// True iff any conjunct in `g` is negated.
+	bool any_neg = false;
 	/// Per-item memoization for complete(): index into the position wait
 	/// vector at the last call. complete() only re-processes entries
 	/// [last, current_size) instead of the whole vector. Tombstones keep

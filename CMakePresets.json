@@ -2187,15 +2187,23 @@
 			"configurePreset": "devel-wasm-tests"
 		},
 		{
+			"name": "_wasm-threads-tests",
+			"hidden": true,
+			"filter": { "include": { "label": "threads" } }
+		},
+		{
 			"name": "release-wasm-tests-pthreads",
+			"inherits": "_wasm-threads-tests",
 			"configurePreset": "release-wasm-tests-pthreads"
 		},
 		{
 			"name": "debug-wasm-tests-pthreads",
+			"inherits": "_wasm-threads-tests",
 			"configurePreset": "debug-wasm-tests-pthreads"
 		},
 		{
 			"name": "devel-wasm-tests-pthreads",
+			"inherits": "_wasm-threads-tests",
 			"configurePreset": "devel-wasm-tests-pthreads"
 		},
 		{

@@ -10,6 +10,7 @@
 #include "testing.h"
 #include "recoders.h"
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -614,8 +615,41 @@ TEST_SUITE("boolean grammar: conjunction without negation") {
 		ps(B, b | c);
 		grammar<char> g(nts, ps, start, {}, make_grammar_options());
 		expect_rejects(g, "bc");
+		// A fails at b, so only the negation reads "bc"
 		expect_parse_error(g, "bc",
-			"Unexpected \"bc\" at 1:1 (1)");
+			"Unexpected 'b' at 1:1 (1)");
+	}
+
+	TEST_CASE("(A+c) & ~(B+c) rejects 'b' where A fails") {
+		nonterminals<char> nts;
+		auto start_lit = nts("start");
+		auto A_lit = nts("A");
+		auto B_lit = nts("B");
+		prods<char> ps, start(start_lit), A(A_lit), B(B_lit);
+		prods<char> a('a'), b('b'), c('c');
+		ps(start, (A + c) & ~(B + c));
+		ps(A, a | c);
+		ps(B, b | c);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		expect_rejects(g, "b");
+		expect_parse_error(g, "b",
+			"Unexpected 'b' at 1:1 (1)");
+	}
+
+	TEST_CASE("(A+c+d) & ~(B+c) rejects 'bcx' where A fails") {
+		nonterminals<char> nts;
+		auto start_lit = nts("start");
+		auto A_lit = nts("A");
+		auto B_lit = nts("B");
+		prods<char> ps, start(start_lit), A(A_lit), B(B_lit);
+		prods<char> a('a'), b('b'), c('c'), d('d');
+		ps(start, (A + c + d) & ~(B + c));
+		ps(A, a | c);
+		ps(B, b | c);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		expect_rejects(g, "bcx");
+		expect_parse_error(g, "bcx",
+			"Unexpected 'b' at 1:1 (1)");
 	}
 
 	TEST_CASE("(A+c) & ~(B+c) rejects 'cc' (both A and B match c)") {
@@ -743,6 +777,53 @@ TEST_SUITE("boolean grammar: keyword exclusion") {
 		ps(keyword, {"print"});
 		grammar<char> g(nts, ps, start, cc, make_grammar_options());
 		expect_parse_contains(g, "print", "keyword");
+	}
+
+	// The positive conjunct of id has more than one literal, so it ends in
+	// its group only, where the negation drops it.
+	TEST_CASE("a keyword that ~kw rejects names the keyword") {
+		const string use = "@use char classes alpha, digit.\n";
+		const string sep = "start => id ' ' id.\n";
+		const std::vector<std::array<string, 3>> cases = {
+			{ use + sep + "id => alpha (alpha | digit | '_')* & ~kw.\n"
+				"kw => \"if\".\n", "if b", "Unexpected \"if\" at 1:1 (1)" },
+			{ use + sep + "id => alpha alpha* & ~kw.\nkw => \"if\".\n",
+				"if b", "Unexpected \"if\" at 1:1 (1)" },
+			{ use + sep + "id => alpha (alpha | digit | '_')* & ~kw.\n"
+				"kw => \"if\" | \"do\".\n", "if b",
+				"Unexpected \"if\" at 1:1 (1)" },
+			{ use + sep + "id => alpha (alpha | digit | '_')* & ~kw.\n"
+				"kw => \"if\" | \"do\".\n", "do b",
+				"Unexpected \"do\" at 1:1 (1)" },
+			{ use + "start => stmt+.\nstmt => id ';' '\\n'?.\n"
+				"id => alpha alpha* & ~kw.\nkw => \"if\" | \"do\".\n",
+				"a;\nif;", "Unexpected \"if\" at 2:1 (4)" },
+			{ use + sep + "id => (alpha alpha*) & ~kw.\nkw => \"if\".\n",
+				"if b", "Unexpected \"if\" at 1:1 (1)" },
+			// id still waits for a digit after "if"
+			{ use + sep + "id => (alpha alpha digit) & ~kw.\nkw => \"if\".\n",
+				"if b", "Unexpected ' ' at 1:3 (3)" }
+		};
+		for (const auto& [src, in, want] : cases) {
+			CAPTURE(src);
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, src);
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			expect_parse_error(g, in, want);
+		}
+	}
+
+	TEST_CASE("an identifier next to a keyword parses") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"@use char classes alpha, digit.\nstart => id ' ' id.\n"
+			"id => alpha (alpha | digit | '_')* & ~kw.\n"
+			"kw => \"if\" | \"do\".\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		expect_parses(g, "do1 b");
+		expect_parses(g, "ab b");
 	}
 }
 

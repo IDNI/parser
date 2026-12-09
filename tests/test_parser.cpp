@@ -329,8 +329,10 @@ int main(int argc, char **argv)
 	ps(A,     a | c);
 	ps(B,     b | c);
 	run_test<char>(ps, nt, start, "ac");
-	o.error_expected = "Unexpected \"bc\" at 1:1 (1)";
+	// A fails at b, so only the negation reads "bc"
+	o.error_expected = "Unexpected 'b' at 1:1 (1)";
 	run_test<char>(ps, nt, start, "bc", {}, o);
+	run_test<char>(ps, nt, start, "b", {}, o);
 	o.error_expected = "Unexpected \"cc\" at 1:1 (1)";
 	run_test<char>(ps, nt, start, "cc", {}, o);
 	ps.clear();
