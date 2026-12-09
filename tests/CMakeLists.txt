@@ -17,7 +17,9 @@ if(EMSCRIPTEN)
 	# Tests are header-only; just need include paths + link flags.
 	set(TEST_LIBS)
 	macro(tauparser_emcc_setup target)
-		target_compile_definitions(${target} PRIVATE TAU_PARSER_BUILD_HEADER_ONLY)
+		# the definitions of tauparser_setup, so a test reads the counters
+		target_compile_definitions(${target} PRIVATE TAU_PARSER_BUILD_HEADER_ONLY
+			${TAU_PARSER_DEFINITIONS})
 		target_compile_features(${target} PRIVATE cxx_std_23)
 		target_include_directories(${target} PRIVATE
 			${PROJECT_SOURCE_DIR}/src
