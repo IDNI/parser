@@ -60,6 +60,8 @@ inline const option_set& grammar_option_set() {
 			"highlight by name and content heuristics" },
 		{ "highlight", "grammar", option_list{},
 			"highlight types, each entry written as type: nonterminal" },
+		{ "highlight-variant", "grammar", option_list{},
+			"the head rule and the treemr pattern of the variant of a text" },
 		{ "dynamic", "grammar", option_list{},
 			"default values for a @dynamic nonterminal, each entry written "
 			"as name=value" },
@@ -136,6 +138,13 @@ struct highlights_codec {
 		std::vector<std::string>>>;
 	option_value to_value(const pairs& hs) const;
 	diagnostics::result<pairs> from_value(const option_value& v) const;
+};
+
+/// The head rule and the pattern, as two entries, or no entry for none.
+struct highlight_variant_codec {
+	using value = std::pair<std::string, std::string>;
+	option_value to_value(const value& hv) const;
+	diagnostics::result<value> from_value(const option_value& v) const;
 };
 
 /// The values of the `@dynamic` nonterminals, as entries `name=value`, one

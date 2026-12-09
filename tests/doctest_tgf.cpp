@@ -861,6 +861,67 @@ TEST_SUITE("grammar options") {
 		CHECK(text_of(repo, "highlight-auto") == "false");
 	}
 
+	TEST_CASE("@highlight variant sets the head rule and the pattern") {
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		auto gr = load(nts,
+			"@highlight variant: x, start > (x) ws (x).\n");
+		REQUIRE(gr.has_value());
+		ostringstream printed;
+		gr.report().print(printed);
+		CHECK(printed.str().find(parser_strings::messages::
+			highlight_variant_form) == string::npos);
+		grammar<char> g = std::move(gr).value();
+		using head_pattern = pair<string, string>;
+		CHECK(g.opt().highlight_variant
+			== head_pattern{ "x", "start > (x) ws (x)" });
+		REQUIRE(g.bind_options().has_value());
+		CHECK(text_of(repo, "highlight-variant")
+			== "x, start > (x) ws (x)");
+		REQUIRE(repo.set_text("highlight-variant", "ws, (ws)")
+			.has_value());
+		CHECK(g.opt().highlight_variant == head_pattern{ "ws", "(ws)" });
+		CHECK(repo.set_text("highlight-variant", "ws").has_error());
+		REQUIRE(repo.set_text("highlight-variant", "").has_value());
+		CHECK(g.opt().highlight_variant == head_pattern{});
+	}
+
+	TEST_CASE("a presplit load knows a head rule after @highlight variant") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string_presplit(nts, string(
+			"@highlight variant: x, (x).\n") + options_tgf);
+		REQUIRE(gr.has_value());
+		ostringstream printed;
+		gr.report().print(printed);
+		CHECK(printed.str().find(parser_strings::messages::
+			unknown_highlight_variant_rule) == string::npos);
+		CHECK(gr.value().opt().highlight_variant.first == "x");
+	}
+
+	TEST_CASE("a @highlight variant with no pattern gives a warning") {
+		nonterminals<char> nts;
+		auto gr = load(nts, "@highlight variant: x.\n");
+		REQUIRE(gr.has_value());
+		ostringstream printed;
+		gr.report().print(printed);
+		CHECK(printed.str().find(parser_strings::messages::
+			highlight_variant_form) != string::npos);
+		CHECK(gr.value().opt().highlight_variant.first.empty());
+	}
+
+	TEST_CASE("an unknown head rule of @highlight variant gives a warning") {
+		nonterminals<char> nts;
+		auto gr = load(nts, "@highlight variant: nope, (x).\n");
+		REQUIRE(gr.has_value());
+		ostringstream printed;
+		gr.report().print(printed);
+		CHECK(printed.str().find(parser_strings::messages::
+			unknown_highlight_variant_rule) != string::npos);
+		CHECK(printed.str().find("nope") != string::npos);
+		CHECK(gr.value().opt().highlight_variant.first.empty());
+	}
+
 	TEST_CASE("dynamic holds one entry per value") {
 		options_repository repo;
 		options_scope scope(repo);
