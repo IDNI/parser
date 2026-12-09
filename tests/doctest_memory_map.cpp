@@ -16,6 +16,12 @@
 #include <new>
 #include <string>
 
+// A WebAssembly build with no pthreads cannot start a std::thread.
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+#	define MEMORY_MAP_THREADS_TEST 1
+#	include <thread>
+#endif
+
 #ifdef _WIN32
 #include <chrono>
 #include <cstdint>
@@ -455,6 +461,46 @@ static void next_document_sweep() {
 		CHECK(tree::get(second.value()).to_str() == doc2);
 	}
 }
+
+#ifdef MEMORY_MAP_THREADS_TEST
+// A new thread has a new reader, so the span parse of a string grows a chart
+// with no spare room, and a moved row of a chart allocates.
+TEST_CASE("each failed allocation of a JSON read on a new thread gives out_of_memory") {
+	case_line("each failed allocation of a JSON read on a new thread gives out_of_memory");
+	using format::json::tree;
+	const char* doc = R"(["a string of the reader",1])";
+	for (std::size_t nth = 1; ; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool built = false;
+		bool escaped = false;
+		bool success = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		std::thread reader([&] {
+			// the first read builds the grammar of the thread
+			built = tree::get(doc).has_value();
+			try {
+				allocation_scope allocations(nth);
+				auto r = tree::get(doc);
+				calls = new_calls;
+				success = r.has_value();
+				oom = r.report().first_error_code() == code::out_of_memory;
+			} catch (const std::bad_alloc&) {
+				escaped = true;
+			}
+		});
+		reader.join();
+		REQUIRE(built);
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			REQUIRE(success);
+			break;
+		}
+		REQUIRE_FALSE(success);
+		REQUIRE(oom);
+	}
+}
+#endif
 
 TEST_CASE("each failed allocation of a JSON read still parses the next document") {
 	case_line("each failed allocation of a JSON read still parses the next document");
