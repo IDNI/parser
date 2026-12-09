@@ -6,13 +6,18 @@
 #include "format/json/json.h"
 #include "format/ast.json/ast_json.h"
 #include "parser.h"
+#include "utility/measure.h"
 
 #include <bit>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using namespace idni;
 using namespace idni::format::json;
@@ -608,5 +613,89 @@ TEST_SUITE("json: parse a text and a parse tree node") {
 		auto r = jt::get(parse_tree::get(str.value()));
 		REQUIRE(r.has_value());
 		CHECK(jt::get(r.value()).get_string() == "a\nb");
+	}
+}
+
+// The JSON tree from a parse with no build shaping, so each str node keeps
+// a node for each character and the reader reads its terminals.
+static std::optional<tref> read_from_terminals(std::string_view text,
+	const read_options& o = {})
+{
+	json_parser::parse_options po{ .start = json_parser::start };
+	auto pr = json_parser::instance().parse(text.data(), text.size(), po);
+	if (!pr.found) return std::nullopt;
+	auto r = jt::get(parse_tree::get(pr.get_shaped_tree2()), o);
+	if (!r.has_value()) return std::nullopt;
+	return r.value();
+}
+
+TEST_SUITE("json: a string is one node of the reader parse") {
+	TEST_CASE("the reader gives the tree of a parse with character nodes") {
+		const std::string long_escapes = [] {
+			std::string s = "\"";
+			for (int i = 0; i != 2000; ++i) s += "a\\n\\u00e9\\\"\xC5\xBE";
+			return s + "\"";
+		}();
+		const std::vector<std::string> inputs = {
+			"\"a\\qb\"", "{\"key\": [1, 2", "[[[[]]]]", "{}",
+			"\"\\\" \\\\ \\/ \\b \\f \\n \\r \\t \\u0041 \\u00e9\"",
+			"-0.125e+3", "123456789012345678901234567890",
+			"[1,[2,[3,[]]],{\"a\":[true,false,null]}]",
+			"\"\\ud83d\\ude00\"",
+			"\"\xC5\xBElu\xC5\xA5ou\xC4\x8Dk\xC3\xBD \xE6\x97\xA5 "
+				"\xF0\x9F\x99\x82\"",
+			"{\"a\\u0062\": \"\", \"\": [\"x\", \"\\u0000\"]}",
+			"\"\\uD800\"", long_escapes };
+		for (const auto& text : inputs) {
+			CAPTURE(text.substr(0, 40));
+			auto r = jt::get(text);
+			auto want = read_from_terminals(text);
+			REQUIRE(r.has_value() == want.has_value());
+			if (want) CHECK(r.value() == *want);
+		}
+	}
+
+	TEST_CASE("a lone surrogate reads with lone_surrogates") {
+		const std::string text = "[\"\\uD800x\", {\"\\uDC00\": 1}]";
+		const read_options o{ .lone_surrogates = true };
+		auto r = jt::get(text, o);
+		auto want = read_from_terminals(text, o);
+		REQUIRE(r.has_value());
+		REQUIRE(want.has_value());
+		CHECK(r.value() == *want);
+	}
+
+	TEST_CASE("a string of 100000 letters makes no node for each letter") {
+		const std::string text = "\"" + std::string(100000, 'q') + "\"";
+		const size_t before = parse_tree::node_count();
+		auto r = jt::get(text);
+		const size_t made = parse_tree::node_count() - before;
+		REQUIRE(r.has_value());
+		CHECK(jt::get(r.value()).get_string() == std::string(100000, 'q'));
+		CHECK(made < 100);
+	}
+
+	// With TAU_JSON_MEASURE_TERMINALS, the case reads from the character
+	// nodes of a parse with no build shaping.
+	TEST_CASE("measure: read TAU_JSON_MEASURE_FILE" * doctest::skip()) {
+		const char* path = std::getenv("TAU_JSON_MEASURE_FILE");
+		if (path == nullptr) return;
+		std::ifstream f(path, std::ios::binary);
+		REQUIRE(f.good());
+		std::stringstream ss;
+		ss << f.rdbuf();
+		const std::string text = ss.str();
+		const bool terminals =
+			std::getenv("TAU_JSON_MEASURE_TERMINALS") != nullptr;
+		measures::timer read_t(true);
+		read_t.start();
+		std::optional<tref> v;
+		if (terminals) v = read_from_terminals(text);
+		else if (auto r = jt::get(text); r.has_value()) v = r.value();
+		const double read_ms = read_t.stop();
+		REQUIRE(v.has_value());
+		std::cout << "bytes: " << text.size() << "\nread ms: " << read_ms
+			<< "\nfrom terminals: " << terminals << "\nstring size: "
+			<< jt::get(*v).get_string().size() << "\n";
 	}
 }

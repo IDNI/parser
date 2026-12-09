@@ -413,6 +413,68 @@ TEST_SUITE("lr0 states: the cases") {
 		CHECK(t.fallback > 0);
 	}
 
+	TEST_CASE("a start with only negated conjuncts keeps the item engine "
+		"alone")
+	{
+		// each verdict with the recognizer, in the check mode and with
+		// the item engine alone, and the runs of the recognizer
+		auto verdicts = [](const string& src, const vector<string>& inputs) {
+			options_repository repo;
+			options_scope scope(repo);
+			nonterminals<char> nts;
+			grammar<char> g = load(nts, src);
+			REQUIRE(g.bind_options().has_value());
+			parser<char> p(g);
+			REQUIRE(p.bind_options().has_value());
+			REQUIRE(repo.set("measure-counters", option_value(true))
+				.has_value());
+			string r;
+			for (const auto& in : inputs) {
+				REQUIRE(repo.set("lr0-states", option_value(true))
+					.has_value());
+				auto on = p.parse(in.data(), in.size());
+				const size_t runs = counter(on.report(), "lr0 runs");
+				REQUIRE(repo.set("lr0-check", option_value(true))
+					.has_value());
+				auto both = p.parse(in.data(), in.size());
+				REQUIRE(repo.set("lr0-check", option_value(false))
+					.has_value());
+				REQUIRE(repo.set("lr0-states", option_value(false))
+					.has_value());
+				auto off = p.parse(in.data(), in.size());
+				r += in + ":" + to_string(on.found) + to_string(both.found)
+					+ to_string(off.found) + " runs " + to_string(runs)
+					+ "\n";
+			}
+			p.unbind_options();
+			g.unbind_options();
+			return r;
+		};
+		CHECK(verdicts("start => ~\"ab\".\n", { "xyz", "abc", "ab", "" })
+			== string("xyz:111 runs 0\nabc:111 runs 0\nab:000 runs 0\n"
+				":111 runs 0\n"));
+		CHECK(verdicts("start => ~\"ab\" | \"q\".\n", { "xyz", "ab", "q" })
+			== string("xyz:111 runs 0\nab:000 runs 0\nq:111 runs 0\n"));
+		const string both_negated = verdicts(
+			"start => ~\"ab\" & ~\"cd\".\n", { "xy", "ab", "cd" });
+		for (const string v : { "xy", "ab", "cd" }) {
+			CAPTURE(v);
+			const size_t at = both_negated.find(v + ":");
+			REQUIRE(at != string::npos);
+			const string row = both_negated.substr(at + v.size() + 1, 10);
+			CAPTURE(row);
+			CHECK((row == "111 runs 0" || row == "000 runs 0"));
+		}
+		tally t;
+		compare("start => a & ~b.\n"
+			"a => 'a'+.\n"
+			"b => \"aa\".\n", words("ab", 3), t);
+		compare("start => x.\n"
+			"x => ~\"ab\".\n", { "xyz", "abc", "ab", "" }, t);
+		compare("start => (~\"ab\") 'z'.\n", { "xyz", "abz", "z" }, t);
+		check(t);
+	}
+
 	TEST_CASE("a mixed nonterminal") {
 		tally t;
 		compare("start => m (' ' m)*.\n"
@@ -727,6 +789,36 @@ TEST_CASE("each failed allocation in a compaction gives out_of_memory") {
 		REQUIRE(counter(r.report(), "lr0 compactions") > 0);
 	}
 	sweep_twice(po);
+}
+
+// The sweep of a parse reaches the print only at some failures, and a stream
+// insert of the STL turns a failed allocation into a stream state.
+TEST_CASE("each failed allocation of the tree print escapes") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, words_src);
+	parser<char> p(g);
+	auto r = p.parse(words_input.data(), words_input.size(),
+		{ .lr0_states = true });
+	REQUIRE(r.found);
+	const tref t = r.get_bintree();
+	const string tree = text(t);
+	for (std::size_t nth = 1; ; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool escaped = false;
+		std::size_t calls = 0;
+		string got;
+		try {
+			lr0_alloc::allocation_scope allocations(nth);
+			got = text(t);
+			calls = lr0_alloc::new_calls;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		if (escaped) continue;
+		REQUIRE(calls < nth);
+		CHECK(got == tree);
+		return;
+	}
 }
 
 }

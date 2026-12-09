@@ -18,7 +18,7 @@
 namespace idni::format::json {
 
 inline diagnostics::result<tref> tree::get(const parse_tree& t,
-	const read_options& o)
+	const read_options& o, const json_parser::result* in)
 {
 	using pnode = json_parser::pnode;
 	diagnostics::result<tref> R;
@@ -51,8 +51,9 @@ inline diagnostics::result<tref> tree::get(const parse_tree& t,
 		auto it = m.find(p);
 		return it == m.end() ? nullptr : it->second;
 	};
-	auto text = [](tref p) -> std::string {
-		return trv(p) | trv::terminals;
+	auto text = [in](tref p) -> std::string {
+		if (in == nullptr) return trv(p) | trv::terminals;
+		return idni::to_string(in->get_terminals(parse_tree::get(p).value));
 	};
 	// a long number text in a message shows its start only
 	auto truncated = [](const std::string& s) {
@@ -243,7 +244,7 @@ inline diagnostics::result<tref> tree::get(json_parser::result& r,
 	if (parse_tree::get(n).is(json_parser::wire_line)
 			&& !(trv(n) | json_parser::value))
 		return std::move(R).with_value(nullptr);
-	auto x = get(parse_tree::get(n), o);
+	auto x = get(parse_tree::get(n), o, &r);
 	tref v = x.has_value() ? x.value() : nullptr;
 	R.append(std::move(x).report());
 	if (R.has_error() || v == nullptr) return R;
@@ -265,9 +266,8 @@ inline diagnostics::result<tref> tree::get(std::string_view text,
 			if (!np) return R;
 			p = *np;
 		}
-		parser<char, char32_t>::parse_options po{
-			.start = json_parser::start };
-		auto r = p->parse(text.data(), text.size(), po);
+		auto r = p->parse(text.data(), text.size(),
+			detail::read_parse_options(json_parser::start));
 		auto v = R.merge_take(get(r, o));
 		if (!v) return R;
 		return std::move(R).with_value(*v);
@@ -302,6 +302,19 @@ inline grammar<char, char32_t>& nonfinite_grammar() {
 
 inline diagnostics::result<parser<char, char32_t>*> nonfinite_parser() {
 	return nonfinite_variant().get();
+}
+
+// A str is one node, so a long string makes no node for each character.
+// The reader reads the text of a str from the input.
+inline parser<char, char32_t>::parse_options read_parse_options(size_t start) {
+	static const shaping_options shaping = [] {
+		shaping_options s = json_parser_data::grammar_options().shaping;
+		s.to_trim_children.insert(json_parser::str);
+		return s;
+	}();
+	parser<char, char32_t>::parse_options po{ .start = start };
+	po.build_shaping = &shaping;
+	return po;
 }
 
 } // namespace detail
