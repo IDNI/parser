@@ -103,6 +103,8 @@
 				"regular-longest-end",
 				"lr0-states",
 				"lr0-check",
+				"regular-span-direct",
+				"regular-span-direct-check",
 				"recognize-only",
 				"stop-at-dead",
 				"build-shaping",
@@ -156,6 +158,8 @@
 				"regular-longest-end",
 				"lr0-states",
 				"lr0-check",
+				"regular-span-direct",
+				"regular-span-direct-check",
 				"recognize-only",
 				"stop-at-dead",
 				"build-shaping",
@@ -216,6 +220,12 @@
 					"type": "boolean"
 				},
 				"lr0-check": {
+					"type": "boolean"
+				},
+				"regular-span-direct": {
+					"type": "boolean"
+				},
+				"regular-span-direct-check": {
 					"type": "boolean"
 				},
 				"recognize-only": {
@@ -364,6 +374,8 @@
 				"regular-longest-end",
 				"lr0-states",
 				"lr0-check",
+				"regular-span-direct",
+				"regular-span-direct-check",
 				"recognize-only",
 				"stop-at-dead",
 				"build-shaping",
