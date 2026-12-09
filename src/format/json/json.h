@@ -396,7 +396,7 @@ struct variant_parser {
 	parser<char, char32_t> p;
 };
 /// The json.tgf grammar with the variant nonfinite: NaN, Infinity and
-/// -Infinity are values.
+/// -Infinity are values. Each thread has its own copy.
 grammar<char, char32_t>& nonfinite_grammar();
 /// The parser of nonfinite_grammar(), or the report of a failed switch to
 /// the variant nonfinite.

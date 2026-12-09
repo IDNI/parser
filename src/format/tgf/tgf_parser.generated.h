@@ -605,6 +605,13 @@ struct tgf_parser : public idni::parser<char, char32_t>, public tgf_parser_nonte
 		static tgf_parser inst;
 		return inst;
 	}
+	// not safe for a grammar with dynamic grow: all objects share the grammar
+	static tgf_parser& thread_instance() {
+		[[maybe_unused]] thread_local const bool checked =
+			(assert(::idni::thread_use_ok()), true);
+		thread_local tgf_parser inst;
+		return inst;
+	}
 	tgf_parser() : idni::parser<char_type, terminal_type>(
 		tgf_parser_data::grammar(),
 		tgf_parser_data::make_parser_options()) {}

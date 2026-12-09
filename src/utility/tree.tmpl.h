@@ -225,10 +225,11 @@ void bintree<T>::gc(std::unordered_set<tref>& keep) { collect(&keep); }
 
 template <typename T>
 void bintree<T>::collect(std::unordered_set<tref>* keep) {
-	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
+	// acquire pairs with the release of ~gc_pause
+	if (gc_pause_depth.load(std::memory_order_acquire) > 0) return;
 	auto lock = write_lock();
 	// a pause opens under the lock, so this check sees every open pause
-	if (gc_pause_depth.load(std::memory_order_relaxed) > 0) return;
+	if (gc_pause_depth.load(std::memory_order_acquire) > 0) return;
 #ifdef __cpp_exceptions
 	// a gc skips its work while the memory is too low for the rebuild
 	try { S().rebuild_marked_index(); }
@@ -539,24 +540,30 @@ std::vector<const bintree<T>*>& bintree<T>::handled() {
 
 template <typename T>
 size_t& bintree<T>::get_hits() {
-	static size_t n = 0;
+	// a parse reads the counters as deltas of its own thread
+	thread_local size_t n = 0;
 	return n;
 }
 
 template <typename T>
 size_t& bintree<T>::get_misses() {
-	static size_t n = 0;
+	// a parse reads the counters as deltas of its own thread
+	thread_local size_t n = 0;
 	return n;
 }
 
 template <typename T>
 size_t& bintree<T>::geth_calls() {
-	static size_t n = 0;
+	// a parse reads the counters as deltas of its own thread
+	thread_local size_t n = 0;
 	return n;
 }
 
 template <typename T>
-size_t bintree<T>::node_count() { return S().node_count(); }
+size_t bintree<T>::node_count() {
+	auto lock = read_lock();
+	return S().node_count();
+}
 
 template <typename T>
 typename bintree<T>::store_counts bintree<T>::store_stats() {

@@ -134,6 +134,13 @@ struct range_test_parser : public idni::parser<char, char32_t>, public range_tes
 		static range_test_parser inst;
 		return inst;
 	}
+	// not safe for a grammar with dynamic grow: all objects share the grammar
+	static range_test_parser& thread_instance() {
+		[[maybe_unused]] thread_local const bool checked =
+			(assert(::idni::thread_use_ok()), true);
+		thread_local range_test_parser inst;
+		return inst;
+	}
 	range_test_parser() : idni::parser<char_type, terminal_type>(
 		range_test_parser_data::grammar(),
 		range_test_parser_data::make_parser_options()) {}
