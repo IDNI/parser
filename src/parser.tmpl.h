@@ -117,8 +117,30 @@ std::ostream& operator<<(std::ostream& os,
 }
 
 template <typename C, typename T>
+void pnode_type<C, T>::locked_nid_release() {
+	using handle = typename forest<pnode_type>::node;
+	// swap the node map out before unlock so nested dtors skip re-lock.
+	node_ids doomed;
+	{
+		auto lock = nid_write_lock();
+		// a count read before the lock can match a map that grew since.
+		if (handle::nc.load(std::memory_order_relaxed) == nid().size() + 1)
+			std::swap(doomed, nid());
+		handle::nc.fetch_sub(1, std::memory_order_relaxed);
+	}
+}
+template <typename C, typename T>
 typename forest<pnode_type<C,T>>::node pnode_type<C,T>::ptrof(const pnode_type<C,T>& pn)
 {
+	if (!tree_store_lock) {
+		auto r = nid().try_emplace(pn);
+		if (r.second) {
+			r.first->second.id = &(r.first->first);
+			r.first->second.hash = r.first->first.hash;
+		}
+		return r.first->second;
+	}
+	auto lock = bintree<pnode_type<C, T>>::write_lock();
 	auto r = nid().try_emplace(pn);
 	if (r.second) {
 		r.first->second.id = &(r.first->first);
@@ -1861,7 +1883,7 @@ std::vector<typename parser<C, T>::item> parser<C, T>::sorted_citem(
 				g[i.prod][i.con].begin() + i.dot);
 			lit<C, T> l;
 			if (bin_tnt.find(v) == bin_tnt.end()) {
-				l = g.nt(from_str<C>(get_fresh_tnt()));
+				l = g.runtime_nt(get_fresh_tnt());
 				bin_tnt.insert({ v, l });
 			}
 			else l = bin_tnt[v];
@@ -1885,7 +1907,7 @@ std::vector<typename parser<C, T>::item> parser<C, T>::rsorted_citem(
 				g[i.prod][i.con].begin() + i.dot);
 			lit<C, T> l;
 			if (bin_tnt.find(v) == bin_tnt.end()) {
-				l = g.nt(from_str<C>(get_fresh_tnt()));
+				l = g.runtime_nt(get_fresh_tnt());
 				bin_tnt.insert({ v, l });
 			}
 			else l = bin_tnt[v];
@@ -1904,6 +1926,8 @@ template <typename C, typename T>
 std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 	if (ctxt.size() == 0) return "";
 	std::stringstream ss;
+	// A partial text must not become the report of a syntax error.
+	ss.exceptions(std::ios::badbit);
 	bool eof = at_eof();
 	if (!eof && !invalid_input) {
 		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>)
@@ -1913,7 +1937,7 @@ std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 			if (s.size() >= 2) ss << s.substr(1, s.size() - 2);
 		}
 	}
-	std::string s{ ss.str() }; ss = {};
+	std::string s{ ss.str() }; ss.str("");
 	ss << "Syntax Error";
 	if (invalid_input) ss << ": Unexpected invalid UTF-8";
 	else if (eof || s.empty()) ss << ": Unexpected end of file";
@@ -2014,6 +2038,7 @@ std::string parser<C, T>::lit_text(const lit<C, T>& l) const {
 	if (l.nt() && g.is_lookahead_fn(l.n())) return g.lookaround_form(l.n());
 	if (l.nt() && g.is_icase_literal(l.n())) return g.icase_form(l.n());
 	std::stringstream ss;
+	ss.exceptions(std::ios::badbit);
 	ss << l;
 	return ss.str();
 }
@@ -2028,6 +2053,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 	error err;
 	auto& in = *in_;
 	std::stringstream es;
+	es.exceptions(std::ios::badbit);
 	// A byte literal of the grammar can hold any byte, as the input can.
 	auto field = [](std::string s) {
 		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
@@ -2228,7 +2254,7 @@ void parser<C, T>::pre_process(const item& i) {
 					g[i.prod][i.con].data() + i.dot);
 			lit<C, T> l;
 			if (bin_tnt.find(v) == bin_tnt.end()) {
-				l = g.nt(from_str<C>(get_fresh_tnt()));
+				l = g.runtime_nt(get_fresh_tnt());
 				bin_tnt.insert({ v, l });
 			}
 			else l = bin_tnt[v];
@@ -2252,6 +2278,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	sorted_citem.clear();
 	rsorted_citem.clear();
 	tid = 0;
+	bintree_amb_ = false;
 	pnode root(start_lit, { 0, in_->tpos() });
 
 	// The child scan reads S directly. Binarization needs the temporaries
@@ -2313,7 +2340,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			std::string("__B_"));
 		std::vector<item> bin_items;
 		const bool temp = use_citem_index
-			&& g.nts.get(nt).starts_with(bin_prefix);
+			&& g.nt_name(nt).starts_with(bin_prefix);
 		if (temp)
 			for (const item& cur : citems(sorted_citem, nt, from))
 				if (cur.set == set) bin_items.push_back(cur);
@@ -2496,8 +2523,9 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			}
 			tref r = nullptr;
 			auto amb_of = [&](const trefs& alts) {
-				return tree::get(pnode(g.nt(from_str<C>(
-					std::string("__AMB__"))), f.node.second), alts);
+				bintree_amb_ = true;
+				return tree::get(pnode(g.ambiguity_nt(),
+					f.node.second), alts);
 			};
 			if (f.lift) {
 				frame& s = stack[f.sink];
@@ -2737,7 +2765,7 @@ bool parser<C, T>::is_ebnf_helper(const pnode& n) const {
 	if (!n.first.nt()) return false;
 	static const std::basic_string<C> prefix = from_str<C>(
 		std::string("__E_"));
-	return g.nts.get(n.first.n()).starts_with(prefix);
+	return g.nt_name(n.first.n()).starts_with(prefix);
 }
 // default-mode build_forest — builds a pforest from a root pnode
 template <typename C, typename T>
@@ -2832,7 +2860,7 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 				if (cur.set != root.second[1]) continue;
 				if (!gives_children(leads, cur)) continue;
 				pnode cnode(completed(cur) /*&& !negative(cur)*/
-					? g(cur.prod) : g.nt(root.first.n()),
+					? g(cur.prod) : root.first,
 					{ cur.from, cur.set });
 				cambset.clear();
 				bool allowed_disambg = !lift && check_allowed(cnode);

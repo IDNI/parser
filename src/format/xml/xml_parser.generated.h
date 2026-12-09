@@ -34,7 +34,7 @@ inline const std::vector<std::string>& symbol_names() {
 	"__E_pi_data_84", "__E_pi_char_85", "__E___E_pi_char_85_86", "__L_pi_char_87", "name_start", "name_char", "__E_name_88", "__E_range_00C0_00D6", "__E_range_00D8_00F6", "__E_range_00F8_02FF", 
 	"__E_range_0370_037D", "__E_range_037F_1FFF", "__E_range_200C_200D", "__E_range_2070_218F", "__E_range_2C00_2FEF", "__E_range_3001_D7FF", "__E_range_F900_FDCF", "__E_range_FDF0_FFFD", "__E_range_10000_EFFFF", "__E_range_0300_036F", 
 	"__E_range_203F_2040", "__E_range_0020_D7FF", "__E_range_E000_FFFD", "__E_range_10000_10FFFF", "__N_0", "__N_1", "__N_2", "__N_3", "__N_4", "__N_5", 
-	"__N_6", "__N_7", "__N_8", "__N_9", "__N_10", "__N_11", 
+	"__N_6", "__N_7", "__N_8", "__N_9", "__N_10", "__N_11", "__AMB__", 
 };
 	return v;
 }
@@ -797,6 +797,14 @@ inline ::idni::grammar<char_type, terminal_type>& grammar() {
 	return v;
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_grammar()
+{
+	return std::make_shared<::idni::grammar<char_type,
+		terminal_type>>(nts(), productions(), start_symbol(),
+		char_classes(), grammar_options());
+}
+
 } // namespace xml_parser_data
 
 struct xml_parser_nonterminals {
@@ -819,7 +827,7 @@ struct xml_parser_nonterminals {
 		__E_pi_data_84, __E_pi_char_85, __E___E_pi_char_85_86, __L_pi_char_87, name_start, name_char, __E_name_88, __E_range_00C0_00D6, __E_range_00D8_00F6, __E_range_00F8_02FF, 
 		__E_range_0370_037D, __E_range_037F_1FFF, __E_range_200C_200D, __E_range_2070_218F, __E_range_2C00_2FEF, __E_range_3001_D7FF, __E_range_F900_FDCF, __E_range_FDF0_FFFD, __E_range_10000_EFFFF, __E_range_0300_036F, 
 		__E_range_203F_2040, __E_range_0020_D7FF, __E_range_E000_FFFD, __E_range_10000_10FFFF, __N_0, __N_1, __N_2, __N_3, __N_4, __N_5, 
-		__N_6, __N_7, __N_8, __N_9, __N_10, __N_11, 
+		__N_6, __N_7, __N_8, __N_9, __N_10, __N_11, __AMB__, 
 	};
 };
 
@@ -833,15 +841,20 @@ struct xml_parser : public idni::parser<char, char32_t>, public xml_parser_nonte
 		static xml_parser inst;
 		return inst;
 	}
-	// not safe for a grammar with dynamic grow: all objects share the grammar
+	// each thread owns its grammar, because a parse writes into it
 	static xml_parser& thread_instance() {
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
-		thread_local xml_parser inst;
+		thread_local xml_parser inst(
+			xml_parser_data::make_grammar());
 		return inst;
 	}
 	xml_parser() : idni::parser<char_type, terminal_type>(
 		xml_parser_data::grammar(),
+		xml_parser_data::make_parser_options()) {}
+	explicit xml_parser(std::shared_ptr<
+		::idni::grammar<char_type, terminal_type>> g)
+		: idni::parser<char_type, terminal_type>(std::move(g),
 		xml_parser_data::make_parser_options()) {}
 	size_t id(const std::basic_string<char_type>& name) {
 		return xml_parser_data::nts().get(name);

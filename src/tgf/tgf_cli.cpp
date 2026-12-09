@@ -872,7 +872,7 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 	{
 		auto _ = report.open_if(
 			idni::options().get<bool>("measure") || nt == p::parse_cmd,
-			tgf_repl_parser::instance().name(nt),
+			tgf_repl_parser_data::nts().get(nt),
 			idni::diagnostics::code::info_micros);
 		switch (nt) {
 		case p::quit_cmd:

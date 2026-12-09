@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__FOREST_H__
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <set>
 #include <map>
 #include <memory>
@@ -57,19 +58,19 @@ private:
 		 * Maintains a refcount for # of id pointers to NodeT obj in NodeT::nid
 		 * map both externally and from inside nid
 		 */
-		static size_t nc;
+		static std::atomic<size_t> nc;
 
 	public:
 		nptr_t(const NodeT *_id = nullptr) : id(_id) { //if(id)
 			hash = 0;
 			if(id) hash = id->hash;
-			nc++; }
+			nc.fetch_add(1, std::memory_order_relaxed); }
 		nptr_t(const nptr_t& rhs) {  id = rhs.id; //if(id)
 			hash = rhs.hash;
-			nc++; }
+			nc.fetch_add(1, std::memory_order_relaxed); }
 		nptr_t(const nptr_t&& rhs) { id = rhs.id; //if(id)
 			hash = rhs.hash;
-			nc++; }
+			nc.fetch_add(1, std::memory_order_relaxed); }
 		// did not define conversion constructor.
 		// as we use NodeT::nptr_t aka NodeT::node() operator
 		inline operator NodeT() const {
@@ -121,14 +122,20 @@ private:
 		~nptr_t() {
 			//DBG(std::cout <<"-"<< NodeT::nid().size() <<" "<<nc );
 			//if(id){
-				if (nc == (NodeT::nid().size() + 1)) {
+			if (!tree_store_lock) {
+				const size_t n = nc.load(std::memory_order_relaxed);
+				if (n == NodeT::nid().size() + 1) {
 					//DBG(std::cout<<"GCing nodes:  "<< nc-1 <<std::endl);
-					nc--;
+					nc.fetch_sub(1, std::memory_order_relaxed);
 					NodeT::nid().clear();
 					//DBG(std::cout <<"-D"<< NodeT::nid().size() <<" "<<nc) ;
-				}
-				else if (nc > 0) nc--;
+				} else if (n > 0)
+					nc.fetch_sub(1, std::memory_order_relaxed);
 				id = 0; //dont delete as nid.clear takes responsibility
+				return;
+			}
+			NodeT::locked_nid_release();
+			id = 0; //dont delete as nid.clear takes responsibility
 			//}
 		}
 		//inline lit<C,T> &first() const { DBG(assert(id!=0)); return id->first; }
@@ -310,7 +317,7 @@ private:
 };
 
 template<typename NodeT>
-size_t forest<NodeT>::nptr_t::nc = 0;
+std::atomic<size_t> forest<NodeT>::nptr_t::nc{0};
 
 } // idni namespace
 #include "forest.tmpl.h"  // template definitions for forest

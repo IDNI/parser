@@ -289,9 +289,9 @@ diagnostics::result<int> line_server_run(const line_server_options& opt);
 /// run returns after the connections are closed.
 void line_server_stop();
 
-/// Run @p fn on the io loop of the server that runs in this process, from
-/// any thread. A handler that waits for work of its own gives the result
-/// to its sink this way. False when no server runs.
+/// Run @p fn on the io loop of the server in this process, from any thread,
+/// so a handler that waits for its own work can give the result to its sink.
+/// False with no server. @p fn runs in a JSON tree gc pause (docs/threads.md).
 bool line_server_post(std::function<void()> fn);
 
 /// Write one event into server.log and give it to on_output, for the

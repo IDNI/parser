@@ -497,6 +497,8 @@ auto bound = bind_tree_options();
 auto on = options().set_text("tree-lock", "on");
 ```
 
+[Threads and the tree store](threads.md) gives the other rules for a program with threads.
+
 
 ## errors
 
