@@ -67,7 +67,7 @@ Encoder for Unicode in `char32_t` into UTF-8 in `char`.
 ```
 parser<char, char32_t>::encoder_type u32_to_utf8_conv =
 	[](const std::vector<char32_t>& ts) {
-		std::stringstream ss;
+		idni::string_out ss;
 		for (auto t : ts) ss << idni::to_string(t);
 		return ss.str();
 	};
