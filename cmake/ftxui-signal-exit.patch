@@ -1,0 +1,94 @@
+--- a/include/ftxui/component/receiver.hpp
++++ b/include/ftxui/component/receiver.hpp
+@@ -80,7 +80,7 @@
+   bool Receive(T* t) {
+     while (senders_ || !queue_.empty()) {
+       std::unique_lock<std::mutex> lock(mutex_);
+-      if (queue_.empty()) {
++      if (queue_.empty() && senders_) {
+         notifier_.wait(lock);
+       }
+       if (queue_.empty()) {
+@@ -125,7 +125,12 @@
+   }
+
+   void ReleaseSender() {
+-    senders_--;
++    // Under the lock, so the last release cannot fall between the check of
++    // senders_ in Receive() and its wait.
++    {
++      std::unique_lock<std::mutex> lock(mutex_);
++      senders_--;
++    }
+     notifier_.notify_one();
+   }
+
+--- a/include/ftxui/component/screen_interactive.hpp
++++ b/include/ftxui/component/screen_interactive.hpp
+@@ -95,6 +95,7 @@
+   void Signal(int signal);
+
+   ScreenInteractive* suspended_screen_ = nullptr;
++  bool suspended_quitting_ = false;
+   enum class Dimension {
+     FitComponent,
+     Fixed,
+--- a/src/ftxui/component/screen_interactive.cpp
++++ b/src/ftxui/component/screen_interactive.cpp
+@@ -505,6 +505,9 @@
+
+ // private
+ void ScreenInteractive::PreMain() {
++  // A screen below that took its exit ends this screen too, and gets its
++  // exit back in PostMain().
++  suspended_quitting_ = g_active_screen && g_active_screen->quit_;
+   // Suspend previously active screen:
+   if (g_active_screen) {
+     std::swap(suspended_screen_, g_active_screen);
+@@ -521,6 +524,9 @@
+   // This screen is now active:
+   g_active_screen = this;
+   g_active_screen->Install();
++  if (suspended_quitting_) {
++    ExitNow();
++  }
+
+   previous_animation_time_ = animation::Clock::now();
+ }
+@@ -541,6 +547,9 @@
+     Uninstall();
+     std::swap(g_active_screen, suspended_screen_);
+     g_active_screen->Install();
++    if (suspended_quitting_) {
++      g_active_screen->ExitNow();
++    }
+   } else {
+     Uninstall();
+
+@@ -559,9 +568,14 @@
+ /// @param fn The function to decorate.
+ Closure ScreenInteractive::WithRestoredIO(Closure fn) {  // NOLINT
+   return [this, fn] {
++    // Install() clears quit_, so a restore after an exit keeps the exit.
++    const bool quitting = quit_;
+     Uninstall();
+     fn();
+     Install();
++    if (quitting) {
++      ExitNow();
++    }
+   };
+ }
+
+@@ -1050,6 +1064,11 @@
+ #if !defined(_WIN32)
+   if (signal == SIGTSTP) {
+     Post([&] {
++      // The exit of the same loop step runs first. A stop would install the
++      // screen again, and the process ends anyway.
++      if (quit_) {
++        return;
++      }
+       ResetCursorPosition();
+       std::cout << ResetPosition(/*clear*/ true);  // Cursor to the beginning
+       Uninstall();
