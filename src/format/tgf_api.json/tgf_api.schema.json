@@ -113,6 +113,9 @@
 				"enabled-productions",
 				"start",
 				"char-classes",
+				"regular",
+				"regular-except",
+				"regular-scan",
 				"highlight-auto",
 				"highlight",
 				"dynamic",
@@ -148,6 +151,7 @@
 				"trim-terminals",
 				"inline-char-classes",
 				"derive-char-classes",
+				"regular-scan",
 				"highlight-auto",
 				"gc",
 				"measure",
@@ -177,6 +181,8 @@
 				"inline",
 				"enabled-productions",
 				"char-classes",
+				"regular",
+				"regular-except",
 				"highlight",
 				"dynamic",
 				"variants"
@@ -229,6 +235,15 @@
 				},
 				"char-classes": {
 					"$ref": "#/$defs/string_list"
+				},
+				"regular": {
+					"$ref": "#/$defs/string_list"
+				},
+				"regular-except": {
+					"$ref": "#/$defs/string_list"
+				},
+				"regular-scan": {
+					"type": "boolean"
 				},
 				"highlight-auto": {
 					"type": "boolean"
@@ -329,6 +344,9 @@
 				"enabled-productions",
 				"start",
 				"char-classes",
+				"regular",
+				"regular-except",
+				"regular-scan",
 				"highlight-auto",
 				"highlight",
 				"dynamic",

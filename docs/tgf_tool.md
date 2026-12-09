@@ -490,6 +490,9 @@ A list option can be additionally updated by `add` and `del` commands.
   enabled-productions       comma-separated enabled productions                                           list
   start                     starting literal                                                              text
   char-classes              character classes, an entry is a class, class as name or range as name        list
+  regular                   nonterminals that must be regular                                             list
+  regular-except            regular nonterminals that the DFA scan skips                                  list
+  regular-scan              scan the regular nonterminals with a DFA                                      flag
   highlight-auto            highlight by name and content heuristics                                      flag
   highlight                 highlight types, each entry written as type: nonterminal                      list
   dynamic                   default values for a @dynamic nonterminal, each entry written as name=value   list

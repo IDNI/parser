@@ -860,7 +860,8 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  dynamic_(std::move(o.dynamic_)),
 	  dynamic_idx_(std::move(o.dynamic_idx_)),
 	  pending_(std::move(o.pending_)), active_grow_(o.active_grow_),
-	  cycle_report_(std::move(o.cycle_report_))
+	  cycle_report_(std::move(o.cycle_report_)),
+	  regular_(std::move(o.regular_))
 {
 	if (!repo) return;
 	auto r = bind_to(*repo);
@@ -936,6 +937,9 @@ idni::diagnostics::result<void> grammar<C, T>::bind_to(
 			drop_char_class_caches();
 			set_enabled_productions(opt_.enabled_guards);
 		}));
+	r.merge(repo.bind("regular", opt_.regular, ids));
+	r.merge(repo.bind("regular-except", opt_.regular_except, ids));
+	r.merge(repo.bind("regular-scan", opt_.regular_scan));
 	r.merge(repo.bind("highlight-auto", opt_.highlight_heuristics));
 	r.merge(repo.bind("highlight", opt_.highlights,
 		detail::highlights_codec{}));
@@ -1016,6 +1020,7 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	// a guard change can open or close a cycle, and each grammar change
 	// ends here
 	check_negation_cycles();
+	regular_.reset();
 }
 template <typename C, typename T>
 void grammar<C, T>::derive_char_classes(bool on) {

@@ -29,7 +29,7 @@ inline constexpr uint16_t tgf_default_port = 4000;
 
 /// The commands of the tool, in the order of tgf_option_set().commands.
 enum class tgf_command { grammar, parse, highlight, gen, repl, serve, connect,
-	test };
+	test, regular };
 
 /// The commands of the tool and the options that only the tool declares.
 inline const option_set& tgf_option_set() {
@@ -168,6 +168,9 @@ inline const option_set& tgf_option_set() {
 			{ "connect", "run a REPL in a tgf serve session at "
 				"[tgf://]<host>[:<port>], localhost:4000 by default", true },
 			{ "test", "run tester (with provided tgf.test file)" },
+			{ "regular", "show the regular nonterminals, the reasons of "
+				"the others, and the expressions of the named ones",
+				true },
 		},
 	};
 	return v;
@@ -211,7 +214,7 @@ inline const std::array<std::string_view, 4> tgf_session_owners = {
 inline const std::vector<std::string_view>& tgf_grammar_commands() {
 	static const std::vector<std::string_view> v = {
 		"grammar", "parse", "highlight", "gen", "repl", "serve",
-		"test" };
+		"test", "regular" };
 	return v;
 }
 
@@ -242,7 +245,8 @@ inline const std::vector<tgf_surface_row>& tgf_surface_rows() {
 		{ "inline", tgf_grammar_commands() },
 		{ "enabled-productions", tgf_grammar_commands(), 'G' },
 		{ "start", tgf_grammar_commands(), 's',
-			{ "grammar", "parse", "highlight", "gen", "repl", "serve" } },
+			{ "grammar", "parse", "highlight", "gen", "repl", "serve",
+				"regular" } },
 		{ "char-classes", tgf_grammar_commands() },
 		{ "highlight-auto", tgf_grammar_commands() },
 		{ "highlight", tgf_grammar_commands() },

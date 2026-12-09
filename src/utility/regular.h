@@ -201,6 +201,12 @@ public:
 	/// the end of the longest match of in from start
 	std::optional<std::size_t> longest(std::basic_string_view<C> in,
 		std::size_t start);
+	/// Calls on_end(k) for each match of the first k characters that
+	/// next(k) gives, nullopt at the end of the input. Gives the steps.
+	template <typename N, typename F>
+	std::size_t ends_from(std::optional<C> prev, N&& next, F&& on_end);
+	/// True when a built state has the expression r.
+	bool has_state(expr r) const;
 
 	std::uint32_t classes() const { return nclass_; }
 	std::uint32_t class_of(C ch) const;
