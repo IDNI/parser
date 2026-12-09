@@ -791,6 +791,36 @@ TEST_CASE("each failed allocation in a compaction gives out_of_memory") {
 	sweep_twice(po);
 }
 
+// The sweep of a parse reaches the print only at some failures, and a stream
+// insert of the STL turns a failed allocation into a stream state.
+TEST_CASE("each failed allocation of the tree print escapes") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, words_src);
+	parser<char> p(g);
+	auto r = p.parse(words_input.data(), words_input.size(),
+		{ .lr0_states = true });
+	REQUIRE(r.found);
+	const tref t = r.get_bintree();
+	const string tree = text(t);
+	for (std::size_t nth = 1; ; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool escaped = false;
+		std::size_t calls = 0;
+		string got;
+		try {
+			lr0_alloc::allocation_scope allocations(nth);
+			got = text(t);
+			calls = lr0_alloc::new_calls;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		if (escaped) continue;
+		REQUIRE(calls < nth);
+		CHECK(got == tree);
+		return;
+	}
+}
+
 }
 
 #ifdef PROJECT_SOURCE_DIR
