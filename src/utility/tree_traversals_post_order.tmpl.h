@@ -115,7 +115,9 @@ tref post_order<node>::traverse(tref n, auto& f, auto& visit_subtree) {
 		if constexpr (slot != 0) {
 			const auto it = m.find(std::make_pair(c_node, slot));
 			if (it != m.end()) {
-				c_node = it->second;
+				// a cached result keeps the right sibling of the node it was
+				// computed for: it takes the one of this node
+				c_node = tree::get(it->second, tree::get(c_node).right_sibling());
 				upos.pop_back();
 #ifdef MEASURE_TRAVERSER_DEPTH
 				dec_depth();
@@ -125,7 +127,9 @@ tref post_order<node>::traverse(tref n, auto& f, auto& visit_subtree) {
 		} else {
 			const auto it = cache.find(c_node);
 			if (it != cache.end()) {
-				c_node = it->second;
+				// a cached result keeps the right sibling of the node it was
+				// computed for: it takes the one of this node
+				c_node = tree::get(it->second, tree::get(c_node).right_sibling());
 				upos.pop_back();
 #ifdef MEASURE_TRAVERSER_DEPTH
 				dec_depth();
