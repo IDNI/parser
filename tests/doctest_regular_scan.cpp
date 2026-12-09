@@ -11,6 +11,7 @@
 #include "recoders.h"
 #include "grammar_inspector.h"
 
+#include <algorithm>
 #include <fstream>
 #include <map>
 #include <set>
@@ -986,6 +987,45 @@ TEST_SUITE("regular scan: the span parse") {
 		CHECK(root.value.first.n() == w);
 		CHECK(root.value.second[0] == 0);
 		CHECK(root.value.second[1] == 2);
+	}
+
+	TEST_CASE("equal spans at two positions and a span at position 0") {
+		// start is not regular, so each x is a span parse
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => w ('-' w)?.\n"
+			"w => 'a'+ !>'b' | 'b'.\n";
+		tally t, ts;
+		const vector<string> inputs{ "aa aa aa aa", "aa-a aa-a aa-a aa",
+			"(aa aa aa)", "b aa aa b", "aa", "a-b b a-b b" };
+		compare<char>(src, inputs, t);
+		compare<char>(src, inputs, ts, true);
+		check(t);
+		check(ts, false);
+		// x at 6 has the terminals around x at 3, so it takes its tree
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		parser<char> p(g);
+		parser<char>::parse_options po{};
+		po.measure_counters = true;
+		const string in = "aa aa aa aa";
+		auto r = p.parse(in.data(), in.size(), po);
+		REQUIRE(r.found);
+		CHECK(counter(r.report(), "regular span parses") == 3);
+		// each aa reads the same, so only the starts show a wrong offset
+		vector<size_t> starts;
+		parser<char>::tree::get(r.get_bintree()).find_top([&](tref n) {
+			const auto& v = parser<char>::tree::get(n).value;
+			if (v.first.nt() && v.first.n() == g.nt("w").n()) {
+				CHECK(v.second[1] - v.second[0] == 2);
+				CHECK(in.substr(v.second[0], 2) == "aa");
+				starts.push_back(v.second[0]);
+			}
+			return false;
+		});
+		sort(starts.begin(), starts.end());
+		CHECK(starts == vector<size_t>{ 0, 3, 6, 9 });
 	}
 }
 

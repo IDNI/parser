@@ -2530,10 +2530,19 @@ private:
 	bool span_root_ = false;
 	bool span_failed_ = false;
 	trefs span_result_ = {};
-	/// The trees of each span parse of one build, at span 0, by the
-	/// nonterminal, the terminals around the span and the span.
+	/// The position of the span in the input of the parent parse. The
+	/// build of a span parse adds it to each span of its tree, so the
+	/// parent takes the tree with no move.
+	size_t span_offset_ = 0;
+	/// The trees of a span parse and the position that they start at.
+	struct span_trees_at {
+		size_t from = 0;
+		trefs trees;
+	};
+	/// The trees of each span parse of one build, by the nonterminal, the
+	/// terminals around the span and the span.
 	std::map<std::tuple<size_t, std::optional<T>, std::optional<T>,
-		std::vector<T>>, trefs> span_cache_ = {};
+		std::vector<T>>, span_trees_at> span_cache_ = {};
 	/// The trees of the span of the scanned node n, from a parse with n
 	/// as the start. A helper gives the children of its node.
 	trefs span_trees(const pnode& n);
