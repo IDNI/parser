@@ -335,11 +335,17 @@ inline uri_parts uri_parts_from_tree(tref root, std::string_view text) {
 } // namespace detail
 
 inline bool is_iri(std::string_view text) {
-	return detail::parse_iri(text, [](tref) {});
+	if (detail::has_bidi_format(text)) return false;
+	iri_parser::parse_options po;
+	po.start = iri_parser::iri;
+	return iri_parser::instance().matches(text.data(), text.size(), po);
 }
 
 inline bool is_iri_reference(std::string_view text) {
-	return detail::parse_iri_reference(text, [](tref) {});
+	if (detail::has_bidi_format(text)) return false;
+	iri_parser::parse_options po;
+	po.start = iri_parser::iri_reference;
+	return iri_parser::instance().matches(text.data(), text.size(), po);
 }
 
 namespace detail {

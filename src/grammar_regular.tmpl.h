@@ -23,6 +23,42 @@ regular_info<T>& grammar<C, T>::regular(const lit<C, T>& from) const {
 }
 
 template <typename C, typename T>
+const std::vector<bool>& grammar<C, T>::regular_dfa_rules(
+	const lit<C, T>& from) const
+{
+	auto& ri = regular(from);
+	if (ri.dfa_rules) return *ri.dfa_rules;
+	// Earley and the DFA give a rule with complements only other spans, so
+	// a rule that uses one, also in a group or a complement, stays with Earley.
+	std::vector<bool> fixed(nts.size());
+	for (const auto& [nt, e] : ri.exprs) fixed[nt] = true;
+	auto fixed_lit = [&](const lit<C, T>& l) {
+		return !l.nt() || nt_kinds(l.n())
+			|| (l.n() < fixed.size() && fixed[l.n()]);
+	};
+	auto fixed_rule = [&](size_t nt) {
+		for (size_t p : prod_ids_of_literal(this->nt(nt))) {
+			bool positive = false;
+			for (size_t c = 0; c != n_conjs(p); ++c) {
+				const auto& conj = (*this)[p][c];
+				positive = positive || !conj.neg;
+				for (const auto& l : conj) if (!fixed_lit(l)) return false;
+			}
+			if (!positive) return false;
+		}
+		return true;
+	};
+	// a repetition helper uses itself, so the flags shrink to a fixpoint
+	for (bool changed = true; changed; ) {
+		changed = false;
+		for (const auto& [nt, e] : ri.exprs)
+			if (fixed[nt] && !fixed_rule(nt))
+				fixed[nt] = false, changed = true;
+	}
+	return *(ri.dfa_rules = std::move(fixed));
+}
+
+template <typename C, typename T>
 idni::diagnostics::result<void> grammar<C, T>::check_regular() const {
 	namespace ps = idni::parser_strings;
 	idni::diagnostics::result<void> r;
