@@ -612,8 +612,10 @@ struct grammar {
 		std::set<size_t> regular = {};
 		/// `@regular except`: nonterminals that the scan skips
 		std::set<size_t> regular_except = {};
-		/// Scan the regular nonterminals with a DFA
-		bool regular_scan = false;
+		/// Scan the regular nonterminals with their DFA. The tree is the
+		/// same: the build parses the span of a scanned node again, unless
+		/// the build shaping drops its children.
+		bool regular_scan = true;
 	};
 private:
 	// private, so a write runs the codec and the hook of its option
@@ -807,6 +809,9 @@ public:
 	/// An error for each nonterminal of the option regular that is not
 	/// regular, with the reason.
 	[[nodiscard]] idni::diagnostics::result<void> check_regular() const;
+	/// The production `nt => 0` that stands for a DFA match of the regular
+	/// nonterminal nt. No prediction finds it.
+	size_t regular_leaf_production(size_t nt);
 	std::ostream& check_nullable_recursive_production(
 		std::ostream& os) const;
 	/// Guard name of production @p p, or nullptr when it is not guarded.
@@ -996,6 +1001,11 @@ private:
 	/// of the class productions that a write of cc_fns made stale, so the
 	/// enabled-production index never links them.
 	std::set<size_t> cc_char_prod_ids_ = {};
+	/// The leaf production of each scanned regular nonterminal, and the
+	/// set of these productions, so the enabled-production index never
+	/// links them.
+	std::map<size_t, size_t> regular_leaf_prods_ = {};
+	std::set<size_t> regular_leaf_prod_ids_ = {};
 	/// Accept caches of a derived class per guard state, kept aside while
 	/// another guard state is active.
 	std::map<size_t,
@@ -1383,6 +1393,8 @@ public:
 		input(std::basic_istream<C>& is, size_t max_length = 0,
 			decoder_type decoder = 0,
 			int_type e = traits_type::eof());
+		/// An input of terminals that needs no decoding.
+		explicit input(std::vector<T> terminals);
 		input(const std::string& filename, size_t max_length = 0,
 			decoder_type decoder = 0,
 			int_type e = traits_type::eof(),
@@ -1426,6 +1438,17 @@ public:
 		T tcur();
 		size_t tpos();
 		bool tnext();
+		/// True when the terminal at p exists. Decodes up to p.
+		bool tavail(size_t p);
+		/// The terminals around a span parse, so a lookaround and eof see
+		/// them. None is the edge of the input.
+		std::optional<T> before = {}, after = {};
+		/// The terminal before p, or before at p == 0.
+		T prev(size_t p) {
+			return p ? tat(p - 1) : before ? *before : static_cast<T>(0);
+		}
+		/// True at the start of the input, also outside of a span.
+		bool at_start(size_t p) const { return p == 0 && !before; }
 		bool teof();
 		/// Reads value at tpos
 		T tat(size_t p);
@@ -1567,6 +1590,9 @@ public:
 		/// path). Null: full tree. It must outlive the result. A raw-tree
 		/// reader, such as an ambiguity print, must not set it.
 		const shaping_options* build_shaping = nullptr;
+		/// Scan the regular nonterminals when the grammar option
+		/// regular-scan is on. A span parse of the build turns it off.
+		bool regular_scan = true;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -1862,6 +1888,12 @@ public:
 	// parse call
 	result parse(const C* data, size_t size);
 	result parse(const C* data, size_t size, parse_options popts);
+	/// Parses the terminals @p span from @p start. A lookaround and eof see
+	/// @p before and @p after around the span, and none is the edge of the
+	/// input. The spans of the tree count from the start of @p span.
+	result parse_span(std::vector<T> span, size_t start,
+		std::optional<T> before, std::optional<T> after,
+		parse_options popts);
 	result parse(std::basic_istream<C>& is);
 	result parse(std::basic_istream<C>& is, parse_options popts);
 	result parse(const std::string& fn);
@@ -2251,6 +2283,36 @@ private:
 	/// The entry of predictions_by_first for @p nt and @p ch. The first
 	/// call fills it.
 	const std::vector<predict_entry>& predict_candidates(size_t nt, T ch);
+	/// The DFA scan of this parse, by nonterminal id: the DFA and the leaf
+	/// production of each scanned regular nonterminal, or a null DFA.
+	struct regular_scan_entry {
+		regular::dfa<T>* d = nullptr;
+		size_t prod = 0;
+		bool earley = false;
+	};
+	std::vector<regular_scan_entry> regular_scan_ = {};
+	/// The (nonterminal, position) pairs that the scan ran for.
+	ankerl::unordered_dense::set<std::uint64_t> regular_done_ = {};
+	void regular_scan_init(const lit<C, T>& start_lit);
+	/// Scans a predicted regular nonterminal, false when it has no scan.
+	bool regular_predict(const item& i, container_t& t);
+	bool regular_leaf(size_t nt) const {
+		return nt < regular_scan_.size() && regular_scan_[nt].d;
+	}
+	/// The parser of the span parses of the build, made on first use.
+	std::unique_ptr<parser> span_parser_ = {};
+	/// A span parse keeps all trees of its root, so the root of a helper
+	/// gives its children.
+	bool span_root_ = false;
+	bool span_failed_ = false;
+	trefs span_result_ = {};
+	/// The trees of each span parse of one build, at span 0, by the
+	/// nonterminal, the terminals around the span and the span.
+	std::map<std::tuple<size_t, std::optional<T>, std::optional<T>,
+		std::vector<T>>, trefs> span_cache_ = {};
+	/// The trees of the span of the scanned node n, from a parse with n
+	/// as the start. A helper gives the children of its node.
+	trefs span_trees(const pnode& n);
 	/// The first-set check of first_can_match for a character that is not
 	/// the end of the input, without the position.
 	enum class first_fit : uint8_t { no, yes, at_position };

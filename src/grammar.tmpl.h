@@ -849,6 +849,8 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  runtime_nts_(std::move(o.runtime_nts_)),
 	  cc_char_prods_(std::move(o.cc_char_prods_)),
 	  cc_char_prod_ids_(std::move(o.cc_char_prod_ids_)),
+	  regular_leaf_prods_(std::move(o.regular_leaf_prods_)),
+	  regular_leaf_prod_ids_(std::move(o.regular_leaf_prod_ids_)),
 	  cc_ps_states_(std::move(o.cc_ps_states_)),
 	  cc_active_guards_(std::move(o.cc_active_guards_)),
 	  cc_prod_exprs_(std::move(o.cc_prod_exprs_)),
@@ -1008,6 +1010,7 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	for (size_t n = 0; n != G.size(); ++n) {
 		if (is_retired(n)) continue;
 		if (cc_char_prod_ids_.count(n)) continue;
+		if (regular_leaf_prod_ids_.count(n)) continue;
 		auto it = grdm.find(n); // if not guarded or guard is enabled
 		if (it == grdm.end() || gids.count(it->second))
 			ntsm[G[n].first].insert(n);
@@ -1186,9 +1189,10 @@ void grammar<C, T>::apply_dynamic_values() {
 }
 template <typename C, typename T>
 void grammar<C, T>::drop_char_class_caches() {
-	// a run-time production that is not dynamic is a class one
+	// a run-time production that is not dynamic or a scan leaf is a class one
 	for (size_t p = runtime_base_; p != G.size(); ++p)
-		if (!dynamic_.contains(p)) cc_char_prod_ids_.insert(p);
+		if (!dynamic_.contains(p) && !regular_leaf_prod_ids_.contains(p))
+			cc_char_prod_ids_.insert(p);
 	cc_ps_states_.clear(), cc_active_guards_.clear();
 }
 template <typename C, typename T>
@@ -1678,6 +1682,8 @@ typename grammar<C, T>::kept_dynamic grammar<C, T>::clear_runtime() {
 	for (auto& [l, ids] : ntsm) cut_ids(ids);
 	for (auto& ids : ntsm_by_nt) cut_ids(ids);
 	cut_ids(cc_char_prod_ids_);
+	std::erase_if(regular_leaf_prods_, cut);
+	cut_ids(regular_leaf_prod_ids_);
 	for (auto& [n, by_ch] : cc_fns.ps) std::erase_if(by_ch, cut);
 	for (auto& [n, by_ch] : cc_char_prods_) std::erase_if(by_ch, cut);
 	for (auto& [n, states] : cc_ps_states_)
@@ -1706,6 +1712,7 @@ bool grammar<C, T>::is_retired(size_t idx) const {
 }
 template <typename C, typename T>
 void grammar<C, T>::link(size_t idx) {
+	regular_.reset();
 	auto& l = dynamic_[idx].l;
 	// A new dynamic head can change every set that depends on it.
 	if (l.nt() && !first_sets_.empty() && (l.n() >= first_sets_.size()
@@ -2369,7 +2376,9 @@ std::set<size_t> grammar<C, T>::unreachable_productions(const lit<C, T>& l)
 {
 	std::set<size_t> ids = reachable_productions(l);
 	std::set<size_t> every;
-	for (size_t i = 0; i != G.size(); ++i) every.insert(i);
+	// A DFA leaf marks a scan in the chart, it is no rule of the source.
+	for (size_t i = 0; i != G.size(); ++i)
+		if (!regular_leaf_prod_ids_.contains(i)) every.insert(i);
 	std::set<size_t> diff;
 	std::set_difference(every.begin(), every.end(), ids.begin(), ids.end(),
 		std::inserter(diff, diff.begin()));

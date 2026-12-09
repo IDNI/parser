@@ -588,15 +588,19 @@ struct g13_result {
 	int64_t attempts = 0;
 };
 
-static g13_result g13_parse(const string& input, bool gc) {
+static g13_result g13_parse(const string& input, bool gc,
+	bool scan_off = false)
+{
 	g13_result out;
 	nonterminals<char> nts;
 	auto gr = tgf<char>::from_string(nts, string(G13));
 	REQUIRE(gr.has_value());
 	grammar<char> g = std::move(gr).value();
 	parser<char> p(g);
-	auto r = p.parse(input.data(), input.size(), {
-		.measure_counters = true, .enable_gc = gc, .gc_lag = 1 });
+	parser<char>::parse_options popt = {
+		.measure_counters = true, .enable_gc = gc, .gc_lag = 1 };
+	if (scan_off) popt.regular_scan = false;
+	auto r = p.parse(input.data(), input.size(), popt);
 	out.found = r.found;
 	for (const auto& n : r.report().nodes())
 		if (r.report().str(n.key) == "conjunction attempts")
@@ -626,8 +630,8 @@ TEST_CASE("G13: each statement keeps its reading") {
 
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 TEST_CASE("G13: conjunction attempts grow linearly with the input") {
-	auto half = g13_parse(g13_input(10), false);
-	auto full = g13_parse(g13_input(20), false);
+	auto half = g13_parse(g13_input(10), false, true);
+	auto full = g13_parse(g13_input(20), false, true);
 	REQUIRE(half.attempts > 0);
 	CHECK(full.attempts <= 2 * half.attempts + 20);
 }

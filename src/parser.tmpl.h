@@ -185,11 +185,26 @@ parser<C, T>::input::input(const C* data, size_t l, size_t max_l,
 	decoder_type decoder, int_type eof) :
 		itype(POINTER), e(eof), decoder(decoder), mm(),
 		l(l), max_l(max_l > l ? l : max_l), d(data) {}
+// the decoder is set, so each read takes the terminals, and it never runs
+template <typename C, typename T>
+parser<C, T>::input::input(std::vector<T> terminals) : itype(POINTER),
+	decoder([](input&) { return std::vector<T>{}; }), mm(), l(0),
+	max_l(0), d(0), ts(std::move(terminals)) {}
 template <typename C, typename T>
 parser<C, T>::input::input(std::basic_istream<C>& is, size_t max_l,
 	decoder_type decoder, int_type eof) : itype(STREAM), e(eof),
 	decoder(decoder), mm(), l(0), max_l(max_l), d(0), sb(is.rdbuf()),
-	sgood(sb != nullptr) {}
+	sgood(sb != nullptr)
+{
+	// A byte stream keeps its terminals so lookahead cannot move its cursor.
+	if constexpr (std::is_same_v<C, T>) if (!this->decoder)
+		this->decoder = [](input& in) -> std::vector<T> {
+			if (in.eof()) return {};
+			const T ch = in.cur();
+			in.next();
+			return { ch };
+		};
+}
 template <typename C, typename T>
 parser<C, T>::input::input(const std::string& filename, size_t max_l,
 	decoder_type decoder, int_type eof,
@@ -253,13 +268,14 @@ template <typename C, typename T>
 void parser<C, T>::input::clear() { if (isstream()) sgood = sb != nullptr; }
 template <typename C, typename T>
 C parser<C, T>::input::cur() {
-	if (isstream()) return static_cast<C>(sgood ? sb->sgetc() : e);
+	if (isstream()) return static_cast<C>(sgood && (!max_l || cn < max_l)
+		? sb->sgetc() : e);
 	return static_cast<C>(n < l && (max_l == 0 || n < max_l) ? d[n] : e);
 }
 template <typename C, typename T>
 bool parser<C, T>::input::next() {
 	if (isstream()) {
-		if (!sgood) return false;
+		if (!sgood || (max_l && cn >= max_l)) return false;
 		const std::streamoff off = sb->pubseekoff(0, std::ios_base::cur,
 							std::ios_base::in);
 		n = off == -1 ? 0 : static_cast<size_t>(off);
@@ -279,7 +295,7 @@ bool parser<C, T>::input::eof() {
 	// The end is a position. A character whose value casts to e is input,
 	// unless the caller set e to a character value.
 	if (isstream()) {
-		if (!sgood) return true;
+		if (!sgood || (max_l && cn >= max_l)) return true;
 		const int_type c = sb->sgetc();
 		return traits_type::eq_int_type(c, traits_type::eof())
 			|| traits_type::eq_int_type(c, e);
@@ -331,6 +347,16 @@ T parser<C, T>::input::tat(size_t p) {
 	if (!decoder) return static_cast<T>(at(p));
 	if (p >= ts.size()) return T();
 	return ts[p];
+}
+template <typename C, typename T>
+bool parser<C, T>::input::tavail(size_t p) {
+	if (!decoder) {
+		if (max_l && p >= max_l) return false;
+		return isstream() ? at(p) != static_cast<C>(e) : p < l
+			&& !traits_type::eq_int_type(traits_type::to_int_type(d[p]), e);
+	}
+	while (p >= ts.size() && !eof()) decode();
+	return p < ts.size();
 }
 template <typename C, typename T>
 bool parser<C, T>::input::teof() {
@@ -722,7 +748,7 @@ bool parser<C, T>::empty_here(const lit<C, T>& l,
 {
 	if (l.nt() && g.is_lookahead_fn(l.n()))
 		return g.lookahead_holds(l.n(), pos_ch_, pos_at_end_, pos_prev_,
-			pos_ == 0);
+			in_->at_start(pos_));
 	if (g.nullable(l)) return true;
 	if (!l.nt() || !g.lookaround_nullable(l.n())) return false;
 	if (lookaround_work) {
@@ -1039,9 +1065,8 @@ template <typename C, typename T>
 bool parser<C, T>::look_holds(size_t nt, size_t pos, T ch, bool at_end)
 	const
 {
-	const T prev = pos == pos_ ? pos_prev_
-		: pos ? in_->tat(pos - 1) : static_cast<T>(0);
-	return g.lookahead_holds(nt, ch, at_end, prev, pos == 0);
+	const T prev = pos == pos_ ? pos_prev_ : in_->prev(pos);
+	return g.lookahead_holds(nt, ch, at_end, prev, in_->at_start(pos));
 }
 template <typename C, typename T>
 bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
@@ -1123,6 +1148,162 @@ const std::vector<typename parser<C, T>::predict_entry>&
 	return it->second;
 }
 template <typename C, typename T>
+void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
+	regular_scan_.clear(), regular_done_.clear();
+	// a grown rule changes the language, and the forest has no leaf rule
+	if (!g.opt().regular_scan || !po.regular_scan
+		|| !o.dynamic_grow_nts.empty()
+		|| po.tree_path != parse_tree_path::bintree_path) return;
+	auto& ri = g.regular();
+	std::vector<bool> bounded(ri.store.size()), complement(ri.store.size());
+	for (size_t x = 0; x != ri.store.size(); ++x) {
+		const auto& node = ri.store[static_cast<regular::expr>(x)];
+		using regular::kind;
+		bool bound = node.k != kind::neg && node.k != kind::star;
+		bool neg = node.k == kind::neg && x != ri.store.all();
+		if (node.k == kind::conj) bound = false;
+		for (auto a : node.args) {
+			if (node.k == kind::conj) bound = bound || bounded[a];
+			else bound = bound && bounded[a];
+			neg = neg || complement[a];
+		}
+		bounded[x] = bound;
+		complement[x] = !bound && neg;
+	}
+	for (const auto& [nt, e] : ri.exprs) {
+		// the parser scans a class itself
+		if ((start_lit.nt() && nt == start_lit.n()) || g.nt_kinds(nt)
+			|| g.opt().regular_except.contains(nt)) continue;
+		// An unbounded complement needs Earley's span context.
+		if (e == ri.store.all() || complement[e]) continue;
+		auto& d = ri.store.automaton(e);
+		if (regular_scan_.size() <= nt) regular_scan_.resize(nt + 1);
+		regular_scan_[nt] = { &d, g.regular_leaf_production(nt) };
+	}
+}
+
+template <typename C, typename T>
+bool parser<C, T>::regular_predict(const item& i, container_t& t) {
+	const lit<C, T> parl = get_lit(i);
+	if (!regular_leaf(parl.n())) return false;
+	const size_t nt = parl.n(), n = i.set;
+	regular_scan_entry& r = regular_scan_[nt];
+	if (r.earley) return false;
+	if (!regular_done_.insert(std::uint64_t(nt) << 32 | n).second) {
+		cache_insert(nt, n, i);
+		MC(count(cnt.regular_scan_repeats);)
+		return true;
+	}
+	MC(count(cnt.regular_scan_runs);)
+	const std::optional<T> prev = n ? std::optional<T>(in_->tat(n - 1))
+		: in_->before;
+	auto next = [&](size_t k) -> std::optional<T> {
+		if (!in_->tavail(n + k)) return std::nullopt;
+		return in_->tat(n + k);
+	};
+	bool universal = false;
+	std::vector<size_t> ends;
+	const size_t steps = r.d->ends_from(prev, next,
+		[&](size_t k) { ends.push_back(k); }, &universal);
+	MC(count(cnt.regular_scan_steps, steps);)
+	(void) steps;
+	// Earley handles every continuation without a scan of the whole suffix.
+	if (universal) { r.earley = true; return false; }
+	cache_insert(nt, n, i);
+	for (size_t k : ends) {
+		MC(count(cnt.regular_scan_ends);)
+		const item j(n + k, r.prod, 0, n, 1);
+		// an empty match completes in this set, as a null rule does
+		if (k == 0) {
+			add(t, j);
+			continue;
+		}
+		if (S.size() <= n + k) S.resize(n + k + 1);
+		// Each future end keeps the rule alive until its completion set closes.
+		if (S[n + k].insert(j).second) gc_count(j);
+		if (need_fromS) fromS[n].insert(n + k);
+	}
+	if (po.enable_gc && ends.empty()) dead_rules.push_back({ nt, n });
+	return true;
+}
+
+template <typename C, typename T>
+trefs parser<C, T>::span_trees(const pnode& n) {
+	if (span_failed_) return {};
+	const size_t from = n.second[0], to = n.second[1];
+	std::vector<T> span;
+	for (size_t p = from; p != to; ++p) span.push_back(in_->tat(p));
+	const std::optional<T> before = from
+		? std::optional<T>(in_->tat(from - 1)) : in_->before;
+	const std::optional<T> after = in_->tavail(to)
+		? std::optional<T>(in_->tat(to)) : in_->after;
+	auto [cached, fresh] = span_cache_.try_emplace(
+		{ n.first.n(), before, after, span });
+	if (fresh) {
+		if (!span_parser_) span_parser_ = std::make_unique<parser>(g, o);
+		parser& sp = *span_parser_;
+		parse_options spo = po;
+		spo.regular_scan = false;
+		spo.measure = spo.measure_each_pos = spo.measure_forest
+			= spo.measure_preprocess = spo.measure_scopes
+			= spo.measure_counters = false;
+		spo.on_recognition_end = {};
+		spo.max_length = 0;
+		sp.span_root_ = true;
+		MC(count(cnt.regular_span_parses);)
+		MC(const auto t0 = std::chrono::steady_clock::now();)
+		auto r = sp.parse_span(std::move(span), n.first.n(), before,
+			after, spo);
+		MC(count(cnt.regular_span_us, static_cast<size_t>(
+			std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - t0).count()));)
+		if (!r.found || r.has_error()) {
+			MC(count(cnt.regular_span_failures);)
+			span_failed_ = true;
+			report_.error(idni::diagnostics::code::internal_error,
+				messages::regular_span_failed,
+				{{ label::name, to_std_string(g.nts.get(n.first.n())) },
+				 { label::from, from }, { label::to, to }});
+			report_.append(r.report());
+			span_cache_.erase(cached);
+			return {};
+		}
+		cached->second = sp.span_result_;
+		// an __AMB__ node of the span tree is in this tree too
+		bintree_amb_ = bintree_amb_ || sp.bintree_amb_;
+	}
+	const trefs& trees = cached->second;
+	if (from == 0) return trees;
+	// the span parse counts from 0, so each node moves by from
+	std::unordered_map<tref, tref> moved;
+	std::vector<std::pair<tref, bool>> st;
+	trefs out;
+	for (tref root : trees) {
+		st.assign(1, { root, false });
+		while (!st.empty()) {
+			const auto [x, open] = st.back();
+			if (moved.contains(x)) { st.pop_back(); continue; }
+			const auto& b = tree::get(x);
+			if (!open) {
+				st.back().second = true;
+				for (tref c : b.children())
+					if (!moved.contains(c)) st.push_back({ c, false });
+				continue;
+			}
+			st.pop_back();
+			trefs ch;
+			for (tref c : b.children()) ch.push_back(moved.at(c));
+			// a pnode keeps the hash of its span, so it is made anew
+			const pnode v(b.value.first, { b.value.second[0] + from,
+				b.value.second[1] + from });
+			moved.emplace(x, tree::get(v, ch));
+		}
+		out.push_back(moved.at(root));
+	}
+	return out;
+}
+
+template <typename C, typename T>
 void parser<C, T>::predict(const item& i, container_t& t, T ch,
 	bool at_end)
 {
@@ -1131,6 +1312,7 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch,
 	lit<C, T> parl = get_lit(i);
 	DBG(assert(parl.nt()));
 	DBG(assert(!completed(i)));
+	if (!regular_scan_.empty() && regular_predict(i, t)) return;
 	// i's own annotation, if any, is looked up once here rather than
 	// once per predicted item. A predicted item shares i's span
 	// (j.set == i.set), so nothing has advanced past a child yet. Fire
@@ -1301,6 +1483,18 @@ parser<C, T>::result parser<C, T>::parse(const C* data, size_t size,
 	return parse(data, size);
 }
 template <typename C, typename T>
+parser<C, T>::result parser<C, T>::parse_span(std::vector<T> span,
+	size_t start, std::optional<T> before, std::optional<T> after,
+	parse_options popts)
+{
+	report_.clear();
+	po = popts;
+	po.start = start;
+	in_ = std::make_unique<input>(std::move(span));
+	in_->before = before, in_->after = after;
+	return _parse();
+}
+template <typename C, typename T>
 parser<C, T>::result parser<C, T>::parse(const C* data, size_t size) {
 	report_.clear();
 	in_ = std::make_unique<input>(data, size,
@@ -1439,6 +1633,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 		f = std::make_unique<pforest>();
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 	auto flush_parsing_counters = [&]() {
+		for (const auto& r : regular_scan_)
+			if (r.d) count(cnt.regular_scan_states, r.d->states());
 		flush_counters(report_, cnt);
 		report_.kb(label::rss_after,
 			measures::current_rss_kb());
@@ -1501,6 +1697,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	if (pack_chart_) packed_.reserve(in_->known_length() + 1);
 	start_lit = po.start != SIZE_MAX ? g.nt(po.start)
 						: g.start_literal();
+	regular_scan_init(start_lit);
 	container_t t, c;
 	for (size_t p : g.prod_ids_of_literal(start_lit))
 		for (size_t cj = 0; cj != g.n_conjs(p); ++cj)
@@ -1517,7 +1714,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 		ch = error_replay ? (n < in_->tpos()
 			? (cache_replay ? static_cast<T>(replay_chars[n]) : in_->tat(n))
 			: T{}) : in_->tcur();
-		const bool at_end = error_replay ? n == in_->tpos() : in_->teof();
+		bool at_end = error_replay ? n == in_->tpos() : in_->teof();
+		// a span parse sees the terminal after its span
+		if (at_end && in_->after) at_end = false, ch = *in_->after;
 		if (cache_replay && !error_replay && !at_end)
 			replay_chars.push_back(ch);
 		if (n > max_item_pos) { too_long = true; break; }
@@ -1537,8 +1736,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		size_t done = 0, epoch = reprocess_epoch_;
 		revisit_.clear();
 		// a lookbehind reads the character of the previous position
-		pos_prev_ = n && n == pos_ + 1 ? pos_ch_
-			: n ? in_->tat(n - 1) : static_cast<T>(0);
+		pos_prev_ = n && n == pos_ + 1 ? pos_ch_ : in_->prev(n);
 		pos_ = n, groups_.clear(), done_nts_.clear(), waiting_.clear();
 		pos_ch_ = ch, pos_at_end_ = at_end;
 		for (const item& x : parked_next_) t.insert(x);
@@ -1725,10 +1923,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 
 	bool fnd = found(po.start);
 	error err;
-	if (!fnd && po.first_sets
+	if (!fnd && (po.first_sets || !regular_scan_.empty())
 		&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty())) {
-		// A failed conjunction can hide a longer partial prefix.
+		// First sets and a failed DFA scan can hide a longer partial prefix.
 		const auto saved = po;
+		po.regular_scan = false;
 		po.first_sets = po.measure_counters = po.measure_scopes
 			= po.measure_each_pos = false;
 		error_replay = true;
@@ -1752,6 +1951,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	if (po.tree_path == parse_tree_path::bintree_path) {
 		// bintree is always built post-parse; incr_gen_forest is ignored.
 		fr = build_bintree(start_lit, po);
+		if (span_failed_) fr = nullptr, fnd = false, err = {};
 	} else {
 		if (!o.incr_gen_forest) init_forest(*f, start_lit, po);
 		else f->root(pnode(start_lit, { 0, in_->tpos() }));
@@ -1776,6 +1976,15 @@ parser<C, T>::result parser<C, T>::_parse() {
 		if (cnt.bintree_nodes)
 			report_.count(label::bintree_nodes,
 				cnt.bintree_nodes);
+		// the span parses run in the build, after the counters above
+		if (cnt.regular_span_parses) {
+			report_.count(label::regular_span_parses,
+				cnt.regular_span_parses);
+			report_.count(label::regular_span_us, cnt.regular_span_us);
+		}
+		if (cnt.regular_span_failures)
+			report_.count(label::regular_span_failures,
+				cnt.regular_span_failures);
 	})
 
 	if (f) {
@@ -2067,8 +2276,9 @@ void parser<C, T>::predict_all_at(size_t n) {
 	// deeper prediction is needed, and a skipped conjunct starts with
 	// a terminal or a character class, so no nullable advance either.
 	if (n >= S.size()) return;
-	const bool at_end = n >= in_->tpos();
+	bool at_end = n >= in_->tpos();
 	T ch = at_end ? static_cast<T>(0) : in_->tat(n);
+	if (at_end && in_->after) at_end = false, ch = *in_->after;
 	std::vector<item> snapshot(S[n].begin(), S[n].end());
 	for (const item& x : snapshot) {
 		if (completed(x) || !get_lit(x).nt()
@@ -2321,6 +2531,9 @@ template <typename C, typename T>
 tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 	[[maybe_unused]] const parse_options& opts)
 {
+	span_cache_.clear();
+	span_result_.clear();
+	span_failed_ = false;
 	bin_tnt.clear();
 	sorted_citem.clear();
 	rsorted_citem.clear();
@@ -2547,6 +2760,23 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		size_t si = from == SIZE_MAX ? SIZE_MAX
 			: stack[from].flatten ? stack[from].sink : from;
 		bool lift = ebnf && sink_lifts(si);
+		// a scanned match has no items below it: a leaf where the trim
+		// drops its children, else the trees of a parse of its span
+		if (n.first.nt() && regular_leaf(n.first.n())) {
+			if (!ebnf && childless(n)) {
+				sink_of(si).push_back(tree::get(n));
+				return;
+			}
+			// the children of a helper meet the trim of their tree parent
+			const size_t pi = from == SIZE_MAX ? SIZE_MAX
+				: tree_parent(from);
+			for (tref c : span_trees(n))
+				if (!(ebnf && shaping && pi != SIZE_MAX
+					&& trimmable_child<C, T>(stack[pi].node,
+						tree::get(c).value, *shaping)))
+							sink_of(si).push_back(c);
+			return;
+		}
 		if (!ebnf && childless(n)) {
 			sink_of(si).push_back(tree::get(n));
 			return;
@@ -2663,7 +2893,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			visiting.erase(f.node);
 			stack.pop_back();
 		}
+		if (span_root_) span_result_ = result;
 		if (result.empty()) return nullptr;
+		// a span parse gives its root to a parent
+		if (span_root_) return result[0];
 		// a root to inline has no parent to take its terminals
 		if (shape && to_inline(tree::get(result[0]).value))
 			return drop_terminals(result[0]);

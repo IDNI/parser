@@ -23,6 +23,14 @@ using id_t = idni::int_t;
 	X(predict_lookahead_skips,    "predict lookahead skips") \
 	X(scan_calls,                 "scan calls") \
 	X(scan_cc_calls,              "scan cc calls") \
+	X(regular_scan_runs,          "regular scan runs") \
+	X(regular_scan_repeats,       "regular scan repeated predictions") \
+	X(regular_scan_ends,          "regular scan ends") \
+	X(regular_scan_steps,         "regular scan DFA steps") \
+	X(regular_scan_states,        "regular scan DFA states") \
+	X(regular_span_parses,        "regular span parses") \
+	X(regular_span_failures,      "regular span parse failures") \
+	X(regular_span_us,            "regular span parse microseconds") \
 	X(dynamic_grow_calls,         "dynamic grow calls") \
 	X(s_max_per_pos,              "s max per pos") \
 	X(t_size_peak,                "t size peak") \
@@ -254,6 +262,8 @@ struct messages {
 		"A lookahead argument must match exactly one character";
 	static constexpr sv not_regular =
 		"A nonterminal of @regular is not regular";
+	static constexpr sv regular_span_failed =
+		"The scanned span does not parse with its original rule";
 	static constexpr sv lookahead_negated =
 		"A negation of a lookahead is not allowed";
 	static constexpr sv lookahead_no_effect =
