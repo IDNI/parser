@@ -153,11 +153,16 @@ lits<C, T> operator+(const lit<C, T>& x, const lit<C, T>& y) {
 template <typename C, typename T>
 lits<C, T> operator+(const lits<C, T>& x, const lit<C, T>& l) {
 	lits<C, T> a(x);
+	if (x.neg && !x.empty()) a.neg_in_sequence = true;
 	return a.push_back(l), a;
 }
+// the sum keeps only the flag of x, so a negated operand is marked
 template <typename C, typename T>
 lits<C, T> operator+(const lits<C, T>& x, const lits<C, T>& y) {
 	lits<C, T> a(x);
+	if (y.neg_in_sequence || (y.neg && !x.empty())
+		|| (x.neg && !x.empty() && !y.empty()))
+			a.neg_in_sequence = true;
 	for (const lit<C, T>& l : y) a.push_back(l);
 	return a;
 }
@@ -737,6 +742,17 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 	// a parse only reads the table, so the ambiguity node is in it first
 	nts.get(from_cstr<C>("__AMB__"));
 	runtime_base_ = G.size();
+	if (diag) for (const prod<C, T>& p : ps) {
+		bool in_sequence = false;
+		for (const conjs<C, T>& c : p.second)
+			for (const lits<C, T>& l : c)
+				in_sequence = in_sequence || l.neg_in_sequence;
+		if (in_sequence) diag->error(
+			idni::diagnostics::code::invalid_argument,
+			idni::parser_strings::messages::negation_in_sequence,
+			{{ idni::parser_strings::label::name,
+				p.first.to_std_string() }});
+	}
 	// A production id is 32-bit and a conjunct or literal index is 16-bit.
 	// The prods API builds sets, so reject here before the chart sees them.
 	if (diag) {
