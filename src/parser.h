@@ -2238,21 +2238,32 @@ private:
 		item it;
 	};
 	static_assert(sizeof(wait_entry) == 20, "wait_entry must stay 20 bytes");
-	/// Sentinel nonterminal id of a tombstoned entry. Erasing marks the
-	/// entry dead instead of moving it, so complete_memo stays valid.
-	static constexpr uint32_t dead_wait = static_cast<uint32_t>(-1);
-	/// items that wait for a nonterminal, grouped by position
+	/// Sentinel dot of a tombstoned entry. Erasing marks the entry dead
+	/// instead of moving it, so complete_memo stays valid. The entry keeps
+	/// its nonterminal, so a closed position stays sorted.
+	static constexpr uint16_t dead_wait = static_cast<uint16_t>(-1);
+	static bool dead(const wait_entry& e) { return e.it.dot == dead_wait; }
+	/// items that wait for a nonterminal, grouped by position. A closed
+	/// position holds its items sorted by nonterminal, with exact capacity.
 	std::vector<std::vector<wait_entry>> cache;
-	/// indexes into cache[pos] for each nonterminal, so a completion reads
-	/// only the waiters of its own head
-	ankerl::unordered_dense::map<std::pair<size_t, size_t>,
-		std::vector<uint32_t>> cache_nt;
+	/// indexes into cache[pos_] for each nonterminal id, so a completion
+	/// at the open position reads only the waiters of its own head
+	std::vector<std::vector<uint32_t>> open_nt_;
+	/// the nonterminal ids with indexes in open_nt_
+	std::vector<uint32_t> open_nts_;
 	/// the items of cache at the current position, the only position a
 	/// wait enters at; the literal at the dot of an item is the
 	/// nonterminal it waits for, so the item alone keys its entry
 	container_t waiting_;
 	void cache_insert(size_t nt, size_t pos, const item& i);
 	void cache_erase(size_t nt, size_t pos, const item& i);
+	/// Moves the waiters of the closed position @p n into one vector of
+	/// exact size, sorted by nonterminal.
+	void close_waiters(size_t n);
+	void clear_open_waiters();
+	/// The index range of the waiters for @p nt in a closed position.
+	static std::pair<size_t, size_t> waiters_of(
+		const std::vector<wait_entry>& v, size_t nt);
 
 	/// gc: a rule key is the head nonterminal id and the start position
 	using rule_key = std::pair<size_t, size_t>;
