@@ -257,7 +257,11 @@ jobs:
         run: ./dev dep-oras
 
       - name: Log in to the dependency store
-        run: oras login "${TAU_STORE_REMOTE%%/*}" -u "${{ github.actor }}" -p "${{ secrets.GITHUB_TOKEN }}"
+        env:
+          STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$STORE_TOKEN" | oras login "${TAU_STORE_REMOTE%%/*}" \
+            -u "${{ github.actor }}" --password-stdin
 
       - name: Build the NSIS installer
         run: |
