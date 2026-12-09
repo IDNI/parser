@@ -301,7 +301,8 @@ int main(int argc, char **argv)
 	ps(nzdigit,    digit & ~zero);
 	run_test<char>(ps, nt, start, "0", cc);
 	run_test<char>(ps, nt, start, "12", cc, o);
-	o = {}, o.error_expected = "Unexpected '0' at 1:1 (1)";
+	// start => '0' reads the 0, so the 1 is what fails
+	o = {}, o.error_expected = "Unexpected '1' at 1:2 (2)";
 	run_test<char>(ps, nt, start, "01", cc, o);
 	ps.clear();
 
