@@ -34,6 +34,7 @@ struct repl_eval_widget {
 	using restore_fn = std::function<void(const std::function<void()>&)>;
 
 	repl_eval_widget(evaluator_t& evaluator, restore_fn restore);
+	~repl_eval_widget();
 
 	bool active() const;
 	auto render() const;
@@ -63,6 +64,10 @@ private:
 		bool from_ticker = false);
 	/// Print what the worker wrote, with the terminal restored.
 	void drain_output(bool flush_partial);
+	void worker_loop();
+	/// Wait until the worker has no evaluation.
+	void wait_eval();
+	void stop_worker();
 
 	evaluator_t& evaluator_;
 	restore_fn restore_;
@@ -82,7 +87,15 @@ private:
 	// also ends a wait. Both change under screen_io_mutex_.
 	std::condition_variable loop_cv_;
 	bool loop_ended_ = false;
+	// One worker runs all evaluations: thread_instance() allows a second
+	// thread only with tree-lock on, and copies the grammar for each thread.
 	std::thread worker_;
+	std::mutex eval_mutex_;
+	std::condition_variable eval_cv_;
+	std::function<void()> eval_job_;
+	bool eval_queued_ = false;
+	bool eval_busy_ = false;
+	bool worker_exit_ = false;
 	std::thread ticker_;
 	int result_ = 0;
 	std::string text_;

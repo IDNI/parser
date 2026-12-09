@@ -427,6 +427,8 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 		"${PROJECT_SOURCE_DIR}/src")
 	target_link_libraries(repl_ftxui_async_fixture PRIVATE
 		ftxui::screen ftxui::dom ftxui::component Threads::Threads)
+	# assert on, so the thread check of the REPL worker fails in each build
+	target_compile_options(repl_ftxui_async_fixture PRIVATE -UNDEBUG)
 	# A Windows host pipes through PowerShell, which writes the mark itself.
 	# Elsewhere the script writes it, and a cross build runs the fixture
 	# through its emulator.
@@ -745,6 +747,10 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 			COMMAND "${TAU_PARSER_TEST_PYTHON}"
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_async.py"
 				$<TARGET_FILE:repl_ftxui_async_fixture> ${job_helper_arg})
+		add_test(NAME repl_ftxui_thread_test
+			COMMAND "${TAU_PARSER_TEST_PYTHON}"
+				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_thread.py"
+				$<TARGET_FILE:repl_ftxui_async_fixture>)
 		add_test(NAME repl_ftxui_drain_test
 			COMMAND "${TAU_PARSER_TEST_PYTHON}"
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_drain.py"
@@ -756,7 +762,7 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 		PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
 	if(TAU_PARSER_HAS_FTXUI_DEP)
 		set_tests_properties(repl_ftxui_test repl_ftxui_async_test
-				repl_ftxui_drain_test
+				repl_ftxui_thread_test repl_ftxui_drain_test
 			PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
 	endif()
 	# The stop of the REPL must reach the shell, also on macOS.

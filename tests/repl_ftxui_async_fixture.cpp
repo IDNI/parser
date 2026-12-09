@@ -2,6 +2,7 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstdio>
 #include <iostream>
@@ -18,8 +19,10 @@
 #include <unistd.h>
 #endif
 
+#include "format/json/json.h"
 #include "utility/diagnostics.h"
 #include "utility/repl_ftxui.h"
+#include "utility/tree.h"
 
 using namespace std::chrono_literals;
 
@@ -70,6 +73,7 @@ struct slow_evaluator {
 	idni::repl_front* front = nullptr;
 	// the number of the question, so a test tells two equal answers apart
 	int asks = 0;
+	int thread_evals = 0;
 	key_injector* injector = nullptr;
 
 	void reprompt() {
@@ -131,6 +135,15 @@ struct slow_evaluator {
 			}
 			std::cout << (step < 100 ? "loop stopped" : "loop done")
 				<< "\n";
+			result = 0;
+		} else if (text == "thread") {
+			// the check of thread_instance(); a reused thread id hides a new
+			// thread from it, but not from a thread_local
+			assert(idni::thread_use_ok());
+			thread_local bool seen = false;
+			std::cout << "thread: " << (thread_evals++ == 0 ? "first"
+				: seen ? "same" : "new") << "\n";
+			seen = true;
 			result = 0;
 		} else if (text == "check") {
 			std::cout << "stop: " << stop_text() << "\n";
@@ -203,6 +216,16 @@ int main(int argc, char** argv) {
 	if (argc > 1 && std::string(argv[1]) == "--background-drop")
 		return drop_in_background();
 #endif
+	// --parse-first parses as tgf connect does before its REPL, and
+	// --tree-lock turns the lock on as tgf connect does
+	for (int i = 1; i < argc; ++i)
+		if (std::string(argv[i]) == "--tree-lock")
+			idni::tree_store_lock = true;
+	for (int i = 1; i < argc; ++i)
+		if (std::string(argv[i]) == "--parse-first"
+				&& !idni::format::json::tree::get(
+					std::string_view("{\"hello\": 1}")).has_value())
+			return 1;
 	slow_evaluator evaluator;
 	if (argc > 1 && std::string(argv[1]) == "--plain") {
 		idni::repl<slow_evaluator> repl(evaluator, "test> ", {});
