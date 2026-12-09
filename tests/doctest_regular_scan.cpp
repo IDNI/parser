@@ -1184,6 +1184,66 @@ TEST_SUITE("regular scan: the direct build of a span") {
 		}
 	}
 
+	TEST_CASE("a span with classes and nested lists gives the tree of the parse") {
+		const string src = "@use char class digit, alpha.\n"
+			"start => x | start ' ' x.\n"
+			"x => k (',' k)* | n+.\n"
+			"k => c+ digit*.\n"
+			"c => 'a' | 'b' | d.\n"
+			"d => 'q' | 'r'.\n"
+			"n => alpha digit.\n";
+		const vector<string> inputs{ "ab12,qa,r", "aaa", "x1y2 z3",
+			"ab,ab,ab,ab,ab", "a, b", "1", "qrq9 b1,a22", "a1a1 a" };
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, inputs, t, shaping);
+			check(t);
+			CHECK(t.direct > 0);
+			CHECK(t.fallbacks == 0);
+		}
+	}
+
+	TEST_CASE("span builds in a row with other shaping options give their trees") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => v ('-' w)* | w.\n"
+			"v => ('a' | 'b')+ 'c'?.\n"
+			"w => 'a'+ | 'q' v.\n";
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		const string in = "(ab-aa-qbc) bc-a a";
+		shaping_options plain{}, inl{};
+		inl.to_inline.insert({ g.nt("v").n() });
+		inl.inline_char_classes = true;
+		auto tree = [&](parser<char>& p, const shaping_options* s) {
+			parser<char>::parse_options po{};
+			po.build_shaping = s;
+			auto r = p.parse(in.data(), in.size(), po);
+			REQUIRE(r.found);
+			return tree_text<char>(r.get_bintree());
+		};
+		// a new parser keeps no table of an earlier build
+		auto fresh = [&](const shaping_options* s) {
+			parser<char> q(g);
+			return tree(q, s);
+		};
+		const string want_plain = fresh(&plain), want_inl = fresh(&inl),
+			want_none = fresh(nullptr);
+		CHECK(want_plain != want_inl);
+		parser<char> p(g);
+		CHECK(tree(p, &plain) == want_plain);
+		CHECK(tree(p, &inl) == want_inl);
+		CHECK(tree(p, nullptr) == want_none);
+		CHECK(tree(p, &plain) == want_plain);
+		// the same options object with other content
+		shaping_options changed = plain;
+		CHECK(tree(p, &changed) == want_plain);
+		changed.to_inline.insert({ g.nt("v").n() });
+		changed.inline_char_classes = true;
+		CHECK(tree(p, &changed) == want_inl);
+	}
+
 	TEST_CASE("a direct span takes the emitter with the inline and the trims") {
 		const string src = "@inline v.\n@trim children t.\n"
 			"@trim children terminals ct.\n"
