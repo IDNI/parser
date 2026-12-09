@@ -77,6 +77,19 @@ void drop_container(Cont& c) {
 	if constexpr (rehashable<Cont>) c.clear(), c.rehash(0);
 	else { Cont e; std::swap(c, e); }
 }
+// A dense table allocates in its noexcept move, so a vector that holds one
+// grows by a copy, which can throw, and never moves an element.
+template <typename V>
+void grow_by_copy(V& v, size_t n) {
+	if (n <= v.size()) return;
+	if (n > v.capacity()) {
+		V grown;
+		grown.reserve(std::max(n, 2 * v.capacity()));
+		for (const auto& x : v) grown.push_back(x);
+		v.swap(grown);
+	}
+	v.resize(n);
+}
 inline size_t peek_error_utf8(std::string_view s, size_t at, char32_t& cp) {
 	if (at >= s.size()) return 0;
 	return peek_codepoint(
@@ -564,14 +577,7 @@ void parser<C, T>::reset_indexes() {
 
 template <typename C, typename T>
 void parser<C, T>::ensure_chart_rows(size_t rows) {
-	if (rows <= S.size()) return;
-	if (rows > S.capacity()) {
-		std::vector<container_t> grown;
-		grown.reserve(std::max(rows, 2 * S.capacity()));
-		for (const container_t& row : S) grown.push_back(row);
-		S.swap(grown);
-	}
-	S.resize(rows);
+	detail::grow_by_copy(S, rows);
 }
 
 template <typename C, typename T>
@@ -1697,8 +1703,11 @@ bool parser<C, T>::span_direct_ok(size_t root) {
 		}
 	}
 	if (ok) for (size_t nt : classes) {
-		if (direct_classes_.size() <= nt) direct_classes_.resize(nt + 1);
-		direct_classes_[nt] = { g.enabled_source_prods(nt), {} };
+		detail::grow_by_copy(direct_classes_, nt + 1);
+		// a field by field write, because a move of child allocates
+		direct_class& dc = direct_classes_[nt];
+		dc.sources = g.enabled_source_prods(nt);
+		dc.child.clear();
 	}
 	// an item of one end at each start makes the walk of a list unique
 	auto one_end = [&](const lit<C, T>& l) {
