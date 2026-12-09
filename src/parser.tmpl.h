@@ -1969,6 +1969,7 @@ void parser<C, T>::predict_all_at(size_t n) {
 template <typename C, typename T>
 std::string parser<C, T>::lit_text(const lit<C, T>& l) const {
 	if (l.nt() && g.is_lookahead_fn(l.n())) return g.lookaround_form(l.n());
+	if (l.nt() && g.is_icase_literal(l.n())) return g.icase_form(l.n());
 	std::stringstream ss;
 	ss << l;
 	return ss.str();
@@ -2905,6 +2906,8 @@ std::ostream& parser<C, T>::print(std::ostream& os, const item& i) const {
 		if (n == i.dot) os << "• ";
 		os << (x[n].nt() && g.is_lookahead_fn(x[n].n())
 			? g.lookaround_form(x[n].n())
+			: x[n].nt() && g.is_icase_literal(x[n].n())
+			? g.icase_form(x[n].n())
 			: x[n].to_std_string(from_cstr<C>("ε "))) << " ";
 	}
 	if (x.neg) os << ") ";

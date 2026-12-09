@@ -1,6 +1,7 @@
 // To view the license please visit
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
+#include <charconv>
 #include <deque>
 #include <queue>
 #include "parser.h"
@@ -779,7 +780,9 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 		diag->error(idni::diagnostics::code::invalid_argument,
 			idni::parser_strings::messages::lookahead_argument,
 			{{ idni::parser_strings::label::name,
-				a.to_std_string(from_cstr<C>("null")) },
+				a.nt() && is_icase_literal(a.n())
+					? icase_form(a.n())
+					: a.to_std_string(from_cstr<C>("null")) },
 			 { idni::parser_strings::label::value, reason }});
 	}
 	//DBG(print_data(std::cout << "\n", "\t") << "\n\n";)
@@ -1966,6 +1969,7 @@ std::string grammar<C, T>::lookaround_argument(size_t n) const {
 	// a terminal prints as a quoted TGF terminal
 	auto text = [this](const lit<C, T>& l) {
 		if (l.is_null()) return std::string("null");
+		if (l.nt() && is_icase_literal(l.n())) return icase_form(l.n());
 		// a range class has no production, so it prints by its bounds
 		if (l.nt()) if (auto it = cc_fns.ranges.find(l.n());
 			it != cc_fns.ranges.end())
@@ -1976,7 +1980,7 @@ std::string grammar<C, T>::lookaround_argument(size_t n) const {
 	};
 	const lit<C, T>& a = G[lookahead_prods_.at(n).second].second[0][0];
 	// the reader puts a group into a helper, so print its choices
-	if (!a.nt() || cc_fns.is_range(a.n())
+	if (!a.nt() || cc_fns.is_range(a.n()) || is_icase_literal(a.n())
 		|| !a.to_std_string().starts_with("__E_")) return text(a);
 	std::string s;
 	for (size_t p : enabled_source_prods(a.n())) {
@@ -1997,6 +2001,35 @@ std::string grammar<C, T>::lookaround_words(size_t n) const {
 		"next is not ", "previous is ", "previous is not " };
 	return op[static_cast<size_t>(cc_fns.lookaheads.at(n))]
 		+ lookaround_argument(n);
+}
+// The loader names the rule of 'a'/i __E_icase_a, and the rule of "a1"/i
+// __E_icase_0061_0031, so the name holds the folded text.
+template <typename C, typename T>
+bool grammar<C, T>::is_icase_literal(size_t n) const {
+	return to_std_string(nts.get(n)).starts_with("__E_icase_");
+}
+template <typename C, typename T>
+std::string grammar<C, T>::icase_form(size_t n) const {
+	const std::string name = to_std_string(nts.get(n));
+	const std::string rest = name.substr(10);
+	if (rest.size() == 1) return lit<C, T>(static_cast<T>(rest[0]))
+		.to_std_string() + "/i";
+	std::u32string cps;
+	for (size_t i = 0; i < rest.size(); i += 5) {
+		uint32_t cp = 0;
+		const char* b = rest.data() + i;
+		const char* e = rest.data() + std::min(i + 4, rest.size());
+		if (std::from_chars(b, e, cp, 16).ptr != e) return name;
+		cps.push_back(static_cast<char32_t>(cp));
+	}
+	std::string body;
+	if constexpr (std::is_same_v<T, char>)
+		body = idni::escapes::encode(std::string(cps.begin(),
+			cps.end()), idni::escapes::tgf_string);
+	else if constexpr (std::is_same_v<T, char32_t>)
+		body = idni::escapes::encode(cps, idni::escapes::tgf_string);
+	else return name;
+	return "\"" + body + "\"/i";
 }
 template <typename C, typename T>
 const idni::diagnostics::report& grammar<C, T>::negation_cycles() const {
@@ -2187,6 +2220,9 @@ std::ostream& grammar<C, T>::print_production(std::ostream& os,
 			if (l.nt() && is_lookahead_fn(l.n()))
 				os << TC_NEG << lookaround_form(l.n()) << TC_DEFAULT
 				<< TC_NT_ID << "(" << l.n() << ")" << TC_DEFAULT;
+			else if (l.nt() && is_icase_literal(l.n()))
+				os << TC_T << icase_form(l.n()) << TC.CLEAR()
+					<< tc_neg;
 			else if (l.nt())
 				os << nt_begin(l) << l.to_std_string() << TC_DEFAULT
 				<< TC_NT_ID << "(" <<l.n()<< ")" << TC_DEFAULT;
@@ -2207,8 +2243,10 @@ template <typename C, typename T>
 std::ostream& grammar<C, T>::print_internal_grammar(std::ostream& os,
 	std::string prep, bool print_ids, const term::colors& TC) const
 {
+	// a literal with /i prints in its source form, so its rule hides
 	for (size_t i = 0; i != G.size(); ++i)
-		print_production(os << prep, i, print_ids, TC) << "\n";
+		if (!is_icase_literal(G[i].first.n()))
+			print_production(os << prep, i, print_ids, TC) << "\n";
 	return os;
 }
 
@@ -2218,7 +2256,8 @@ std::ostream& grammar<C, T>::print_internal_grammar_for(std::ostream& os,
 	const term::colors& TC) const
 {
 	for (size_t i : reachable_productions(nts(nt)))
-		print_production(os << prep, i, print_ids, TC) << "\n";
+		if (!is_icase_literal(G[i].first.n()))
+			print_production(os << prep, i, print_ids, TC) << "\n";
 	return os;
 }
 #ifdef _MSC_VER
