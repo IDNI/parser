@@ -28,6 +28,7 @@ using id_t = idni::int_t;
 	X(regular_scan_ends,          "regular scan ends") \
 	X(regular_scan_steps,         "regular scan DFA steps") \
 	X(regular_scan_states,        "regular scan DFA states") \
+	X(regular_class_tests,        "regular class code point tests") \
 	X(regular_end_drops,          "regular end filter dropped ends") \
 	X(regular_end_dropped,        "regular end filter dropped advances") \
 	X(regular_end_kept,           "regular end filter kept advances") \

@@ -153,32 +153,14 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 		if (entry.l.nt()) dynamic.insert(entry.l.n());
 
 	std::map<size_t, regular::char_set> class_sets;
-	// a range class gives its bounds, another class is a predicate
 	auto chars_of = [&](size_t n) -> const regular::char_set& {
-		auto [it, fresh] = class_sets.try_emplace(n);
-		if (!fresh) return it->second;
-		if (auto r = cc_fns.ranges.find(n); r != cc_fns.ranges.end()) {
-			it->second = regular::char_set::range(
-				regular::store<T>::to_code(r->second.first),
-				regular::store<T>::to_code(r->second.second));
+		if (auto it = class_sets.find(n); it != class_sets.end())
 			return it->second;
-		}
-		const auto& fn = cc_fns.fns.at(n);
-		constexpr regular::code top = std::min(regular::store<T>::max_code,
-			sizeof(T) == 1 ? regular::code(0xff)
-			: static_cast<regular::code>(char_class_range_limit<T>()));
-		regular::code lo = 0;
-		bool open = false;
-		for (regular::code c = 0; ; ++c) {
-			const bool in = fn(static_cast<T>(c));
-			if (in && !open) lo = c, open = true;
-			else if (!in && open)
-				it->second.ranges.push_back({ lo, c - 1 }),
-				open = false;
-			if (c == top) break;
-		}
-		if (open) it->second.ranges.push_back({ lo, top });
-		return it->second;
+		const size_t before = ri.class_tests;
+		regular::char_set s = class_chars(n, class_sets, ri.class_tests,
+			false);
+		class_tests_ += ri.class_tests - before;
+		return class_sets.insert_or_assign(n, std::move(s)).first->second;
 	};
 	// the characters that a lookaround lets through
 	auto look_set = [&](size_t n) {
@@ -457,6 +439,108 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 						ri.predicted[*t].insert(n);
 	}
 	compute_longest(ri, look_set, chars_of);
+}
+
+namespace detail {
+
+// A one-byte terminal has 256 codes, a wider one the code points.
+template <typename T>
+constexpr regular::code regular_class_top() {
+	return std::min(regular::store<T>::max_code, sizeof(T) == 1
+		? regular::code(0xff)
+		: static_cast<regular::code>(char_class_range_limit<T>()));
+}
+
+} // namespace detail
+
+template <typename C, typename T>
+regular::char_set grammar<C, T>::leaf_class_chars(size_t nt,
+	const char_class_fn<T>& fn, size_t& tests, bool walk) const
+{
+	constexpr regular::code top = detail::regular_class_top<T>();
+	regular::char_set s;
+	if (auto r = cc_fns.ranges.find(nt); r != cc_fns.ranges.end())
+		return regular::char_set::range(
+			regular::store<T>::to_code(r->second.first),
+			regular::store<T>::to_code(r->second.second));
+	if (auto f = cc_fns.range_forms.find(nt);
+		!walk && f != cc_fns.range_forms.end())
+	{
+		for (const auto& [lo, hi] : f->second(top))
+			s.ranges.push_back({ lo, hi });
+		return s;
+	}
+	tests += size_t(top) + 1;
+	regular::code lo = 0;
+	bool open = false;
+	for (regular::code c = 0; ; ++c) {
+		const bool in = fn(static_cast<T>(c));
+		if (in && !open) lo = c, open = true;
+		else if (!in && open) s.ranges.push_back({ lo, c - 1 }), open = false;
+		if (c == top) break;
+	}
+	if (open) s.ranges.push_back({ lo, top });
+	return s;
+}
+
+template <typename C, typename T>
+regular::char_set grammar<C, T>::class_chars(size_t nt,
+	std::map<size_t, regular::char_set>& sets, size_t& tests,
+	bool walk) const
+{
+	using regular::char_set;
+	using kind = typename cc_expr<T>::kind;
+	auto x = class_exprs_.find(nt);
+	if (walk || x == class_exprs_.end())
+		return leaf_class_chars(nt, cc_fns.fns.at(nt), tests, walk);
+	constexpr regular::code top = detail::regular_class_top<T>();
+	// the sets of the children of a frame are in done from its base on
+	struct frame { const cc_expr<T>* e; size_t next, base; };
+	std::vector<frame> stack{ { &x->second, 0, 0 } };
+	std::vector<char_set> done;
+	while (!stack.empty()) {
+		frame& f = stack.back();
+		const cc_expr<T>& e = *f.e;
+		if (f.next != e.sub.size()) {
+			const cc_expr<T>* child = &e.sub[f.next++];
+			stack.push_back({ child, 0, done.size() });
+			continue;
+		}
+		char_set v;
+		switch (e.k) {
+		case kind::eq:
+			if (const regular::code c = regular::store<T>::to_code(e.ch);
+				c <= top) v = char_set::of(c);
+			break;
+		case kind::fn:
+			if (e.nt == SIZE_MAX) v = leaf_class_chars(e.nt, e.fn, tests,
+				false);
+			else {
+				auto [s, fresh] = sets.try_emplace(e.nt);
+				if (fresh) s->second = leaf_class_chars(e.nt, e.fn,
+					tests, false);
+				v = s->second;
+			}
+			break;
+		case kind::neg:
+			// a code point walk never gives the edge
+			v = done[f.base].complement(top), v.edge = false;
+			break;
+		case kind::any_of:
+			for (size_t i = f.base; i != done.size(); ++i)
+				v = v.unite(done[i]);
+			break;
+		case kind::all_of:
+			v = char_set::range(0, top);
+			for (size_t i = f.base; i != done.size(); ++i)
+				v = v.intersect(done[i]);
+			break;
+		}
+		done.resize(f.base);
+		done.push_back(std::move(v));
+		stack.pop_back();
+	}
+	return std::move(done.back());
 }
 
 // A scan of R can give only its longest end when no complete parse uses a
