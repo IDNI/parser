@@ -1819,8 +1819,7 @@ const std::set<size_t>& grammar<C, T>::prod_ids_of_literal(const lit<C, T>& l)
 template <typename C, typename T>
 bool grammar<C, T>::start_has_negation_only(const lit<C, T>& start) const {
 	if (!start.nt()) return false;
-	if (negation_only_changes_ != changes_)
-		negation_only_.clear(), negation_only_changes_ = changes_;
+	sync_negation_only();
 	auto [it, fresh] = negation_only_.try_emplace(start.n(), false);
 	if (!fresh) return it->second;
 	for (size_t p : prod_ids_of_literal(start)) {
@@ -1830,6 +1829,62 @@ bool grammar<C, T>::start_has_negation_only(const lit<C, T>& start) const {
 			return it->second = true;
 	}
 	return false;
+}
+template <typename C, typename T>
+void grammar<C, T>::sync_negation_only() const {
+	if (negation_only_changes_ == changes_) return;
+	negation_only_.clear(), negation_only_checks_.clear();
+	negation_only_changes_ = changes_;
+}
+template <typename C, typename T>
+const typename grammar<C, T>::negation_only_check&
+	grammar<C, T>::negation_only_of(const lit<C, T>& start) const
+{
+	static const negation_only_check none{};
+	if (!start.nt()) return none;
+	sync_negation_only();
+	auto [it, fresh] = negation_only_checks_.try_emplace(start.n());
+	negation_only_check& r = it->second;
+	if (!fresh) return r;
+	std::set<size_t> seen{ start.n() };
+	std::vector<size_t> todo{ start.n() };
+	bool start_used = false;
+	while (!todo.empty()) {
+		const size_t h = todo.back();
+		todo.pop_back();
+		for (size_t p : prod_ids_of_literal(nt(h))) {
+			const auto& cs = G[p].second;
+			if (h != start.n() && !cs.empty() && std::all_of(cs.begin(),
+				cs.end(), [](const lits<C, T>& c) { return c.neg; }))
+				r.heads.insert(h);
+			for (const lits<C, T>& c : cs) for (const lit<C, T>& l : c) {
+				if (!l.nt()) continue;
+				start_used = start_used || l.n() == start.n();
+				if (seen.insert(l.n()).second) todo.push_back(l.n());
+			}
+		}
+	}
+	// a use below the start gives the start a span shorter than the input
+	if (start_used && start_has_negation_only(start))
+		r.heads.insert(start.n());
+	if (!r.heads.empty())
+		r.rep.error(idni::diagnostics::code::invalid_argument,
+			idni::parser_strings::messages::negation_only_below_start,
+			{{ idni::parser_strings::label::name,
+				nonterminal_name_list(r.heads) }});
+	return r;
+}
+template <typename C, typename T>
+const std::set<size_t>& grammar<C, T>::negation_only_errors(
+	const lit<C, T>& start) const
+{
+	return negation_only_of(start).heads;
+}
+template <typename C, typename T>
+const idni::diagnostics::report& grammar<C, T>::negation_only_report(
+	const lit<C, T>& start) const
+{
+	return negation_only_of(start).rep;
 }
 template <typename C, typename T>
 const lit<C, T>& grammar<C, T>::start_literal() const { return start; }

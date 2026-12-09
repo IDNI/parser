@@ -786,6 +786,14 @@ public:
 	/// True when a production of @p start has only negated conjuncts. Such
 	/// a start accepts an input that no item of the chart reaches.
 	bool start_has_negation_only(const lit<C, T>& start) const;
+	/// The heads of the enabled productions with negations only that a
+	/// parse from @p start reaches. Only @p start itself is valid, and only
+	/// when no reached production uses it, because its span is the input.
+	const std::set<size_t>& negation_only_errors(const lit<C, T>& start)
+		const;
+	/// The error for negation_only_errors(), empty when it has no head.
+	const idni::diagnostics::report& negation_only_report(
+		const lit<C, T>& start) const;
 	/// Returns the starting nonterminal literal.
 	const lit<C, T>& start_literal() const;
 	/// Returns true if the production rule with index p is a character class function.
@@ -1164,10 +1172,19 @@ private:
 	/// The results of regular() by the start nonterminal, SIZE_MAX for a
 	/// start that is not a nonterminal. A node of the map does not move.
 	mutable std::map<size_t, regular_info<T>> regular_ = {};
-	/// The results of start_has_negation_only() for the count changes_
-	/// in negation_only_changes_.
+	/// The results of start_has_negation_only() and of
+	/// negation_only_errors() for the count changes_ in
+	/// negation_only_changes_, by the start.
 	mutable std::map<size_t, bool> negation_only_ = {};
+	struct negation_only_check {
+		std::set<size_t> heads;
+		idni::diagnostics::report rep;
+	};
+	mutable std::map<size_t, negation_only_check> negation_only_checks_ = {};
 	mutable size_t negation_only_changes_ = SIZE_MAX;
+	void sync_negation_only() const;
+	const negation_only_check& negation_only_of(const lit<C, T>& start)
+		const;
 	void compute_regular(regular_info<T>& ri, const lit<C, T>& from) const;
 	/// Proves the regular nonterminals whose scan can give the longest end
 	/// only, with the lookaround sets and the class sets of compute_regular.
