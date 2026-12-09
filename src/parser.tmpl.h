@@ -545,7 +545,9 @@ void parser<C, T>::reset_indexes() {
 		reset(parked_next_), reset(fromS),
 		reset(waiting_), reset(live_count), reset(live_items),
 		reset(gcready), reset(sorted_citem), reset(rsorted_citem),
-		reset(complete_memo), reset(dyn_child_span), reset(S);
+		reset(complete_memo), reset(dyn_child_span), reset(S),
+		reset(predictions_by_first), reset(rest_fits_),
+		reset(regular_done_), reset(long_looks_);
 	{
 		const std::decay_t<decltype(packed_)> empty;
 		packed_ = empty;
@@ -1356,6 +1358,26 @@ void parser<C, T>::keep_longest_end(size_t nt, regular_scan_entry& r,
 	}
 }
 template <typename C, typename T>
+template <typename Ends>
+size_t parser<C, T>::regular_ends(const regular_scan_entry& r, size_t n,
+	Ends& ends, bool& universal)
+{
+	const std::optional<T> prev = n ? std::optional<T>(in_->tat(n - 1))
+		: in_->before;
+	// a span parse sees the terminal after its span, and uses no end past it
+	std::optional<size_t> last;
+	auto next = [&](size_t k) -> std::optional<T> {
+		if (in_->tavail(n + k)) return in_->tat(n + k);
+		if (!last) last = k;
+		return k == *last ? in_->after : std::nullopt;
+	};
+	const size_t steps = r.d->ends_from(prev, next, [&](size_t k) {
+		ends.push_back(static_cast<typename Ends::value_type>(k)); },
+		&universal);
+	if (last) std::erase_if(ends, [&](size_t k) { return k > *last; });
+	return steps;
+}
+template <typename C, typename T>
 bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	const lit<C, T> parl = get_lit(i);
 	if (!regular_leaf(parl.n())) return false;
@@ -1368,24 +1390,13 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 		return true;
 	}
 	MC(count(cnt.regular_scan_runs);)
-	const std::optional<T> prev = n ? std::optional<T>(in_->tat(n - 1))
-		: in_->before;
-	// a span parse sees the terminal after its span, and uses no end past it
-	std::optional<size_t> last;
-	auto next = [&](size_t k) -> std::optional<T> {
-		if (in_->tavail(n + k)) return in_->tat(n + k);
-		if (!last) last = k;
-		return k == *last ? in_->after : std::nullopt;
-	};
 	bool universal = false;
 	std::vector<size_t> ends;
-	const size_t steps = r.d->ends_from(prev, next,
-		[&](size_t k) { ends.push_back(k); }, &universal);
+	const size_t steps = regular_ends(r, n, ends, universal);
 	MC(count(cnt.regular_scan_steps, steps);)
 	(void) steps;
 	// Earley handles every continuation without a scan of the whole suffix.
 	if (universal) { r.earley = true; return false; }
-	if (last) std::erase_if(ends, [&](size_t k) { return k > *last; });
 	cache_insert(nt, n, i);
 	keep_longest_end(nt, r, ends);
 	for (size_t k : ends) {
@@ -1396,7 +1407,7 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 			add(t, j);
 			continue;
 		}
-		if (S.size() <= n + k) S.resize(n + k + 1);
+		ensure_chart_rows(n + k + 1);
 		// Each future end keeps the rule alive until its completion set closes.
 		if (S[n + k].insert(j).second) gc_count(j);
 		chart_reach_ = std::max(chart_reach_, n + k);
@@ -1421,9 +1432,9 @@ trefs parser<C, T>::span_trees(const pnode& n) {
 	if (fresh) {
 		if (!span_parser_) span_parser_ = std::make_unique<parser>(g, o);
 		parser& sp = *span_parser_;
+		// The span keeps lr0_states, because the item engine keeps a chart
+		// row for each position of a long scanned span.
 		parse_options spo = po;
-		// the item engine gives the tree of a span
-		spo.lr0_states = false;
 		spo.measure = spo.measure_each_pos = spo.measure_forest
 			= spo.measure_preprocess = spo.measure_scopes
 			= spo.measure_counters = false;

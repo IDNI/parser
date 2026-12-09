@@ -16,6 +16,12 @@
 #include <new>
 #include <string>
 
+// A WebAssembly build with no pthreads cannot start a std::thread.
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+#	define MEMORY_MAP_THREADS_TEST 1
+#	include <thread>
+#endif
+
 #ifdef _WIN32
 #include <chrono>
 #include <cstdint>
@@ -422,44 +428,141 @@ TEST_CASE("a failed copy of a report gives no target key a source text") {
 	CHECK(copied);
 }
 
-static void next_document_sweep() {
+static const char* const sweep_doc = R"({"key":[42,true,"value"]})";
+static const char* const sweep_doc2 = R"({"next":true})";
+
+// An empty text, or the first fault of the sweep. A thread other than the
+// test thread cannot run a REQUIRE.
+static std::string next_document_fault() {
 	using format::json::tree;
-	const char* doc2 = R"({"next":true})";
+	const char* doc = sweep_doc;
+	const char* doc2 = sweep_doc2;
 	for (std::size_t nth = 1; ; ++nth) {
-		INFO((std::string("nth=") + std::to_string(nth)));
-		bool escaped = false;
-		bool oom = false;
+		auto fault = [nth](const char* what,
+			const diagnostics::result<tref>& r)
+		{
+			return std::string("nth=") + std::to_string(nth) + ": " + what
+				+ ", first error "
+				+ std::string(diagnostics::code_name(
+					r.report().first_error_code()));
+		};
 		std::size_t calls = 0;
 		diagnostics::result<tref> first;
-		diagnostics::result<tref> second;
 		try {
 			allocation_scope allocations(nth);
-			first = tree::get(R"({"key":[42,true,"value"]})");
+			first = tree::get(doc);
 			calls = new_calls;
-			oom = first.report().first_error_code() == code::out_of_memory;
 		} catch (const std::bad_alloc&) {
-			escaped = true;
+			return std::string("nth=") + std::to_string(nth)
+				+ ": a bad_alloc escaped";
 		}
-		REQUIRE_FALSE(escaped);
 		if (calls < nth) {
-			second = tree::get(doc2);
-			REQUIRE(first.has_value());
-			REQUIRE(second.has_value());
-			CHECK(tree::get(second.value()).to_str() == doc2);
-			break;
+			if (!first.has_value())
+				return fault("the read with no failed allocation failed",
+					first);
+		} else {
+			if (first.has_value())
+				return fault("the read with a failed allocation gave a value",
+					first);
+			if (first.report().first_error_code() != code::out_of_memory)
+				return fault("the failed read gave no out_of_memory", first);
 		}
-		REQUIRE_FALSE(first.has_value());
-		REQUIRE(oom);
-		second = tree::get(doc2);
-		REQUIRE(second.has_value());
-		CHECK(tree::get(second.value()).to_str() == doc2);
+		auto second = tree::get(doc2);
+		if (!second.has_value())
+			return fault("the next document failed", second);
+		if (tree::get(second.value()).to_str() != doc2)
+			return fault("the next document gave another text", second);
+		if (calls < nth) return {};
 	}
 }
+
+static void next_document_sweep() {
+	CHECK(next_document_fault() == "");
+}
+
+#ifdef MEMORY_MAP_THREADS_TEST
+// A new thread has a new reader, so the span parse of a string grows a chart
+// with no spare room, and a moved row of a chart allocates.
+TEST_CASE("each failed allocation of a JSON read on a new thread gives out_of_memory") {
+	case_line("each failed allocation of a JSON read on a new thread gives out_of_memory");
+	using format::json::tree;
+	const char* doc = R"(["a string of the reader",1])";
+	for (std::size_t nth = 1; ; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool built = false;
+		bool escaped = false;
+		bool success = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		std::thread reader([&] {
+			// the first read builds the grammar of the thread
+			built = tree::get(doc).has_value();
+			try {
+				allocation_scope allocations(nth);
+				auto r = tree::get(doc);
+				calls = new_calls;
+				success = r.has_value();
+				oom = r.report().first_error_code() == code::out_of_memory;
+			} catch (const std::bad_alloc&) {
+				escaped = true;
+			}
+		});
+		reader.join();
+		REQUIRE(built);
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			REQUIRE(success);
+			break;
+		}
+		REQUIRE_FALSE(success);
+		REQUIRE(oom);
+	}
+}
+#endif
 
 TEST_CASE("each failed allocation of a JSON read still parses the next document") {
 	case_line("each failed allocation of a JSON read still parses the next document");
 	next_document_sweep();
 }
+
+#ifdef MEMORY_MAP_THREADS_TEST
+// The expression nodes and the DFA states of the regular scan of the reader
+// of this thread.
+static std::pair<std::size_t, std::size_t> regular_counts() {
+	auto& g = json_parser::thread_instance().get_grammar();
+	auto& ri = g.regular(g.nt(json_parser::start));
+	std::size_t states = 0;
+	for (const auto& [nt, e] : ri.exprs)
+		states += ri.store.automaton(e).states();
+	return { ri.store.size(), states };
+}
+
+// A new thread has a new reader, so the sweep sees the same parser history
+// in each run of the binary.
+TEST_CASE("each failed allocation of a JSON read on a new thread still parses the next document") {
+	case_line("each failed allocation of a JSON read on a new thread still parses the next document");
+	using format::json::tree;
+	std::string fault;
+	std::pair<std::size_t, std::size_t> swept, clean;
+	std::thread reader([&] {
+		fault = next_document_fault();
+		swept = regular_counts();
+	});
+	reader.join();
+	CHECK(fault == "");
+	// a node or a state that no index names makes the swept counts larger
+	bool read = false;
+	std::thread once([&] {
+		read = tree::get(sweep_doc).has_value()
+			&& tree::get(sweep_doc2).has_value();
+		clean = regular_counts();
+	});
+	once.join();
+	CHECK(read);
+	CHECK(swept.first == clean.first);
+	CHECK(swept.second == clean.second);
+}
+#endif
 
 // The JSON reader keeps one parser for all reads, so a later sweep sees the
 // parser state that the earlier sweeps leave.
