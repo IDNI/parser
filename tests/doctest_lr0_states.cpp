@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <iomanip>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -65,16 +66,26 @@ string text(tref t) {
 	return t ? parser<char, T>::tree::get(t).print_to_str() : string();
 }
 
+// The error of a parse and the first error of its report.
+template <typename R>
+string error_text(const R& r) {
+	using info = typename remove_cvref_t<decltype(r.parse_error)>::info_lvl;
+	return r.parse_error.to_str(info::INFO_DETAILED) + "\n"
+		+ string(r.report().first_error_message());
+}
+
 struct tally {
-	size_t inputs = 0, found = 0, bad = 0, runs = 0, fallback = 0;
+	size_t inputs = 0, found = 0, failed = 0, bad = 0, runs = 0,
+		fallback = 0, other_failures = 0, dead = 0;
 	string first;
 };
 
-// Parses each input with the option off and on, with the regular scan on
-// and off, and compares the accept, the tree and the report.
+// Parses each input with the option off, on, and on in the check mode,
+// with the regular scan on and off. It compares the accept, the tree, the
+// error and the report.
 template <typename T = char>
 void compare(const string& src, const vector<string>& inputs, tally& t,
-	const string& variant = "")
+	const string& variant = "", bool first_sets = true)
 {
 	options_repository repo;
 	options_scope scope(repo);
@@ -93,6 +104,7 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 	parser<char, T> p(g, popt);
 	REQUIRE(p.bind_options().has_value());
 	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
+	REQUIRE(repo.set("first-sets", option_value(first_sets)).has_value());
 	for (const auto& in : inputs)
 	for (bool scan : { true, false }) {
 		++t.inputs;
@@ -102,24 +114,43 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 		auto off = p.parse(in.data(), in.size());
 		const string off_tree = text<T>(off.found ? off.get_bintree()
 			: nullptr);
+		const string off_error = error_text(off);
 		REQUIRE(repo.set("lr0-states", option_value(true)).has_value());
 		auto on = p.parse(in.data(), in.size());
 		const string on_tree = text<T>(on.found ? on.get_bintree()
 			: nullptr);
+		const string on_error = error_text(on);
 		const size_t runs = counter(on.report(), "lr0 runs");
 		const size_t accepts = counter(on.report(), "lr0 accepts");
-		t.runs += runs, t.found += off.found;
+		REQUIRE(repo.set("lr0-check", option_value(true)).has_value());
+		auto both = p.parse(in.data(), in.size());
+		const string both_tree = text<T>(both.found ? both.get_bintree()
+			: nullptr);
+		REQUIRE(repo.set("lr0-check", option_value(false)).has_value());
+		t.runs += runs, t.found += off.found, t.failed += !off.found;
 		t.fallback += counter(on.report(), "lr0 fallback items");
+		t.dead += counter(on.report(), "lr0 dead origins");
+		// a rejected input takes its error from the replay, which counts
+		// no group
+		t.other_failures += off.found
+			&& counter(on.report(), "conjunction failures")
+				!= counter(off.report(), "conjunction failures");
 		if ((off.found != on.found || off_tree != on_tree || runs != 1
 			|| accepts != (off.found ? 1u : 0u) || on.has_error()
-				!= off.has_error()) && !t.bad++)
+				!= off.has_error() || on_error != off_error
+			|| both.found != off.found || both_tree != off_tree
+			|| both.has_error() != off.has_error()) && !t.bad++)
 		{
 			ostringstream detail;
 			detail << '"' << in << "\" in " << src.substr(0, 80)
 				<< "\nscan " << scan << ", off found " << off.found
-				<< ", on found " << on.found << ", lr0 runs " << runs
+				<< ", on found " << on.found << ", check found "
+				<< both.found << ", lr0 runs " << runs
 				<< ", lr0 accepts " << accepts
-				<< "\noff tree:\n" << off_tree << "\non tree:\n" << on_tree;
+				<< "\noff tree:\n" << off_tree << "\non tree:\n" << on_tree
+				<< "\ncheck tree:\n" << both_tree
+				<< "\noff error:\n" << off_error << "\non error:\n"
+				<< on_error << "\n";
 			on.report().print(detail);
 			t.first = detail.str();
 		}
@@ -131,7 +162,8 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 
 void check(const tally& t) {
 	ostringstream os;
-	os << "inputs " << t.inputs << ", parsed " << t.found << ", lr0 runs "
+	os << "inputs " << t.inputs << ", parsed " << t.found << ", failed "
+		<< t.failed << ", lr0 runs "
 		<< t.runs << ", fallback items " << t.fallback
 		<< ", first difference " << t.first;
 	MESSAGE(os.str());
@@ -326,6 +358,49 @@ TEST_SUITE("lr0 states: the cases") {
 		check(t);
 	}
 
+	TEST_CASE("a group starts only where the item engine predicts it") {
+		tally t;
+		// the first set of the prefix group holds only 'u', so the item
+		// engine predicts it only before a 'u'
+		compare("start => t (' ' t)*.\n"
+			"t => (id & q) '\"' | id | (id & q) id.\n"
+			"id => ('a' | 'b' | 'u')+.\n"
+			"q => 'u'.\n", words("abu\" ", 4), t);
+		check(t);
+		CHECK(t.other_failures == 0);
+	}
+
+	TEST_CASE("a state with more than 32767 steps keeps each step index") {
+		// one state steps over each of 33000 code point terminals
+		vector<char32_t> cps;
+		for (char32_t c = 0x3400; c <= 0x4DBF; ++c) cps.push_back(c);
+		for (char32_t c = 0x4E00; c <= 0x9FFF; ++c) cps.push_back(c);
+		for (char32_t c = 0xAC00; cps.size() != 33000; ++c) cps.push_back(c);
+		ostringstream src;
+		src << "start => x+.\nx => ";
+		for (size_t i = 0; i != cps.size(); ++i)
+			src << (i ? " | " : "") << "'\\U" << hex << setw(8)
+				<< setfill('0') << uint32_t(cps[i]) << "'";
+		src << ".\n";
+		tally t;
+		compare<char32_t>(src.str(), { to_std_string(cps[32995]),
+			to_std_string(cps[100]) }, t);
+		check(t);
+		CHECK(t.found == t.inputs);
+	}
+
+	TEST_CASE("the waiters of a dead origin go") {
+		tally t;
+		// a line completes all rules that start inside it
+		string text;
+		for (size_t k = 0; k != 300; ++k) text += "ab aabb\n";
+		compare("start => line*.\n"
+			"line => w (' ' w)* '\\n'.\n"
+			"w => 'a' 'b' | 'a' w 'b'.\n", { text, "ab a\n" }, t);
+		check(t);
+		CHECK(t.dead > text.size());
+	}
+
 	TEST_CASE("a conjunct that completes another group at its origin") {
 		tally t;
 		compare("start => r.\n"
@@ -405,7 +480,29 @@ TEST_SUITE("lr0 states: the cases") {
 		check(t);
 	}
 
-	TEST_CASE("a stream and the forest path keep the item engine alone") {
+	TEST_CASE("a rejected input gives the error of the item engine") {
+		tally t;
+		const string list = "@use char class digit.\n"
+			"start => item (',' item)*.\n"
+			"item => digit+ | '(' start ')'.\n";
+		const vector<string> bad{ "", ",", "1,", "1,,2", "(1", "12)",
+			"(1,(2)", "a" };
+		compare(list, bad, t);
+		// without the first sets and the scan, the parse has no replay
+		compare(list, bad, t, "", false);
+		// a cycle of negations on one span
+		compare("start => a | 'q'.\na => d & ~b.\nb => d & ~a.\n"
+			"d => \"x\".\n", { "x", "q", "y" }, t);
+		// a conjunction that cannot start here still reaches the cycle of a
+		compare("start => d.\na => 'y' & ~(a) & ~('x').\n"
+			"d => a & 'x' a.\n", { "y", "x", "yx" }, t);
+		check(t);
+		CHECK(t.failed > 0);
+	}
+
+	TEST_CASE("a stream, binarize and the forest path keep the item engine "
+		"alone")
+	{
 		options_repository repo;
 		options_scope scope(repo);
 		nonterminals<char> nts;
@@ -422,6 +519,13 @@ TEST_SUITE("lr0 states: the cases") {
 		auto stream = p.parse(input);
 		CHECK(stream.found);
 		CHECK(counter(stream.report(), "lr0 runs") == 0);
+		parser<char>::options bo;
+		bo.binarize = true;
+		parser<char> bp(g, bo);
+		auto bin = bp.parse("aaa", 3, { .measure_counters = true,
+			.lr0_states = true });
+		CHECK(bin.found);
+		CHECK(counter(bin.report(), "lr0 runs") == 0);
 		REQUIRE(repo.set("tree-path", option_value(string("forest")))
 			.has_value());
 		auto forest = p.parse("aaa", 3);
