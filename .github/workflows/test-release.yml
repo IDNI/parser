@@ -18,6 +18,9 @@ permissions:
 
 env:
   TAU_STORE_REMOTE: ghcr.io/${{ github.repository }}
+  # Only a push to master writes the buildkit cache. Each other run reads it,
+  # so its large layers do not push the store caches out of the cache space.
+  BUILDKIT_CACHE_TO: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'on' || '' }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -108,14 +111,14 @@ jobs:
         run: |
           ./dev docker base --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-base \
-            --cache-to   type=gha,scope=parser-base,mode=min
+            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-base,mode=min}
 
       - name: Build deps stage
         run: |
           ./dev docker deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-base \
             --cache-from type=gha,scope=parser-deps \
-            --cache-to   type=gha,scope=parser-deps,mode=min
+            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-deps,mode=min}
 
       - name: Resolve and publish the store packages
         run: |
@@ -214,7 +217,7 @@ jobs:
         run: |
           ./dev docker deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-linux-arm64-deps \
-            --cache-to   type=gha,scope=parser-linux-arm64-deps,mode=min
+            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-linux-arm64-deps,mode=min}
 
       - name: Resolve and publish the store packages
         run: |
@@ -775,14 +778,14 @@ jobs:
           ./dev docker wasm-deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-deps \
             --cache-from type=gha,scope=parser-wasm-deps \
-            --cache-to   type=gha,scope=parser-wasm-deps,mode=min
+            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-deps,mode=min}
 
       - name: Build wasm-browser-deps stage
         run: |
           ./dev docker wasm-browser-deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-wasm-deps \
             --cache-from type=gha,scope=parser-wasm-browser-deps \
-            --cache-to   type=gha,scope=parser-wasm-browser-deps,mode=min
+            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-browser-deps,mode=min}
 
   # The wasm32-emscripten resolver: the wasm-publish stage it drives publishes
   # the FTXUI and unordered_dense packages. parser-wasm is produced after that
@@ -827,7 +830,7 @@ jobs:
             --secret id=gh_token,env=GH_TOKEN \
             --cache-from type=gha,scope=parser-wasm-deps \
             --cache-from type=gha,scope=parser-wasm-build \
-            --cache-to   type=gha,scope=parser-wasm-build,mode=min
+            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-build,mode=min}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
