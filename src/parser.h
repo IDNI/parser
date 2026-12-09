@@ -540,6 +540,7 @@ struct dynamic_context {
 template <typename C, typename T> struct grammar_inspector;
 template <typename C, typename T> class parser;
 template <typename C, typename T> struct lr0_recognizer;
+template <typename C, typename T> class inline_table;
 
 /// The regular nonterminals of a grammar and their expressions. The test
 /// covers the enabled productions reachable from one parse start.
@@ -2678,6 +2679,9 @@ private:
 	/// How the last call of parse_span_tree made its tree.
 	enum class span_build : std::uint8_t { parsed, direct, fallback };
 	span_build span_build_ = span_build::parsed;
+	/// The emitter builds have their own counter, so a test can see that a
+	/// direct span takes the emitter.
+	bool span_emitted_ = false;
 	/// parse_span with the direct build of the tree when the rules of the
 	/// start allow it.
 	result parse_span_tree(std::vector<T> span, size_t start,
@@ -2720,12 +2724,21 @@ private:
 	std::vector<direct_choice> direct_choices_ = {};
 	std::vector<size_t> direct_ends_ = {}, direct_scan_ = {},
 		direct_items_ = {};
+	/// A direct build tests the source productions of a class one time for
+	/// each character, not one time for each node.
+	struct direct_class {
+		std::vector<size_t> sources;
+		mutable ankerl::unordered_dense::map<T, std::pair<size_t, size_t>>
+			child = {};
+	};
+	std::vector<direct_class> direct_classes_ = {};
 	/// Appends the ends of the child l from s that fit in [s, b]. The last
 	/// child of a split ends at b only.
 	void direct_child_ends(const lit<C, T>& l, size_t s, size_t b,
 		bool last, std::vector<size_t>& ends);
-	/// The split of the conjunct c over [a, b] with the lowest child ends,
-	/// as pick_best_pack takes it. Two splits with equal ends are one pack.
+	/// Appends to pack the split of the conjunct c over [a, b] with the
+	/// lowest child ends, as pick_best_pack takes it. Two splits with
+	/// equal ends are one pack.
 	bool direct_split(const lits<C, T>& c, size_t a, size_t b,
 		std::vector<pnode>& pack);
 	/// The first-set check of first_can_match for a character that is not
@@ -2793,11 +2806,77 @@ private:
 	template <typename Packs>
 	void derived_class_packs(size_t nt, size_t pos, bool ad_allowed,
 		Packs& packs) const;
-	/// The pack of the node n in a direct build, from the DFA of the rules
-	/// in place of the chart. No pack sets direct_failed_.
-	void direct_packs(const pnode& n, value_packs& packs);
+	/// Appends the one pack of the node n in a direct build to out, from
+	/// the DFA of the rules in place of the chart. No pack sets
+	/// direct_failed_.
+	void direct_packs(const pnode& n, std::vector<pnode>& out);
+	/// One buffer holds the packs of all open nodes, so a node makes no
+	/// vector.
+	std::vector<pnode> direct_pool_ = {};
+	/// Takes the one pack of derived_class_packs into direct_pool_.
+	struct direct_pool_insert {
+		std::vector<pnode>& pool;
+		void insert(std::initializer_list<pnode> pack) {
+			for (const pnode& v : pack) pool.push_back(v);
+		}
+	};
+	/// Drops the packs of direct_pool_ from first on. A pnode has no
+	/// assignment, so resize and erase do not apply.
+	void direct_pool_drop(size_t first) {
+		while (direct_pool_.size() > first) direct_pool_.pop_back();
+	}
 	/// True for the node of an EBNF helper, which has no node of its own.
 	bool is_ebnf_helper(const pnode& n) const;
+	/// Each loop that builds the nodes of a build calls the same shaping
+	/// rules, so the rules have one copy.
+	struct node_shaper {
+		node_shaper(const parser& p, const shaping_options* s);
+		const parser& p;
+		const shaping_options* shaping;
+		// a tree path in to_inline is not local to one node
+		const bool shape;
+		inline_table<C, T> to_inline;
+		const size_t amb_id;
+		// a span parse stores each node at its position in the parent
+		// input, and its chart keeps the positions in the span
+		const size_t offset;
+		// each make reuses it, so a node makes no new vector
+		trefs made = {};
+		bool check_allowed(const pnode& n) const;
+		bool listed(const pnode& n) const;
+		// a second table, because the ids that a parse adds start at
+		// runtime_nt_base
+		std::vector<int8_t> ebnf_known = {}, ebnf_known_runtime = {};
+		bool is_ebnf(const pnode& n);
+		bool childless(const pnode& n) const;
+		bool inlines(const pnode& n);
+		bool trims_child(const pnode& parent, const pnode& c) const;
+		bool trims_terminals(const pnode& v) const;
+		static void without_terminals(trefs& ch);
+		tref drop_terminals(tref c);
+		tref node_at(const pnode& v, const tref* ch, size_t n) const;
+		tref node_at(const pnode& v, const trefs& ch) const {
+			return node_at(v, ch.data(), ch.size());
+		}
+		tref leaf_at(const pnode& v) const { return node_at(v, nullptr, 0); }
+		tref make(const pnode& v, const tref* ch, size_t n);
+		tref make(const pnode& v, const trefs& ch) {
+			return make(v, ch.data(), ch.size());
+		}
+	};
+	struct emit_entry {
+		pnode node;
+		size_t pack_first, pack_size, next_child;
+		// a helper or a node to inline has no node, so kids_owner takes its
+		// children. A helper is no tree parent for the trim of its children.
+		size_t kids_owner, tree_parent;
+		size_t kids_first;
+		bool flatten, inl;
+	};
+	std::vector<emit_entry> emit_stack_ = {};
+	trefs emit_kids_ = {};
+	/// A direct build has one pack for each node, so it needs no frames.
+	tref emit_direct(const pnode& root, node_shaper& sh);
 #ifdef DEBUG
 	template <typename CharU>
 	friend std::ostream& operator<<(std::ostream& os, lit<C, T>& l);

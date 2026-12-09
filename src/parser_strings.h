@@ -39,6 +39,7 @@ using id_t = idni::int_t;
 	X(regular_span_us,            "regular span parse microseconds") \
 	X(regular_span_direct,        "regular span direct builds") \
 	X(regular_span_direct_fallbacks, "regular span direct fallbacks") \
+	X(regular_span_emitted,       "regular span emitter builds") \
 	X(dynamic_grow_calls,         "dynamic grow calls") \
 	X(s_max_per_pos,              "s max per pos") \
 	X(t_size_peak,                "t size peak") \
