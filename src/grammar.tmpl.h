@@ -801,10 +801,19 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 	// the cycles depend on the guards, which a variant can change after
 	// the load, so negation_cycles() gives them and the load does not
 	set_enabled_productions(opt_.enabled_guards);
-	if (diag) for (const auto& [n, reason] : lookahead_rejects_) {
+	if (diag) diag->append(check_lookaheads().report());
+	//DBG(print_data(std::cout << "\n", "\t") << "\n\n";)
+}
+template <typename C, typename T>
+idni::diagnostics::result<void> grammar<C, T>::check_lookaheads() {
+	idni::diagnostics::result<void> r;
+	bool ok = true;
+	for (const auto& [n, reason] : lookahead_rejects_) {
+		if (!reported_lookahead_rejects_.insert(n).second) continue;
+		ok = false;
 		const lit<C, T>& a = G[lookahead_prods_.at(n).second]
 			.second[0][0];
-		diag->error(idni::diagnostics::code::invalid_argument,
+		r.report().error(idni::diagnostics::code::invalid_argument,
 			idni::parser_strings::messages::lookahead_argument,
 			{{ idni::parser_strings::label::name,
 				a.nt() && is_icase_literal(a.n())
@@ -812,7 +821,8 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 					: a.to_std_string(from_cstr<C>("null")) },
 			 { idni::parser_strings::label::value, reason }});
 	}
-	//DBG(print_data(std::cout << "\n", "\t") << "\n\n";)
+	if (!ok) return r;
+	return r.with_value();
 }
 template <typename C, typename T>
 void grammar<C, T>::find_lookaheads(idni::diagnostics::report* diag) {
@@ -875,6 +885,8 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  cc_source_prods_(std::move(o.cc_source_prods_)),
 	  lookahead_prods_(std::move(o.lookahead_prods_)),
 	  lookahead_rejects_(std::move(o.lookahead_rejects_)),
+	  long_lookaheads_(std::move(o.long_lookaheads_)),
+	  reported_lookahead_rejects_(std::move(o.reported_lookahead_rejects_)),
 	  dynamic_(std::move(o.dynamic_)),
 	  dynamic_idx_(std::move(o.dynamic_idx_)),
 	  pending_(std::move(o.pending_)), active_grow_(o.active_grow_),
@@ -1040,6 +1052,28 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	// ends here
 	check_negation_cycles();
 	regular_.clear();
+	check_long_lookaheads();
+}
+template <typename C, typename T>
+void grammar<C, T>::check_long_lookaheads() {
+	for (auto it = long_lookaheads_.begin(); it != long_lookaheads_.end();) {
+		const auto [n, r] = *it;
+		const lit<C, T> from = nt(r);
+		const regular_info<T>& ri = regular(from);
+		std::string reason;
+		if (!ri.is_regular(r)) {
+			auto f = ri.reasons.find(r);
+			reason = f != ri.reasons.end() ? f->second : "not regular";
+		} else if (const auto& fixed = regular_dfa_rules(from);
+			r >= fixed.size() || !fixed[r])
+				reason = "a rule that it uses has a complement";
+		if (reason.empty()) { ++it; continue; }
+		lookahead_rejects_[n] = std::move(reason);
+		if (n < nt_kinds_.size())
+			nt_kinds_[n] = static_cast<uint8_t>((nt_kinds_[n]
+				& ~long_lookahead_kind) | rejected_lookahead_kind);
+		it = long_lookaheads_.erase(it);
+	}
 }
 template <typename C, typename T>
 void grammar<C, T>::derive_char_classes(bool on) {
@@ -1114,16 +1148,25 @@ void grammar<C, T>::apply_lookaheads() {
 	// a write of char-classes replaces cc_fns, so the classes come back here
 	for (const auto& [n, src] : lookahead_prods_)
 		cc_fns.lookaheads[n] = src.first;
-	lookahead_rejects_.clear();
+	lookahead_rejects_.clear(), long_lookaheads_.clear();
 	cc_walk w;
 	for (const auto& [n, src] : lookahead_prods_) {
 		const lit<C, T>& a = G[src.second].second[0][0];
 		std::optional<cc_expr<T>> e;
 		const char* reason = nullptr;
 		if (a.nt()) {
-			e = single_char_rule(a.n(), w);
-			if (!e) {
-				auto it = w.reason.find(a.n());
+			const size_t r = a.n();
+			const bool ahead = src.first == lookahead::ahead
+				|| src.first == lookahead::not_ahead;
+			e = single_char_rule(r, w);
+			// check_long_lookaheads() runs the regular test of r later
+			if (!e && ahead && nullables.contains(r))
+				lookahead_rejects_[n] = "nullable rule";
+			else if (!e && ahead && !lookahead_prods_.contains(r)
+				&& !cc_fns.is_eof_fn(r) && !cc_excluded_nts_.count(r))
+					long_lookaheads_[n] = r;
+			else if (!e) {
+				auto it = w.reason.find(r);
 				lookahead_rejects_[n] = it != w.reason.end()
 					? it->second : std::string("rejected");
 			}
@@ -1808,6 +1851,8 @@ uint8_t grammar<C, T>::nt_kinds(size_t n) const {
 	// a nonterminal added after the last rebuild, or a rebuild under way
 	return static_cast<uint8_t>((cc_fns.is_fn(n) ? cc_kind : 0)
 		| (cc_fns.is_lookahead_fn(n) ? lookahead_kind : 0)
+		| (long_lookaheads_.contains(n) ? long_lookahead_kind : 0)
+		| (lookahead_rejects_.contains(n) ? rejected_lookahead_kind : 0)
 		| (cc_fns.is_eof_fn(n) ? eof_kind : 0));
 }
 template <typename C, typename T>
@@ -1819,6 +1864,9 @@ void grammar<C, T>::compute_nt_kinds() {
 	};
 	for (const auto& [n, fn] : cc_fns.fns) mark(n, cc_kind);
 	for (const auto& [n, k] : cc_fns.lookaheads) mark(n, lookahead_kind);
+	for (const auto& [n, r] : long_lookaheads_) mark(n, long_lookahead_kind);
+	for (const auto& [n, why] : lookahead_rejects_)
+		mark(n, rejected_lookahead_kind);
 	mark(cc_fns.eof_fn, eof_kind);
 	nt_kinds_ = std::move(kinds);
 }

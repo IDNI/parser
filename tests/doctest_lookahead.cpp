@@ -8,6 +8,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "parser.h"
+#include "grammar_inspector.h"
 #include "testing.h"
 
 #include <map>
@@ -268,12 +269,14 @@ TEST_CASE("a recursion over a lookahead is a nullable recursion") {
 	CHECK(found);
 }
 
-TEST_CASE("an argument that does not match one character is an error") {
-	for (const string arg : { "\"ab\"", "null", "eof", "two", "dyn" }) {
+TEST_CASE("an argument that is no character and no regular rule is an error") {
+	for (const string arg : { "null", "eof", "dyn", "opt", "nest", "inner" }) {
 		auto L = load(
 			"@use char class any, eof.\n"
 			"@dynamic dyn.\n"
-			"two => \"ab\".\n"
+			"opt => 'a' | null.\n"
+			"nest => '(' nest ')' | 'x'.\n"
+			"inner => 'a' !>\"bc\".\n"
 			"start => 'x' !>" + arg + " any.\n");
 		CHECK_MESSAGE(has(L.report,
 			parser_strings::messages::lookahead_argument), arg);
@@ -871,6 +874,228 @@ TEST_CASE("a lookbehind on a stream input") {
 		if (!ok) CHECK_MESSAGE(has(r.parse_error.to_str(),
 			"previous is"), in);
 	}
+}
+
+// The SPARQL tokenizer takes the longest token, so `<` is no operator where
+// an IRI starts.
+const string iri_grammar =
+	"@use char classes alpha, alnum, digit, space.\n"
+	"start    => _ expr _.\n"
+	"expr     => rel (_ \"&&\" _ rel)*.\n"
+	"rel      => primary [_ rel_op _ primary].\n"
+	"rel_op   => rel_lt | rel_gt.\n"
+	"rel_lt   => '<' !>iri_rest.\n"
+	"rel_gt   => '>'.\n"
+	"primary  => var | iriref | num.\n"
+	"var      => '?' alpha+.\n"
+	"num      => digit+.\n"
+	"iriref   => '<' iri_rest.\n"
+	"iri_rest => iri_char* '>'.\n"
+	"iri_char => alnum | '?' | '&' | ':' | '/' | '#' | '.' | '_'.\n"
+	"_        => space*.\n";
+
+const vector<pair<string, bool>> iri_inputs = {
+	{ "?x<?y", true }, { "?x < ?a && ?b > ?y", true },
+	{ "<a:b> < ?y", true }, { "?x<<a>", true },
+	{ "?x<?a&&?b>?y", false }, { "?x<?a>", false } };
+
+template <typename R>
+bool has_no_dfa_error(const R& r) {
+	ostringstream os;
+	r.report().print(os);
+	return !has(os.str(), parser_strings::messages::long_lookahead_no_dfa);
+}
+
+// The LR(0) recognizer and the item engine give the same verdict.
+bool parses_both(grammar<char>& g, const string& in) {
+	const bool lr0 = parses(g, in);
+	auto o = default_parser_options<char, char>();
+	o.parse_opts.lr0_states = false;
+	parser<char> p(g, o);
+	auto r = p.parse(in.data(), in.size(), o.parse_opts);
+	CHECK_MESSAGE(r.found == lr0, in);
+	CHECK_MESSAGE(has_no_dfa_error(r), in);
+	return lr0;
+}
+
+TEST_CASE("a negative lookahead with a regular rule stops an operator") {
+	auto L = load(iri_grammar);
+	INFO(L.report);
+	REQUIRE(L.g.has_value());
+	for (const auto& [in, ok] : iri_inputs)
+		CHECK_MESSAGE(parses_both(*L.g, in) == ok, in);
+}
+
+TEST_CASE("a long lookahead with the regular scan off or its rule excepted") {
+	for (const string head : { "@regular off.\n",
+		"@regular except iri_rest.\n" })
+	{
+		auto L = load(head + iri_grammar);
+		INFO(L.report);
+		REQUIRE(L.g.has_value());
+		for (const auto& [in, ok] : iri_inputs) {
+			const string name = head + in;
+			CHECK_MESSAGE(parses_both(*L.g, in) == ok, name);
+		}
+	}
+}
+
+TEST_CASE("a negative lookahead with a regular rule at the end of the input") {
+	for (const string arg : { "bc", "\"bc\"" }) {
+		auto L = load("@use char class any.\n"
+			"start => 'a' !>" + arg + " any*.\n"
+			"bc => 'b' 'c'.\n");
+		INFO(L.report);
+		REQUIRE(L.g.has_value());
+		for (const auto& [in, ok] : vector<pair<string, bool>>{
+			{ "a", true }, { "ab", true }, { "abd", true },
+			{ "abc", false }, { "abcd", false } })
+		{
+			const string name = arg + " " + in;
+			CHECK_MESSAGE(parses_both(*L.g, in) == ok, name);
+		}
+	}
+}
+
+TEST_CASE("a positive lookahead with a regular rule") {
+	auto L = load("@use char class any.\n"
+		"start => 'a' >bc any*.\n"
+		"bc => 'b' 'c'+.\n");
+	INFO(L.report);
+	REQUIRE(L.g.has_value());
+	for (const auto& [in, ok] : vector<pair<string, bool>>{
+		{ "abc", true }, { "abcc", true }, { "abcd", true },
+		{ "a", false }, { "ab", false }, { "abd", false } })
+			CHECK_MESSAGE(parses_both(*L.g, in) == ok, in);
+}
+
+TEST_CASE("a long lookahead decides the empty span of a conjunct") {
+	auto L = load("@use char class any.\n"
+		"start => 'a' e any*.\n"
+		"e => x & !>bc.\n"
+		"x => null.\n"
+		"bc => 'b' 'c'.\n");
+	INFO(L.report);
+	REQUIRE(L.g.has_value());
+	CHECK(parses_both(*L.g, "abd"));
+	CHECK_FALSE(parses_both(*L.g, "abc"));
+}
+
+TEST_CASE("a long lookahead on a stream input") {
+	auto L = load(iri_grammar);
+	REQUIRE(L.g.has_value());
+	for (const auto& [in, ok] : iri_inputs) {
+		parser<char> p(*L.g);
+		istringstream is(in);
+		auto r = p.parse(is);
+		CHECK_MESSAGE(r.found == ok, in);
+		CHECK_MESSAGE(has_no_dfa_error(r), in);
+	}
+}
+
+TEST_CASE("a long lookbehind is an error") {
+	auto L = load("@use char class any.\n"
+		"start => any <bc any.\n"
+		"bc => 'b' 'c'.\n");
+	CHECK_FALSE(L.g.has_value());
+	CHECK(has(L.report, parser_strings::messages::lookahead_argument));
+}
+
+TEST_CASE("an argument that uses a rule with negations only is an error") {
+	auto L = load("@use char class any.\n"
+		"start => 'x' !>cmp any*.\n"
+		"cmp => 'a' neg.\n"
+		"neg => ~\"ab\".\n");
+	CHECK_FALSE(L.g.has_value());
+	CHECK(has(L.report, parser_strings::messages::lookahead_argument));
+	CHECK_MESSAGE(has(L.report, "a rule that it uses has a complement"),
+		L.report);
+}
+
+template <typename R>
+bool report_has(const R& r, string_view part) {
+	ostringstream os;
+	r.report().print(os);
+	return has(os.str(), part);
+}
+
+// The item engine, the LR(0) recognizer, a stream and matches() all fail,
+// and the report names the cause.
+void check_failed(grammar<char>& g, const string& in, string_view message) {
+	for (bool lr0 : { true, false }) for (bool dead : { false, true }) {
+		auto o = default_parser_options<char, char>();
+		o.parse_opts.lr0_states = lr0;
+		o.parse_opts.stop_at_dead = dead;
+		parser<char> p(g, o);
+		const string name = in + (lr0 ? ", lr0" : ", items")
+			+ (dead ? ", stop-at-dead" : "");
+		auto r = p.parse(in.data(), in.size(), o.parse_opts);
+		CHECK_MESSAGE(!r.found, name);
+		CHECK_MESSAGE(report_has(r, message), name);
+		istringstream is(in);
+		auto s = p.parse(is);
+		CHECK_MESSAGE(!s.found, name);
+		CHECK_MESSAGE(report_has(s, message), name);
+		CHECK_MESSAGE(!p.matches(in.data(), in.size(), o.parse_opts), name);
+	}
+}
+
+const string guard_grammar =
+	"@use char class any.\n"
+	"start => 'a' !>bc any*.\n"
+	"bc => 'b' 'c'.\n"
+	"bc[g] => 'b' bc 'c'.\n";
+
+TEST_CASE("a guard that makes a long argument not regular fails the parse") {
+	auto L = load(guard_grammar);
+	INFO(L.report);
+	REQUIRE(L.g.has_value());
+	CHECK(parses_both(*L.g, "abd"));
+	CHECK_FALSE(parses_both(*L.g, "abcd"));
+	L.g->productions_enable("g");
+	check_failed(*L.g, "abcd", parser_strings::messages::lookahead_rejected);
+	check_failed(*L.g, "abd", parser_strings::messages::lookahead_rejected);
+	L.g->productions_disable("g");
+	CHECK(parses_both(*L.g, "abd"));
+	CHECK_FALSE(parses_both(*L.g, "abcd"));
+}
+
+TEST_CASE("an @enable of the file that rejects an argument is a load error") {
+	auto L = load("@enable g.\n" + guard_grammar);
+	CHECK_FALSE(L.g.has_value());
+	CHECK_MESSAGE(has(L.report, parser_strings::messages::lookahead_argument),
+		L.report);
+}
+
+TEST_CASE("a guard that makes a one-character argument longer fails the parse") {
+	auto L = load("@use char class any.\n"
+		"start => any <w 'x' any*.\n"
+		"w => 'b'.\n"
+		"w[g] => 'b' 'c'.\n");
+	INFO(L.report);
+	REQUIRE(L.g.has_value());
+	CHECK(parses_both(*L.g, "bx"));
+	CHECK_FALSE(parses_both(*L.g, "ax"));
+	L.g->productions_enable("g");
+	check_failed(*L.g, "bx", parser_strings::messages::lookahead_rejected);
+}
+
+TEST_CASE("a walk with no DFA match fails the parse") {
+	// the second alternative accepts, so only the failure flag rejects
+	auto L = load("@use char class any.\n"
+		"start => 'a' !>bc any* | 'a' any*.\n"
+		"bc => 'b' 'c'.\n"
+		"nest => '(' nest ')' | 'x'.\n");
+	INFO(L.report);
+	REQUIRE(L.g.has_value());
+	CHECK(parses_both(*L.g, "abd"));
+	const auto& looks = grammar_inspector<char, char>(*L.g).cc_fns().lookaheads;
+	REQUIRE(looks.size() == 1);
+	auto nest = L.nts->find("nest");
+	REQUIRE(nest);
+	grammar_inspector<char, char>::set_long_lookahead_argument(*L.g,
+		looks.begin()->first, *nest);
+	check_failed(*L.g, "abd", parser_strings::messages::long_lookahead_no_dfa);
 }
 
 }
