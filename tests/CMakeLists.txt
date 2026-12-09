@@ -128,6 +128,7 @@ set(DOCTESTS
 	graph
 	hashing
 	hash_lt
+	regular
 	input
 	json
 	xml

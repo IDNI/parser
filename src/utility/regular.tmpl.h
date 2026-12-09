@@ -1,0 +1,682 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+#include <algorithm>
+#include <map>
+
+#include "hashing.h"
+#include "regular.h"
+
+namespace idni::regular {
+
+// ---- char_set ---------------------------------------------------------------
+
+inline char_set char_set::of(code c) { return range(c, c); }
+
+inline char_set char_set::range(code lo, code hi) {
+	char_set s;
+	if (lo <= hi) s.ranges.push_back({ lo, hi });
+	return s;
+}
+
+inline char_set char_set::at_edge() {
+	char_set s;
+	s.edge = true;
+	return s;
+}
+
+inline char_set& char_set::add(code lo, code hi) {
+	*this = unite(range(lo, hi));
+	return *this;
+}
+
+inline bool char_set::contains(symbol s) const {
+	if (s == regular::edge) return edge;
+	auto it = std::upper_bound(ranges.begin(), ranges.end(), s,
+		[](symbol v, const std::pair<code, code>& r) { return v < r.first; });
+	return it != ranges.begin() && s <= std::prev(it)->second;
+}
+
+inline bool char_set::none() const { return ranges.empty() && !edge; }
+
+inline bool char_set::full(code max) const {
+	return ranges.size() == 1 && ranges[0].first == 0
+		&& ranges[0].second == max;
+}
+
+inline char_set char_set::unite(const char_set& o) const {
+	std::vector<std::pair<code, code>> all(ranges);
+	all.insert(all.end(), o.ranges.begin(), o.ranges.end());
+	std::sort(all.begin(), all.end());
+	char_set r;
+	r.edge = edge || o.edge;
+	for (const auto& [lo, hi] : all) {
+		// adjacent intervals merge, so equal sets have equal ranges
+		if (!r.ranges.empty() && (lo <= r.ranges.back().second
+				|| lo - 1 == r.ranges.back().second))
+			r.ranges.back().second = std::max(r.ranges.back().second, hi);
+		else r.ranges.push_back({ lo, hi });
+	}
+	return r;
+}
+
+inline char_set char_set::intersect(const char_set& o) const {
+	char_set r;
+	r.edge = edge && o.edge;
+	size_t i = 0, j = 0;
+	while (i < ranges.size() && j < o.ranges.size()) {
+		code lo = std::max(ranges[i].first, o.ranges[j].first);
+		code hi = std::min(ranges[i].second, o.ranges[j].second);
+		if (lo <= hi) r.ranges.push_back({ lo, hi });
+		if (ranges[i].second < o.ranges[j].second) ++i;
+		else ++j;
+	}
+	return r;
+}
+
+inline char_set char_set::complement(code max) const {
+	char_set r;
+	r.edge = !edge;
+	code next = 0;
+	bool open = true;
+	for (const auto& [lo, hi] : ranges) {
+		if (lo > next) r.ranges.push_back({ next, lo - 1 });
+		if (hi == max) { open = false; break; }
+		next = hi + 1;
+	}
+	if (open && next <= max) r.ranges.push_back({ next, max });
+	return r;
+}
+
+inline std::uint64_t char_set_hash::operator()(const char_set& s) const {
+	std::uint64_t h = portable_hash(s.ranges);
+	hash_combine(h, s.edge);
+	return h;
+}
+
+// ---- node -------------------------------------------------------------------
+
+inline std::uint64_t node_hash::operator()(const node& n) const {
+	std::uint64_t h = portable_hash(n.args);
+	hash_combine(h, n.k, n.set);
+	return h;
+}
+
+inline bool node_eq::operator()(const node& a, const node& b) const {
+	return a.k == b.k && a.set == b.set && a.args == b.args;
+}
+
+// ---- store ------------------------------------------------------------------
+
+template <typename C>
+store<C>::store() {
+	empty_ = make(kind::empty, 0, {});
+	eps_ = make(kind::eps, 0, {});
+	all_ = make(kind::neg, 0, { empty_ });
+	any_ = set(char_set::range(0, max_code));
+}
+
+template <typename C>
+expr store<C>::make(kind k, std::uint32_t set, std::vector<expr> args) {
+	node n{ k, set, std::move(args), false, false, false };
+	// children exist before their parent, so the attributes need no walk
+	for (expr a : n.args)
+		n.look = n.look || nodes_[a].look,
+		n.back = n.back || nodes_[a].back;
+	switch (k) {
+	case kind::empty: case kind::set: break;
+	case kind::eps: case kind::star: n.null = true; break;
+	case kind::ahead: n.look = true; break;
+	case kind::behind: n.look = n.back = true; break;
+	case kind::cat:
+		n.null = nodes_[n.args[0]].null && nodes_[n.args[1]].null;
+		break;
+	case kind::alt:
+		for (expr a : n.args) n.null = n.null || nodes_[a].null;
+		break;
+	case kind::conj:
+		n.null = true;
+		for (expr a : n.args) n.null = n.null && nodes_[a].null;
+		break;
+	case kind::neg: n.null = !nodes_[n.args[0]].null; break;
+	}
+	if (auto it = ids_.find(n); it != ids_.end()) return it->second;
+	expr id = static_cast<expr>(nodes_.size());
+	ids_.emplace(n, id);
+	nodes_.push_back(std::move(n));
+	return id;
+}
+
+template <typename C>
+std::uint32_t store<C>::intern_set(char_set s) {
+	auto [it, fresh] = set_ids_.try_emplace(s,
+		static_cast<std::uint32_t>(sets_.size()));
+	if (fresh) sets_.push_back(std::move(s));
+	return it->second;
+}
+
+template <typename C>
+expr store<C>::set(char_set s) {
+	s.edge = false;
+	if (s.none()) return empty_;
+	return make(kind::set, intern_set(std::move(s)), {});
+}
+
+template <typename C>
+expr store<C>::chars(code lo, code hi) { return set(char_set::range(lo, hi)); }
+
+template <typename C>
+expr store<C>::ahead(char_set s) {
+	if (s.none()) return empty_;
+	if (s.edge && s.full(max_code)) return eps_;
+	return make(kind::ahead, intern_set(std::move(s)), {});
+}
+
+template <typename C>
+expr store<C>::behind(char_set s) {
+	if (s.none()) return empty_;
+	if (s.edge && s.full(max_code)) return eps_;
+	return make(kind::behind, intern_set(std::move(s)), {});
+}
+
+template <typename C>
+expr store<C>::cat(expr a, expr b) {
+	if (a == empty_ || b == empty_) return empty_;
+	if (a == eps_) return b;
+	if (b == eps_) return a;
+	if (a == all_ && b == all_) return all_;
+	// (x y) b is x (y b), so a chain stays right-nested
+	std::vector<expr> chain;
+	while (nodes_[a].k == kind::cat)
+		chain.push_back(nodes_[a].args[0]), a = nodes_[a].args[1];
+	chain.push_back(a);
+	expr r = b;
+	for (size_t i = chain.size(); i-- > 0; )
+		r = make(kind::cat, 0, { chain[i], r });
+	return r;
+}
+
+template <typename C>
+expr store<C>::seq(const std::vector<expr>& xs) {
+	expr r = eps_;
+	for (size_t i = xs.size(); i-- > 0; ) r = cat(xs[i], r);
+	return r;
+}
+
+template <typename C>
+expr store<C>::word(std::basic_string_view<C> w) {
+	expr r = eps_;
+	for (size_t i = w.size(); i-- > 0; )
+		r = cat(set(char_set::of(to_code(w[i]))), r);
+	return r;
+}
+
+template <typename C>
+expr store<C>::alt(std::vector<expr> xs) { return nary(kind::alt, std::move(xs)); }
+
+template <typename C>
+expr store<C>::conj(std::vector<expr> xs) { return nary(kind::conj, std::move(xs)); }
+
+template <typename C>
+expr store<C>::neg(expr a) {
+	if (nodes_[a].k == kind::neg) return nodes_[a].args[0];
+	return make(kind::neg, 0, { a });
+}
+
+template <typename C>
+expr store<C>::star(expr a) {
+	if (a == empty_ || a == eps_) return eps_;
+	if (nodes_[a].k == kind::star) return a;
+	if (a == any_ || a == all_) return all_;
+	return make(kind::star, 0, { a });
+}
+
+template <typename C>
+expr store<C>::opt(expr a) { return alt({ a, eps_ }); }
+
+template <typename C>
+expr store<C>::nary(kind k, std::vector<expr> xs) {
+	const bool is_alt = k == kind::alt;
+	// the unit of the operation is dropped, its zero absorbs the rest
+	const expr unit = is_alt ? empty_ : all_, zero = is_alt ? all_ : empty_;
+	std::vector<expr> f;
+	char_set sets = is_alt ? char_set{} : char_set::range(0, max_code);
+	bool has_set = false;
+	for (size_t i = 0; i < xs.size(); ++i) {
+		const expr x = xs[i];
+		const node& n = nodes_[x];
+		if (n.k == k) {
+			for (expr y : n.args) xs.push_back(y);
+			continue;
+		}
+		if (x == unit) continue;
+		if (x == zero) return zero;
+		if (n.k == kind::set) {
+			sets = is_alt ? sets.unite(sets_[n.set])
+				: sets.intersect(sets_[n.set]);
+			has_set = true;
+			continue;
+		}
+		f.push_back(x);
+	}
+	if (has_set) {
+		expr s = set(std::move(sets));
+		if (s != empty_) f.push_back(s);
+		else if (!is_alt) return empty_;
+	}
+	std::sort(f.begin(), f.end());
+	f.erase(std::unique(f.begin(), f.end()), f.end());
+	for (expr x : f)
+		if (nodes_[x].k == kind::neg && std::binary_search(
+				f.begin(), f.end(), nodes_[x].args[0]))
+			return zero;
+	if (f.empty()) return unit;
+	if (f.size() == 1) return f[0];
+	return make(k, 0, std::move(f));
+}
+
+template <typename C>
+bool store<C>::nullable(expr r, symbol prev, symbol next) {
+	if (!nodes_[r].look) return nodes_[r].null;
+	if (++null_gen_ == 0)
+		std::fill(null_stamp_.begin(), null_stamp_.end(), 0), null_gen_ = 1;
+	null_stamp_.resize(nodes_.size(), 0);
+	null_val_.resize(nodes_.size(), 0);
+	auto value = [&](expr x) -> bool {
+		return nodes_[x].look ? null_val_[x] : nodes_[x].null;
+	};
+	// post-order over the nodes that hold a lookaround
+	null_stack_.assign(1, r);
+	while (!null_stack_.empty()) {
+		const expr x = null_stack_.back();
+		if (null_stamp_[x] == null_gen_) { null_stack_.pop_back(); continue; }
+		const node& n = nodes_[x];
+		bool ready = true;
+		for (expr a : n.args)
+			if (nodes_[a].look && null_stamp_[a] != null_gen_)
+				null_stack_.push_back(a), ready = false;
+		if (!ready) continue;
+		null_stack_.pop_back();
+		bool v = false;
+		switch (n.k) {
+		case kind::empty: case kind::set: break;
+		case kind::eps: case kind::star: v = true; break;
+		case kind::ahead: v = sets_[n.set].contains(next); break;
+		case kind::behind: v = sets_[n.set].contains(prev); break;
+		case kind::cat: v = value(n.args[0]) && value(n.args[1]); break;
+		case kind::alt:
+			for (expr a : n.args) v = v || value(a);
+			break;
+		case kind::conj:
+			v = true;
+			for (expr a : n.args) v = v && value(a);
+			break;
+		case kind::neg: v = !value(n.args[0]); break;
+		}
+		null_stamp_[x] = null_gen_;
+		null_val_[x] = v;
+	}
+	return null_val_[r];
+}
+
+template <typename C>
+expr store<C>::deriv(expr r, symbol prev, code c) {
+	if (++der_gen_ == 0)
+		std::fill(der_stamp_.begin(), der_stamp_.end(), 0), der_gen_ = 1;
+	// the nodes made below are never derived in this call
+	der_stamp_.resize(nodes_.size(), 0);
+	der_val_.resize(nodes_.size(), 0);
+	auto done = [&](expr x, expr d) { der_stamp_[x] = der_gen_, der_val_[x] = d; };
+	// post-order: a node opens first and closes when its operands are done
+	der_stack_.assign(1, { r, false });
+	while (!der_stack_.empty()) {
+		const auto [x, opened] = der_stack_.back();
+		if (der_stamp_[x] == der_gen_) { der_stack_.pop_back(); continue; }
+		const kind k = nodes_[x].k;
+		if (!opened) {
+			der_stack_.back().second = true;
+			switch (k) {
+			case kind::empty: case kind::eps:
+			case kind::ahead: case kind::behind:
+				done(x, empty_), der_stack_.pop_back();
+				break;
+			case kind::set:
+				done(x, sets_[nodes_[x].set].contains(c) ? eps_ : empty_);
+				der_stack_.pop_back();
+				break;
+			case kind::cat: {
+				const expr a = nodes_[x].args[0], b = nodes_[x].args[1];
+				der_stack_.push_back({ a, false });
+				if (nullable(a, prev, c)) der_stack_.push_back({ b, false });
+				break;
+			}
+			default:
+				for (expr a : nodes_[x].args)
+					der_stack_.push_back({ a, false });
+			}
+			continue;
+		}
+		der_stack_.pop_back();
+		expr d = empty_;
+		switch (k) {
+		case kind::cat: {
+			const expr a = nodes_[x].args[0], b = nodes_[x].args[1];
+			d = cat(der_val_[a], b);
+			if (nullable(a, prev, c)) d = alt({ d, der_val_[b] });
+			break;
+		}
+		case kind::star: d = cat(der_val_[nodes_[x].args[0]], x); break;
+		case kind::neg: d = neg(der_val_[nodes_[x].args[0]]); break;
+		case kind::alt: case kind::conj: {
+			std::vector<expr> ds;
+			for (expr a : nodes_[x].args) ds.push_back(der_val_[a]);
+			d = k == kind::alt ? alt(std::move(ds)) : conj(std::move(ds));
+			break;
+		}
+		default: break;
+		}
+		done(x, d);
+	}
+	return der_val_[r];
+}
+
+template <typename C>
+void store<C>::sets_of(expr r, std::vector<std::uint32_t>& all,
+	std::vector<std::uint32_t>& behind) const
+{
+	std::vector<bool> seen(nodes_.size(), false);
+	std::vector<expr> st{ r };
+	seen[r] = true;
+	while (!st.empty()) {
+		const node& n = nodes_[st.back()];
+		st.pop_back();
+		if (n.k == kind::set || n.k == kind::ahead || n.k == kind::behind)
+			all.push_back(n.set);
+		if (n.k == kind::behind) behind.push_back(n.set);
+		for (expr a : n.args)
+			if (!seen[a]) seen[a] = true, st.push_back(a);
+	}
+	for (auto* v : { &all, &behind }) {
+		std::sort(v->begin(), v->end());
+		v->erase(std::unique(v->begin(), v->end()), v->end());
+	}
+}
+
+template <typename C>
+dfa<C>& store<C>::automaton(expr r) {
+	auto& d = dfas_[r];
+	if (!d) d = std::make_unique<dfa<C>>(*this, r);
+	return *d;
+}
+
+template <typename C>
+std::size_t store<C>::count(expr r) const {
+	std::vector<bool> seen(nodes_.size(), false);
+	std::vector<expr> st{ r };
+	seen[r] = true;
+	std::size_t n = 0;
+	while (!st.empty()) {
+		const node& x = nodes_[st.back()];
+		st.pop_back(), ++n;
+		for (expr a : x.args)
+			if (!seen[a]) seen[a] = true, st.push_back(a);
+	}
+	return n;
+}
+
+inline void show_code(std::string& out, code c) {
+	static const char* hex = "0123456789abcdef";
+	if (c >= 0x20 && c < 0x7f && c != '\\' && c != ']' && c != '['
+		&& c != '-' && c != '^' && c != '\'' && c != '"')
+			out += static_cast<char>(c);
+	else if (c <= 0xff) out += "\\x", out += hex[c >> 4], out += hex[c & 15];
+	else {
+		out += "\\u{";
+		bool lead = true;
+		for (int sh = 28; sh >= 0; sh -= 4) {
+			const code d = (c >> sh) & 15;
+			if (lead && d == 0 && sh) continue;
+			lead = false, out += hex[d];
+		}
+		out += '}';
+	}
+}
+
+inline void show_set(std::string& out, const char_set& s) {
+	out += '[';
+	for (const auto& [lo, hi] : s.ranges) {
+		show_code(out, lo);
+		if (hi != lo) out += '-', show_code(out, hi);
+	}
+	out += ']';
+	if (s.edge) out += s.ranges.empty() ? "eof" : "|eof";
+}
+
+template <typename C>
+std::string store<C>::show(expr r, std::size_t max) const {
+	std::string out;
+	// a frame is a node and the number of its operands written so far
+	std::vector<std::pair<expr, std::size_t>> st{ { r, 0 } };
+	while (!st.empty() && out.size() < max) {
+		auto& [x, i] = st.back();
+		const node& n = nodes_[x];
+		const bool nary = n.k == kind::cat || n.k == kind::alt
+			|| n.k == kind::conj;
+		if (i == 0) switch (n.k) {
+			case kind::empty: out += "empty"; break;
+			case kind::eps: out += "eps"; break;
+			case kind::set: show_set(out, sets_[n.set]); break;
+			case kind::ahead: out += '>', show_set(out, sets_[n.set]);
+				break;
+			case kind::behind: out += '<', show_set(out, sets_[n.set]);
+				break;
+			case kind::neg: out += x == all_ ? "all" : "~"; break;
+			default: if (nary) out += '(';
+		}
+		if (x == all_ || i == n.args.size()) {
+			if (nary) out += ')';
+			else if (n.k == kind::star) out += '*';
+			st.pop_back();
+			continue;
+		}
+		if (i > 0) out += n.k == kind::cat ? " "
+			: n.k == kind::alt ? " | " : " & ";
+		const expr a = n.args[i++];
+		st.push_back({ a, 0 });
+	}
+	if (!st.empty()) out += " ...";
+	return out;
+}
+
+// ---- dfa --------------------------------------------------------------------
+
+template <typename C>
+dfa<C>::dfa(store<C>& rs, expr root) : rs_(rs), root_(root) {
+	std::vector<std::uint32_t> sets, behind;
+	rs_.sets_of(root_, sets, behind);
+	if constexpr (sizeof(C) == 1) {
+		nclass_ = 256;
+		rep_.resize(256);
+		for (code c = 0; c != 256; ++c) rep_[c] = c;
+	} else {
+		// the minterms: the intervals between all bounds of the sets,
+		// grouped by the sets that hold them
+		std::vector<code> cuts{ 0 };
+		for (auto id : sets)
+			for (const auto& [lo, hi] : rs_.set_of(id).ranges) {
+				cuts.push_back(lo);
+				if (hi != store<C>::max_code) cuts.push_back(hi + 1);
+			}
+		std::sort(cuts.begin(), cuts.end());
+		cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+		const size_t words = (sets.size() + 63) / 64;
+		std::vector<std::uint64_t> sig(cuts.size() * words, 0);
+		for (size_t j = 0; j != sets.size(); ++j)
+			for (const auto& [lo, hi] : rs_.set_of(sets[j]).ranges) {
+				auto first = std::lower_bound(cuts.begin(), cuts.end(), lo);
+				auto last = std::upper_bound(first, cuts.end(), hi);
+				for (auto i = static_cast<size_t>(first - cuts.begin());
+						i != static_cast<size_t>(last - cuts.begin()); ++i)
+					sig[i * words + j / 64] |= std::uint64_t(1) << (j % 64);
+			}
+		std::map<std::vector<std::uint64_t>, std::uint32_t> minterm;
+		for (size_t i = 0; i != cuts.size(); ++i) {
+			std::vector<std::uint64_t> key(
+				sig.begin() + static_cast<std::ptrdiff_t>(i * words),
+				sig.begin() + static_cast<std::ptrdiff_t>((i + 1) * words));
+			auto [it, fresh] = minterm.try_emplace(std::move(key), nclass_);
+			if (fresh) rep_.push_back(cuts[i]), ++nclass_;
+			if (bound_class_.empty() || bound_class_.back() != it->second)
+				bounds_.push_back(cuts[i]),
+				bound_class_.push_back(it->second);
+		}
+		for (code c = 0; c != 128; ++c) {
+			auto it = std::upper_bound(bounds_.begin(), bounds_.end(), c);
+			ascii_[c] = bound_class_[static_cast<size_t>(
+				it - bounds_.begin()) - 1];
+		}
+	}
+	// the previous character matters only through the lookbehind sets
+	std::map<std::vector<bool>, std::uint32_t> sigs;
+	for (std::uint32_t c = 0; c <= nclass_; ++c) {
+		std::vector<bool> key;
+		for (auto id : behind) key.push_back(rs_.set_of(id).contains(
+			rep_symbol(c)));
+		prev_sig_.push_back(sigs.try_emplace(std::move(key),
+			static_cast<std::uint32_t>(sigs.size())).first->second);
+	}
+	starts_.assign(nclass_ + 1, -1);
+	dead_ = get(rs_.empty_set(), nclass_);
+}
+
+template <typename C>
+symbol dfa<C>::rep_symbol(std::uint32_t c) const {
+	return c == nclass_ ? edge : rep_[c];
+}
+
+template <typename C>
+std::uint32_t dfa<C>::class_of(C ch) const {
+	const code c = store<C>::to_code(ch);
+	if constexpr (sizeof(C) == 1) return c;
+	else {
+		if (c < 128) return ascii_[c];
+		auto it = std::upper_bound(bounds_.begin(), bounds_.end(), c);
+		return bound_class_[static_cast<size_t>(it - bounds_.begin()) - 1];
+	}
+}
+
+template <typename C>
+typename dfa<C>::state_id dfa<C>::get(expr r, std::uint32_t pclass) {
+	const std::uint32_t prev = rs_[r].back ? prev_sig_[pclass] : 0;
+	const std::uint64_t key = std::uint64_t(r) << 32 | prev;
+	auto [it, fresh] = index_.try_emplace(key,
+		static_cast<state_id>(states_.size()));
+	if (fresh) {
+		states_.push_back({ r, prev, rep_symbol(pclass) });
+		next_.resize(next_.size() + stride(), -1);
+		acc_.resize(acc_.size() + stride() + 1, 2);
+	}
+	return it->second;
+}
+
+template <typename C>
+typename dfa<C>::state_id dfa<C>::start(std::uint32_t pclass) {
+	auto& s = starts_[pclass];
+	if (s < 0) s = get(root_, pclass);
+	return s;
+}
+
+template <typename C>
+typename dfa<C>::state_id dfa<C>::step(state_id s, std::uint32_t c) {
+	const state st = states_[static_cast<size_t>(s)];
+	++derivs_;
+	const state_id t = get(rs_.deriv(st.r, st.prep, rep_[c]), c);
+	next_[static_cast<size_t>(s) * stride() + c] = t;
+	return t;
+}
+
+// an entry of acc_ is 0 or 1 when known, 2 when not computed
+template <typename C>
+std::uint8_t dfa<C>::accepts(state_id s, std::uint32_t c) {
+	const state& st = states_[static_cast<size_t>(s)];
+	const std::uint8_t a = rs_.nullable(st.r, st.prep, rep_symbol(c)) ? 1 : 0;
+	acc_[static_cast<size_t>(s) * (stride() + 1) + c] = a;
+	return a;
+}
+
+template <typename C>
+template <typename F>
+void dfa<C>::scan(std::uint32_t pclass, std::basic_string_view<C> in,
+	std::size_t start, F&& on_end)
+{
+	const std::uint32_t at_edge = nclass_;
+	const state_id dead = dead_;
+	const size_t n = stride();
+	state_id s = starts_[pclass];
+	if (s < 0) s = this->start(pclass);
+	for (size_t e = start; ; ++e) {
+		if (s == dead) return;
+		const std::uint32_t c = e < in.size() ? class_of(in[e]) : at_edge;
+		const size_t i = static_cast<size_t>(s);
+		std::uint8_t a = acc_[i * (n + 1) + c];
+		if (a > 1) a = accepts(s, c);
+		if (a) on_end(e);
+		if (e == in.size()) return;
+		const state_id t = next_[i * n + c];
+		s = t < 0 ? step(s, c) : t;
+	}
+}
+
+template <typename C>
+template <typename F>
+void dfa<C>::ends(std::optional<C> prev, std::basic_string_view<C> rest,
+	F&& on_end)
+{
+	scan(prev ? class_of(*prev) : nclass_, rest, 0, std::forward<F>(on_end));
+}
+
+template <typename C>
+template <typename F>
+void dfa<C>::ends(std::basic_string_view<C> in, std::size_t start, F&& on_end)
+{
+	scan(start ? class_of(in[start - 1]) : nclass_, in, start,
+		std::forward<F>(on_end));
+}
+
+template <typename C>
+std::optional<std::size_t> dfa<C>::longest(std::basic_string_view<C> in,
+	std::size_t start)
+{
+	std::optional<std::size_t> r;
+	ends(in, start, [&](std::size_t e) { r = e; });
+	return r;
+}
+
+template <typename C>
+std::size_t dfa<C>::complete() {
+	std::vector<state_id> todo;
+	for (std::uint32_t p = 0; p <= nclass_; ++p) todo.push_back(start(p));
+	std::vector<bool> done;
+	while (!todo.empty()) {
+		const state_id s = todo.back();
+		todo.pop_back();
+		const size_t i = static_cast<size_t>(s);
+		if (done.size() <= i) done.resize(i + 1, false);
+		if (done[i]) continue;
+		done[i] = true;
+		for (std::uint32_t c = 0; c != nclass_; ++c) {
+			const state_id t = next_[i * stride() + c];
+			todo.push_back(t < 0 ? step(s, c) : t);
+		}
+	}
+	return states_.size();
+}
+
+template <typename C>
+std::size_t dfa<C>::memory() const {
+	return states_.size() * (sizeof(state) + 16) + next_.size()
+		* sizeof(state_id) + acc_.size() + rep_.size() * sizeof(code)
+		+ bounds_.size() * (sizeof(code) + sizeof(std::uint32_t));
+}
+
+} // namespace idni::regular
