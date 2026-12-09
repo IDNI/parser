@@ -203,7 +203,7 @@ TEST_SUITE("regular grammar: the test") {
 		auto& ri = L.g->regular();
 		CHECK(ri.predicted.size() == 1);
 		CHECK(ri.predicted.contains(id(L, "w")));
-		CHECK(ri.rules.size() == 4);
+		CHECK(ri.reachable.size() == 4);
 	}
 
 	TEST_CASE("a rule that the start does not reach") {
@@ -211,8 +211,12 @@ TEST_SUITE("regular grammar: the test") {
 			"other => w ';'.\n"
 			"w => 'b'+.\n");
 		REQUIRE(L.g.has_value());
-		CHECK(L.g->regular().rules.contains(id(L, "other")));
-		CHECK(is_regular(L, "w"));
+		// each parse start has its own test
+		CHECK_FALSE(L.g->regular().reachable.contains(id(L, "other")));
+		CHECK_FALSE(is_regular(L, "w"));
+		auto& from_other = L.g->regular(L.g->nt(id(L, "other")));
+		CHECK(from_other.reachable.contains(id(L, "other")));
+		CHECK(from_other.is_regular(id(L, "w")));
 	}
 }
 
