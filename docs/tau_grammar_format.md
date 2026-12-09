@@ -536,3 +536,32 @@ Usage:
 ```
 
 The `tgf` command `regular` shows the result of the test for a grammar (see [tgf tool](tgf_tool.md#regular)).
+
+
+#### `@escape`
+
+This directive selects the escape profile of the terminals of the file.
+The profile decodes each escape in a string terminal, in a character terminal and in each end of a range.
+It does not change the escapes of a directive argument, and it does not change a terminal such as `0x41`.
+With no `@escape`, the profile is `tgf`.
+
+| Name | Allowed escapes |
+|---|---|
+| `tgf` | `\a \b \f \n \r \t \v \\ \/`, the quote of the terminal, `\xH`, `\xHH`, `\uHHHH`, `\UHHHHHHHH` |
+| `json` | `\b \f \n \r \t \\ \/`, the quote of the terminal, `\uHHHH` with UTF-16 surrogate pairs (RFC 8259) |
+| `c_like` | the same escapes as `tgf` |
+| `csv` | no backslash escape |
+
+The quote of a string terminal is `\"`, and the quote of a character terminal is `\'`.
+An escape that the profile does not allow is an error, and the load gives no grammar.
+A name that is not in the table is an error.
+
+The whole file uses one profile, and the last `@escape` of the file wins. The place of `@escape` in the file does not change the result.
+A file that `@use` loads starts with the profile `tgf`. The `@escape` of one file does not change the profile of another file.
+
+Usage:
+```
+@escape json.
+line_end => "\r\n" | '\n'.
+smile    => "\uD83D\uDE00".
+```
