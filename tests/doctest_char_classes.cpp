@@ -18,6 +18,7 @@
 #include "tgf/parser_gen.h"
 #ifdef PROJECT_SOURCE_DIR
 #include "fixtures/range_test_parser.generated.h"
+#include "fixtures/xid_test_parser.generated.h"
 #endif
 
 #include <filesystem>
@@ -1273,6 +1274,77 @@ TEST_CASE("a Unicode class and a plain class swap their names") {
 	CHECK_FALSE(parses<char32_t>(p, "ux"));
 }
 
+TEST_CASE("the XID classes follow DerivedCoreProperties for char32_t") {
+	namespace uc = charclasses::unicode;
+	CHECK(uc::isxid_start<char32_t>(U'A'));
+	CHECK(uc::isxid_continue<char32_t>(U'A'));
+	CHECK_FALSE(uc::isxid_start<char32_t>(U'_'));
+	CHECK(uc::isxid_continue<char32_t>(U'_'));
+	CHECK_FALSE(uc::isxid_start<char32_t>(0x00B7));
+	CHECK(uc::isxid_continue<char32_t>(0x00B7));
+	// U+037A has ID_Start, but no XID_Start.
+	CHECK_FALSE(uc::isxid_start<char32_t>(0x037A));
+	CHECK(uc::isxid_start<char32_t>(0x4E00));
+	CHECK(uc::isxid_start<char32_t>(0xA014));
+	CHECK(uc::isxid_continue(0x0300u));
+	CHECK(uc::isxid_continue(0x036Fu));
+	CHECK_FALSE(uc::isxid_start(0x036Fu));
+	CHECK_FALSE(uc::isxid_continue<char32_t>(0x110000));
+}
+
+TEST_CASE("the XID classes of char answer only for ASCII") {
+	namespace uc = charclasses::unicode;
+	for (int c = 0; c < 0x80; ++c) {
+		CAPTURE(c);
+		const auto ch = static_cast<char>(c);
+		CHECK(uc::isxid_start<char>(ch)
+			== uc::isxid_start<char32_t>(static_cast<char32_t>(c)));
+		CHECK(uc::isxid_continue<char>(ch)
+			== uc::isxid_continue<char32_t>(static_cast<char32_t>(c)));
+	}
+	CHECK_FALSE(uc::isxid_start<char>(static_cast<char>(0xC3)));
+	CHECK_FALSE(uc::isxid_continue<char>(static_cast<char>(0xB7)));
+}
+
+// An identifier list, with the cases that each XID grammar must give.
+static const char* xid_grammar =
+	"@use char class unicode_xid_start, unicode_xid_continue.\n"
+	"start => id (' ' id)*.\n"
+	"id    => unicode_xid_start unicode_xid_continue*.\n";
+
+static const vector<pair<string, bool>> xid_cases = {
+	{ "abc", true }, { "a_1 Z9", true }, { "\u4E00\u00B7", true },
+	{ "\uA014\u0300\u036F", true }, { "a\u00B7b", true },
+	{ "_a", false }, { "1a", false }, { "\u00B7a", false },
+	{ "\u037A", false }, { "a\u037A", false }, { "a-b", false } };
+
+template <typename P>
+static void check_xid_cases(P& p) {
+	for (const auto& [in, ok] : xid_cases) {
+		CAPTURE(in);
+		CHECK(p.parse(in.data(), in.size()).found == ok);
+	}
+}
+
+TEST_CASE("a grammar uses unicode_xid_start and unicode_xid_continue") {
+	loaded32 L = load_tgf32(xid_grammar);
+	REQUIRE(L.g.has_value());
+	parser<char, char32_t> p(*L.g, default_parser_options<char, char32_t>());
+	for (const auto& [in, ok] : xid_cases) {
+		CAPTURE(in);
+		CHECK(parses<char32_t>(p, in) == ok);
+	}
+}
+
+TEST_CASE("a char grammar with the XID classes takes ASCII identifiers") {
+	loaded L = load_tgf(xid_grammar);
+	REQUIRE(L.g.has_value());
+	parser<char> p(*L, default_parser_options<char, char>());
+	CHECK(parses<char>(p, "abc a_1 Z9"));
+	CHECK_FALSE(parses<char>(p, "_a"));
+	CHECK_FALSE(parses<char>(p, "a\u00B7b"));
+}
+
 // ---------------------------------------------------------------------------
 // code point ranges
 // ---------------------------------------------------------------------------
@@ -1551,6 +1623,34 @@ TEST_CASE("the generated parser of a range grammar takes the same text") {
 		0x1F600, 0x10FFFF);
 }
 
+TEST_CASE("the generated parser of the XID fixture is up to date") {
+	namespace fs = std::filesystem;
+	loaded32 L = load_tgf32(read_source("tests/fixtures/xid.tgf"));
+	REQUIRE(L.g.has_value());
+	parser_gen_options gopt;
+	gopt.output_dir = fs::temp_directory_path().string() + "/";
+	gopt.output = "xid_test_parser.generated.h";
+	gopt.name = "xid_test_parser";
+	gopt.utf8 = true;
+	REQUIRE(generate_parser_cpp<char, char32_t>("xid.tgf", *L.g, gopt)
+		.has_value());
+	ifstream in(gopt.output_dir + gopt.output);
+	REQUIRE(in.is_open());
+	ostringstream ss;
+	ss << in.rdbuf();
+	in.close();
+	fs::remove(gopt.output_dir + gopt.output);
+	const string text = ss.str();
+	CHECK(text.find("\"unicode_xid_start\"") != string::npos);
+	CHECK(text.find("\"unicode_xid_continue\"") != string::npos);
+	CHECK(text == read_source(
+		"tests/fixtures/xid_test_parser.generated.h"));
+}
+
+TEST_CASE("the generated parser takes the XID identifiers") {
+	check_xid_cases(xid_test_parser::instance());
+}
+
 #endif // PROJECT_SOURCE_DIR
 
 // The kind table copies the class maps, so both must agree on every
@@ -1657,7 +1757,8 @@ static const vector<string> predefined_names = {
 	"lower", "printable", "punct", "space", "upper", "xdigit",
 	"unicode_alnum", "unicode_alpha", "unicode_blank", "unicode_cntrl",
 	"unicode_digit", "unicode_graph", "unicode_lower", "unicode_printable",
-	"unicode_punct", "unicode_space", "unicode_upper", "unicode_xdigit" };
+	"unicode_punct", "unicode_space", "unicode_upper", "unicode_xdigit",
+	"unicode_xid_start", "unicode_xid_continue" };
 
 template <typename T>
 static charclasses::code_ranges walk_class(const char_class_fn<T>& fn,

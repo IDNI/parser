@@ -18,6 +18,7 @@
 #else
 #error "TAU_PARSER_UNICODE_VERSION must be 170000 or 160000"
 #endif
+#include "unicode_properties.h"
 
 namespace idni::charclasses {
 
@@ -90,6 +91,9 @@ template<> inline bool ispunct<char>(char c) { return charclasses::ispunct<char>
 template<> inline bool isspace<char>(char c) { return charclasses::isspace<char>(c); }
 template<> inline bool isupper<char>(char c) { return charclasses::isupper<char>(c); }
 template<> inline bool isxdigit<char>(char c){ return charclasses::isxdigit<char>(c);}
+// A char is no code point above U+007F, as in the other char classes.
+template<> inline bool isxid_start<char>(char c) { return charclasses::isascii(c) && is_xid_start(code_point(c)); }
+template<> inline bool isxid_continue<char>(char c) { return charclasses::isascii(c) && is_xid_continue(code_point(c)); }
 
 template<> inline bool isalnum<char32_t>(char32_t cp) { return char_props(cp) & UC_ALNUM; }
 template<> inline bool isalpha<char32_t>(char32_t cp) { return char_props(cp) & UC_ALPHA; }
@@ -103,6 +107,8 @@ template<> inline bool ispunct<char32_t>(char32_t cp) { return char_props(cp) & 
 template<> inline bool isspace<char32_t>(char32_t cp) { return char_props(cp) & UC_SPACE; }
 template<> inline bool isupper<char32_t>(char32_t cp) { return char_props(cp) & UC_UPPER; }
 template<> inline bool isxdigit<char32_t>(char32_t cp){ return char_props(cp) & UC_XDIGIT;}
+template<> inline bool isxid_start<char32_t>(char32_t cp) { return is_xid_start(cp); }
+template<> inline bool isxid_continue<char32_t>(char32_t cp) { return is_xid_continue(cp); }
 
 template <typename C> bool isalnum(C c) { return isalnum<char32_t>(code_point(c)); }
 template <typename C> bool isalpha(C c) { return isalpha<char32_t>(code_point(c)); }
@@ -116,6 +122,8 @@ template <typename C> bool ispunct(C c) { return ispunct<char32_t>(code_point(c)
 template <typename C> bool isspace(C c) { return isspace<char32_t>(code_point(c)); }
 template <typename C> bool isupper(C c) { return isupper<char32_t>(code_point(c)); }
 template <typename C> bool isxdigit(C c) { return isxdigit<char32_t>(code_point(c)); }
+template <typename C> bool isxid_start(C c) { return isxid_start<char32_t>(code_point(c)); }
+template <typename C> bool isxid_continue(C c) { return isxid_continue<char32_t>(code_point(c)); }
 
 } // idni::charclasses::unicode namespace
 
@@ -134,20 +142,21 @@ void walk_ranges(code_ranges& r, bool (*fn)(C), char32_t lo, char32_t hi) {
 	}
 }
 
-// char_props() reads one row of stage2 for each block of 256 code points,
-// so two blocks with the same row give the same runs.
-template <typename C>
-void table_ranges(code_ranges& r, bool (*fn)(C), char32_t top) {
-	constexpr size_t blocks = sizeof(stage1) / sizeof(stage1[0]);
+// A two-stage table reads one row for each block of 256 code points, so
+// two blocks with the same row in @p stage give the same runs.
+template <typename C, size_t blocks>
+void table_ranges(code_ranges& r, bool (*fn)(C),
+	const uint16_t (&stage)[blocks], char32_t top)
+{
 	size_t rows = 0;
 	for (size_t b = 0; b != blocks; ++b)
-		rows = std::max<size_t>(rows, stage1[b] + 1u);
+		rows = std::max<size_t>(rows, stage[b] + 1u);
 	std::vector<std::vector<std::pair<char32_t, char32_t>>> runs(rows);
 	std::vector<bool> known(rows, false);
 	for (size_t b = 0; b != blocks; ++b) {
 		const char32_t base = static_cast<char32_t>(b << 8);
 		if (base > top) break;
-		const uint16_t row = stage1[b];
+		const uint16_t row = stage[b];
 		if (!known[row]) {
 			code_ranges own;
 			walk_ranges(own, fn, base, base + 0xFF);
@@ -193,7 +202,10 @@ code_ranges class_ranges(bool (*fn)(C), range_form form, char32_t top) {
 		detail::walk_ranges(r, fn, 0, std::min<char32_t>(top, 0x7F));
 		break;
 	case range_form::unicode_table:
-		detail::table_ranges(r, fn, top);
+		detail::table_ranges(r, fn, stage1, top);
+		break;
+	case range_form::property_table:
+		detail::table_ranges(r, fn, unicode::tables::props_stage1, top);
 		break;
 	}
 	return r;

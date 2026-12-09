@@ -279,7 +279,8 @@ bool node_to_inline(const typename parser<C, T>::pnode& n,
 				"unicode_alnum", "unicode_alpha", "unicode_blank",
 				"unicode_cntrl", "unicode_digit", "unicode_graph",
 				"unicode_lower", "unicode_printable", "unicode_punct",
-				"unicode_space", "unicode_upper", "unicode_xdigit"
+				"unicode_space", "unicode_upper", "unicode_xdigit",
+				"unicode_xid_start", "unicode_xid_continue"
 		};
 		return std::find(list.begin(), list.end(), name) != list.end();
 	};

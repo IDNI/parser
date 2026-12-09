@@ -1,0 +1,8 @@
+# Identifiers of the classes XID_Start and XID_Continue. Make the parser:
+# cd tests/fixtures && tgf xid.tgf gen --char-type char --terminal-type char32_t
+#   --utf8 --name xid_test_parser --output xid_test_parser.generated.h
+
+@use char class unicode_xid_start, unicode_xid_continue.
+
+start => id (' ' id)*.
+id    => unicode_xid_start unicode_xid_continue*.
