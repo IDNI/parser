@@ -2243,9 +2243,8 @@ bool parser<C, T>::error::at_eof() const {
 template <typename C, typename T>
 std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 	if (ctxt.size() == 0) return "";
-	std::stringstream ss;
 	// A partial text must not become the report of a syntax error.
-	ss.exceptions(std::ios::badbit);
+	string_out ss;
 	bool eof = at_eof();
 	if (!eof && !invalid_input) {
 		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>)
@@ -2356,8 +2355,7 @@ template <typename C, typename T>
 std::string parser<C, T>::lit_text(const lit<C, T>& l) const {
 	if (l.nt() && g.is_lookahead_fn(l.n())) return g.lookaround_form(l.n());
 	if (l.nt() && g.is_icase_literal(l.n())) return g.icase_form(l.n());
-	std::stringstream ss;
-	ss.exceptions(std::ios::badbit);
+	string_out ss;
 	ss << l;
 	return ss.str();
 }
@@ -2371,8 +2369,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 	DBG(assert(!pack_chart_);)
 	error err;
 	auto& in = *in_;
-	std::stringstream es;
-	es.exceptions(std::ios::badbit);
+	string_out es;
 	// A byte literal of the grammar can hold any byte, as the input can.
 	auto field = [](std::string s) {
 		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {

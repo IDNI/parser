@@ -28,6 +28,7 @@
 
 #include "defs.h"
 #include "utility/memory_map.h"
+#include "utility/string_out.h"
 #include "utility/characters.h"
 #include "utility/charclasses.h"
 #include "utility/terminal_traits.h"
