@@ -545,7 +545,9 @@ void parser<C, T>::reset_indexes() {
 		reset(parked_next_), reset(fromS),
 		reset(waiting_), reset(live_count), reset(live_items),
 		reset(gcready), reset(sorted_citem), reset(rsorted_citem),
-		reset(complete_memo), reset(dyn_child_span), reset(S);
+		reset(complete_memo), reset(dyn_child_span), reset(S),
+		reset(predictions_by_first), reset(rest_fits_),
+		reset(regular_done_), reset(long_looks_);
 	{
 		const std::decay_t<decltype(packed_)> empty;
 		packed_ = empty;

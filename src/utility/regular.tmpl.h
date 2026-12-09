@@ -109,6 +109,17 @@ inline bool node_eq::operator()(const node& a, const node& b) const {
 	return a.k == b.k && a.set == b.set && a.args == b.args;
 }
 
+// The table holds the new element and the index gets it last. A throw of the
+// index insert removes the element, so each element has an index entry.
+template <typename V, typename F>
+void index_last(V& table, F&& insert) {
+#ifdef __cpp_exceptions
+	try { insert(); } catch (...) { table.pop_back(); throw; }
+#else
+	insert();
+#endif
+}
+
 // ---- store ------------------------------------------------------------------
 
 template <typename C>
@@ -144,18 +155,19 @@ expr store<C>::make(kind k, std::uint32_t set, std::vector<expr> args) {
 	case kind::neg: n.null = !nodes_[n.args[0]].null; break;
 	}
 	if (auto it = ids_.find(n); it != ids_.end()) return it->second;
-	expr id = static_cast<expr>(nodes_.size());
-	ids_.emplace(n, id);
-	nodes_.push_back(std::move(n));
+	const expr id = static_cast<expr>(nodes_.size());
+	nodes_.push_back(n);
+	index_last(nodes_, [&] { ids_.emplace(std::move(n), id); });
 	return id;
 }
 
 template <typename C>
 std::uint32_t store<C>::intern_set(char_set s) {
-	auto [it, fresh] = set_ids_.try_emplace(s,
-		static_cast<std::uint32_t>(sets_.size()));
-	if (fresh) sets_.push_back(std::move(s));
-	return it->second;
+	if (auto it = set_ids_.find(s); it != set_ids_.end()) return it->second;
+	const auto id = static_cast<std::uint32_t>(sets_.size());
+	sets_.push_back(s);
+	index_last(sets_, [&] { set_ids_.emplace(std::move(s), id); });
+	return id;
 }
 
 template <typename C>
@@ -572,14 +584,14 @@ template <typename C>
 typename dfa<C>::state_id dfa<C>::get(expr r, std::uint32_t pclass) {
 	const std::uint32_t prev = rs_[r].back ? prev_sig_[pclass] : 0;
 	const std::uint64_t key = std::uint64_t(r) << 32 | prev;
-	auto [it, fresh] = index_.try_emplace(key,
-		static_cast<state_id>(states_.size()));
-	if (fresh) {
-		states_.push_back({ r, prev, rep_symbol(pclass) });
-		next_.resize(next_.size() + stride(), -1);
-		acc_.resize(acc_.size() + stride() + 1, 2);
-	}
-	return it->second;
+	if (auto it = index_.find(key); it != index_.end()) return it->second;
+	// A table that is longer than the states is harmless.
+	const auto id = static_cast<state_id>(states_.size());
+	next_.resize((states_.size() + 1) * stride(), -1);
+	acc_.resize((states_.size() + 1) * (stride() + 1), 2);
+	states_.push_back({ r, prev, rep_symbol(pclass) });
+	index_last(states_, [&] { index_.emplace(key, id); });
+	return id;
 }
 
 template <typename C>
