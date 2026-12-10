@@ -1,0 +1,8 @@
+# A chain of ambiguous positions: each 'x' parses as B or as C, so an
+# input of n characters has 2^n trees.
+@disable disambiguation.
+
+start => P start | P.
+P     => B | C.
+B     => 'x'.
+C     => 'x'.

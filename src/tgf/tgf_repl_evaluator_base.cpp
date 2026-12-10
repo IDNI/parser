@@ -2,6 +2,7 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 #include <algorithm>
+#include <cstdint>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -255,7 +256,9 @@ static void render_data_parse(const cmd_result& r, std::ostream& os,
 		double n = amb | jtt::member(tp::trees) | jtt::number;
 		// The text printer stays silent for an unambiguous parse.
 		if (n > 1) {
-			os << "# n trees: " << static_cast<long long>(n)
+			const uint64_t count = n >= 0x1p64 ? SIZE_MAX
+				: static_cast<uint64_t>(n);
+			os << "# n trees: " << count
 				<< "\n# ambiguous nodes:\n";
 			if (auto nodes = amb | jtt::member(tp::nodes);
 					nodes.is(json_parser::arr))

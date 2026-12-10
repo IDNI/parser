@@ -916,12 +916,17 @@ typename parser<C, T>::result::nodes_and_edges
 
 template <typename C, typename T>
 bool parser<C, T>::result::inline_grammar_transformations(pgraph& g) {
+	return inline_nodes(g, grammar_transformation_nts());
+}
+
+template <typename C, typename T>
+std::set<size_t> parser<C, T>::result::grammar_transformation_nts() const {
 	static const std::set<std::basic_string<C>> prefixes = {
 		from_cstr<C>("__E_"), // ebnf prefix
 		from_cstr<C>("__B_")  // binarization prefix
 		//from_cstr<C>("__N_")  // negation prefix
 	};
-	return inline_nodes(g, get_nts_by_prefixes(prefixes));
+	return get_nts_by_prefixes(prefixes);
 }
 
 template <typename C, typename T>
@@ -955,8 +960,11 @@ bool parser<C, T>::result::inline_nodes(pgraph& g,
 	const std::set<size_t>& nts_to_inline)
 {
 	//collect all nodes for replacement
+	// replace_nodes() replaces only the nodes that are keys of g
 	pnodes s;
-	for (auto& kv : f->g) {
+	MC(inline_scan_steps = 0;)
+	for (auto& kv : g) {
+		MC(++inline_scan_steps;)
 		const lit<C, T>& l = kv.first->first;
 		if (l.nt() && nts_to_inline.find(l.n()) != nts_to_inline.end())
 		{
