@@ -322,6 +322,10 @@ struct ws_upgrade : ws_upgrade_linger,
 	// over TLS: the records of one step, and the part that the socket took
 	std::string sealed;
 	size_t sealed_at = 0;
+	// the frame header and the rest of the message of a refused origin
+	std::string refusal_head;
+	std::optional<beast::buffers_suffix<std::array<ba::const_buffer, 2>>>
+		refusal_rest;
 	std::optional<beast::websocket::stream<Stream>> ws;
 	// true while the upgrade counts toward max_pending
 	bool counted = true;
@@ -337,12 +341,13 @@ struct ws_upgrade : ws_upgrade_linger,
 	void start();
 	void on_read(error_code ec);
 	void answer(http::status status, std::string_view text);
-	void write_answer();
 	bool write_answer_step(error_code& ec);
 	bool seal_answer_piece(error_code& ec);
+	bool write_refusal_step(error_code& ec);
 	template <typename SealNext>
 	bool write_sealed(tcp::socket& s, error_code& ec, SealNext seal_next);
 	void on_answer_written(error_code ec);
+	void on_refusal_written(error_code ec);
 	void drain_after_close_notify();
 	void drain();
 	void end_linger() override;
@@ -1379,6 +1384,39 @@ void ws_upgrade<Stream>::on_read(error_code ec) {
 	upgrade();
 }
 
+// A pending overlapped send that the close cancels resets the connection on
+// Windows, and the client loses the part that it did not read. So the steps
+// go to the socket buffer, and the loop waits for room with no send pending.
+template <typename Step, typename Done>
+void write_without_pending_send(tcp::socket& s, Step step, Done done) {
+	for (;;) {
+		error_code ec;
+		const bool finished = step(ec);
+		if (ec == ba::error::would_block || ec == ba::error::try_again) {
+			s.async_wait(tcp::socket::wait_write,
+				[&s, step, done](error_code w) mutable {
+					if (w) return done(w);
+					write_without_pending_send(s, std::move(step),
+						std::move(done));
+				});
+			return;
+		}
+		if (ec || finished) return done(ec);
+	}
+}
+
+// The header of one final, unmasked text frame, as a server sends it.
+std::string text_frame_header(uint64_t size) {
+	std::string head{ '\x81' };
+	int length_bytes = 0;
+	if (size < 126) head += static_cast<char>(size);
+	else if (size <= 0xffff) head += '\x7e', length_bytes = 2;
+	else head += '\x7f', length_bytes = 8;
+	for (int i = length_bytes - 1; i >= 0; --i)
+		head += static_cast<char>((size >> (8 * i)) & 0xff);
+	return head;
+}
+
 template <typename Stream>
 void ws_upgrade<Stream>::answer(http::status status, std::string_view text) {
 	res.version(req.version());
@@ -1404,28 +1442,9 @@ void ws_upgrade<Stream>::answer(http::status status, std::string_view text) {
 	error_code e;
 	beast::get_lowest_layer(sock).non_blocking(true, e);
 	if (e) return on_answer_written(e);
-	write_answer();
-}
-
-// A pending overlapped send that the close cancels resets the connection on
-// Windows, and the client loses the part that it did not read. So the steps
-// go to the socket buffer, and the loop waits for room with no send pending.
-template <typename Stream>
-void ws_upgrade<Stream>::write_answer() {
-	error_code ec;
-	while (!write_answer_step(ec)) {
-		if (ec == ba::error::would_block || ec == ba::error::try_again) {
-			auto self = this->shared_from_this();
-			beast::get_lowest_layer(sock).async_wait(tcp::socket::wait_write,
-				[self](error_code w) {
-					if (w) return self->on_answer_written(w);
-					self->write_answer();
-				});
-			return;
-		}
-		if (ec) break;
-	}
-	on_answer_written(ec);
+	write_without_pending_send(beast::get_lowest_layer(sock),
+		[self](error_code& ec) { return self->write_answer_step(ec); },
+		[self](error_code ec) { self->on_answer_written(ec); });
 }
 
 // One step of the answer. Gives true when the whole answer is written.
@@ -1649,9 +1668,57 @@ void ws_upgrade<Stream>::send_refusal() {
 	timer.async_wait([self](error_code ec) {
 		if (!ec) self->end_linger();
 	});
-	ws->async_write(ba::buffer(*srv->opt.origin_refusal_message),
-		[self](error_code ec, size_t) {
-			if (ec || self->srv->stopping) return self->end_linger();
+	// The frame goes out with the loop of the HTTP answer, not with
+	// ws->async_write, so the close at the time limit resets nothing.
+	auto& s = beast::get_lowest_layer(*ws);
+	error_code e;
+	s.non_blocking(true, e);
+	if (e) return end_linger();
+	const std::string& text = *srv->opt.origin_refusal_message;
+	refusal_head = text_frame_header(text.size());
+	refusal_rest.emplace(std::array<ba::const_buffer, 2>{
+		ba::buffer(refusal_head), ba::buffer(text) });
+	write_without_pending_send(s,
+		[self](error_code& ec) { return self->write_refusal_step(ec); },
+		[self](error_code ec) { self->on_refusal_written(ec); });
+}
+
+// One step of the frame of a refused origin. Over TLS, the frame goes
+// through the TLS engine of the websocket, as the answer does.
+template <typename Stream>
+bool ws_upgrade<Stream>::write_refusal_step(error_code& ec) {
+	auto& s = beast::get_lowest_layer(*ws);
+	auto& rest = *refusal_rest;
+	if constexpr (is_tls_v<Stream>)
+		return write_sealed(s, ec, [&](error_code& e) {
+			if (beast::buffer_bytes(rest) == 0) return false;
+			const auto piece = beast::buffers_prefix(answer_write_step, rest);
+			size_t taken = 0;
+			for (auto b : beast::buffers_range_ref(piece)) {
+				seal(ws->next_layer(), b, sealed, e);
+				if (e) return true;
+				taken += b.size();
+			}
+			rest.consume(taken);
+			return true;
+		});
+	else {
+		const size_t n = s.write_some(
+			beast::buffers_prefix(answer_write_step, rest), ec);
+		rest.consume(n);
+		return beast::buffer_bytes(rest) == 0;
+	}
+}
+
+// After a wait for room, the small close frame goes to the socket buffer at
+// once, so its write is not pending at the close of the time limit either.
+template <typename Stream>
+void ws_upgrade<Stream>::on_refusal_written(error_code ec) {
+	if (ec || srv->stopping) return end_linger();
+	auto self = this->shared_from_this();
+	beast::get_lowest_layer(*ws).async_wait(tcp::socket::wait_write,
+		[self](error_code w) {
+			if (w || self->srv->stopping) return self->end_linger();
 			self->ws->async_close(
 				beast::websocket::close_code::policy_error,
 				[self](error_code) { self->end_linger(); });
