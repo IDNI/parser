@@ -182,6 +182,10 @@ mark in `tests/CMakeLists.txt`, and it builds no example. Part 1 holds each
 other test. The tests of a part have the label `part1` or `part2`. The cl
 test jobs on Windows use this split.
 
+`TAU_PARSER_MSVC_TESTS_O1` (default `ON`, cl and clang-cl only) builds the
+test programs with `/O1` in place of `/O2`. The library and
+`bench_enhancements` keep `/O2`. Another compiler ignores the option.
+
 Hidden building blocks (`_build-tests`, `_build-packages`, `_build-all`, …) are
 composed by the public presets above; see [`CMakePresets.json`](../CMakePresets.json).
 

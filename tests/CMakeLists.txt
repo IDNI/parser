@@ -1,3 +1,14 @@
+# The optimizer takes most of the compile time of a test source, so cl and
+# clang-cl build the test programs with /O1. The flags of the build type of
+# this folder give no level, so no /O2 overrides /O1 with a D9025 warning.
+set(_tau_parser_library_options "${TAU_PARSER_COMPILE_OPTIONS}")
+if(MSVC AND TAU_PARSER_MSVC_TESTS_O1)
+	string(REGEX REPLACE "/O[12x]( |$)" "" CMAKE_CXX_FLAGS_RELEASE
+		"${CMAKE_CXX_FLAGS_RELEASE}")
+	string(REPLACE "/O2" "/O1" TAU_PARSER_COMPILE_OPTIONS
+		"${TAU_PARSER_COMPILE_OPTIONS}")
+endif()
+
 set(TESTS
 	input
 	negation_fix
@@ -634,7 +645,11 @@ endif()
 # Benchmark executable (not a test - run manually)
 if(NOT EMSCRIPTEN)
 add_executable(bench_enhancements bench_enhancements.cpp)
+# a benchmark measures the optimized code, so it takes the library options
+set(_tau_parser_test_options "${TAU_PARSER_COMPILE_OPTIONS}")
+set(TAU_PARSER_COMPILE_OPTIONS "${_tau_parser_library_options}")
 tauparser_setup(bench_enhancements PRIVATE "")
+set(TAU_PARSER_COMPILE_OPTIONS "${_tau_parser_test_options}")
 if (TAU_PARSER_IS_GNU_OR_CLANG)
 	target_compile_options(bench_enhancements
 		PUBLIC "-O3" "-Wno-parentheses")
