@@ -176,12 +176,6 @@ compiles and links them with `-pthread` and a pool of node workers. It
 does not change the library flags, so the store id of the parser package
 stays the same. `ON` in a native build is a configure error.
 
-`TAU_PARSER_TEST_PART` (default empty: each test) builds and runs only the
-tests of one part, `1` or `2`. Part 2 holds the doctests with the `PART2`
-mark in `tests/CMakeLists.txt`, and it builds no example. Part 1 holds each
-other test. The tests of a part have the label `part1` or `part2`. The cl
-test jobs on Windows use this split.
-
 `TAU_PARSER_MSVC_TESTS_O1` (default `ON`, cl and clang-cl only) builds the
 test programs with `/O1` in place of `/O2`. The library and
 `bench_enhancements` keep `/O2`. Another compiler ignores the option.

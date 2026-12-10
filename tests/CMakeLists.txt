@@ -19,27 +19,20 @@ set(TESTS
 )
 
 # A word in capitals after a test name marks the test. THREADS marks a test
-# that starts a thread. PART2 puts a test into part 2 of a split test job.
-# This moves the names with a mark into the lists <list>_THREADS and
-# <list>_PART2.
+# that starts a thread. This moves threaded test names into <list>_THREADS.
 function(tau_parser_test_marks list_var)
 	set(names "")
 	set(threads "")
-	set(part2 "")
 	foreach(X IN LISTS ${list_var})
 		if(X STREQUAL "THREADS")
 			list(GET names -1 last)
 			list(APPEND threads ${last})
-		elseif(X STREQUAL "PART2")
-			list(GET names -1 last)
-			list(APPEND part2 ${last})
 		else()
 			list(APPEND names ${X})
 		endif()
 	endforeach()
 	set(${list_var} ${names} PARENT_SCOPE)
 	set(${list_var}_THREADS ${threads} PARENT_SCOPE)
-	set(${list_var}_PART2 ${part2} PARENT_SCOPE)
 endfunction()
 
 # A wasm build with pthreads builds only the marked tests. The label
@@ -50,16 +43,6 @@ function(tau_parser_thread_test target)
 		target_link_libraries(${target} PRIVATE Threads::Threads)
 	endif()
 	set_property(TEST ${target} APPEND PROPERTY LABELS threads)
-endfunction()
-
-# Gives the part of a test: 2 with the mark PART2, else 1. A configure with
-# TAU_PARSER_TEST_PART builds and runs only the tests of that part.
-function(tau_parser_test_part name part2_var out_var)
-	if(name IN_LIST ${part2_var})
-		set(${out_var} 2 PARENT_SCOPE)
-	else()
-		set(${out_var} 1 PARENT_SCOPE)
-	endif()
 endfunction()
 
 tau_parser_test_marks(TESTS)
@@ -109,10 +92,6 @@ foreach(X IN LISTS TESTS)
 			AND NOT X IN_LIST TESTS_THREADS)
 		continue()
 	endif()
-	tau_parser_test_part(${X} TESTS_PART2 _part)
-	if(TAU_PARSER_TEST_PART AND NOT _part STREQUAL TAU_PARSER_TEST_PART)
-		continue()
-	endif()
 	set(N "test_${X}")
 	add_executable(${N} "${N}.cpp")
 	if(EMSCRIPTEN)
@@ -137,7 +116,6 @@ foreach(X IN LISTS TESTS)
 		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>
 	)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
-	set_property(TEST ${N} APPEND PROPERTY LABELS part${_part})
 	if(X IN_LIST TESTS_THREADS)
 		tau_parser_thread_test(${N})
 	endif()
@@ -196,37 +174,35 @@ if(NOT EXISTS "${_unicode_idna_fixture}")
 endif()
 
 set(DOCTESTS
-	# A new test goes to the part with less build time: PART2 after its
-	# name, or no mark for part 1.
 	diagnostics
 	decimal
 	guarded
-	program_codes PART2
+	program_codes
 	dynamic_grow
-	escapes PART2
+	escapes
 	graph
 	hashing
-	hash_lt PART2
-	regular PART2
-	regular_grammar PART2
-	regular_scan PART2
-	lr0_states PART2
-	stop_at_dead PART2
+	hash_lt
+	regular
+	regular_grammar
+	regular_scan
+	lr0_states
+	stop_at_dead
 	input
-	json PART2
+	json
 	xml
 	iri
 	punycode
 	idna
 	iri_idna
 	measure
-	memory_map THREADS PART2
+	memory_map THREADS
 	repl_history
-	repl_evaluator_base PART2
+	repl_evaluator_base
 	repl_evaluator_threads THREADS
 	repl_json
 	tree THREADS
-	tree_traversal1 PART2
+	tree_traversal1
 	tree_traversal2
 	tree_rewriter
 	enhancements
@@ -235,25 +211,25 @@ set(DOCTESTS
 	unicode_properties
 	unicode_normalization
 	highlight
-	relaxed_directives PART2
+	relaxed_directives
 	boolean_grammar
 	negation_regression
 	negation_prefix
 	lookahead
-	tiebreak PART2
+	tiebreak
 	text_position
 	first_sets
-	error_replay PART2
-	chart PART2
-	bintree_build PART2
-	parser PART2
-	treemr PART2
-	tgf PART2
+	error_replay
+	chart
+	bintree_build
+	parser
+	treemr
+	tgf
 	tgf_cli
 	char_classes
-	tgf_json_api PART2
+	tgf_json_api
 	grammar_ownership
-	options THREADS PART2
+	options THREADS
 	program_args THREADS
 	term_colors
 )
@@ -265,14 +241,14 @@ if(TAU_PARSER_BUILD_SERVE AND NOT EMSCRIPTEN AND TARGET tgf)
 endif()
 
 if(TARGET tgf_connect_core AND NOT EMSCRIPTEN)
-	list(APPEND DOCTESTS tgf_connect_core PART2)
+	list(APPEND DOCTESTS tgf_connect_core)
 endif()
 
 # The JSON document tree on the tree library, and its reads on threads.
 list(APPEND DOCTESTS
 	json_tree THREADS
 	json_threads THREADS
-	forest_threads THREADS PART2
+	forest_threads THREADS
 	grammar_threads THREADS
 )
 
@@ -288,10 +264,6 @@ tau_parser_test_marks(DOCTESTS)
 foreach(X IN LISTS DOCTESTS)
 	if(EMSCRIPTEN AND TAU_PARSER_WASM_PTHREADS
 			AND NOT X IN_LIST DOCTESTS_THREADS)
-		continue()
-	endif()
-	tau_parser_test_part(${X} DOCTESTS_PART2 _part)
-	if(TAU_PARSER_TEST_PART AND NOT _part STREQUAL TAU_PARSER_TEST_PART)
 		continue()
 	endif()
 	# The highlight and char class tests read host grammar files
@@ -490,7 +462,6 @@ foreach(X IN LISTS DOCTESTS)
 			"SHELL:-s PROXY_TO_PTHREAD" "SHELL:-s EXIT_RUNTIME=1")
 	endif()
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
-	set_property(TEST ${N} APPEND PROPERTY LABELS part${_part})
 	if(X IN_LIST DOCTESTS_THREADS)
 		tau_parser_thread_test(${N})
 	endif()
@@ -528,14 +499,6 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	# add_dependencies(${N} ${TAU_PARSER_STATIC_LIB_NAME})
 endforeach()
-
-# Part 2 holds only the doctests with the mark PART2. Each test below is in
-# part 1.
-if(TAU_PARSER_TEST_PART STREQUAL "2")
-	include(ctest-test-defaults)
-	tau_set_test_defaults()
-	return()
-endif()
 
 # tgf-connect links the client only: no grammar loader, no local evaluator.
 if(TARGET tgf-connect AND CMAKE_NM AND NOT MSVC)
