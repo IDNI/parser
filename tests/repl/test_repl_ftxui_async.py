@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 
@@ -123,8 +124,8 @@ def input_line(lines):
     return rows[-1] if rows else ""
 
 
-def start_tester(fixture_bin, mode="unused"):
-    tester = ReplTester(fixture_bin, mode, prompt=b"test>")
+def start_tester(fixture_bin, mode="unused", cwd=None):
+    tester = ReplTester(fixture_bin, mode, prompt=b"test>", cwd=cwd)
     IoTrace(tester)
     if not tester.wait_ready():
         tester.close()
@@ -1096,8 +1097,18 @@ def check_two_lines_typed_during_eval(fixture_bin):
 
 def check_prompt_after_eval(fixture_bin):
     """A prompt that the evaluation sets shows only after its end."""
-    tester = start_tester(fixture_bin)
+    gate = tempfile.TemporaryDirectory(prefix="repl-late-")
+    try:
+        tester = start_tester(fixture_bin, cwd=gate.name)
+    except BaseException:
+        gate.cleanup()
+        raise
+    tester._tmp = gate
     screens = []
+
+    def running(lines):
+        screens.append(list(lines))
+        return evaluating(lines)
 
     def done(lines):
         screens.append(list(lines))
@@ -1106,6 +1117,11 @@ def check_prompt_after_eval(fixture_bin):
 
     try:
         start_eval(tester, "late")
+        # The evaluation waits for the gate, so the first look sees it run.
+        if not wait_for(tester, running):
+            fail("the evaluation of late did not show as running", tester)
+        with open(os.path.join(gate.name, "late.gate"), "w"):
+            pass
         if not wait_for(tester, done):
             fail("the prompt of the evaluation did not show", tester)
         if not any(evaluating(lines) for lines in screens):
