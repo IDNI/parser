@@ -62,17 +62,6 @@ using int_t = int32_t;
 
 //-----------------------------------------------------------------------------
 
-// GIT_* macros are populated at compile time by -D or they're set to "n/a"
-#ifndef TAU_PARSER_GIT_DESCRIBED
-#define TAU_PARSER_GIT_DESCRIBED   "n/a"
-#endif
-#ifndef TAU_PARSER_GIT_COMMIT_HASH
-#define TAU_PARSER_GIT_COMMIT_HASH "n/a"
-#endif
-#ifndef TAU_PARSER_GIT_BRANCH
-#define TAU_PARSER_GIT_BRANCH      "n/a"
-#endif
-
 #include "./version_license.h" // include generated version and license constants
 
 #endif // __IDNI__PARSER__DEFS_H__
