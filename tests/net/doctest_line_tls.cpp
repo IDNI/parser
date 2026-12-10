@@ -867,6 +867,34 @@ TEST_SUITE("line server: tls on websocket") {
 		CHECK_MESSAGE(end != ba::error::timed_out, end.message());
 	}
 
+	// The frame goes through TLS too, so a plain frame on the socket fails
+	// the check of the frame start.
+	TEST_CASE("a refused origin over TLS that the client does not read ends at its time") {
+		auto o = wss_options();
+		o.allowed_origins = { "https://ok.example" };
+		// more than the sockets hold, so the write waits for the client
+		o.origin_refusal_message = std::string(size_t{ 32 } * 1024 * 1024,
+			'x');
+		tls_server s(o);
+		raw_tls_client refused(s.port());
+		refused.send("GET / HTTP/1.1\r\nHost: localhost\r\n"
+			"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+			"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+			"Sec-WebSocket-Version: 13\r\n"
+			"Origin: https://evil.example\r\n\r\n");
+		std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+		std::string answer;
+		const error_code end = read_end(refused.io, refused.s, answer);
+		CHECK(answer.find("HTTP/1.1 101 Switching Protocols") == 0);
+		// the header of one unmasked text frame of 32 MiB, then its text
+		const std::string frame_start = std::string{ '\x81', '\x7f',
+			0, 0, 0, 0, '\x02', 0, 0, 0 } + "xxxx";
+		CHECK(answer.find(frame_start) != std::string::npos);
+		CHECK(answer.size() < o.origin_refusal_message->size());
+		CHECK_MESSAGE(end != ba::error::timed_out, end.message());
+		CHECK(s.sessions.load() == 0);
+	}
+
 	TEST_CASE("a plain ws client on the wss port opens no session") {
 		auto o = wss_options();
 		o.max_pending = 1;
