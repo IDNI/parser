@@ -340,11 +340,13 @@ def check_plain_secret_cr_lf(fixture_bin):
             child.send(command)
             child.expect_exact(b"Secret: ")
             for keys in steps:
+                # keys in the drop behind a line end are no keys
                 time.sleep(0.4)
                 child.send(keys)
             for answer in answers:
                 child.expect_exact(answer)
                 seen += child.before
+            # keys in the drop behind a line end are no keys
             time.sleep(0.4)
             child.send(b"check\r")
             child.expect_exact(b"\r\nstop: no")
@@ -369,6 +371,34 @@ def read_screen(child, seconds, stop=None):
     seen = b""
     end = time.monotonic() + seconds
     while time.monotonic() < end and not (stop and stop in seen):
+        try:
+            seen += child.read_nonblocking(65536, timeout=0.01)
+        except pexpect.TIMEOUT:
+            pass
+        except pexpect.EOF:
+            break
+    return seen
+
+
+def read_screen_after(child, seen, mark, text, seconds):
+    """Adds to @p seen what @p child shows until @p text shows after the
+    last @p mark, at most @p seconds."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and text not in seen[seen.rfind(mark):]:
+        try:
+            seen += child.read_nonblocking(65536, timeout=0.01)
+        except pexpect.TIMEOUT:
+            pass
+        except pexpect.EOF:
+            break
+    return seen
+
+
+def read_screen_until_end(child, seconds):
+    """What @p child shows until it ends, at most @p seconds."""
+    seen = b""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and child.isalive():
         try:
             seen += child.read_nonblocking(65536, timeout=0.01)
         except pexpect.TIMEOUT:
@@ -420,6 +450,8 @@ def paste_after_secret(fixture_bin, args, keys, pause, rest, answer):
         child.expect_exact(b"test> ")
         send(b"secret\r")
         child.expect_exact(b"Secret:")
+        # keys in the drop behind the command are no keys, and no text shows
+        # its end
         read_screen(child, 0.3)
         send(keys)
         for part in rest:
@@ -428,6 +460,7 @@ def paste_after_secret(fixture_bin, args, keys, pause, rest, answer):
             while time.monotonic() < end:
                 pass
             send(part)
+        # no leaked line may show after the answer, so a fixed time
         seen = read_screen(child, 5, answer) + read_screen(child, 0.5)
         if answer in seen and b"leaked" not in seen:
             return None
@@ -519,6 +552,8 @@ def check_endless_keys(fixture_bin):
                 child.expect_exact(b"test>")
                 child.send(b"secret\r")
                 child.expect_exact(b"Secret:")
+                # keys in the drop behind the command are no keys, and no
+                # text shows its end
                 read_screen(child, 0.3)
                 child.send(b"hunter2\r")
                 sent = [time.monotonic_ns()]
@@ -549,10 +584,13 @@ def check_endless_keys(fixture_bin):
                         break
                 if not checked:
                     continue
-                seen += read_screen(child, 1)
-                if not ends:
+                if ends:
+                    seen += read_screen_until_end(child, 1)
+                else:
+                    # a Ctrl-C in the drop behind the question is no key
+                    seen += read_screen(child, 1)
                     child.send(b"\x03")
-                    read_screen(child, 1)
+                    read_screen_until_end(child, 1)
                 if child.isalive():
                     print("a signal did not end the question: " + what,
                         file=sys.stderr)
@@ -580,13 +618,16 @@ def sigterm_after_secret(fixture_bin, delay, at_prompt):
         child.expect_exact(b"test>")
         child.send(b"secret\r")
         child.expect_exact(b"Secret:")
+        # keys in the drop behind the command are no keys, and no text shows
+        # its end
         read_screen(child, 0.3)
         child.send(b"hunter2\r")
         sent = time.monotonic()
         seen = b""
         if at_prompt:
             seen = read_screen(child, 5, b"bytes, matches")
-            seen += read_screen(child, 0.5)
+            seen = read_screen_after(child, seen, b"bytes, matches",
+                b"test>", 0.5)
         else:
             time.sleep(max(0.0, delay - (time.monotonic() - sent)))
         send_signal(child.pid, signal.SIGTERM)
@@ -745,6 +786,8 @@ def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
             # the caller prints this as the screen of a failed run
             return (f"the dialog did not open: {type(error).__name__}\n"
                 .encode() + child.before)
+        # the stop comes after the drop behind the command, and no text shows
+        # its end
         read_screen(child, 0.3)
         job = job_group(child, time.monotonic() + 5)
         if not valid_job_group(job, child):
@@ -756,7 +799,8 @@ def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
         seen = b""
         if at_prompt:
             seen = read_screen(child, 5, b"secret: none")
-            seen += read_screen(child, 0.5)
+            seen = read_screen_after(child, seen, b"secret: none", b"test>",
+                0.5)
         else:
             time.sleep(max(0.0, delay - (time.monotonic() - stopped)))
         send_signal(job, signal.SIGTERM)
@@ -865,6 +909,7 @@ def check_plain_secret_stop(fixture_bin):
             child.sendline(b"secret")
             child.expect_exact(b"Secret: ")
             child.send(b"xy")
+            # the question reads the keys before the stop, and no text shows it
             time.sleep(0.3)
             send_signal(child.pid, signal.SIGSTOP)
             wait_stopped(child.pid)
@@ -873,6 +918,7 @@ def check_plain_secret_stop(fixture_bin):
                 mode[3] |= termios.ECHO | termios.ICANON
                 termios.tcsetattr(child.child_fd, termios.TCSANOW, mode)
             child.send(b"ab")
+            # the keys wait in the stopped terminal before the continue
             time.sleep(0.1)
             send_signal(child.pid, signal.SIGCONT)
             child.expect_exact(b"Secret: ")
@@ -949,6 +995,7 @@ def check_pipe_secret_signal(fixture_bin):
             os.write(write_end, b"secret\n")
             out = read_until(proc.stdout, b"Secret: ")
             os.write(write_end, b"hun")
+            # the signal comes while the read of the secret waits
             time.sleep(0.2)
             proc.send_signal(signal.SIGUSR1)
             time.sleep(0.2)
