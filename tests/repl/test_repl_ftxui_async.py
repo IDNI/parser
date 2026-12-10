@@ -1400,40 +1400,76 @@ def check_plain_error(fixture_bin):
             child.kill(9)
 
 
+# A failed check of these ends the run at once.
+FIRST_CHECKS = (
+    ("plain", check_plain_stop),
+    ("plain", check_plain_error),
+    ("plain", check_plain_secret_keys),
+    ("plain", check_plain_secret_cr_lf),
+    ("paste", check_paste_after_secret),
+    ("paste", check_endless_keys),
+    ("plain", check_plain_secret_stop),
+    ("plain", check_plain_secret_signals),
+    ("plain", check_pipe_secret_signal),
+    ("plain", check_pipe_line_ends),
+)
+
+# Each of these runs, so a run shows all failures.
+OTHER_CHECKS = (
+    ("keys", check_keys_kept),
+    ("keys", check_keys_before_secret_dropped),
+    ("keys", check_queued_keys_dropped),
+    ("keys", check_keys_after_secret_dropped),
+    ("dialog", check_dialog_stop),
+    ("dialog", check_dialog_job_stop),
+    ("sigterm", check_sigterm_ends_repl),
+    ("sigterm", check_sigterm_then_enter),
+    ("sigterm", check_sigterm_and_stop),
+    ("dialog", check_secret_dialog_ctrl_d),
+    ("dialog", check_background_drop),
+    ("sigterm_dialog_end", check_sigterm_near_dialog_end),
+    ("sigterm_resume", check_sigterm_after_dialog_resume),
+    ("dialog", check_ctrl_d_ends_repl),
+    ("dialog", check_ctrl_c_ends_repl),
+    ("dialog", check_dialog_keys),
+    ("keys", check_line_typed_during_eval),
+    ("keys", check_two_lines_typed_during_eval),
+    ("keys", check_prompt_after_eval),
+    ("keys", check_stop_keeps_keys),
+)
+
+GROUPS = sorted({group for group, _ in FIRST_CHECKS + OTHER_CHECKS})
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("fixture_bin")
+    parser.add_argument("fixture_bin", nargs="?")
     # without the helper the dialog job checks use bash on each platform
     parser.add_argument("--job-helper", default=None)
+    # ctest runs each group as its own test, so the groups run at once
+    parser.add_argument("--group", choices=GROUPS, default=None)
+    # the configure reads the groups here, so they exist one time only
+    parser.add_argument("--list-groups", action="store_true")
     args = parser.parse_args()
+    if args.list_groups:
+        print("\n".join(GROUPS))
+        return
+    if args.fixture_bin is None:
+        parser.error("the fixture program is missing")
     global JOB_HELPER
     JOB_HELPER = args.job_helper
 
-    check_plain_stop(args.fixture_bin)
-    check_plain_error(args.fixture_bin)
-    check_plain_secret_keys(args.fixture_bin)
-    check_plain_secret_cr_lf(args.fixture_bin)
-    check_paste_after_secret(args.fixture_bin)
-    check_endless_keys(args.fixture_bin)
-    check_plain_secret_stop(args.fixture_bin)
-    check_plain_secret_signals(args.fixture_bin)
-    check_pipe_secret_signal(args.fixture_bin)
-    check_pipe_line_ends(args.fixture_bin)
+    def selected(group):
+        return args.group is None or args.group == group
 
-    # each check of the keys of an evaluation runs, so a run shows all failures
+    for group, check in FIRST_CHECKS:
+        if selected(group):
+            check(args.fixture_bin)
+
     failed = []
-    for check in (check_keys_kept, check_keys_before_secret_dropped,
-            check_queued_keys_dropped, check_keys_after_secret_dropped,
-            check_dialog_stop, check_dialog_job_stop,
-            check_sigterm_ends_repl, check_sigterm_then_enter,
-            check_sigterm_and_stop,
-            check_secret_dialog_ctrl_d,
-            check_background_drop, check_sigterm_near_dialog_end,
-            check_sigterm_after_dialog_resume, check_ctrl_d_ends_repl,
-            check_ctrl_c_ends_repl, check_dialog_keys,
-            check_line_typed_during_eval,
-            check_two_lines_typed_during_eval, check_prompt_after_eval,
-            check_stop_keeps_keys):
+    for group, check in OTHER_CHECKS:
+        if not selected(group):
+            continue
         try:
             check(args.fixture_bin)
         except SystemExit:
@@ -1442,7 +1478,14 @@ def main():
         print("failed: " + ", ".join(failed), file=sys.stderr)
         raise SystemExit(1)
 
-    tester = ReplTester(args.fixture_bin, "unused", prompt=b"test>")
+    if selected("dialog"):
+        check_session(args.fixture_bin)
+
+
+def check_session(fixture_bin):
+    """One REPL runs commands, dialogs, secrets and a stopped loop one after
+    the other, and keeps its history."""
+    tester = ReplTester(fixture_bin, "unused", prompt=b"test>")
     IoTrace(tester)
     try:
         if not tester.wait_ready():

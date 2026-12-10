@@ -839,10 +839,32 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui.py"
 				$<TARGET_FILE:tgf>
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
-		add_test(NAME repl_ftxui_async_test
-			COMMAND "${TAU_PARSER_TEST_PYTHON}"
-				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_async.py"
-				$<TARGET_FILE:repl_ftxui_async_fixture> ${job_helper_arg})
+		# the script gives its groups, so a group cannot miss its test
+		set(_async_script
+			"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_async.py")
+		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+			"${_async_script}")
+		execute_process(
+			COMMAND "${TAU_PARSER_TEST_PYTHON}" "${_async_script}"
+				--list-groups
+			RESULT_VARIABLE _rc
+			OUTPUT_VARIABLE _out
+			ERROR_VARIABLE _err)
+		string(STRIP "${_out}" _async_groups)
+		string(REPLACE "\n" ";" _async_groups "${_async_groups}")
+		if(NOT _rc EQUAL 0 OR NOT _async_groups)
+			message(FATAL_ERROR "test_repl_ftxui_async.py --list-groups "
+				"gave no groups (exit ${_rc}).\n${_out}${_err}")
+		endif()
+		foreach(_group IN LISTS _async_groups)
+			add_test(NAME repl_ftxui_async_${_group}
+				COMMAND "${TAU_PARSER_TEST_PYTHON}" "${_async_script}"
+					$<TARGET_FILE:repl_ftxui_async_fixture> ${job_helper_arg}
+					--group ${_group})
+			# the async fixture loads no tau.tgf, so it needs no lock
+			set_tests_properties(repl_ftxui_async_${_group}
+				PROPERTIES TIMEOUT 300)
+		endforeach()
 		add_test(NAME repl_ftxui_thread_test
 			COMMAND "${TAU_PARSER_TEST_PYTHON}"
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_thread.py"
@@ -857,7 +879,7 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 	set_tests_properties(repl_keybindings_test
 		PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
 	if(TAU_PARSER_HAS_FTXUI_DEP)
-		set_tests_properties(repl_ftxui_test repl_ftxui_async_test
+		set_tests_properties(repl_ftxui_test
 				repl_ftxui_thread_test repl_ftxui_drain_test
 			PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
 	endif()
