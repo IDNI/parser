@@ -563,6 +563,48 @@ resolve_script() {
 # and is provenance, not an id input.
 source "${__devrc_dir}/dep-build"
 
+# The whole file counts: dep_ensure runs the producer through dep-build
+# functions that no recipe names.
+dep_build_helper_hash() {
+	local build_helper="${TAU_DEP_BUILD_HELPER:-${__devrc_dir}/dep-build}"
+	if [ ! -s "$build_helper" ]; then
+		echo "dep_build_helper_hash: ${build_helper} is missing or empty" >&2
+		return 1
+	fi
+	dep_sha256 "$build_helper"
+}
+
+# The hash and provenance lines that every producer records, one per line.
+dep_common_fields() {
+	local recipe_hash recipe_common_hash build_hash publish_hash manifest_hash store_hash
+	local publish_helper manifest store
+	publish_helper="${__devrc_dir}/devrc"
+	manifest="${__devrc_dir}/../cmake/tau-manifest.cmake"
+	store="${__devrc_dir}/../cmake/tau-store.cmake"
+	recipe_hash="$(dep_sha256 "$DEP_RECIPE")" || return 1
+	recipe_common_hash="$(dep_sha256 "$DEP_RECIPE_COMMON")" || return 1
+	build_hash="$(dep_build_helper_hash)" || return 1
+	publish_hash="$(dep_sha256 "$publish_helper")" || return 1
+	manifest_hash="$(dep_sha256 "$manifest")" || return 1
+	store_hash="$(dep_sha256 "$store")" || return 1
+	printf '%s\n' \
+		"recipe_hash=${recipe_hash}" \
+		"recipe_common_hash=${recipe_common_hash}" \
+		"helper_build_hash=${build_hash}" \
+		"provenance.publish_helper_hash=${publish_hash}" \
+		"provenance.manifest_writer_hash=${manifest_hash}" \
+		"provenance.store_writer_hash=${store_hash}"
+}
+
+# Host identity lines for producers that record the build machine.
+dep_common_host_fields() {
+	printf '%s\n' \
+		"os=$(uname -s)" \
+		"arch=$(uname -m)" \
+		"os_release_hash=$(dep_os_release_hash)" \
+		"libc_version=$(dep_libc_version)"
+}
+
 dep_vars_reset
 DEP_POSITIONAL=()
 DEP_TARGET="$(dep_host_target)"

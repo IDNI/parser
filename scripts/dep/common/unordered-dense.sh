@@ -31,50 +31,34 @@ _dep_unordered_dense_compiler_id() {
 }
 
 _dep_unordered_dense_field_block() {
-	local build_helper publish_helper manifest store
-	local recipe_hash recipe_common_hash build_hash publish_hash manifest_hash store_hash
-	build_helper="${__devrc_dir}/dep-build"
-	publish_helper="${__devrc_dir}/devrc"
-	manifest="${__devrc_dir}/../cmake/tau-manifest.cmake"
-	store="${__devrc_dir}/../cmake/tau-store.cmake"
-	recipe_hash="$(dep_sha256 "$DEP_RECIPE")" || return 1
-	recipe_common_hash="$(dep_sha256 "$DEP_RECIPE_COMMON")" || return 1
-	build_hash="$(dep_sha256 "$build_helper")" || return 1
-	publish_hash="$(dep_sha256 "$publish_helper")" || return 1
-	manifest_hash="$(dep_sha256 "$manifest")" || return 1
-	store_hash="$(dep_sha256 "$store")" || return 1
-	printf '%s\n' \
-		"dep=unordered_dense" \
-		"target=${DEP_UNORDERED_DENSE_TARGET:-$(dep_host_target)}" \
-		"repo=${UNORDERED_DENSE_REPO}" \
-		"commit=${UNORDERED_DENSE_COMMIT}" \
-		"recipe_hash=${recipe_hash}" \
-		"recipe_common_hash=${recipe_common_hash}" \
-		"helper_build_hash=${build_hash}" \
-		"provenance.publish_helper_hash=${publish_hash}" \
-		"provenance.manifest_writer_hash=${manifest_hash}" \
-		"provenance.store_writer_hash=${store_hash}" \
-		"configure_args=${_DEP_UNORDERED_DENSE_CONFIGURE_ARGS[*]}" \
-		"cxx_standard=${UNORDERED_DENSE_CXX_STANDARD}" \
-		"cflags=${DEP_UNORDERED_DENSE_CFLAGS}" \
-		"cxxflags=${DEP_UNORDERED_DENSE_CXXFLAGS}" \
-		"cmake_path=${DEP_UNORDERED_DENSE_CMAKE}" \
-		"cmake_version=$("$DEP_UNORDERED_DENSE_CMAKE" --version | head -n 1)" \
-		"generator=Ninja" \
-		"ninja_path=${DEP_UNORDERED_DENSE_NINJA}" \
-		"ninja_version=$("$DEP_UNORDERED_DENSE_NINJA" --version)" \
-		"compiler_id=$(_dep_unordered_dense_compiler_id)" \
-		"compiler_version=$(dep_compiler_version "$DEP_UNORDERED_DENSE_CXX")" \
-		"target_triple=$(dep_compiler_triple "$DEP_UNORDERED_DENSE_CXX" "${DEP_UNORDERED_DENSE_TARGET:-$(dep_host_target)}")" \
-		"os=$(uname -s)" \
-		"arch=$(uname -m)" \
-		"os_release_hash=$(dep_os_release_hash)" \
-		"libc_version=$(dep_libc_version)" \
-		"build_type=Release" \
-		"pic=ON" \
-		"lto=OFF" \
-		"sanitizer=OFF" \
-		"deps=none"
+	{
+		printf '%s\n' \
+			"dep=unordered_dense" \
+			"target=${DEP_UNORDERED_DENSE_TARGET:-$(dep_host_target)}" \
+			"repo=${UNORDERED_DENSE_REPO}" \
+			"commit=${UNORDERED_DENSE_COMMIT}"
+		dep_common_fields || return 1
+		printf '%s\n' \
+			"configure_args=${_DEP_UNORDERED_DENSE_CONFIGURE_ARGS[*]}" \
+			"cxx_standard=${UNORDERED_DENSE_CXX_STANDARD}" \
+			"cflags=${DEP_UNORDERED_DENSE_CFLAGS}" \
+			"cxxflags=${DEP_UNORDERED_DENSE_CXXFLAGS}" \
+			"cmake_path=${DEP_UNORDERED_DENSE_CMAKE}" \
+			"cmake_version=$("$DEP_UNORDERED_DENSE_CMAKE" --version | head -n 1)" \
+			"generator=Ninja" \
+			"ninja_path=${DEP_UNORDERED_DENSE_NINJA}" \
+			"ninja_version=$("$DEP_UNORDERED_DENSE_NINJA" --version)" \
+			"compiler_id=$(_dep_unordered_dense_compiler_id)" \
+			"compiler_version=$(dep_compiler_version "$DEP_UNORDERED_DENSE_CXX")" \
+			"target_triple=$(dep_compiler_triple "$DEP_UNORDERED_DENSE_CXX" "${DEP_UNORDERED_DENSE_TARGET:-$(dep_host_target)}")"
+		dep_common_host_fields
+		printf '%s\n' \
+			"build_type=Release" \
+			"pic=ON" \
+			"lto=OFF" \
+			"sanitizer=OFF" \
+			"deps=none"
+	}
 }
 
 # Producer callback. $1 is the staging prefix. The source tree and build tree

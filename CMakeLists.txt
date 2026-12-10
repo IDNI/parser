@@ -24,6 +24,8 @@ include(CMakeLocalLists.txt OPTIONAL)
 if(TAU_PARSER_BUILD_EMSCRIPTEN)
 	include(use-emscripten)
 	set_emscripten_toolchain()
+	include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/emsdk-node.cmake")
+	tau_parser_resolve_emsdk_node()
 endif()
 
 # Before project(), so that the compiler checks of project() read it too.
@@ -44,6 +46,9 @@ project("tauparser"
 	VERSION "${TAU_PARSER_TARGET_VERSION}"
 	DESCRIPTION "Tau Parser Library"
 )
+if(TAU_PARSER_BUILD_EMSCRIPTEN)
+	tau_parser_record_wasm_node()
+endif()
 
 option(TAU_PARSER_INSTALL "Install tauparser targets and files" OFF)
 

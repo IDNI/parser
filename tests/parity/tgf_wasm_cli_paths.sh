@@ -1,16 +1,15 @@
 #!/bin/sh
-# tgf_wasm_cli_paths.sh - run the real tgf.js program (not require() of the
-# module) from host paths that live under /tmp.
-#
-# Usage:
-#   tgf_wasm_cli_paths.sh <node> <tgf.js> <grammar_fixture>
-#
-# Use /tmp directly so TMPDIR cannot move these cases outside the host mount.
+# Run the real tgf.js program, not require() of the module, from host paths
+# under /tmp. Use /tmp directly so TMPDIR cannot move these cases outside
+# the host mount.
+
+# Usage: tgf_wasm_cli_paths.sh <tgf.js> <grammar_fixture> <node> [<node arg>...]
 set -eu
 
-NODE=$1
-TGF_JS=$2
-GRAMMAR=$3
+TGF_JS=$1
+GRAMMAR=$2
+shift 2
+NODE=${1:-}
 
 [ -x "$NODE" ] || { echo "tgf_wasm_cli_paths: node not found: $NODE" >&2; exit 1; }
 [ -f "$TGF_JS" ] || { echo "tgf_wasm_cli_paths: tgf.js not found: $TGF_JS" >&2; exit 1; }
@@ -33,22 +32,22 @@ expect_grammar() {
 }
 
 # 1. absolute host grammar inside a temporary directory under /tmp
-out=$("$NODE" "$TGF_JS" "$WORK/tiny.tgf" grammar 2>&1) \
+out=$("$@" "$TGF_JS" "$WORK/tiny.tgf" grammar 2>&1) \
 	|| fail "absolute /tmp grammar exited non-zero: $out"
 expect_grammar "absolute /tmp grammar" "$out"
 
 # 2. working directory inside a temporary directory under /tmp, relative grammar
-out=$(cd "$WORK" && "$NODE" "$TGF_JS" tiny.tgf grammar 2>&1) \
+out=$(cd "$WORK" && "$@" "$TGF_JS" tiny.tgf grammar 2>&1) \
 	|| fail "relative grammar from a /tmp cwd exited non-zero: $out"
 expect_grammar "relative grammar from a /tmp cwd" "$out"
 
 # 3. ordinary existing absolute path outside /tmp keeps working
-out=$("$NODE" "$TGF_JS" "$GRAMMAR" grammar 2>&1) \
+out=$("$@" "$TGF_JS" "$GRAMMAR" grammar 2>&1) \
 	|| fail "ordinary absolute grammar exited non-zero: $out"
 expect_grammar "ordinary absolute grammar" "$out"
 
 # 4. gen writes its output into a directory under /tmp
-out=$("$NODE" "$TGF_JS" "$WORK/tiny.tgf" gen --output-dir "$WORK/out" 2>&1) \
+out=$("$@" "$TGF_JS" "$WORK/tiny.tgf" gen --output-dir "$WORK/out" 2>&1) \
 	|| fail "gen --output-dir under /tmp exited non-zero: $out"
 [ -s "$WORK/out/tiny_parser.generated.h" ] \
 	|| fail "gen wrote no tiny_parser.generated.h under /tmp"
