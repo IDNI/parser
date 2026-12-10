@@ -740,7 +740,7 @@ jobs:
           "CCACHE_LOGFILE=$log" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # Before actions/cache, so its post step runs after the ccache save.
+      # Its post step runs after all main steps, so after the ccache save.
       - name: Keep one ccache entry
         uses: ./.github/actions/ccache-prune
         with:
@@ -748,8 +748,11 @@ jobs:
           prefix: ${{ env.CACHE_PREFIX }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      # A separate save step keeps the entry also after a failed or stopped
+      # build, so the next run does not compile all files again.
       - name: Restore ccache
-        uses: actions/cache@v6
+        id: cache-ccache
+        uses: actions/cache/restore@v6
         with:
           path: ccache
           key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
@@ -776,6 +779,14 @@ jobs:
       - name: Print the slowest build steps
         if: always()
         run: bash scripts/ci-build-times.sh ${{ env.PRESET }}
+
+      # An exact hit holds this commit already, so only a miss saves.
+      - name: Save ccache
+        if: always() && steps.cache-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ccache
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
       - name: Save the dependency store (~/.tau/store)
         if: always()
@@ -938,7 +949,7 @@ jobs:
           "CCACHE_LOGFILE=$log" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # Before actions/cache, so its post step runs after the ccache save.
+      # Its post step runs after all main steps, so after the ccache save.
       - name: Keep one ccache entry
         uses: ./.github/actions/ccache-prune
         with:
@@ -946,8 +957,11 @@ jobs:
           prefix: ${{ env.CACHE_PREFIX }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      # A separate save step keeps the entry also after a failed or stopped
+      # build, so the next run does not compile all files again.
       - name: Restore ccache
-        uses: actions/cache@v6
+        id: cache-ccache
+        uses: actions/cache/restore@v6
         with:
           path: ccache
           key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
@@ -974,6 +988,14 @@ jobs:
       - name: Print the slowest build steps
         if: always()
         run: bash scripts/ci-build-times.sh ${{ env.PRESET }}
+
+      # An exact hit holds this commit already, so only a miss saves.
+      - name: Save ccache
+        if: always() && steps.cache-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ccache
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
       - name: Save the dependency store (~/.tau/store)
         if: always()
