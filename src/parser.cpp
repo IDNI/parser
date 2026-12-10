@@ -13,5 +13,22 @@ template class parser<char32_t, char32_t>;
 template struct lr0_recognizer<char, char>;
 template struct lr0_recognizer<char, char32_t>;
 template struct lr0_recognizer<char32_t, char32_t>;
+template struct prods<char, char>;
+template struct prods<char, char32_t>;
+template struct prods<char32_t, char32_t>;
+template char_class_fns<char> predefined_char_classes<char, char>(
+	const std::vector<std::string>&, nonterminals<char, char>&,
+	diagnostics::report*);
+template char_class_fns<char> predefined_char_classes<char, char>(
+	const std::vector<std::string>&,
+	const std::map<std::string, std::string>&, nonterminals<char, char>&,
+	diagnostics::report*);
+template char_class_fns<char32_t> predefined_char_classes<char, char32_t>(
+	const std::vector<std::string>&, nonterminals<char, char32_t>&,
+	diagnostics::report*);
+template char_class_fns<char32_t> predefined_char_classes<char, char32_t>(
+	const std::vector<std::string>&,
+	const std::map<std::string, std::string>&,
+	nonterminals<char, char32_t>&, diagnostics::report*);
 
 } // namespace idni
