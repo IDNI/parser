@@ -62,15 +62,15 @@ def main():
 
         tester.send_ctrl("u")
         tester.send("incomplete")
+        # The screen still lacks the spinner right after the send, so wait
+        # for the continuation prompt, which appears only once it is done.
         if not wait_for(tester, lambda lines: not any(
-                "evaluating" in line for line in lines)):
-            fail("incomplete evaluation did not finish", tester)
+                "evaluating" in line for line in lines) and any(
+                line.lstrip().startswith("...>") for line in lines)):
+            fail("the continuation line shows no continuation prompt", tester)
         tester._stabilize(0.1)
         if not any("incomplete" in line for line in tester.render()):
             fail("incomplete input was not restored", tester)
-        if not any(line.lstrip().startswith("...>")
-                for line in tester.render()):
-            fail("the continuation line shows no continuation prompt", tester)
         tester.send_ctrl("c")
         tester.send("quit")
         tester.child.expect_exact(b"Quit.", timeout=10)
