@@ -849,6 +849,18 @@ TEST_SUITE("line server: websocket") {
 		CHECK(wait_for(sessions, 1));
 		CHECK(sessions.load() == 1);
 	}
+	TEST_CASE("origin_refusal_message: a message of 300 bytes has a 16 bit length") {
+		auto o = ws_options();
+		o.origin_refusal_message = std::string(300, 'y');
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send_raw(upgrade_request("/ws", "http://evil.example"));
+		CHECK(c.read_line() == "HTTP/1.1 101 Switching Protocols");
+		const std::string rest = read_to_close(c);
+		CHECK(has(rest, std::string{ '\x81', '\x7e', '\x01', '\x2c' }
+			+ *o.origin_refusal_message));
+		CHECK(has(rest, std::string{ '\x88', '\x02', '\x03', '\xf0' }));
+	}
 	TEST_CASE("an empty allowed_origins refuses every browser origin") {
 		server_thread s(ws_options());
 		tcp_client c(loopback(s.tcp_port()));
@@ -2842,7 +2854,11 @@ TEST_SUITE("line server: refusals") {
 		REQUIRE(next->read_line(line) == read_status::ok);
 		CHECK(has(line, "\"status\":\"ok\""));
 		std::this_thread::sleep_for(std::chrono::milliseconds(2000));
-		CHECK(read_to_close(refused).size()
-			< o.origin_refusal_message->size());
+		const std::string answer = read_to_close(refused);
+		CHECK(answer.size() < o.origin_refusal_message->size());
+		// the header of one unmasked text frame of 32 MiB, then its text
+		const std::string frame_start = std::string{ '\x81', '\x7f',
+			0, 0, 0, 0, '\x02', 0, 0, 0 } + "xxxx";
+		CHECK(has(answer, frame_start));
 	}
 }
