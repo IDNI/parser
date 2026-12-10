@@ -32,6 +32,13 @@ fi
 # The counts tell a warm build with cache hits from a full compile.
 if command -v ccache > /dev/null 2>&1; then
 	ccache -s | grep -E '^(Cacheable calls|  Hits|  Misses)' | head -n 3
+	uncacheable=$(ccache -s -v | grep -E \
+		'Unsupported compiler option|Called for linking|No input file|Preprocessing failed' \
+		| head -n 5)
+	if [[ -n $uncacheable ]]; then
+		echo "ccache uncacheable reasons:"
+		printf '%s\n' "$uncacheable"
+	fi
 else
 	echo "ccache: not in this job"
 fi
