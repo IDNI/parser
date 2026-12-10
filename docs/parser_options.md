@@ -80,6 +80,8 @@ struct dynamic_context {
 
 `values` maps a nonterminal id to every value confirmed for it so far.
 
+In a grammar with `C = char` and `T = char32_t`, a value that is not valid UTF-8 adds no production. The report of the parse then holds the error `invalid_argument`. The error does not change `found`.
+
 A parse commits every confirmed value into a `dynamic_context` at its own end, through `grammar::commit_dynamic`, or it rolls one back through `grammar::rollback_dynamic`. One of the two calls always runs, regardless of `dynamic_grow_nts`. Reading the container to make its values live again only happens when `dynamic_grow_nts` is not empty. An empty set has no pair to match a value against. A later parse that reads the same container therefore sees the values an earlier parse confirmed. See `on_dynamic_grow` above for what confirms a value, and [`grammar::commit_dynamic`](grammar.md) for how it lands here.
 
 A `parser` owns one internally, used for a parse whose `parse_options::dynamic_ctx` is null. Two parsers never share this internal container. Two containers a host passes explicitly never see each other's confirmed values either.

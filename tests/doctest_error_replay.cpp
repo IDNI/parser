@@ -337,6 +337,54 @@ TEST_CASE("a negation grammar with the GC replays only the window") {
 		CHECK(replay[0] == replay[1]);
 	}
 }
+
+TEST_CASE("a grammar with no negation and the GC replays only the window") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "@use char class alpha.\nstart => stmt+.\n"
+		"stmt => id ';' | '(' stmt+ ')'.\nid => alpha alpha*.\n");
+	cparser p(g, default_parser_options<char, char32_t>());
+	std::string in;
+	for (size_t k = 0; k != 1000; ++k) in += "ab;";
+	in += "a#";
+	const std::string want = error_text(p.parse(in.data(), in.size(),
+		exact_options({})));
+	CHECK(want.find("Unexpected '#'") != std::string::npos);
+	for (bool lr0 : { true, false }) {
+		std::vector<size_t> replay;
+		for (bool gc : { false, true }) {
+			INFO(lr0);
+			INFO(gc);
+			auto r = p.parse(in.data(), in.size(), {
+				.measure_counters = true, .enable_gc = gc,
+				.lr0_states = lr0 });
+			CHECK(error_text(r) == want);
+			replay.push_back(counter(r, "error replay items"));
+			CHECK(replay.back() > 0);
+			CHECK(replay.back() * 20 < in.size());
+		}
+		CHECK(replay[0] == replay[1]);
+	}
+}
+
+TEST_CASE("a negation grammar keeps its text with the GC in each mode") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "@use char class alpha.\nstart => stmt+.\n"
+		"stmt => id ';' | '(' stmt+ ')'.\nid => alpha alpha* & ~kw.\n"
+		"kw => \"if\".\n");
+	cparser p(g, default_parser_options<char, char32_t>());
+	std::string in;
+	for (size_t k = 0; k != 1000; ++k) in += "ab;";
+	in += "a#";
+	const std::string want = error_text(p.parse(in.data(), in.size(),
+		exact_options({})));
+	for (bool fast : { true, false }) for (bool gc : { false, true }) {
+		INFO(fast);
+		INFO(gc);
+		CHECK(error_text(p.parse(in.data(), in.size(), {
+			.enable_gc = gc, .first_sets = fast,
+			.regular_scan = fast })) == want);
+	}
+}
 #endif
 #endif
 
@@ -355,7 +403,7 @@ TEST_CASE("a set with early token ends gives the text of the exact parse") {
 		auto g = from_text(nts, src);
 		cparser p(g, default_parser_options<char, char32_t>());
 		tally t;
-		check_text(p, in, {}, t);
+		check_text(p, in, {}, t, true);
 		CHECK(t.failed == 1);
 	}
 }
@@ -384,7 +432,7 @@ TEST_CASE("a scanned conjunction gives the text of the exact parse") {
 		cparser p(g, default_parser_options<char, char32_t>());
 		for (const auto& in : inputs) {
 			tally t;
-			check_text(p, in, {}, t);
+			check_text(p, in, {}, t, true);
 			CHECK(t.failed == 1);
 		}
 	}

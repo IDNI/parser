@@ -770,7 +770,21 @@ public:
 	 * plain string rather than depending on parser::input.
 	 */
 	std::optional<size_t> add_dynamic_production_from(const lit<C, T>& l,
-		const std::basic_string<C>& value);
+		const std::basic_string<C>& value,
+		// a value that dynamic_terminals rejects gives nullopt and an
+		// error in diag
+		idni::diagnostics::report* diag = nullptr);
+	/// The outcome of a dynamic value that try_add_dynamic_production_from
+	/// accepts. Only `added` has a production index.
+	struct dynamic_add {
+		enum class reason : uint8_t { added, empty, live };
+		reason why = reason::added;
+		std::optional<size_t> prod;
+	};
+	/// add_dynamic_production_from, with the reason of a value that adds
+	/// no production. A value that dynamic_terminals rejects gives an error.
+	idni::diagnostics::result<dynamic_add> try_add_dynamic_production_from(
+		const lit<C, T>& l, const std::basic_string<C>& value);
 	/**
 	 * Decides every value add_dynamic_production_from added since the last
 	 * commit or rollback: a confirmed one moves to the committed state and
@@ -961,9 +975,15 @@ private:
 	/// Cuts G back to runtime_base_ and removes each cut id from every
 	/// index. Gives the committed dynamic values, which a setup call keeps.
 	kept_dynamic clear_runtime();
-	/// Adds the committed dynamic value of l that is not live.
-	void add_committed_dynamic(const lit<C, T>& l,
+	/// Adds the committed dynamic value of l that is not live. A value
+	/// that dynamic_terminals rejects adds nothing and gives false.
+	bool add_committed_dynamic(const lit<C, T>& l,
 		const std::basic_string<C>& value);
+	/// The production body and the terminal string of a dynamic value.
+	/// The input of a grammar with C = char and T = char32_t has one
+	/// terminal for each code point, so its value decodes as UTF-8.
+	static std::optional<std::pair<lits<C, T>, terminal_string<T>>>
+		dynamic_terminals(const std::basic_string<C>& value);
 	/// Unlinks the `A => ch` productions and drops the accept caches of
 	/// the old classes after a write of cc_fns. The hook of char-classes.
 	void drop_char_class_caches();
@@ -1002,7 +1022,9 @@ private:
 	 * retired index when dynamic_idx_ already has one. Called once per
 	 * parser::_parse() call, before the Earley algorithm itself starts.
 	 */
-	void sync_dynamic_context(const dynamic_context<C>& ctx);
+	[[nodiscard]] idni::diagnostics::result<void> sync_dynamic_context(
+		// an error for each ctx value that dynamic_terminals rejects
+		const dynamic_context<C>& ctx);
 	/**
 	 * Marks a pending value added by add_dynamic_production_from as
 	 * confirmed, identified by the completing (parent, l) pair (matched
@@ -2978,6 +3000,10 @@ template <typename C, typename T>
 prods<C, T> not_behind(const prods<C, T>& x);
 template <typename C, typename T>
 prods<C, T> operator&(const prods<C, T>&, const prods<C, T>&);
+/// The same result as x = x & y, with no copy of x. The conjunction of x
+/// must have no contradiction, as each result of the operators.
+template <typename C, typename T>
+prods<C, T>& operator&=(prods<C, T>& x, const prods<C, T>& y);
 template <typename C, typename T>
 prods<C, T> operator&(const prods<C, T>& x, const T& c);
 template <typename C, typename T>

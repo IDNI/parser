@@ -33,6 +33,8 @@ Alternatives for a `@dynamic` nonterminal, keyed by nonterminal name. The TGF di
 
 `grammar::add_dynamic` adds more values to it at run time.
 
+In a grammar with `C = char` and `T = char32_t`, each value must be valid UTF-8. The constructor erases a value that is not valid UTF-8, with an error. A set of the option `dynamic` with such a value is an error and changes nothing.
+
 
 ### shaping_options shaping;
 
