@@ -136,6 +136,47 @@ bidi_class_of(U'a') == bidi_class::L;
 bidi_class_of(0x05D0) == bidi_class::R;
 ```
 
+## Joining type
+
+`src/utility/joining_type.h` gives the Joining_Type of one code point,
+in the namespace `idni::charclasses::unicode`.
+The values come from `extracted/DerivedJoiningType.txt`.
+The CheckJoiners rule of UTS #46 uses them.
+
+| name | result |
+|---|---|
+| `joining_type` | An `enum class` of the 6 types, in the order of `PropertyValueAliases.txt`: `C`, `D`, `L`, `R`, `T`, `U` |
+| `joining_type_of(cp)` | The type of `cp` |
+
+A code point without a data line and a value above U+10FFFF get `U` (Non_Joining).
+
+```
+using namespace idni::charclasses::unicode;
+joining_type_of(0x0628) == joining_type::D;
+joining_type_of(0x200D) == joining_type::C;
+```
+
+## IDNA mapping
+
+`src/utility/idna_mapping.h` gives the line of one code point in the
+`IdnaMappingTable.txt` of UTS #46, in the namespace `idni::charclasses::unicode`.
+
+| name | result |
+|---|---|
+| `idna_status` | An `enum class` of the 5 status values: `valid`, `mapped`, `deviation`, `disallowed`, `ignored` |
+| `idna_mapping` | A struct with the `status` and the `mapping` as a `std::u32string_view` |
+| `idna_mapping_of(cp)` | The status and the mapping of `cp` |
+
+The mapping is empty for the status `valid`, `disallowed` and `ignored`.
+The deviation code points U+200C and U+200D also have an empty mapping.
+A value above U+10FFFF is `disallowed`.
+
+```
+using namespace idni::charclasses::unicode;
+idna_mapping_of(U'A').mapping == U"a";
+idna_mapping_of(0x00DF).status == idna_status::deviation;
+```
+
 The section [Python string classes](#python-string-classes) uses these functions for the rules of the Python `str` methods.
 The one code point form of `to_lower_full` has no mapping that needs the
 context. The text form has the one rule of the full mapping that needs
@@ -190,7 +231,11 @@ The Bidi_Class reads the tables in
 `src/utility/unicode/<version>/bidi_class.generated.h`.
 The NFC normalization reads the tables in
 `src/utility/unicode/<version>/normalization.generated.h`.
-The script `tools/unicode/gen_charclasses.py` writes the four headers from the
+The Joining_Type reads the tables in
+`src/utility/unicode/<version>/joining_type.generated.h`, and the IDNA
+mapping reads the tables in
+`src/utility/unicode/<version>/idna_mapping.generated.h`.
+The script `tools/unicode/gen_charclasses.py` writes the headers from the
 Unicode Character Database into `src/utility/unicode/<version>/`.
 It also copies `NormalizationTest.txt` into
 `tests/fixtures/unicode/<version>/`.
@@ -206,13 +251,17 @@ python3 tools/unicode/gen_charclasses.py
 The script downloads `UnicodeData.txt`, `DerivedCoreProperties.txt`,
 `PropList.txt`, `SpecialCasing.txt`, `extracted/DerivedNumericType.txt`,
 `extracted/DerivedBidiClass.txt`, `extracted/DerivedCombiningClass.txt`,
-`DerivedNormalizationProps.txt`, `NormalizationTest.txt` and `ReadMe.txt` of
-the selected version into `~/.cache/idni-ucd/<version>/`.
+`extracted/DerivedJoiningType.txt`, `DerivedNormalizationProps.txt`,
+`NormalizationTest.txt` and `ReadMe.txt` of the selected version into
+`~/.cache/idni-ucd/<version>/`.
+It downloads `IdnaMappingTable.txt` of the same version into the subfolder `idna`.
+Unicode 17.0.0 and later keep this file in `Public/<version>/idna/`.
+Older versions keep it in `Public/idna/<version>/`.
 The script stops with an error when a file is missing.
 It also stops when the version in one of these files is not the version that
 the script asks for.
 `UnicodeData.txt` has no version line, so `ReadMe.txt` gives its version.
-The `@missing` lines of `DerivedBidiClass.txt` are comments.
+The `@missing` lines of `DerivedBidiClass.txt` and `DerivedJoiningType.txt` are comments.
 The script reads them first and uses them as the defaults of their ranges.
 A data line has priority over a default.
 It needs Python 3 and no other package.
@@ -220,12 +269,15 @@ It needs Python 3 and no other package.
 Arguments:
 - `--unicode-version <version>` downloads the files of a different Unicode version.
 - `--cache-dir <dir>` keeps the downloaded files in a different folder.
-- `--ucd-dir <dir>` reads the ten files from a local folder and downloads none of them.
-  The folder keeps `DerivedNumericType.txt`, `DerivedBidiClass.txt` and `DerivedCombiningClass.txt` in its subfolder `extracted`.
+- `--ucd-dir <dir>` reads the files from a local folder and downloads none of them.
+  The folder keeps the `Derived*.txt` files of the UCD folder `extracted` in its subfolder `extracted`.
+  It keeps `IdnaMappingTable.txt` in its subfolder `idna`.
 - `--output <file>` writes the header of the classes to a different file.
 - `--properties-output <file>` writes the header of the properties to a different file.
 - `--bidi-output <file>` writes the header of the Bidi_Class to a different file.
 - `--normalization-output <file>` writes the header of the normalization tables to a different file.
+- `--joining-output <file>` writes the header of the Joining_Type to a different file.
+- `--idna-output <file>` writes the header of the IDNA mapping to a different file.
 - `--selftest` checks the tables against the data files and the ASCII `<cctype>` classes.
   It checks the Bidi_Class of each assigned code point against `UnicodeData.txt`.
   It writes no file.
