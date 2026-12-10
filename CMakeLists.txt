@@ -471,7 +471,6 @@ function(tauparser_setup target access libs)
 		"${libs}")
 	target_compile_definitions(${target} ${access}
 		TAU_PARSER_UNICODE_VERSION=${TAU_PARSER_UNICODE_VERSION_NUMBER})
-	target_git_definitions(${target} INTERFACE)
 endfunction()
 
 ################################################################################
@@ -516,6 +515,12 @@ include(version_license)
 version_license(
 	"${CMAKE_CURRENT_SOURCE_DIR}/cmake/version_license.h.template"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/version_license.h")
+# Only this source file holds the git values, so a new commit changes no
+# other compile command and ccache keeps its entries.
+set(TAU_PARSER_BUILD_STAMP_SOURCE
+	"${CMAKE_CURRENT_BINARY_DIR}/tau_parser_build_stamp.cpp")
+tau_parser_build_stamp("${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_stamp.cpp.in"
+	"${TAU_PARSER_BUILD_STAMP_SOURCE}")
 
 if (TAU_PARSER_BUILD_EMSCRIPTEN)
 	if (EMSCRIPTEN)

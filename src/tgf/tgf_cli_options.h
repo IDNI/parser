@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "defs.h"
+#include "../build_stamp.h"
 #include "tgf_repl_evaluator_base.h"
 #include "../utility/options.h"
 #include "../utility/program_args.h"
@@ -408,7 +409,7 @@ inline std::optional<parsed_args> tgf_read_args(int argc, char** argv,
 	const args_config& cfg, int& code)
 {
 	code = 1;
-	const program_identity tgf{ "tgf", tauparser::full_version,
+	const program_identity tgf{ "tgf", tauparser::full_version(),
 		tauparser::license };
 	auto r = read_program_args(argc, argv, tgf, cfg);
 	tgf_repl_evaluator_base::print_report(r.report(), false,
