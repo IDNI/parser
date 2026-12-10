@@ -12,6 +12,11 @@
 #include "format/iri/iri_ip.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -21,7 +26,15 @@
 #include <arpa/inet.h>
 #endif
 
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+#	define IRI_THREADS_TEST 1
+#	include <thread>
+#endif
+
 using namespace idni;
+
+// The threads test makes parse trees in the shared store on 8 threads.
+[[maybe_unused]] static const bool tree_lock_on = (tree_store_lock = true);
 
 namespace {
 
@@ -2187,3 +2200,126 @@ TEST_SUITE("iri: relativize") {
 		CHECK_FALSE(parsed_value("g").relativize(base).has_value());
 	}
 }
+
+#ifdef IRI_THREADS_TEST
+namespace {
+
+// The results of is_iri, parse_uri, resolve and a setter of value, as text.
+std::vector<std::string> iri_results() {
+	namespace iri = format::iri;
+	const std::vector<std::string> texts{
+		"http://a/b/c/d;p?q#f", "https://user@[::1]:8080/x/../y?z",
+		"urn:isbn:0451450523", "http://b\xc3\xbc" "cher.example/\xe2\x82\xac",
+		"a b", "http://[1:2", "mailto:x@example.org",
+	};
+	std::vector<std::string> out;
+	for (const auto& t : texts) {
+		out.push_back(iri::is_iri(t) ? "iri" : "no iri");
+		if (auto u = iri::parse_uri(t); u.has_value()) {
+			const auto& p = u.value();
+			out.push_back(std::string(p.scheme) + "|"
+				+ std::string(p.authority.value_or("-")) + "|"
+				+ std::string(p.path) + "|"
+				+ std::string(p.query.value_or("-")) + "|"
+				+ std::string(p.fragment.value_or("-")));
+		} else out.push_back("no uri");
+		auto r = iri::resolve("http://a/b/c/d;p?q", t);
+		out.push_back(r.has_value() ? r.value() : "no resolve");
+		// a failed check throws, and a throw on a worker thread ends the test
+		auto v = iri::parse("http://a/b");
+		if (!v.has_value()) {
+			out.push_back("no value");
+			continue;
+		}
+		auto val = v.value();
+		const bool set = val.set_path("/" + t).has_value();
+		out.push_back((set ? "set " : "kept ")
+			+ iri::to_string(val));
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_SUITE("iri: threads") {
+	TEST_CASE("8 threads get the results of one thread") {
+		const auto expected = iri_results();
+		constexpr size_t threads = 8;
+		constexpr size_t rounds = 50;
+		std::atomic<bool> go{ false };
+		std::atomic<size_t> differ{ 0 };
+		std::atomic<size_t> running{ threads };
+		std::atomic<size_t> rounds_done{ 0 };
+		std::atomic<size_t> ready{ 0 };
+		std::vector<std::thread> pool;
+		for (size_t i = 0; i != threads; ++i)
+			pool.emplace_back([&] {
+				// the first call builds the grammar of the parser of this
+				// thread, and is_iri makes no parse tree that a gc frees
+				(void)iri_parser::thread_instance();
+				if (!format::iri::is_iri("http://a/b")) ++differ;
+				++ready;
+				while (!go.load()) std::this_thread::yield();
+				for (size_t n = 0; n != rounds; ++n) {
+					if (iri_results() != expected) ++differ;
+					++rounds_done;
+				}
+				--running;
+			});
+		// a parse that walks its tree outside a gc pause loses its nodes
+		using store = bintree<iri_parser::pnode>;
+		// a callback runs only in a collection that no pause stops
+		std::atomic<size_t> collections{ 0 };
+		size_t callback_at = 0;
+		{
+			auto lock = store::write_lock();
+			callback_at = store::gc_callbacks.size();
+			store::gc_callbacks.push_back(
+				[&collections](const gc_live&) { ++collections; });
+		}
+		auto remove_callback = [&] {
+			auto lock = store::write_lock();
+			store::gc_callbacks.erase(store::gc_callbacks.begin()
+				+ static_cast<std::ptrdiff_t>(callback_at));
+		};
+		std::thread collector([&] {
+			while (running.load() != 0) {
+				store::gc();
+				std::this_thread::yield();
+			}
+		});
+		while (ready.load() != threads) std::this_thread::yield();
+		go = true;
+		// a walk of freed nodes can run with no end and take all memory,
+		// so 5 s with no new round ends the test
+		using clock = std::chrono::steady_clock;
+		size_t seen = 0;
+		auto progress_at = clock::now();
+		while (running.load() != 0
+			&& clock::now() - progress_at < std::chrono::seconds(5))
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			if (const size_t d = rounds_done.load(); d != seen) {
+				seen = d;
+				progress_at = clock::now();
+			}
+		}
+		if (running.load() != 0) {
+			const std::string text = "the 8 threads stopped after "
+				+ std::to_string(rounds_done.load()) + " of "
+				+ std::to_string(threads * rounds) + " rounds: "
+				"a parse walks its tree outside a gc pause";
+			FAIL_CHECK(text);
+			std::cerr << text << std::endl;
+			std::cout.flush();
+			std::fflush(nullptr);
+			std::_Exit(1);
+		}
+		for (auto& t : pool) t.join();
+		collector.join();
+		remove_callback();
+		CHECK(differ.load() == 0);
+		CHECK(collections.load() > 0);
+	}
+}
+#endif

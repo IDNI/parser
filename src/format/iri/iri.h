@@ -25,15 +25,17 @@
 #include "../../parser_strings.h"
 #include "iri_parser.generated.h"
 
+// Each function parses with the IRI parser of its own thread, so many threads
+// can call the functions at the same time. Turn tree_store_lock on before the
+// second thread starts, see docs/threads.md.
 namespace idni::format::iri {
 
 /// True when the whole of @p text is the rule iri of RFC 3987: an IRI with a
-/// scheme. The bidi rules are no part of this check, see bidi_ok. It uses the
-/// shared IRI parser, so only one thread may call it at a time.
+/// scheme. The bidi rules are no part of this check, see bidi_ok.
 bool is_iri(std::string_view text);
 
 /// True when the whole of @p text is the rule iri_reference of RFC 3987: an
-/// IRI or a relative reference. The same thread rule applies as for is_iri.
+/// IRI or a relative reference.
 bool is_iri_reference(std::string_view text);
 
 /// Converts an LEIRI to an IRI reference, as XML Base section 3.1 asks. Each
@@ -43,12 +45,11 @@ std::string leiri_to_iri(std::string_view text);
 
 /// True when @p text is an IRI and each byte of it is ASCII, so the text is
 /// a URI of RFC 3986. A percent triplet is syntax, so its octets need not
-/// form UTF-8. The same thread rule applies as for is_iri.
+/// form UTF-8.
 bool is_uri(std::string_view text);
 
 /// Checks the bidi rules of RFC 3987 section 4.2 on each component of @p text
-/// one by one, and gives one error for each failed rule (docs/iri.md). The
-/// same thread rule applies as for is_iri.
+/// one by one, and gives one error for each failed rule (docs/iri.md).
 diagnostics::result<void> bidi_ok(std::string_view text);
 
 /// Kind of the host when host is present.
@@ -69,8 +70,7 @@ struct uri_parts {
 };
 
 /// Reads the parts of @p text when it is a URI of RFC 3986. Each view points
-/// into @p text; the caller keeps @p text alive. The same thread rule applies
-/// as for is_iri.
+/// into @p text; the caller keeps @p text alive.
 diagnostics::result<uri_parts> parse_uri(std::string_view text);
 
 /// Reads the port of @p parts as a number from 0 to 65535. It gives no value
@@ -83,8 +83,7 @@ diagnostics::result<std::optional<std::uint16_t>> uri_port(
 std::string remove_dot_segments(std::string_view path);
 
 /// Resolves @p reference against @p base by RFC 3986 section 5.2. @p base must
-/// be an IRI with a scheme, and @p reference an IRI reference. The same thread
-/// rule applies as for is_iri.
+/// be an IRI with a scheme, and @p reference an IRI reference.
 diagnostics::result<std::string> resolve(std::string_view base,
 	std::string_view reference);
 
@@ -105,8 +104,7 @@ struct resolution {
 	std::optional<std::string> fragment;
 };
 
-/// Reads the components of @p base, an IRI with a scheme. The same thread
-/// rule applies as for is_iri.
+/// Reads the components of @p base, an IRI with a scheme.
 diagnostics::result<base_components> parse_base(std::string_view base);
 
 /// Resolves @p reference against the components of a base, as resolve()
@@ -123,7 +121,7 @@ struct base_chain_cache_bound {
 
 /// The base IRI of a reader, as a chain of bases by RFC 3986 section 5.2.
 /// The resolve cache is on by default and resolve() writes it, so use one
-/// thread per object. The thread rule of is_iri also applies.
+/// thread per object.
 class base_chain {
 public:
 	using cache_bound = base_chain_cache_bound;
@@ -174,7 +172,7 @@ private:
 
 /// An IRI reference of RFC 3987. A setter keeps the value when its grammar
 /// check fails, so a value is always an IRI reference. The setters check no
-/// bidi rule, see bidi_ok. The thread rule of is_iri applies.
+/// bidi rule, see bidi_ok.
 class value {
 public:
 	value() = default;
@@ -241,10 +239,9 @@ private:
 	std::optional<std::string> fragment_;
 };
 
-/// Reads @p text by the rule iri_reference. The thread rule of is_iri applies.
+/// Reads @p text by the rule iri_reference.
 diagnostics::result<value> parse(std::string_view text);
-/// Reads @p text by the rule iri, so the value has a scheme. The thread rule
-/// of is_iri applies.
+/// Reads @p text by the rule iri, so the value has a scheme.
 diagnostics::result<value> parse_absolute(std::string_view text);
 /// The text of @p v by RFC 3986 section 5.3.
 std::string to_string(const value& v);
@@ -294,7 +291,9 @@ struct bidi_component {
 template <typename F>
 bool parse_iri(std::string_view text, F&& visit) {
 	if (has_bidi_format(text)) return false;
-	auto& p = iri_parser::instance();
+	// a gc on another thread can free the nodes of the raw tree
+	bintree<iri_parser::pnode>::gc_pause pause;
+	auto& p = iri_parser::thread_instance();
 	iri_parser::parse_options po;
 	po.start = iri_parser::iri;
 	po.max_length = 0;
@@ -309,7 +308,8 @@ bool parse_iri(std::string_view text, F&& visit) {
 template <typename F>
 bool parse_iri_reference(std::string_view text, F&& visit) {
 	if (has_bidi_format(text)) return false;
-	auto& p = iri_parser::instance();
+	bintree<iri_parser::pnode>::gc_pause pause;
+	auto& p = iri_parser::thread_instance();
 	iri_parser::parse_options po;
 	po.start = iri_parser::iri_reference;
 	po.max_length = 0;
@@ -468,14 +468,16 @@ inline bool is_iri(std::string_view text) {
 	if (detail::has_bidi_format(text)) return false;
 	iri_parser::parse_options po;
 	po.start = iri_parser::iri;
-	return iri_parser::instance().matches(text.data(), text.size(), po);
+	return iri_parser::thread_instance().matches(
+		text.data(), text.size(), po);
 }
 
 inline bool is_iri_reference(std::string_view text) {
 	if (detail::has_bidi_format(text)) return false;
 	iri_parser::parse_options po;
 	po.start = iri_parser::iri_reference;
-	return iri_parser::instance().matches(text.data(), text.size(), po);
+	return iri_parser::thread_instance().matches(
+		text.data(), text.size(), po);
 }
 
 namespace detail {
@@ -887,7 +889,8 @@ namespace detail {
 inline bool matches_rule(std::string_view text, size_t rule) {
 	iri_parser::parse_options po;
 	po.start = rule;
-	return iri_parser::instance().matches(text.data(), text.size(), po);
+	return iri_parser::thread_instance().matches(
+		text.data(), text.size(), po);
 }
 
 template <typename T>
