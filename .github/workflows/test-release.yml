@@ -626,6 +626,10 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP
           Join-Path $env:RUNNER_TEMP "ccache-4.14.4-windows-x86_64" |
             Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          # A job env has no runner context. Git Bash reads the / form too.
+          $log = (Join-Path $env:RUNNER_TEMP "ccache.log") -replace '\\', '/'
+          "CCACHE_LOGFILE=$log" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # Before actions/cache, so its post step runs after the ccache save.
       - name: Keep one ccache entry
@@ -827,6 +831,10 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP
           Join-Path $env:RUNNER_TEMP "ccache-4.14.4-windows-aarch64" |
             Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          # A job env has no runner context. Git Bash reads the / form too.
+          $log = (Join-Path $env:RUNNER_TEMP "ccache.log") -replace '\\', '/'
+          "CCACHE_LOGFILE=$log" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # Before actions/cache, so its post step runs after the ccache save.
       - name: Keep one ccache entry
