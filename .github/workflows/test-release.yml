@@ -547,6 +547,11 @@ jobs:
     needs: windows-msvc-store
     runs-on: windows-latest
     timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+      # ccache-prune deletes the older ccache entries of this job.
+      actions: write
     defaults:
       run:
         shell: bash
@@ -555,6 +560,13 @@ jobs:
       TAU_BUILD_JOBS: 4
       PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-clang-cl' || 'release-msvc-cl-all' }}
       TEST_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
+      # The same launcher variables and size as the Linux image.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 1G
+      # each job has its own entry, so the jobs share no entry
+      CACHE_PREFIX: ccache-windows-x86_64-${{ matrix.compiler }}-${{ matrix.part }}-
     # cl builds the tests in about 47 minutes, so each of its two jobs builds
     # one part of them. The mark PART2 in tests/CMakeLists.txt gives the part.
     strategy:
@@ -598,6 +610,38 @@ jobs:
           key: parser-store-windows-latest-${{ github.sha }}
           restore-keys: |
             parser-store-windows-latest-
+
+      # The runner image has no ccache, so the job takes a pinned release
+      # and checks its hash.
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "ccache.zip"
+          Invoke-WebRequest -OutFile $zip -Uri `
+            "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+          if ($hash -ne "E3084BD3660319DD27D561EDB95E33A926B11CA1617985EA50ED8A2EC24FE80E") {
+            throw "ccache.zip has the hash $hash"
+          }
+          Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP "ccache-4.14.4-windows-x86_64" |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # Before actions/cache, so its post step runs after the ccache save.
+      - name: Keep one ccache entry
+        uses: ./.github/actions/ccache-prune
+        with:
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          prefix: ${{ env.CACHE_PREFIX }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore ccache
+        uses: actions/cache@v6
+        with:
+          path: ccache
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          restore-keys: |
+            ${{ env.CACHE_PREFIX }}
 
       - name: Install oras for the dependency store
         run: ./dev dep-oras
@@ -703,6 +747,11 @@ jobs:
     needs: windows-arm64-msvc-store
     runs-on: windows-11-arm
     timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+      # ccache-prune deletes the older ccache entries of this job.
+      actions: write
     defaults:
       run:
         shell: bash
@@ -711,6 +760,13 @@ jobs:
       TAU_BUILD_JOBS: 4
       PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-clang-cl' || 'release-msvc-cl-all' }}
       TEST_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
+      # The same launcher variables and size as the Linux image.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 1G
+      # each job has its own entry, so the jobs share no entry
+      CACHE_PREFIX: ccache-windows-arm64-${{ matrix.compiler }}-${{ matrix.part }}-
     # cl builds the tests in about 47 minutes, so each of its two jobs builds
     # one part of them. The mark PART2 in tests/CMakeLists.txt gives the part.
     strategy:
@@ -755,6 +811,38 @@ jobs:
           key: parser-store-windows-11-arm-${{ github.sha }}
           restore-keys: |
             parser-store-windows-11-arm-
+
+      # The runner image has no ccache, so the job takes a pinned release
+      # and checks its hash.
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "ccache.zip"
+          Invoke-WebRequest -OutFile $zip -Uri `
+            "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-aarch64.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+          if ($hash -ne "E69A95DDC9772EB14DDA60FD1E0CBB7B4B16F8A92F130654139F7F3EDEBC2B15") {
+            throw "ccache.zip has the hash $hash"
+          }
+          Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP "ccache-4.14.4-windows-aarch64" |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # Before actions/cache, so its post step runs after the ccache save.
+      - name: Keep one ccache entry
+        uses: ./.github/actions/ccache-prune
+        with:
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          prefix: ${{ env.CACHE_PREFIX }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore ccache
+        uses: actions/cache@v6
+        with:
+          path: ccache
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          restore-keys: |
+            ${{ env.CACHE_PREFIX }}
 
       - name: Install oras for the dependency store
         run: ./dev dep-oras
