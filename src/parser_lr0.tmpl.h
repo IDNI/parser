@@ -376,6 +376,7 @@ struct lr0_recognizer {
 	T ch{};
 	bool at_end = false, last = false, accepted = false;
 	size_t entries = 0, entry_items = 0, items = 0;
+	MC(std::vector<size_t> head_items;)
 
 	lr0_recognizer(parser_type& p, size_t start_nt) : p(p), g(p.g),
 		a(p.lr0_automaton_of(start_nt)), start_nt(start_nt) {}
@@ -411,6 +412,7 @@ struct lr0_recognizer {
 		for (;;) {
 			if (!o.item_keys.insert(it).second) return;
 			o.items.push_back(it), ++claims[it.from], ++items;
+			MC(p.count_head(head_items, it.prod);)
 			if (!close) return;
 			const lits<C, T>& b = g[it.prod][it.con];
 			if (it.dot >= b.size() || !g.nullable(b[it.dot])) return;
@@ -656,6 +658,7 @@ struct lr0_recognizer {
 		// negation open since an early position costs no solver run here
 		if (grp.value == conj_value::unknown && p.negative(x)) {
 			MC(p.count(p.cnt.conjunction_failures);)
+			MC(p.count_head(p.cnt.head_conjunction_failures, x.prod);)
 			grp.value = conj_value::no;
 			grp.items.clear();
 		}
@@ -958,6 +961,7 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 		cnt.lr0_entries = lr->entries;
 		cnt.lr0_entry_items = lr->entry_items;
 		cnt.lr0_items = lr->items;
+		cnt.head_lr0_items = std::move(lr->head_items);
 		cnt.lr0_states = lr->a.size();
 		cnt.lr0_new_states = lr->a.size() - kept_states;
 		cnt.lr0_transitions = lr->a.transitions();

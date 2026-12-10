@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <set>
 #include <sstream>
 
 using namespace std;
@@ -2423,6 +2424,65 @@ TEST_SUITE("boolean grammar: the join of many conjuncts") {
 	TEST_CASE("a rule of 64 different conjuncts rejects another input") {
 		CHECK(conjunct_rule_parses(64, "\xF3\xB0\x80\x82z"));
 		CHECK_FALSE(conjunct_rule_parses(64, "\xF3\xB0\x80\x82y"));
+	}
+
+	static parser<char, char32_t>::error conjunct_rule_error(size_t n) {
+		nonterminals<char, char32_t> nts;
+		auto loaded = tgf<char, char32_t>::from_string(nts, conjunct_rule(n));
+		REQUIRE(loaded.has_value());
+		auto g = std::move(loaded).value();
+		parser<char, char32_t> p(g,
+			default_parser_options<char, char32_t>());
+		const string in = "\xF3\xB0\x80\x82y";
+		auto r = p.parse(in.data(), in.size());
+		REQUIRE_FALSE(r.found);
+		return r.parse_error;
+	}
+
+	// each item of a conjunctive rule in the error set gives the same
+	// lines, so a line for each item makes the error quadratic
+	TEST_CASE("a rule of 4100 different conjuncts rejects an input"
+		* doctest::timeout(30))
+	{
+		const auto err = conjunct_rule_error(4100);
+		CHECK(err.expv.size() == 4101);
+		std::set<string> lines;
+		for (const auto& e : err.expv)
+			lines.insert(e.exp + " " + e.prod_nt + " =>" + e.prod_body);
+		CHECK(lines.size() == err.expv.size());
+	}
+
+	TEST_CASE("the error of a conjunctive rule gives each line one time") {
+		const string w = "\xF3\xB0\x80\x82";
+		auto line = [](const string& bits) {
+			return "\n...expecting 'z' due to (start => w n0 n0 n0 n0 n0"
+				" n0 n0 n0 n0 n0 n0 " + bits + " • 'z' [0,1])";
+		};
+		const string want = "Syntax Error: Unexpected 'y' at 1:2 (2): "
+			+ w + "y" + line("n0 n0") + line("n0 n1") + line("n1 n0")
+			+ line("n1 n1") + "\n...expecting '" + w
+			+ "' due to (__E_w_0 => __E_w_0 • '" + w + "' [0,1])";
+		CHECK(conjunct_rule_error(4).to_str() == want);
+	}
+
+	// a nullable symbol before the stop point does not hide the terminal
+	// that the conjunct expects there
+	TEST_CASE("the error line of a conjunct names its most advanced item") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"start => s.\ns => 'a' n 'b' n 'c' & 'a' n 'b' 'd'.\n"
+			"n => null | 'x'.\n");
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g, make_parser_options());
+		const string in = "aby";
+		auto r = p.parse(in.data(), in.size());
+		REQUIRE_FALSE(r.found);
+		CHECK(r.parse_error.to_str() ==
+			"Syntax Error: Unexpected 'y' at 1:3 (3): aby"
+			"\n...expecting 'c' due to (s => 'a' n 'b' n • 'c' [0,2])"
+			"\n...expecting 'd' due to (s => 'a' n 'b' • 'd' [0,2])"
+			"\n...expecting 'x' due to (n => • 'x' [2,2])");
 	}
 }
 
