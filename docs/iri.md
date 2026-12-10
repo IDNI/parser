@@ -534,6 +534,60 @@ The label `component` has the label, and the label `value` has the Unicode form 
 The test `doctest_idna` runs each line of `IdnaTestV2.txt` of the selected Unicode version with these settings.
 It ignores the codes of the settings that are off: `V2`, `V3`, `U1`, `A4_1`, `A4_2` and `X4_2`.
 
+## Convert between an IRI and a URI
+
+`src/format/iri/iri_idna.h` converts a value with the IDNA processing of the section [IDNA processing](#idna-processing).
+It is a separate header, so a reader of `iri.h` does not compile the IDNA tables.
+
+```
+diagnostics::result<value> format::iri::to_uri(const value& v);
+diagnostics::result<value> format::iri::to_iri(const value& v);
+```
+
+| function | RFC name | RFC section | example |
+|---|---|---|---|
+| `to_uri` | Mapping of IRIs to URIs | RFC 3987 3.1 | `http://résumé.example.org` gives `http://xn--rsum-bpad.example.org` |
+| `to_iri` | Converting URIs to IRIs | RFC 3987 3.2 | `http://www.example.org/D%C3%BCrst` gives `http://www.example.org/Dürst` |
+| `idna::to_ascii` | ToASCII | UTS #46 4.2 | `faß.de` gives `xn--fa-hia.de` |
+| `idna::to_unicode` | ToUnicode | UTS #46 4.3 | `xn--fa-hia.de` gives `faß.de` |
+| `punycode::encode` | encoding procedure | RFC 3492 6.3 | `bücher` gives `bcher-kva` |
+| `punycode::decode` | decoding procedure | RFC 3492 6.2 | `bcher-kva` gives `bücher` |
+
+`to_uri`:
+- A reg-name host with a non-ASCII character goes through `idna::to_ascii`, as RFC 3987 section 3.1 allows for `ireg-name`.
+  First the triplets of the host get the decode of `to_iri`.
+  An ASCII host stays as it is, so a URI does not change.
+- Each other non-ASCII character becomes the upper case triplets of its UTF-8 octets.
+  A triplet and an ASCII character stay as they are.
+- An IDNA error gives an error result with the errors of `idna::to_ascii`, for example the rule `C1`.
+- The Map step of UTS #46 maps some code points to a URI delimiter, for example U+FF20 to `@` and U+2100 to `a/c`.
+  So an IDNA result with a forbidden domain code point of the WHATWG URL standard is an error, with the message
+  `a host has a forbidden domain code point after IDNA`.
+  These code points are U+0000 to U+0020, U+007F, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^` and `|`.
+
+`to_iri`:
+- A triplet of an `unreserved` character becomes the character.
+- A triplet of `%`, of a reserved character or of an ASCII character that a URI does not allow stays a triplet.
+- A sequence of triplets that is valid UTF-8 becomes its character when the part allows it: a `ucschar`, or an `iprivate` in the query.
+  The bidi formatting characters of RFC 3987 section 4.1 (U+200E, U+200F, U+202A to U+202E) stay encoded.
+- Each other non-ASCII octet stays a triplet.
+- Each triplet that stays gets upper case hex digits, as RFC 3986 section 6.2.2.1 prefers.
+  `%2f` gives `%2F`, and `%c3` gives `%C3`.
+- A reg-name host with an `xn--` label goes through `idna::to_unicode`.
+  Each other reg-name host with a decoded non-ASCII character must pass `idna::to_ascii`.
+  When the host does not convert, or when the result has a forbidden domain code point, the host keeps its non-ASCII triplets.
+  `http://%EF%BC%8F.example/` stays, because U+FF0F maps to `/`.
+  So for a host that keeps its triplets, `to_uri` gives the URI again after the triplet rules of this list.
+  A host that converts comes back from `to_uri` in its IDNA ASCII form, an equal host with another text:
+  `http://b%C3%BCcher.example/` gives `http://bücher.example/`, and `to_uri` of that gives `http://xn--bcher-kva.example/`.
+  `http://%EF%BC%A1.example/` gives `http://Ａ.example/` (U+FF21), and `to_uri` of that gives `http://a.example/`.
+  The rules for the triplets of a part also apply to that host: `%41%ef%bc%8f` gives `A%EF%BC%8F`.
+- The last example of RFC 3987 section 3.2.1 keeps the label `xn--99zt52a`, because the RFC does not convert a punycode label.
+  `to_iri` converts it with the profile of the section [IDNA processing](#idna-processing).
+  So `http://xn--99zt52a.example.org/%e2%80%ae` gives the host U+7D0D U+8C46 and the path `%E2%80%AE`.
+
+Both functions use the shared IRI parser, so the thread rule of `is_iri` applies.
+
 ## Names
 
 A TGF name cannot have a `-`, so the grammar uses the RFC names in snake case.
