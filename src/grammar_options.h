@@ -59,7 +59,7 @@ inline const option_set& grammar_option_set() {
 		{ "negation-prefix", "grammar", true,
 			"test a negation with a free tail once for each start" },
 		{ "conjunct-prefix", "grammar", true,
-			"test a positive conjunct with a free tail once for each start" },
+			"rewrite a positive conjunct with a free tail or a free head" },
 		{ "highlight-auto", "grammar", false,
 			"highlight by name and content heuristics" },
 		{ "highlight", "grammar", option_list{},

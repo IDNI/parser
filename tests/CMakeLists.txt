@@ -750,6 +750,31 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
+# A generated parser of a grammar with free-head conjuncts holds their source
+# bodies and makes the suffix tests again at its load.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_free_head_gen)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/free_head_gen")
+	set(_gen_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/free_head_gen.tgf")
+	set(_gen_h "${_gen_dir}/free_head_gen_parser.generated.h")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	add_custom_command(
+		OUTPUT  "${_gen_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_gen_tgf}" gen
+			--name free_head_gen_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_gen_tgf}" tgf
+		VERBATIM)
+	add_executable(${N} "${N}.cpp" "${_gen_h}")
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	target_compile_definitions(${N} PRIVATE
+		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+		GEN_HEADER="${_gen_h}")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # A specialized binary embeds its grammar text. Here the text is longer than
 # one string literal may be, so the build must still give no warning.
 if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)

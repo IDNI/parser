@@ -434,6 +434,7 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  reprocess_epoch_(other.reprocess_epoch_),
 	  groups_(std::move(other.groups_)),
 	  done_nts_(std::move(other.done_nts_)),
+	  suffix_max_(std::move(other.suffix_max_)),
 	  negation_hits_(std::move(other.negation_hits_)),
 	  possible_nt_(std::move(other.possible_nt_)),
 	  possible_list_(std::move(other.possible_list_)),
@@ -558,7 +559,7 @@ void parser<C, T>::reset_indexes() {
 		const std::decay_t<decltype(c)> empty;
 		c = empty;
 	};
-	reset(groups_), reset(done_nts_), reset(possible_conj_),
+	reset(groups_), reset(done_nts_), reset(suffix_max_), reset(possible_conj_),
 		reset(negation_hits_),
 		reset(parked_next_), reset(fromS),
 		reset(waiting_), reset(live_count), reset(live_items),
@@ -912,7 +913,8 @@ typename parser<C, T>::conj_value parser<C, T>::group_value(size_t p,
 		const auto& conj = g[p][c];
 		const bool one_nt = conj.size() == 1 && conj[0].nt();
 		conj_value s = conj_value::no;
-		if ((grp && std::any_of(grp->items.begin(), grp->items.end(),
+		if (const auto* t = g.suffix_of(p, c)) s = suffix_value(*t, from);
+		else if ((grp && std::any_of(grp->items.begin(), grp->items.end(),
 				[c](const item& x) { return x.con == c; }))
 			|| (one_nt && done_nts_.contains({ conj[0].n(), from }))
 			|| (g.negation_prefix(p, c)
@@ -927,6 +929,63 @@ typename parser<C, T>::conj_value parser<C, T>::group_value(size_t p,
 		if (s == conj_value::unknown) v = s;
 	}
 	return v;
+}
+// The solver decides the larger starts first, so only the probe that starts
+// at from can still end here.
+template <typename C, typename T>
+typename parser<C, T>::conj_value parser<C, T>::suffix_value(
+	const typename grammar<C, T>::suffix_test& t, size_t from) const
+{
+	if (from < suffix_floor_) return conj_value::no;
+	const bool hit = t.optional() ? done_nts_.contains({ t.probe, from })
+			|| suffix_hit(t.qualified, from + 1)
+		: suffix_hit(t.probe, from);
+	return hit ? conj_value::yes : possible(t.probe) ? conj_value::unknown
+		: conj_value::no;
+}
+template <typename C, typename T>
+void parser<C, T>::open_suffix(const item& x) {
+	const auto* t = g.suffix_of(x.prod, x.con);
+	if (!t) return;
+	const auto& ts = g.suffix_tests();
+	if (suffix_open_.size() != ts.size()) suffix_open_.assign(ts.size(), false);
+	suffix_open_[static_cast<size_t>(t - ts.data())] = true;
+	suffix_any_open_ = true;
+}
+template <typename C, typename T>
+void parser<C, T>::reset_suffixes() {
+	suffix_max_.clear(), suffix_open_.clear(), suffix_any_open_ = false;
+	suffix_floor_ = 0;
+}
+// A probe starts where the old free head can end: after the start of a
+// parent, and for the qualified probe after a boundary. The exact probe of
+// the optional form starts there too, so each row keeps an item, as with R.
+template <typename C, typename T>
+template <typename Seed>
+void parser<C, T>::seed_suffixes(size_t n, bool next, size_t& reach,
+	Seed&& seed)
+{
+	if (!suffix_any_open_) return;
+	// the old head reads each terminal up to the end of the input
+	if (next) reach = std::max(reach, n + 1);
+	const auto& ts = g.suffix_tests();
+	auto one = [&](size_t w) {
+		MC(count(cnt.suffix_seeds);)
+		seed(w);
+	};
+	for (size_t k = 0; k != suffix_open_.size(); ++k) {
+		if (!suffix_open_[k]) continue;
+		one(ts[k].probe);
+		if (ts[k].optional() && n && g.suffix_boundary(ts[k], pos_prev_))
+			one(ts[k].qualified);
+	}
+}
+template <typename C, typename T>
+void parser<C, T>::note_done(size_t nt, size_t from) {
+	done_nts_.insert({ nt, from });
+	if (!g.is_suffix_probe(nt)) return;
+	auto [it, fresh] = suffix_max_.try_emplace(nt, from);
+	if (!fresh && it->second < from) it->second = from;
 }
 template <typename C, typename T>
 void parser<C, T>::possible_sets(size_t from) {
@@ -1120,7 +1179,7 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 	if (!negative(i)) confirm_dynamic_parent(i);
 	//const container_t& cont = S[i.from];
 	auto smbl = get_nt(i);
-	if (any_conj && smbl.nt()) done_nts_.insert({ smbl.n(), i.from });
+	if (any_conj && smbl.nt()) note_done(smbl.n(), i.from);
 	if (i.from >= cache.size()) return;
 	const std::vector<wait_entry>& vec = cache[i.from];
 	const std::vector<uint32_t>* open = nullptr;
@@ -2473,6 +2532,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		negation_hits_.clear(),
 		parked_next_.clear(), empty_memo_.clear(), scan_spans_.clear();
 	clear_open_waiters();
+	reset_suffixes();
 	empty_memo_pos_ = SIZE_MAX;
 	dyn_child_ids.clear();
 	// a variant or a grown rule changes the productions between parses
@@ -2548,13 +2608,19 @@ parser<C, T>::result parser<C, T>::_parse() {
 		revisit_.clear();
 		// a lookbehind reads the character of the previous position
 		pos_prev_ = n && n == pos_ + 1 ? pos_ch_ : in_->prev(n);
-		// a free tail cannot read an invalid terminal
+		// a free tail or a free head cannot read an invalid terminal
 		if constexpr (terminal_traits<T>::has_invalid_value)
-			if (n && is_invalid_terminal(pos_prev_)) negation_hits_.clear();
+			if (n && is_invalid_terminal(pos_prev_))
+				negation_hits_.clear(), suffix_floor_ = n;
 		pos_ = n, groups_.clear(), done_nts_.clear(), waiting_.clear();
+		suffix_max_.clear();
 		pos_ch_ = ch, pos_at_end_ = at_end;
 		for (const item& x : parked_next_) t.insert(x);
 		parked_next_.clear();
+		seed_suffixes(n, !at_end, chart_reach_, [&](size_t w) {
+			for (size_t q : g.prod_ids_of_literal(g.nt(w)))
+				add(t, { n, q, 0, n, 0 });
+		});
 		do {
 			MC(count(cnt.inner_loop_iterations);)
 			MC(count(pos_iters);)
@@ -2564,9 +2630,12 @@ parser<C, T>::result parser<C, T>::_parse() {
 			for (const item& x : t) {
 				if (any_conj && completed(x) && g.conjunctive(x.prod)
 					&& divert(x)) continue;
-				if (S[x.set].insert(x).second) gc_count(x),
-					chart_reach_ = std::max(chart_reach_,
+				if (S[x.set].insert(x).second) {
+					gc_count(x), chart_reach_ = std::max(chart_reach_,
 						size_t{ x.set });
+					if (x.dot == 0 && !g.suffix_tests().empty())
+						open_suffix(x);
+				}
 				if (need_fromS) {
 					MC(count(cnt.fromS_writes);)
 					fromS[x.from].insert(x.set);
@@ -2701,6 +2770,21 @@ parser<C, T>::result parser<C, T>::_parse() {
 		: in_->tnext());
 	};
 
+	// gives the old body to each suffix test while it lives
+	struct suffix_sources {
+		grammar<C, T>& gr;
+		const bool on;
+		suffix_sources(grammar<C, T>& to, bool want)
+			: gr(to), on(want && !to.suffix_tests().empty())
+		{
+			if (on) gr.use_suffix_sources(true);
+		}
+		~suffix_sources() { if (on) gr.use_suffix_sources(false); }
+	};
+	// an exact probe starts where the old body starts no P, so a grow hook
+	// gets the calls of the old body only from the old body
+	const suffix_sources hooked{ g,
+		o.on_dynamic_grow && !o.dynamic_grow_nts.empty() };
 	// An accept of the recognizer gives the result and the tree. A reject
 	// replays the item engine for the error report.
 	std::optional<bool> lr0_found;
@@ -2799,9 +2883,14 @@ parser<C, T>::result parser<C, T>::_parse() {
 		// The choice of the error set reads the items of the conjuncts,
 		// and the GC drops them.
 		const bool gc_hides = po.enable_gc && any_neg;
-		if ((po.first_sets || !regular_scan_.empty() || gc_hides)
+		// the chart of a suffix test holds no item of the free head R
+		const bool suffix_hides = !g.suffix_tests().empty();
+		if ((po.first_sets || !regular_scan_.empty() || gc_hides
+			|| suffix_hides)
 			&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty()))
 		{
+			// the replay and its report read the old body of each test
+			const suffix_sources replay_bodies{ g, !hooked.on };
 			// First sets and a failed DFA scan can hide a longer
 			// partial prefix. The sets before the window give no item
 			// of the report, so the replay builds them in the fast mode.
@@ -2962,7 +3051,8 @@ void parser<C, T>::release_recognition() {
 	drop(live_count),
 	drop(live_items), drop(dead_rules),
 	drop(gcready), drop(complete_memo), drop(dyn_child_span), drop(groups_),
-	drop(done_nts_), drop(negation_hits_), drop(possible_nt_), drop(possible_list_),
+	drop(done_nts_), drop(suffix_max_), drop(negation_hits_), drop(possible_nt_),
+	drop(possible_list_),
 	drop(possible_conj_), drop(parked_next_);
 }
 // The tree and the error report are built. The chart and the binarization
@@ -3051,6 +3141,8 @@ bool parser<C, T>::found(size_t start) {
 			// a positive prefix test ends on a prefix, no item spans it all
 			if (!neg && g.negation_prefix(n, c))
 				f = negation_hits_.contains(hit_key(n, c, 0));
+			else if (const auto* st = g.suffix_of(n, c); st && pos_ == tp)
+				f = suffix_value(*st, 0) == conj_value::yes;
 			else f = has(probe) != neg;
 			if (!f)	break;
 		}
