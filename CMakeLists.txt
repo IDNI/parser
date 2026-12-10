@@ -26,6 +26,12 @@ if(TAU_PARSER_BUILD_EMSCRIPTEN)
 	set_emscripten_toolchain()
 endif()
 
+# Before project(), so that the compiler checks of project() read it too.
+if(WIN32 AND NOT DEFINED CMAKE_USER_MAKE_RULES_OVERRIDE)
+	set(CMAKE_USER_MAKE_RULES_OVERRIDE
+		"${CMAKE_CURRENT_SOURCE_DIR}/cmake/clang-cl-rules.cmake")
+endif()
+
 # Project name and version
 set(namespace "idni")
 set(PROJECT_SHORT_NAME tauparser)
@@ -33,16 +39,6 @@ project("tauparser"
 	VERSION "${TAU_PARSER_TARGET_VERSION}"
 	DESCRIPTION "Tau Parser Library"
 )
-
-# Windows-Clang.cmake prefers -clang:-MD depfiles; ccache 4.14+ rejects /clang:
-# options, so clang-cl CI would cache no compile. Use /showIncludes like cl.
-if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
-		AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-	foreach(_cc_lang C CXX)
-		set(CMAKE_DEPFILE_FLAGS_${_cc_lang} "/showIncludes")
-		set(CMAKE_${_cc_lang}_DEPFILE_FORMAT msvc)
-	endforeach()
-endif()
 
 option(TAU_PARSER_INSTALL "Install tauparser targets and files" OFF)
 
