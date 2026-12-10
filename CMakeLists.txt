@@ -31,6 +31,11 @@ if(WIN32 AND NOT DEFINED CMAKE_USER_MAKE_RULES_OVERRIDE)
 	set(CMAKE_USER_MAKE_RULES_OVERRIDE
 		"${CMAKE_CURRENT_SOURCE_DIR}/cmake/clang-cl-rules.cmake")
 endif()
+# try_compile builds Debug by default, and the Debug flags of cl hold /Zi,
+# which ccache rejects. Debug and RelWithDebInfo builds keep /Zi.
+if(WIN32 AND NOT DEFINED CMAKE_TRY_COMPILE_CONFIGURATION)
+	set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
+endif()
 
 # Project name and version
 set(namespace "idni")
