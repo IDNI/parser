@@ -8,6 +8,7 @@
 #include "net/line_server_asio.h"
 #include "net/line_transport.h"
 #include "net/line_client_test.h"
+#include "parser_strings.h"
 
 #include <algorithm>
 #include <atomic>
@@ -136,9 +137,9 @@ struct server_thread {
 	~server_thread() { stop(); }
 
 	// The output lines once @p n "listening" lines are there.
-	std::vector<std::string> wait_listening(size_t n) {
-		auto deadline = std::chrono::steady_clock::now()
-			+ std::chrono::seconds(10);
+	std::vector<std::string> wait_listening(size_t n,
+			std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+		auto deadline = std::chrono::steady_clock::now() + timeout;
 		for (;;) {
 			std::vector<std::string> lines, hits;
 			std::istringstream is(out.text());
@@ -646,7 +647,7 @@ static std::string upgrade_request(std::string_view target,
 // payload as it is.
 static std::string text_frame(const std::string& payload) {
 	REQUIRE(payload.size() <= 125);
-	return std::string{ char(0x81), char(0x80 | payload.size()),
+	return std::string{ '\x81', char(0x80 | payload.size()),
 		0, 0, 0, 0 } + payload;
 }
 
@@ -666,6 +667,58 @@ static std::string read_to_close(tcp_client& c) {
 		+ std::chrono::seconds(10);
 	while (c.read_until(deadline)) {}
 	return c.in_buf;
+}
+
+static std::atomic<int> program_sigterms{ 0 };
+static void count_sigterm(int) { ++program_sigterms; }
+
+// Sets the counting SIGTERM handler, and puts the old handler back.
+struct sigterm_guard {
+	using handler_t = void (*)(int);
+	handler_t old;
+	sigterm_guard() : old(std::signal(SIGTERM, count_sigterm)) {
+		program_sigterms = 0;
+	}
+	~sigterm_guard() { std::signal(SIGTERM, old); }
+};
+
+// A reply to the open line shows that the io loop runs, so run() has
+// already set up its signals.
+static void check_echo(uint16_t port) {
+	tcp_client c(loopback(port));
+	c.send("{\"cmd\":\"open\"}");
+	CHECK(has(c.read_line(), "\"status\":\"ok\""));
+}
+
+TEST_SUITE("line server: signals") {
+	TEST_CASE("handle_signals false: SIGTERM reaches the program, the server runs") {
+		sigterm_guard g;
+		auto o = tcp_options();
+		o.handle_signals = false;
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		check_echo(port);
+		std::raise(SIGTERM);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		CHECK(program_sigterms.load() == 1);
+		CHECK_FALSE(s.done.load());
+		check_echo(port);
+		s.stop();
+	}
+	TEST_CASE("the default: SIGTERM stops the server") {
+		sigterm_guard g;
+		server_thread s(tcp_options());
+		check_echo(s.tcp_port());
+		std::raise(SIGTERM);
+		const auto deadline = std::chrono::steady_clock::now()
+			+ std::chrono::seconds(10);
+		while (!s.done && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		CHECK(s.done.load());
+		s.stop();
+		REQUIRE(s.value.has_value());
+		CHECK(*s.value == 0);
+	}
 }
 
 TEST_SUITE("line server: websocket") {
@@ -777,15 +830,15 @@ TEST_SUITE("line server: websocket") {
 		CHECK(c.read_line() == "HTTP/1.1 101 Switching Protocols");
 		const auto deadline = std::chrono::steady_clock::now()
 			+ std::chrono::seconds(10);
-		while (c.in_buf.find(char(0x88)) == std::string::npos
+		while (c.in_buf.find('\x88') == std::string::npos
 			&& c.read_until(deadline)) {}
 		// a browser answers the close frame with its own
-		c.send_raw(std::string{ char(0x88), char(0x80), 0, 0, 0, 0 });
+		c.send_raw(std::string{ '\x88', '\x80', 0, 0, 0, 0 });
 		const std::string rest = read_to_close(c);
 		const std::string text = "error disallowed_origin";
 		// the header of one unmasked text frame, then the text
-		CHECK(has(rest, std::string{ char(0x81), char(text.size()) } + text));
-		const size_t close_at = rest.find(char(0x88));
+		CHECK(has(rest, std::string{ '\x81', char(text.size()) } + text));
+		const size_t close_at = rest.find('\x88');
 		REQUIRE(close_at != std::string::npos);
 		CHECK(close_at > rest.find(text));
 		CHECK(c.eof_seen);
@@ -943,6 +996,12 @@ TEST_SUITE("line server: named pipe") {
 			+ std::to_string(::GetCurrentProcessId());
 	}
 
+	// The ntdll of wine exports wine_get_version, the one of Windows does not.
+	static bool under_wine() {
+		const HMODULE ntdll = ::GetModuleHandleA("ntdll.dll");
+		return ntdll && ::GetProcAddress(ntdll, "wine_get_version");
+	}
+
 	TEST_CASE("an echo session, then a second client on the same pipe") {
 		const std::string name = pipe_name("echo");
 		line_server_options o;
@@ -964,7 +1023,9 @@ TEST_SUITE("line server: named pipe") {
 		CHECK(wait_for(s.closes, 2));
 	}
 
-	TEST_CASE("a pipe name that another process holds is refused") {
+	// wine ignores FILE_FLAG_FIRST_PIPE_INSTANCE
+	TEST_CASE("a pipe name that another process holds is refused"
+		* doctest::skip(under_wine())) {
 		const std::string name = pipe_name("held");
 		HANDLE held = ::CreateNamedPipeA(name.c_str(),
 			PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT,
@@ -975,12 +1036,18 @@ TEST_SUITE("line server: named pipe") {
 		o.make_handler = [](const line_session&) {
 			return std::unique_ptr<session_handler>{};
 		};
-		auto r = line_server_run(o);
+		server_thread s(o);
+		const auto lines = s.wait_listening(1,
+			std::chrono::milliseconds(250));
+		const bool started = std::any_of(lines.begin(), lines.end(),
+			[](const std::string& line) {
+				return line.find("listening") != std::string::npos;
+			});
+		s.stop();
 		::CloseHandle(held);
-		CHECK_FALSE(r.has_value());
-		std::ostringstream os;
-		r.report().print(os, term::colors(false));
-		CHECK(has(os.str(), name));
+		CHECK_FALSE(started);
+		CHECK_FALSE(s.value.has_value());
+		CHECK(has(s.report_text, name));
 	}
 }
 #endif
@@ -1202,7 +1269,7 @@ struct event_handler : session_handler {
 
 static std::string binary_frame(const std::string& payload) {
 	REQUIRE(payload.size() <= 125);
-	return std::string{ char(0x82), char(0x80 | payload.size()),
+	return std::string{ '\x82', char(0x80 | payload.size()),
 		0, 0, 0, 0 } + payload;
 }
 
@@ -1293,7 +1360,7 @@ TEST_SUITE("line server: limits") {
 			const std::string rest = read_to_close(c);
 			const auto took = std::chrono::steady_clock::now() - start;
 			CHECK(c.eof_seen);
-			CHECK(rest.find(char(0x88)) != std::string::npos);
+			CHECK(rest.find('\x88') != std::string::npos);
 			if (close_time) CHECK(took < std::chrono::seconds(4));
 			else CHECK(took >= std::chrono::seconds(4));
 		}
@@ -1391,7 +1458,7 @@ TEST_SUITE("line server: limits") {
 		const std::string rest = read_to_close(c);
 		CHECK(has(rest, "\"status\":\"error\""));
 		// the close frame of the server
-		CHECK(rest.find(char(0x88)) != std::string::npos);
+		CHECK(rest.find('\x88') != std::string::npos);
 	}
 #ifndef _WIN32
 	TEST_CASE("the run gives the SIGPIPE handler of the program back") {
@@ -2561,5 +2628,221 @@ TEST_SUITE("line server: the close after a last message") {
 		s.reset();
 		// The server holds no end any more, so its reset fails a write.
 		CHECK(write_fails_within(a, 5000));
+	}
+}
+
+// Sends @p prefix and more lines than one read takes, so input stays
+// unread at the refusal. The client then gets @p answer and an end, and no
+// reset that can drop the answer unread.
+static void check_drained_refusal(uint16_t port, std::string_view answer,
+	std::string_view prefix = "")
+{
+	tcp_client refused(loopback(port));
+	std::string lines(prefix);
+	for (int k = 0; k != 64; ++k)
+		lines += "{\"cmd\":\"open\",\"pad\":\"" + std::string(200, 'x')
+			+ "\"}\n";
+	refused.send_raw(lines);
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(has(refused.read_line(), answer));
+	boost::system::error_code ec;
+	const std::string late = "{}\n";
+	refused.sock.write_some(ba::buffer(late), ec);
+	CHECK_MESSAGE(!ec, ec.message());
+	const auto until = std::chrono::steady_clock::now()
+		+ std::chrono::milliseconds(5000);
+	for (char tmp[512];;) {
+		refused.sock.read_some(ba::buffer(tmp), ec);
+		if (ec != ba::error::would_block && ec != ba::error::try_again)
+			break;
+		if (std::chrono::steady_clock::now() >= until) break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+	CHECK_MESSAGE(ec == ba::error::eof, ec.message());
+}
+
+// Each refusal ends through the drain after a last message, and the refused
+// client holds no session place and no place of max_pending.
+TEST_SUITE("line server: refusals") {
+	TEST_CASE("a draining refusal leaves a slot for the next client") {
+		for (int limit = 0; limit != 3; ++limit) {
+			CAPTURE(limit);
+			auto o = tcp_options();
+			o.max_sessions = limit == 0 ? 1 : 100;
+			if (limit == 1) o.max_sessions_by_kind.tcp = 1;
+			o.max_pending = limit == 2 ? 1 : 100;
+			o.authenticate = [](tref first, const peer_info&) {
+				return jt::get(first).find("allow") != nullptr;
+			};
+			server_thread s(o);
+			const uint16_t port = s.tcp_port();
+			tcp_client refused(loopback(port));
+			refused.send("{\"cmd\":\"open\"}");
+			REQUIRE(has(refused.read_line(), "Login refused"));
+			tcp_client next(loopback(port));
+			next.send("{\"cmd\":\"open\",\"allow\":true}");
+			CHECK(has(next.read_line(), "\"status\":\"ok\""));
+		}
+	}
+	TEST_CASE("a refused upgrade leaves session and pending slots free") {
+		auto o = ws_options();
+		o.max_sessions = 1;
+		o.max_sessions_by_kind.websocket = 1;
+		o.max_pending = 1;
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		tcp_client refused(loopback(port));
+		refused.send_raw(upgrade_request("/wrong", ""));
+		REQUIRE(refused.read_line() == "HTTP/1.1 404 Not Found");
+		auto next = ws_connect(port);
+		CHECK(next->send_line("{\"cmd\":\"open\"}"));
+		std::string line;
+		REQUIRE(next->read_line(line) == read_status::ok);
+		CHECK(has(line, "\"status\":\"ok\""));
+	}
+	TEST_CASE("a refused client can send at once or stay silent") {
+		auto o = tcp_options();
+		o.max_pending = 1;
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		tcp_client first(loopback(port));
+		tcp_client sent(loopback(port));
+		sent.send("{\"cmd\":\"open\"}");
+		CHECK(has(sent.read_line(), o.busy_message));
+		CHECK(sent.at_eof(5000));
+		tcp_client silent(loopback(port));
+		CHECK(has(silent.read_line(), o.busy_message));
+		CHECK(silent.at_eof(5000));
+	}
+	TEST_CASE("a refused client that writes first gets the refusal and an end") {
+		auto o = tcp_options();
+		o.authenticate = [](tref, const peer_info&) { return false; };
+		server_thread s(o);
+		check_drained_refusal(s.tcp_port(), "Login refused");
+	}
+	TEST_CASE("a login wait gets its refusal and an end") {
+		static const std::string token = "s3cret";
+		server_thread s(login_options(token));
+		const uint16_t port = s.tcp_port();
+		fail_logins(port, 3);
+		check_drained_refusal(port, "Too many failed logins");
+	}
+	// The two other refusals of a client that still sends.
+	TEST_CASE("a first line that does not parse gets its error and an end") {
+		server_thread s(tcp_options());
+		check_drained_refusal(s.tcp_port(), "\"status\":\"error\"", "{\n");
+	}
+	TEST_CASE("reply_and_close gets the error of a long line and an end") {
+		auto o = tcp_options();
+		o.max_line = 100;
+		o.when_too_long = oversize_policy::reply_and_close;
+		server_thread s(o);
+		check_drained_refusal(s.tcp_port(),
+			parser_strings::messages::line_too_long);
+	}
+	// Above the 64 places a new refusal closes at once, so no client keeps
+	// the places of all others.
+	TEST_CASE("a refusal over the 64 places closes at once") {
+		auto o = tcp_options();
+		o.max_pending = 100;
+		// 65 failed logins must not start a login wait
+		o.logins.max_failures = 0;
+		o.authenticate = [](tref first, const peer_info&) {
+			return jt::get(first).find("allow") != nullptr;
+		};
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		constexpr size_t places = 64;
+		std::vector<std::unique_ptr<tcp_client>> refused;
+		const auto start = std::chrono::steady_clock::now();
+		for (size_t k = 0; k != places + 1; ++k) {
+			refused.push_back(std::make_unique<tcp_client>(loopback(port)));
+			refused.back()->send("{\"cmd\":\"open\"}");
+			REQUIRE(has(refused.back()->read_line(), "Login refused"));
+		}
+		// A slow run passes the time limit of the first refusals, so their
+		// places are free for the last one.
+		if (std::chrono::steady_clock::now() - start
+				< std::chrono::milliseconds(500)) {
+			CHECK(write_fails_within(*refused.back(), 200));
+			CHECK_FALSE(write_fails_within(*refused.front(), 100));
+		}
+		tcp_client next(loopback(port));
+		next.send("{\"cmd\":\"open\",\"allow\":true}");
+		CHECK(has(next.read_line(), "\"status\":\"ok\""));
+	}
+	// The time limit of the drain bounds a client that sends few bytes.
+	TEST_CASE("a drain ends at its time when the client sends with no end") {
+		auto o = tcp_options();
+		o.authenticate = [](tref, const peer_info&) { return false; };
+		server_thread s(o);
+		tcp_client refused(loopback(s.tcp_port()));
+		refused.send("{\"cmd\":\"open\"}");
+		REQUIRE(has(refused.read_line(), "Login refused"));
+		const auto start = std::chrono::steady_clock::now();
+		CHECK(write_fails_within(refused, 5000));
+		CHECK(std::chrono::steady_clock::now() - start
+			>= std::chrono::milliseconds(500));
+	}
+	TEST_CASE("a drained refusal leaves no slot taken") {
+		auto o = tcp_options();
+		o.max_sessions = 1;
+		o.max_pending = 1;
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		{
+			tcp_client first(loopback(port));
+			first.send("{\"cmd\":\"open\"}");
+			REQUIRE(has(first.read_line(), "\"status\":\"ok\""));
+			tcp_client refused(loopback(port));
+			REQUIRE(has(refused.read_line(), o.busy_message));
+			REQUIRE(refused.at_eof(5000));
+			first.close();
+		}
+		REQUIRE(wait_for(s.closes, 1));
+		tcp_client next(loopback(port));
+		next.send("{\"cmd\":\"open\"}");
+		CHECK(has(next.read_line(), "\"status\":\"ok\""));
+	}
+	// The client sends nothing, so the close of the server sends no reset
+	// that drops the part of the answer that came.
+	TEST_CASE("an HTTP refusal that the client does not read ends at its time") {
+		auto o = ws_options();
+		o.max_pending = 1;
+		// more than the sockets hold, so the write waits for the client
+		o.busy_message = std::string(size_t{ 32 } * 1024 * 1024, 'x');
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		tcp_client first(loopback(port));
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		tcp_client refused(loopback(port));
+		std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+		const std::string answer = read_to_close(refused);
+		CHECK(has(answer, "HTTP/1.1 503 Service Unavailable"));
+		CHECK(answer.size() < o.busy_message.size());
+		CHECK(refused.eof_seen);
+	}
+	// The refusal of an origin gives back its pending slot, and the time
+	// limit ends a client that reads nothing.
+	TEST_CASE("a refused origin holds no pending slot and ends at its time") {
+		auto o = ws_options();
+		o.max_pending = 1;
+		// more than the sockets hold, so the write waits for the client
+		o.origin_refusal_message = std::string(size_t{ 32 } * 1024 * 1024,
+			'x');
+		server_thread s(o);
+		const uint16_t port = s.tcp_port();
+		tcp_client refused(loopback(port));
+		refused.send_raw(upgrade_request("/ws", "http://evil.example"));
+		REQUIRE(refused.read_line() == "HTTP/1.1 101 Switching Protocols");
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		auto next = ws_connect(port);
+		CHECK(next->send_line("{\"cmd\":\"open\"}"));
+		std::string line;
+		REQUIRE(next->read_line(line) == read_status::ok);
+		CHECK(has(line, "\"status\":\"ok\""));
+		std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+		CHECK(read_to_close(refused).size()
+			< o.origin_refusal_message->size());
 	}
 }

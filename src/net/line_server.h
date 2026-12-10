@@ -185,7 +185,8 @@ struct line_server_options {
 	std::function<bool(std::string_view origin)> accept_origin{};
 	/// websocket: with a value, a refused origin gets the upgrade, this
 	/// one text message and the close, and no session. No value answers
-	/// a refused origin with the HTTP answer 403.
+	/// a refused origin with the HTTP answer 403. docs/line_server.md
+	/// gives the limits of a refusal.
 	std::optional<std::string> origin_refusal_message{};
 	/// At this count the server refuses a new connection with busy_message.
 	size_t max_sessions = 16;
@@ -212,6 +213,10 @@ struct line_server_options {
 	/// The wait after a failed accept, so a lack of file descriptors does
 	/// not keep the loop busy.
 	size_t accept_retry_ms = 100;
+	/// SIGINT and SIGTERM stop the server, and after the run they have
+	/// the default action. A program with own handlers sets it to false.
+	/// SIGPIPE is ignored during each run, then gets its old handler.
+	bool handle_signals = true;
 	std::string busy_message = "the server takes no more sessions";
 	/// A websocket upgrade over max_pending gets the HTTP answer 503. With
 	/// close_silent an upgrade at max_sessions or at the websocket value
