@@ -18,6 +18,12 @@
 
 namespace idni::charclasses::unicode {
 
+inline uint8_t combining_class(char32_t cp) {
+	if (cp > 0x10FFFF) return 0;
+	return tables::ccc_stage2[static_cast<size_t>(
+		tables::ccc_stage1[cp >> 8]) * 256 + (cp & 0xFF)];
+}
+
 namespace detail {
 
 inline constexpr char32_t hangul_s_base = 0xAC00;
@@ -29,12 +35,6 @@ inline constexpr char32_t hangul_v_count = 21;
 inline constexpr char32_t hangul_t_count = 28;
 inline constexpr char32_t hangul_n_count = hangul_v_count * hangul_t_count;
 inline constexpr char32_t hangul_s_count = hangul_l_count * hangul_n_count;
-
-inline uint8_t combining_class(char32_t cp) {
-	if (cp > 0x10FFFF) return 0;
-	return tables::ccc_stage2[static_cast<size_t>(
-		tables::ccc_stage1[cp >> 8]) * 256 + (cp & 0xFF)];
-}
 
 inline bool hangul_syllable(char32_t cp) {
 	return cp >= hangul_s_base && cp < hangul_s_base + hangul_s_count;

@@ -79,6 +79,11 @@ inline bool is_xid_continue(char32_t cp) {
 	return property_word(cp) & tables::UP_XID_CONTINUE;
 }
 
+/// True for the General_Category Mn, Mc and Me, such as U+0300 or U+0903.
+inline bool is_mark(char32_t cp) {
+	return property_word(cp) & tables::UP_MARK;
+}
+
 namespace detail {
 // @p table holds pairs of a code point and its mapping, sorted by code point.
 template <size_t N>
