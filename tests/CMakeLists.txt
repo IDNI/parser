@@ -1,3 +1,14 @@
+# The optimizer takes most of the compile time of a test source, so cl and
+# clang-cl build the test programs with /O1. The flags of the build type of
+# this folder give no level, so no /O2 overrides /O1 with a D9025 warning.
+set(_tau_parser_library_options "${TAU_PARSER_COMPILE_OPTIONS}")
+if(MSVC AND TAU_PARSER_MSVC_TESTS_O1)
+	string(REGEX REPLACE "/O[12x]( |$)" "" CMAKE_CXX_FLAGS_RELEASE
+		"${CMAKE_CXX_FLAGS_RELEASE}")
+	string(REPLACE "/O2" "/O1" TAU_PARSER_COMPILE_OPTIONS
+		"${TAU_PARSER_COMPILE_OPTIONS}")
+endif()
+
 set(TESTS
 	input
 	negation_fix
@@ -7,21 +18,28 @@ set(TESTS
 	tree
 )
 
-# The word THREADS after a test name marks a test that starts a thread. This
-# moves the marked names of the list into a second list.
-function(tau_parser_thread_marks list_var marked_var)
+# A word in capitals after a test name marks the test. THREADS marks a test
+# that starts a thread. PART2 puts a test into part 2 of a split test job.
+# This moves the names with a mark into the lists <list>_THREADS and
+# <list>_PART2.
+function(tau_parser_test_marks list_var)
 	set(names "")
-	set(marked "")
+	set(threads "")
+	set(part2 "")
 	foreach(X IN LISTS ${list_var})
 		if(X STREQUAL "THREADS")
 			list(GET names -1 last)
-			list(APPEND marked ${last})
+			list(APPEND threads ${last})
+		elseif(X STREQUAL "PART2")
+			list(GET names -1 last)
+			list(APPEND part2 ${last})
 		else()
 			list(APPEND names ${X})
 		endif()
 	endforeach()
 	set(${list_var} ${names} PARENT_SCOPE)
-	set(${marked_var} ${marked} PARENT_SCOPE)
+	set(${list_var}_THREADS ${threads} PARENT_SCOPE)
+	set(${list_var}_PART2 ${part2} PARENT_SCOPE)
 endfunction()
 
 # A wasm build with pthreads builds only the marked tests. The label
@@ -34,7 +52,17 @@ function(tau_parser_thread_test target)
 	set_property(TEST ${target} APPEND PROPERTY LABELS threads)
 endfunction()
 
-tau_parser_thread_marks(TESTS THREAD_TESTS)
+# Gives the part of a test: 2 with the mark PART2, else 1. A configure with
+# TAU_PARSER_TEST_PART builds and runs only the tests of that part.
+function(tau_parser_test_part name part2_var out_var)
+	if(name IN_LIST ${part2_var})
+		set(${out_var} 2 PARENT_SCOPE)
+	else()
+		set(${out_var} 1 PARENT_SCOPE)
+	endif()
+endfunction()
+
+tau_parser_test_marks(TESTS)
 
 set(TEST_LIBS tauparser)
 if(EMSCRIPTEN)
@@ -78,7 +106,11 @@ endif()
 
 foreach(X IN LISTS TESTS)
 	if(EMSCRIPTEN AND TAU_PARSER_WASM_PTHREADS
-			AND NOT X IN_LIST THREAD_TESTS)
+			AND NOT X IN_LIST TESTS_THREADS)
+		continue()
+	endif()
+	tau_parser_test_part(${X} TESTS_PART2 _part)
+	if(TAU_PARSER_TEST_PART AND NOT _part STREQUAL TAU_PARSER_TEST_PART)
 		continue()
 	endif()
 	set(N "test_${X}")
@@ -105,7 +137,8 @@ foreach(X IN LISTS TESTS)
 		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>
 	)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
-	if(X IN_LIST THREAD_TESTS)
+	set_property(TEST ${N} APPEND PROPERTY LABELS part${_part})
+	if(X IN_LIST TESTS_THREADS)
 		tau_parser_thread_test(${N})
 	endif()
 endforeach()
@@ -157,32 +190,34 @@ if(NOT EXISTS "${_unicode_norm_fixture}")
 endif()
 
 set(DOCTESTS
+	# A new test goes to the part with less build time: PART2 after its
+	# name, or no mark for part 1.
 	diagnostics
 	decimal
 	guarded
-	program_codes
+	program_codes PART2
 	dynamic_grow
-	escapes
+	escapes PART2
 	graph
 	hashing
-	hash_lt
-	regular
-	regular_grammar
-	regular_scan
-	lr0_states
-	stop_at_dead
+	hash_lt PART2
+	regular PART2
+	regular_grammar PART2
+	regular_scan PART2
+	lr0_states PART2
+	stop_at_dead PART2
 	input
-	json
+	json PART2
 	xml
 	iri
 	measure
-	memory_map THREADS
+	memory_map THREADS PART2
 	repl_history
-	repl_evaluator_base
+	repl_evaluator_base PART2
 	repl_evaluator_threads THREADS
 	repl_json
 	tree THREADS
-	tree_traversal1
+	tree_traversal1 PART2
 	tree_traversal2
 	tree_rewriter
 	enhancements
@@ -191,24 +226,24 @@ set(DOCTESTS
 	unicode_properties
 	unicode_normalization
 	highlight
-	relaxed_directives
+	relaxed_directives PART2
 	boolean_grammar
 	negation_regression
 	lookahead
-	tiebreak
+	tiebreak PART2
 	text_position
 	first_sets
-	error_replay
-	chart
-	bintree_build
-	parser
-	treemr
-	tgf
+	error_replay PART2
+	chart PART2
+	bintree_build PART2
+	parser PART2
+	treemr PART2
+	tgf PART2
 	tgf_cli
 	char_classes
-	tgf_json_api
+	tgf_json_api PART2
 	grammar_ownership
-	options THREADS
+	options THREADS PART2
 	program_args THREADS
 	term_colors
 )
@@ -220,14 +255,14 @@ if(TAU_PARSER_BUILD_SERVE AND NOT EMSCRIPTEN AND TARGET tgf)
 endif()
 
 if(TARGET tgf_connect_core AND NOT EMSCRIPTEN)
-	list(APPEND DOCTESTS tgf_connect_core)
+	list(APPEND DOCTESTS tgf_connect_core PART2)
 endif()
 
 # The JSON document tree on the tree library, and its reads on threads.
 list(APPEND DOCTESTS
 	json_tree THREADS
 	json_threads THREADS
-	forest_threads THREADS
+	forest_threads THREADS PART2
 	grammar_threads THREADS
 )
 
@@ -238,11 +273,15 @@ list(APPEND DOCTESTS
 	secret_prompt
 )
 
-tau_parser_thread_marks(DOCTESTS THREAD_DOCTESTS)
+tau_parser_test_marks(DOCTESTS)
 
 foreach(X IN LISTS DOCTESTS)
 	if(EMSCRIPTEN AND TAU_PARSER_WASM_PTHREADS
-			AND NOT X IN_LIST THREAD_DOCTESTS)
+			AND NOT X IN_LIST DOCTESTS_THREADS)
+		continue()
+	endif()
+	tau_parser_test_part(${X} DOCTESTS_PART2 _part)
+	if(TAU_PARSER_TEST_PART AND NOT _part STREQUAL TAU_PARSER_TEST_PART)
 		continue()
 	endif()
 	# The highlight and char class tests read host grammar files
@@ -428,7 +467,8 @@ foreach(X IN LISTS DOCTESTS)
 			"SHELL:-s PROXY_TO_PTHREAD" "SHELL:-s EXIT_RUNTIME=1")
 	endif()
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
-	if(X IN_LIST THREAD_DOCTESTS)
+	set_property(TEST ${N} APPEND PROPERTY LABELS part${_part})
+	if(X IN_LIST DOCTESTS_THREADS)
 		tau_parser_thread_test(${N})
 	endif()
 	if(${N} STREQUAL "doctest_tgf_serve"
@@ -465,6 +505,14 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	# add_dependencies(${N} ${TAU_PARSER_STATIC_LIB_NAME})
 endforeach()
+
+# Part 2 holds only the doctests with the mark PART2. Each test below is in
+# part 1.
+if(TAU_PARSER_TEST_PART STREQUAL "2")
+	include(ctest-test-defaults)
+	tau_set_test_defaults()
+	return()
+endif()
 
 # tgf-connect links the client only: no grammar loader, no local evaluator.
 if(TARGET tgf-connect AND CMAKE_NM AND NOT MSVC)
@@ -597,7 +645,11 @@ endif()
 # Benchmark executable (not a test - run manually)
 if(NOT EMSCRIPTEN)
 add_executable(bench_enhancements bench_enhancements.cpp)
+# a benchmark measures the optimized code, so it takes the library options
+set(_tau_parser_test_options "${TAU_PARSER_COMPILE_OPTIONS}")
+set(TAU_PARSER_COMPILE_OPTIONS "${_tau_parser_library_options}")
 tauparser_setup(bench_enhancements PRIVATE "")
+set(TAU_PARSER_COMPILE_OPTIONS "${_tau_parser_test_options}")
 if (TAU_PARSER_IS_GNU_OR_CLANG)
 	target_compile_options(bench_enhancements
 		PUBLIC "-O3" "-Wno-parentheses")
@@ -802,10 +854,32 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui.py"
 				$<TARGET_FILE:tgf>
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
-		add_test(NAME repl_ftxui_async_test
-			COMMAND "${TAU_PARSER_TEST_PYTHON}"
-				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_async.py"
-				$<TARGET_FILE:repl_ftxui_async_fixture> ${job_helper_arg})
+		# the script gives its groups, so a group cannot miss its test
+		set(_async_script
+			"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_async.py")
+		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+			"${_async_script}")
+		execute_process(
+			COMMAND "${TAU_PARSER_TEST_PYTHON}" "${_async_script}"
+				--list-groups
+			RESULT_VARIABLE _rc
+			OUTPUT_VARIABLE _out
+			ERROR_VARIABLE _err)
+		string(STRIP "${_out}" _async_groups)
+		string(REPLACE "\n" ";" _async_groups "${_async_groups}")
+		if(NOT _rc EQUAL 0 OR NOT _async_groups)
+			message(FATAL_ERROR "test_repl_ftxui_async.py --list-groups "
+				"gave no groups (exit ${_rc}).\n${_out}${_err}")
+		endif()
+		foreach(_group IN LISTS _async_groups)
+			add_test(NAME repl_ftxui_async_${_group}
+				COMMAND "${TAU_PARSER_TEST_PYTHON}" "${_async_script}"
+					$<TARGET_FILE:repl_ftxui_async_fixture> ${job_helper_arg}
+					--group ${_group})
+			# the async fixture loads no tau.tgf, so it needs no lock
+			set_tests_properties(repl_ftxui_async_${_group}
+				PROPERTIES TIMEOUT 300)
+		endforeach()
 		add_test(NAME repl_ftxui_thread_test
 			COMMAND "${TAU_PARSER_TEST_PYTHON}"
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_thread.py"
@@ -820,7 +894,7 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 	set_tests_properties(repl_keybindings_test
 		PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
 	if(TAU_PARSER_HAS_FTXUI_DEP)
-		set_tests_properties(repl_ftxui_test repl_ftxui_async_test
+		set_tests_properties(repl_ftxui_test
 				repl_ftxui_thread_test repl_ftxui_drain_test
 			PROPERTIES TIMEOUT 300 RESOURCE_LOCK repl_tau)
 	endif()

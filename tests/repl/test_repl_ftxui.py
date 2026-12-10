@@ -64,6 +64,7 @@ class ReplTester:
         self.rows = rows
         self.cols = cols
         self.timeout = timeout
+        self.legacy = legacy
 
         self.screen = pyte.Screen(cols, rows)
         self.feeder = _PyteFeeder(self.screen)
@@ -205,6 +206,10 @@ class ReplTester:
         if not self.child.isalive():
             return
         try:
+            # Keys kept in the input line would join the word quit. The
+            # legacy editor has no Ctrl-U and takes it as a character.
+            if not self.legacy:
+                self.child.send(b"\x15")
             self.child.sendline(b"quit")
             self.child.expect(pexpect.EOF, timeout=10)
         except (pexpect.TIMEOUT, pexpect.EOF, OSError):

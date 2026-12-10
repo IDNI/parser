@@ -34,6 +34,16 @@ project("tauparser"
 	DESCRIPTION "Tau Parser Library"
 )
 
+# Windows-Clang.cmake prefers -clang:-MD depfiles; ccache 4.14+ rejects /clang:
+# options, so clang-cl CI would cache no compile. Use /showIncludes like cl.
+if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+		AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+	foreach(_cc_lang C CXX)
+		set(CMAKE_DEPFILE_FLAGS_${_cc_lang} "/showIncludes")
+		set(CMAKE_${_cc_lang}_DEPFILE_FORMAT msvc)
+	endforeach()
+endif()
+
 option(TAU_PARSER_INSTALL "Install tauparser targets and files" OFF)
 
 if(NOT CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
@@ -79,6 +89,7 @@ option(TAU_PARSER_TEST_PYTHON_REQUIRED "Fail the configure when the REPL and sch
 option(TAU_PARSER_BUILD_BROWSER_TESTS  "Run WASM tests in headless Chrome (Emscripten only)" OFF)
 option(TAU_PARSER_BUILD_BROWSER_PAGE   "Build the browser page files (Emscripten only)" OFF)
 option(TAU_PARSER_WASM_PTHREADS        "Build the wasm tests with -pthread, so their thread cases run (Emscripten only)" OFF)
+option(TAU_PARSER_MSVC_TESTS_O1        "Build the test programs with /O1 in place of /O2 (cl and clang-cl only)" ON)
 option(TAU_PARSER_DONT_USE_FTXUI       "Disable FTXUI"                      OFF)
 option(TAU_PARSER_BUILD_PIC            "Build position independent code"    OFF)
 option(TAU_PARSER_WINDOWS_PACKAGE      "Build Windows package"              OFF)
@@ -135,6 +146,7 @@ set_property(CACHE TAU_PARSER_TEST_PYTHON_REQUIRED  PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_BROWSER_TESTS   PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_BUILD_BROWSER_PAGE    PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_WASM_PTHREADS         PROPERTY STRINGS "OFF" "ON")
+set_property(CACHE TAU_PARSER_MSVC_TESTS_O1         PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_DONT_USE_FTXUI        PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_WINDOWS_PACKAGE       PROPERTY STRINGS "OFF" "ON")
 set_property(CACHE TAU_PARSER_WINDOWS_ZIP_PACKAGE   PROPERTY STRINGS "OFF" "ON")
@@ -240,6 +252,17 @@ if(TAU_PARSER_WASM_PTHREADS AND NOT EMSCRIPTEN)
 		"TAU_PARSER_WASM_PTHREADS=ON requires the Emscripten toolchain "
 		"(configure with -DTAU_PARSER_BUILD_EMSCRIPTEN=ON); it has no "
 		"meaning for a native build.")
+endif()
+
+# A slow test job runs as two jobs, each with one part of the tests. The mark
+# PART2 in tests/CMakeLists.txt gives the part of a test.
+set(TAU_PARSER_TEST_PART "" CACHE STRING
+	"Build and run only the tests of this part, 1 or 2 (empty: each test)")
+set_property(CACHE TAU_PARSER_TEST_PART PROPERTY STRINGS "" "1" "2")
+if(NOT TAU_PARSER_TEST_PART MATCHES "^[12]?$")
+	message(FATAL_ERROR
+		"TAU_PARSER_TEST_PART is '${TAU_PARSER_TEST_PART}'. Use 1, 2 or "
+		"an empty value.")
 endif()
 
 if(TAU_PARSER_WINDOWS_PACKAGE AND TAU_PARSER_WINDOWS_ZIP_PACKAGE)
@@ -404,6 +427,8 @@ message(STATUS "TAU_RUN_GRAMMAR_TESTS:           ${TAU_RUN_GRAMMAR_TESTS}")
 message(STATUS "TAU_PARSER_BUILD_BROWSER_TESTS:  ${TAU_PARSER_BUILD_BROWSER_TESTS}")
 message(STATUS "TAU_PARSER_BUILD_BROWSER_PAGE:   ${TAU_PARSER_BUILD_BROWSER_PAGE}")
 message(STATUS "TAU_PARSER_WASM_PTHREADS:        ${TAU_PARSER_WASM_PTHREADS}")
+message(STATUS "TAU_PARSER_TEST_PART:            ${TAU_PARSER_TEST_PART}")
+message(STATUS "TAU_PARSER_MSVC_TESTS_O1:        ${TAU_PARSER_MSVC_TESTS_O1}")
 message(STATUS "TAU_PARSER_DONT_USE_FTXUI:       ${TAU_PARSER_DONT_USE_FTXUI}")
 message(STATUS "TAU_PARSER_SPECIALIZE:           ${TAU_PARSER_SPECIALIZE}")
 message(STATUS "TAU_PARSER_UNICODE_VERSION:      ${TAU_PARSER_UNICODE_VERSION}")
@@ -511,7 +536,8 @@ if((TAU_PARSER_BUILD_TGF OR TAU_PARSER_BUILD_CONNECT)
 	add_subdirectory(src/tgf)
 endif()
 
-if(TAU_RUN_GRAMMAR_TESTS AND TARGET tgf)
+if(TAU_RUN_GRAMMAR_TESTS AND TARGET tgf
+		AND NOT TAU_PARSER_TEST_PART STREQUAL "2")
 	enable_testing()
 	include(tests/grammar_tests.cmake)
 endif()
@@ -525,7 +551,8 @@ if(TAU_PARSER_SPECIALIZE)
 	add_tgf_specialization_for("${TAU_PARSER_SPECIALIZE}")
 endif()
 
-if(TAU_PARSER_BUILD_EXAMPLES)
+# part 2 runs no example test, so it builds no example
+if(TAU_PARSER_BUILD_EXAMPLES AND NOT TAU_PARSER_TEST_PART STREQUAL "2")
 	add_subdirectory(examples)
 endif()
 
@@ -536,7 +563,8 @@ if(TAU_PARSER_BUILD_TESTS)
 		include("${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists_emcc.txt")
 	endif()
 	add_subdirectory(tests)
-	if(TAU_PARSER_BUILD_EXAMPLES AND NOT TAU_PARSER_BUILD_EMSCRIPTEN)
+	if(TAU_PARSER_BUILD_EXAMPLES AND NOT TAU_PARSER_BUILD_EMSCRIPTEN
+			AND NOT TAU_PARSER_TEST_PART STREQUAL "2")
 		include(tests/examples/examples_tests.cmake)
 	endif()
 endif()
