@@ -314,6 +314,14 @@ struct messages {
 		"A nonterminal of @regular is not regular";
 	static constexpr sv regular_span_failed =
 		"The scanned span does not parse with its original rule";
+	static constexpr sv char_class_above_differs =
+		"The predicate of a character class differs from its hint above U+10FFFF";
+	static constexpr sv char_class_hint_below =
+		"A hint of a character class has a bound below U+110000";
+	static constexpr sv char_class_hint_reversed =
+		"A hint range of a character class ends before it starts";
+	static constexpr sv char_class_hint_invalid =
+		"A hint range of a character class holds the invalid value";
 	static constexpr sv regular_span_direct_differs =
 		"The direct build of a scanned span gives another tree than its parse";
 	static constexpr sv negation_in_sequence =

@@ -217,7 +217,7 @@ entry per string, in the same order. The strings stay as they are; the
 ids carry what the text shows as `sym(5)` and `G0`:
 
     {"index":0,"head":2,"body":[[3]],"guard":null,
-     "conjunctive":false}
+     "conjunctive":false,"prefix_test":false}
 
 - `index`: the production index, the `G0` of the text.
 - `head`: the nonterminal id of the head.
@@ -227,6 +227,9 @@ ids carry what the text shows as `sym(5)` and `G0`:
   `# guarded: name`.
 - `conjunctive`: true when the production has more than one conjunct.
   The text shows it as `# conjunctive`.
+- `prefix_test`: true when a conjunct of the production is a prefix
+  test, or when the load split a conjunct of the production into a
+  prefix test. The text shows it as `# prefix test`.
 
 The arrays appear on `igrammar`, `unreachable`,
 `grammar --json` and the `internal_grammar` of
