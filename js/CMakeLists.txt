@@ -18,6 +18,7 @@ set(JSLIB_SOURCES
 	../src/tgf/tgf_cli.cpp
 	../src/tgf/tgf_repl_evaluator_base.cpp
 	../src/tgf/tgf_json_api.cpp
+	"${TAU_PARSER_BUILD_STAMP_SOURCE}"
         embindings.cpp
 )
 
@@ -112,6 +113,7 @@ set(TGF_NODE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf/tgf_cli.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf/tgf_repl_evaluator_base.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf/tgf_json_api.cpp
+    "${TAU_PARSER_BUILD_STAMP_SOURCE}"
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf/main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/format/tgf/tgf_parser.generated.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/format/json/json_parser.generated.cpp

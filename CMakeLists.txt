@@ -26,6 +26,17 @@ if(TAU_PARSER_BUILD_EMSCRIPTEN)
 	set_emscripten_toolchain()
 endif()
 
+# Before project(), so that the compiler checks of project() read it too.
+if(WIN32 AND NOT DEFINED CMAKE_USER_MAKE_RULES_OVERRIDE)
+	set(CMAKE_USER_MAKE_RULES_OVERRIDE
+		"${CMAKE_CURRENT_SOURCE_DIR}/cmake/clang-cl-rules.cmake")
+endif()
+# try_compile builds Debug by default, and the Debug flags of cl hold /Zi,
+# which ccache rejects. Debug and RelWithDebInfo builds keep /Zi.
+if(WIN32 AND NOT DEFINED CMAKE_TRY_COMPILE_CONFIGURATION)
+	set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
+endif()
+
 # Project name and version
 set(namespace "idni")
 set(PROJECT_SHORT_NAME tauparser)
@@ -33,16 +44,6 @@ project("tauparser"
 	VERSION "${TAU_PARSER_TARGET_VERSION}"
 	DESCRIPTION "Tau Parser Library"
 )
-
-# Windows-Clang.cmake prefers -clang:-MD depfiles; ccache 4.14+ rejects /clang:
-# options, so clang-cl CI would cache no compile. Use /showIncludes like cl.
-if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
-		AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-	foreach(_cc_lang C CXX)
-		set(CMAKE_DEPFILE_FLAGS_${_cc_lang} "/showIncludes")
-		set(CMAKE_${_cc_lang}_DEPFILE_FORMAT msvc)
-	endforeach()
-endif()
 
 option(TAU_PARSER_INSTALL "Install tauparser targets and files" OFF)
 
@@ -254,17 +255,6 @@ if(TAU_PARSER_WASM_PTHREADS AND NOT EMSCRIPTEN)
 		"meaning for a native build.")
 endif()
 
-# A slow test job runs as two jobs, each with one part of the tests. The mark
-# PART2 in tests/CMakeLists.txt gives the part of a test.
-set(TAU_PARSER_TEST_PART "" CACHE STRING
-	"Build and run only the tests of this part, 1 or 2 (empty: each test)")
-set_property(CACHE TAU_PARSER_TEST_PART PROPERTY STRINGS "" "1" "2")
-if(NOT TAU_PARSER_TEST_PART MATCHES "^[12]?$")
-	message(FATAL_ERROR
-		"TAU_PARSER_TEST_PART is '${TAU_PARSER_TEST_PART}'. Use 1, 2 or "
-		"an empty value.")
-endif()
-
 if(TAU_PARSER_WINDOWS_PACKAGE AND TAU_PARSER_WINDOWS_ZIP_PACKAGE)
 	message(FATAL_ERROR
 	  "Cannot build both Windows and Windows zip packages at the same time")
@@ -427,7 +417,6 @@ message(STATUS "TAU_RUN_GRAMMAR_TESTS:           ${TAU_RUN_GRAMMAR_TESTS}")
 message(STATUS "TAU_PARSER_BUILD_BROWSER_TESTS:  ${TAU_PARSER_BUILD_BROWSER_TESTS}")
 message(STATUS "TAU_PARSER_BUILD_BROWSER_PAGE:   ${TAU_PARSER_BUILD_BROWSER_PAGE}")
 message(STATUS "TAU_PARSER_WASM_PTHREADS:        ${TAU_PARSER_WASM_PTHREADS}")
-message(STATUS "TAU_PARSER_TEST_PART:            ${TAU_PARSER_TEST_PART}")
 message(STATUS "TAU_PARSER_MSVC_TESTS_O1:        ${TAU_PARSER_MSVC_TESTS_O1}")
 message(STATUS "TAU_PARSER_DONT_USE_FTXUI:       ${TAU_PARSER_DONT_USE_FTXUI}")
 message(STATUS "TAU_PARSER_SPECIALIZE:           ${TAU_PARSER_SPECIALIZE}")
@@ -470,7 +459,6 @@ function(tauparser_setup target access libs)
 		"${libs}")
 	target_compile_definitions(${target} ${access}
 		TAU_PARSER_UNICODE_VERSION=${TAU_PARSER_UNICODE_VERSION_NUMBER})
-	target_git_definitions(${target} INTERFACE)
 endfunction()
 
 ################################################################################
@@ -515,6 +503,12 @@ include(version_license)
 version_license(
 	"${CMAKE_CURRENT_SOURCE_DIR}/cmake/version_license.h.template"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/version_license.h")
+# Only this source file holds the git values, so a new commit changes no
+# other compile command and ccache keeps its entries.
+set(TAU_PARSER_BUILD_STAMP_SOURCE
+	"${CMAKE_CURRENT_BINARY_DIR}/tau_parser_build_stamp.cpp")
+tau_parser_build_stamp("${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_stamp.cpp.in"
+	"${TAU_PARSER_BUILD_STAMP_SOURCE}")
 
 if (TAU_PARSER_BUILD_EMSCRIPTEN)
 	if (EMSCRIPTEN)
@@ -536,8 +530,7 @@ if((TAU_PARSER_BUILD_TGF OR TAU_PARSER_BUILD_CONNECT)
 	add_subdirectory(src/tgf)
 endif()
 
-if(TAU_RUN_GRAMMAR_TESTS AND TARGET tgf
-		AND NOT TAU_PARSER_TEST_PART STREQUAL "2")
+if(TAU_RUN_GRAMMAR_TESTS AND TARGET tgf)
 	enable_testing()
 	include(tests/grammar_tests.cmake)
 endif()
@@ -551,8 +544,7 @@ if(TAU_PARSER_SPECIALIZE)
 	add_tgf_specialization_for("${TAU_PARSER_SPECIALIZE}")
 endif()
 
-# part 2 runs no example test, so it builds no example
-if(TAU_PARSER_BUILD_EXAMPLES AND NOT TAU_PARSER_TEST_PART STREQUAL "2")
+if(TAU_PARSER_BUILD_EXAMPLES)
 	add_subdirectory(examples)
 endif()
 
@@ -563,8 +555,7 @@ if(TAU_PARSER_BUILD_TESTS)
 		include("${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists_emcc.txt")
 	endif()
 	add_subdirectory(tests)
-	if(TAU_PARSER_BUILD_EXAMPLES AND NOT TAU_PARSER_BUILD_EMSCRIPTEN
-			AND NOT TAU_PARSER_TEST_PART STREQUAL "2")
+	if(TAU_PARSER_BUILD_EXAMPLES AND NOT TAU_PARSER_BUILD_EMSCRIPTEN)
 		include(tests/examples/examples_tests.cmake)
 	endif()
 endif()

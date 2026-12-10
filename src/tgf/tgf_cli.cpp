@@ -14,6 +14,7 @@
 #include <string_view>
 #include <tuple>
 
+#include "build_stamp.h"
 #include "parser.h"
 #include "parser_gen.h"
 #include "parser_strings.h"
@@ -913,7 +914,7 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 		}
 		case p::version_cmd: {
 			data = jt::build_object({ jt::build_pair(tp::version,
-				jt::build_string(tauparser::full_version)) });
+				jt::build_string(tauparser::full_version())) });
 			break;
 		}
 		case p::license_cmd: {
