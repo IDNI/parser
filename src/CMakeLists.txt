@@ -1,5 +1,6 @@
 # public headers and sources
 set(TAU_PARSER_HEADERS
+	build_stamp.h
 	defs.h
 	devhelpers.h
 	forest.h
@@ -132,6 +133,7 @@ set(TAU_PARSER_SOURCES
 	format/json/json_parser.generated.cpp
 	format/iri/iri_parser.generated.cpp
 	format/xml/xml_parser.generated.cpp
+	"${TAU_PARSER_BUILD_STAMP_SOURCE}"
 )
 
 set(TAU_PARSER_LIBS unordered_dense)

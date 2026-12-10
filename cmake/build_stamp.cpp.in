@@ -1,0 +1,17 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// CMake generates this file from cmake/build_stamp.cpp.in.
+#include "build_stamp.h"
+
+namespace idni::tauparser {
+
+const char* git_described() { return "@TAU_PARSER_GIT_DESCRIBED@"; }
+const char* git_commit_hash() { return "@TAU_PARSER_GIT_COMMIT_HASH@"; }
+const char* git_branch() { return "@TAU_PARSER_GIT_BRANCH@"; }
+const char* commit_date() { return "@TAU_PARSER_GIT_COMMIT_DATE@"; }
+const char* full_version() {
+	return "TGF version @VERSION@ (@TAU_PARSER_GIT_COMMIT_HASH@)";
+}
+
+} // namespace idni::tauparser
