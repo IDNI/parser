@@ -39,6 +39,17 @@ if command -v ccache > /dev/null 2>&1; then
 		echo "ccache uncacheable reasons:"
 		printf '%s\n' "$uncacheable"
 	fi
+	# The log names each option that ccache rejects. The texts are those of
+	# the unsupported_compiler_option returns of ccache 4.14 argprocessing.
+	if [[ -n ${CCACHE_LOGFILE:-} && -f ${CCACHE_LOGFILE} ]]; then
+		rejected=$(grep -E \
+			'is unsupported|(is|are) not supported|is too hard|No support for multiple|Missing argument to|You have to specify' \
+			"${CCACHE_LOGFILE}" | sed 's/^\[[^]]*\] //' | sort -u | head -n 10)
+		if [[ -n $rejected ]]; then
+			echo "ccache rejected options:"
+			printf '%s\n' "$rejected"
+		fi
+	fi
 else
 	echo "ccache: not in this job"
 fi
