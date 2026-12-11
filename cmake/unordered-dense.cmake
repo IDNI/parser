@@ -25,6 +25,10 @@ else()
 endif()
 if(unordered_dense_FOUND)
 	add_library(unordered_dense INTERFACE)
+	if(TAU_PARSER_UNORDERED_DENSE_PREFIX)
+		set_property(TARGET unordered_dense::unordered_dense PROPERTY
+			INTERFACE_INCLUDE_DIRECTORIES "${TAU_PARSER_UNORDERED_DENSE_INCLUDE_DIR}")
+	endif()
 	get_target_property(_unordered_dense_package_include_dirs
 		unordered_dense::unordered_dense INTERFACE_INCLUDE_DIRECTORIES)
 	if(NOT _unordered_dense_package_include_dirs)
