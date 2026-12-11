@@ -161,6 +161,22 @@ if(TAU_PARSER_IS_GNU_OR_CLANG)
 endif()
 add_compile_definitions(DOCTEST_CONFIG_ASSERTION_PARAMETERS_BY_VALUE)
 
+# The doctest implementation and the main of quiet_doctest.h compile one time.
+# A static library gives them only to a program that has no own main.
+# The wasm tests link no doctest target, so each keeps its own copy.
+if(NOT EMSCRIPTEN)
+	add_library(doctest_main STATIC quiet_doctest_main.cpp)
+	get_target_property(_doctest_options doctest INTERFACE_COMPILE_OPTIONS)
+	if(_doctest_options)
+		target_compile_options(doctest_main PRIVATE ${_doctest_options})
+	endif()
+	target_compile_definitions(doctest_main PRIVATE TAU_USE_DOCTEST)
+	tauparser_setup(doctest_main PRIVATE "")
+	target_link_libraries(doctest_main PRIVATE tauparser)
+	target_link_libraries(doctest INTERFACE doctest_main)
+	target_compile_definitions(doctest INTERFACE IDNI_PARSER_TEST_MAIN_LIBRARY)
+endif()
+
 enable_testing()
 
 set(_unicode_norm_fixture
