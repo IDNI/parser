@@ -808,15 +808,22 @@ _tau_dep_ensure_valid_name() {
 
 # Remove the claim, staging, and field block owned by the current invocation.
 _tau_dep_ensure_cleanup() {
+	# One rm for all paths: each process start costs much on Windows.
+	set --
 	if [ -n "${_tau_dep_ensure_staging:-}" ]; then
-		rm -rf "$_tau_dep_ensure_staging"
+		set -- ${1+"$@"} "$_tau_dep_ensure_staging"
 	fi
 	if [ -n "${_tau_dep_ensure_claim:-}" ]; then
-		rm -f "${_tau_dep_ensure_claim}/owner"
-		rmdir "$_tau_dep_ensure_claim" 2>/dev/null
+		set -- ${1+"$@"} "${_tau_dep_ensure_claim}/owner"
 	fi
 	if [ -n "${_tau_dep_ensure_block_file:-}" ]; then
-		rm -f "$_tau_dep_ensure_block_file"
+		set -- ${1+"$@"} "$_tau_dep_ensure_block_file"
+	fi
+	if [ "$#" -gt 0 ]; then
+		rm -rf "$@"
+	fi
+	if [ -n "${_tau_dep_ensure_claim:-}" ]; then
+		rmdir "$_tau_dep_ensure_claim" 2>/dev/null
 	fi
 	_tau_dep_ensure_staging=""
 	_tau_dep_ensure_claim=""
