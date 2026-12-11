@@ -132,6 +132,13 @@ dep_target_arch() {
 }
 
 dep_host_arch() {
+	# Git for Windows bash runs as x86_64 on an arm64 host, so uname -m
+	# does not show the machine. CMake reads the same Windows variables.
+	if [ "$(dep_host_os)" = windows ]; then
+		case "$(uname -s):${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}}" in
+			*-ARM64:*|*:ARM64|*:arm64) echo aarch64; return ;;
+		esac
+	fi
 	case "$(uname -m)" in
 		aarch64|arm64) echo aarch64 ;;
 		x86_64|amd64) echo x86_64 ;;
@@ -151,7 +158,7 @@ dep_host_target() {
 		linux:aarch64) echo linux-arm64 ;;
 		darwin:aarch64) echo darwin-arm64 ;;
 		darwin:x86_64) echo darwin-x86_64 ;;
-		windows:x86_64) echo windows-x86_64-mingw ;;
+		windows:x86_64) echo windows-x86_64-msvc ;;
 		windows:aarch64) echo windows-arm64-msvc ;;
 		esac
 }
