@@ -3358,6 +3358,7 @@ struct std::hash<idni::pnode_type<C,T>> {
 // explicit template instantiations to avoid recompilation
 extern template struct idni::grammar<char, char>;
 extern template struct idni::grammar<char, char32_t>;
+extern template struct idni::grammar<char32_t, char32_t>;
 extern template class idni::parser<char, char>;
 extern template class idni::parser<char, char32_t>;
 extern template class idni::parser<char32_t, char32_t>;
@@ -3383,6 +3384,15 @@ extern template idni::char_class_fns<char32_t>
 	const std::vector<std::string>&,
 	const std::map<std::string, std::string>&,
 	idni::nonterminals<char, char32_t>&, idni::diagnostics::report*);
+extern template idni::char_class_fns<char32_t>
+	idni::predefined_char_classes<char32_t, char32_t>(
+	const std::vector<std::string>&, idni::nonterminals<char32_t, char32_t>&,
+	idni::diagnostics::report*);
+extern template idni::char_class_fns<char32_t>
+	idni::predefined_char_classes<char32_t, char32_t>(
+	const std::vector<std::string>&,
+	const std::map<std::string, std::string>&,
+	idni::nonterminals<char32_t, char32_t>&, idni::diagnostics::report*);
 #endif
 
 #endif // __IDNI__PARSER__PARSER_H__

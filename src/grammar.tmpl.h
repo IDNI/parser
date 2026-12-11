@@ -769,7 +769,7 @@ template <typename C, typename T>
 grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 	options opt)
 	: opt_(opt), nts_handle_(table_or_new(std::move(nts_))),
-	  nts(*nts_handle_), start(nts.get("start"), &nts)
+	  nts(*nts_handle_), start(nts.get(from_cstr<C>("start")), &nts)
 {
 	// a parse only reads the table, so the ambiguity node is in it first
 	nts.get(from_cstr<C>("__AMB__"));
@@ -3323,7 +3323,7 @@ std::ostream& grammar<C, T>::print_internal_grammar_for(std::ostream& os,
 	const std::string& nt, std::string prep, bool print_ids,
 	const term::colors& TC) const
 {
-	for (size_t i : reachable_productions(nts(nt)))
+	for (size_t i : reachable_productions(nts(from_str<C>(nt))))
 		if (!is_icase_literal(G[i].first.n()))
 			print_production(os << prep, i, print_ids, TC) << "\n";
 	return os;
