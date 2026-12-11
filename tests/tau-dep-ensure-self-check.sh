@@ -580,5 +580,16 @@ lookup="$(cmake -P "$PARSER_ROOT/cmake/tau-store.cmake" lookup \
 grep -q "absolute build, staging, store, or home path" "$SCRATCH/foreign.err" \
 	|| fail "the foreign gate failure was not reported"
 
+# 15. the first target field names the entry, on the first or a later line
+for _tag_block in "$(printf 'target=wasm32\ndep=demo')" \
+		"$(printf 'dep=demo\ntarget=wasm32\ntarget=other')"; do
+	if dep_ensure unused_tag consumer tagdep "$_tag_block" fake_producer \
+			2>"$SCRATCH/tag.err"; then
+		fail "a consumer miss with a target field succeeded"
+	fi
+	grep -qx "tagdep \[wasm32\]: resolving" "$SCRATCH/tag.err" \
+		|| fail "the target field did not name the entry"
+done
+
 echo "tau-dep-ensure self-check passed" >&2
 exit 0

@@ -862,6 +862,19 @@ _tau_dep_ensure_group_close() {
 	printf '::endgroup::\n' >&2
 }
 
+# Split the lookup result of _tau_dep_ensure_run into the status line and the
+# prefix line. It reads and sets the locals of the caller.
+_tau_dep_ensure_split_lookup() {
+	_tau_dep_ensure_status=${_tau_dep_ensure_lookup%%"$_tau_dep_ensure_nl"*}
+	case "$_tau_dep_ensure_lookup" in
+		*"$_tau_dep_ensure_nl"*)
+			_tau_dep_ensure_prefix_out=${_tau_dep_ensure_lookup#*"$_tau_dep_ensure_nl"}
+			_tau_dep_ensure_prefix_out=${_tau_dep_ensure_prefix_out%%"$_tau_dep_ensure_nl"*}
+			;;
+		*) _tau_dep_ensure_prefix_out="" ;;
+	esac
+}
+
 # Producer side of dep_ensure. Runs in a command-substitution subshell so its
 # signal traps never touch the caller's traps. Prints the store prefix on
 # stdout; everything else goes to stderr.
@@ -881,6 +894,7 @@ _tau_dep_ensure_run() {
 	local _tau_dep_ensure_owner_host _tau_dep_ensure_owner_pid
 	local _tau_dep_ensure_tag _tau_dep_ensure_start _tau_dep_ensure_log
 	local _tau_dep_ensure_rc _tau_dep_ensure_groups=""
+	local _tau_dep_ensure_nl=$'\n'
 	# Not `local`: bash 3.2 unwinds locals before it runs the EXIT trap of a
 	# command-substitution subshell, so the trap would see these empty.
 	_tau_dep_ensure_claim=""
@@ -889,8 +903,14 @@ _tau_dep_ensure_run() {
 	trap 'exit 130' INT TERM
 	trap '_tau_dep_ensure_exit_trap' EXIT
 	# The store target identifies the entry; the dependency name alone is not.
-	_tau_dep_ensure_tag="$(printf '%s\n' "$_tau_dep_ensure_block" \
-		| sed -n 's/^target=//p' | sed -n '1p')"
+	# Parameter expansion, not a pipe: each process start costs much on Windows.
+	case "$_tau_dep_ensure_block" in
+		target=*) _tau_dep_ensure_tag=${_tau_dep_ensure_block#target=} ;;
+		*"$_tau_dep_ensure_nl"target=*)
+			_tau_dep_ensure_tag=${_tau_dep_ensure_block#*"$_tau_dep_ensure_nl"target=} ;;
+		*) _tau_dep_ensure_tag="" ;;
+	esac
+	_tau_dep_ensure_tag=${_tau_dep_ensure_tag%%"$_tau_dep_ensure_nl"*}
 	if [ -n "$_tau_dep_ensure_tag" ]; then
 		_tau_dep_ensure_tag="${_tau_dep_ensure_dep} [${_tau_dep_ensure_tag}]"
 	else
@@ -939,9 +959,8 @@ _tau_dep_ensure_run() {
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
-	_tau_dep_ensure_status="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '1p')"
+	_tau_dep_ensure_split_lookup
 	if [ "$_tau_dep_ensure_status" = "hit" ]; then
-		_tau_dep_ensure_prefix_out="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '2p')"
 		_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 		return 0
 	fi
@@ -975,9 +994,8 @@ _tau_dep_ensure_run() {
 				_tau_dep_ensure_cleanup
 				return 1
 			fi
-			_tau_dep_ensure_status="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '1p')"
+			_tau_dep_ensure_split_lookup
 			if [ "$_tau_dep_ensure_status" = "hit" ]; then
-				_tau_dep_ensure_prefix_out="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '2p')"
 				_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "remote pull"
 				return 0
 			fi
@@ -1043,9 +1061,8 @@ _tau_dep_ensure_run() {
 			_tau_dep_ensure_cleanup
 			return 1
 		fi
-		_tau_dep_ensure_status="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '1p')"
+		_tau_dep_ensure_split_lookup
 		if [ "$_tau_dep_ensure_status" = "hit" ]; then
-			_tau_dep_ensure_prefix_out="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '2p')"
 			_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 			return 0
 		fi
@@ -1073,9 +1090,8 @@ _tau_dep_ensure_run() {
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
-	_tau_dep_ensure_status="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '1p')"
+	_tau_dep_ensure_split_lookup
 	if [ "$_tau_dep_ensure_status" = "hit" ]; then
-		_tau_dep_ensure_prefix_out="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '2p')"
 		_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 		return 0
 	fi
