@@ -90,6 +90,8 @@ option(TAU_PARSER_BUILD_NET            "Build the line server and client library
 option(TAU_PARSER_BUILD_FUZZ           "Build the libFuzzer targets (clang only)" OFF)
 set(TAU_BOOST_INCLUDE_DIR "" CACHE PATH
 	"Boost headers for TAU_PARSER_BUILD_SERVE, TAU_PARSER_BUILD_CONNECT and TAU_PARSER_BUILD_NET (empty tries the store, then the system)")
+set(TAU_PARSER_BORINGSSL_PREFIX "" CACHE PATH
+	"BoringSSL package prefix for the native net library and SDK")
 option(TAU_RUN_GRAMMAR_TESTS           "Run the .tgf.test grammar suites"   OFF)
 option(TAU_PARSER_TEST_PYTHON_REQUIRED "Fail the configure when the REPL and schema tests get no Python venv" OFF)
 option(TAU_PARSER_BUILD_BROWSER_TESTS  "Run WASM tests in headless Chrome (Emscripten only)" OFF)
@@ -497,6 +499,17 @@ if(TAU_PARSER_BUILD_SERVE OR TAU_PARSER_BUILD_CONNECT OR TAU_PARSER_BUILD_NET)
 			"enable -DTAU_PARSER_DEPS_FROM_STORE=ON, or install Boost 1.86.")
 	endif()
 	message(STATUS "TAU_BOOST_INCLUDE_DIR: ${TAU_BOOST_INCLUDE_DIR_RESOLVED}")
+endif()
+
+if(NOT EMSCRIPTEN AND (TAU_PARSER_BUILD_NET
+		OR TAU_PARSER_BUILD_SERVE OR TAU_PARSER_BUILD_CONNECT)
+		AND NOT TARGET OpenSSL::SSL)
+	message(FATAL_ERROR
+		"TAU_PARSER_BUILD_NET, TAU_PARSER_BUILD_SERVE and "
+		"TAU_PARSER_BUILD_CONNECT need the BoringSSL package. Enable "
+		"-DTAU_PARSER_DEPS_FROM_STORE=ON, so that the store producer "
+		"(./dev dep-boringssl) builds it, or give its prefix with "
+		"-DTAU_PARSER_BORINGSSL_PREFIX=<prefix>.")
 endif()
 
 # ankerl/unordered_dense — Robin Hood open-addressing hash map (MIT)

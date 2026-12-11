@@ -303,9 +303,21 @@ jobs:
     needs: macos-x86_64-store
     runs-on: macos-15-intel
     timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+      # ccache-prune deletes the older ccache entries of this job.
+      actions: write
     env:
       # macos-15-intel runners are 4-core x86_64
       TAU_BUILD_JOBS: 4
+      # The same launcher variables and size as the Windows jobs.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 1G
+      # each job has its own entry, so the jobs share no entry
+      CACHE_PREFIX: ccache-macos-x86_64-
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -338,6 +350,38 @@ jobs:
           restore-keys: |
             parser-store-macos-x86_64-
 
+      # A pinned release with a hash check, as in the Windows jobs. The
+      # darwin build holds x86_64 and arm64.
+      - name: Install ccache
+        run: |
+          tgz="$RUNNER_TEMP/ccache.tar.gz"
+          curl -fsSL -o "$tgz" \
+            "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz"
+          echo "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  $tgz" \
+            | shasum -a 256 -c -
+          tar -xzf "$tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ccache-4.14.4-darwin" >> "$GITHUB_PATH"
+          echo "CCACHE_LOGFILE=$RUNNER_TEMP/ccache.log" >> "$GITHUB_ENV"
+
+      # Its post step runs after all main steps, so after the ccache save.
+      - name: Keep one ccache entry
+        uses: ./.github/actions/ccache-prune
+        with:
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          prefix: ${{ env.CACHE_PREFIX }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A separate save step keeps the entry also after a failed or stopped
+      # build, so the next run does not compile all files again.
+      - name: Restore ccache
+        id: cache-ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: ccache
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          restore-keys: |
+            ${{ env.CACHE_PREFIX }}
+
       - name: Install oras for the dependency store
         if: steps.cache-store.outputs.cache-hit != 'true'
         run: ./dev dep-oras
@@ -355,6 +399,20 @@ jobs:
         run: |
           ./dev preset release-all run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON
+
+      # The slowest steps and the ccache counts show what makes the build
+      # long, also after a failure.
+      - name: Print the slowest build steps
+        if: always()
+        run: bash scripts/ci-build-times.sh release-all
+
+      # An exact hit holds this commit already, so only a miss saves.
+      - name: Save ccache
+        if: always() && steps.cache-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ccache
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
   # The darwin-arm64 environment: resolves and publishes the store and saves
   # it for the tests job below. The key names the arch, so the two macOS
@@ -419,9 +477,21 @@ jobs:
     needs: macos-arm64-store
     runs-on: macos-15
     timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+      # ccache-prune deletes the older ccache entries of this job.
+      actions: write
     env:
       # macos-15 runners are 3-core arm64
       TAU_BUILD_JOBS: 3
+      # The same launcher variables and size as the Windows jobs.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 1G
+      # each job has its own entry, so the jobs share no entry
+      CACHE_PREFIX: ccache-macos-arm64-
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -454,6 +524,38 @@ jobs:
           restore-keys: |
             parser-store-macos-arm64-
 
+      # A pinned release with a hash check, as in the Windows jobs. The
+      # darwin build holds x86_64 and arm64.
+      - name: Install ccache
+        run: |
+          tgz="$RUNNER_TEMP/ccache.tar.gz"
+          curl -fsSL -o "$tgz" \
+            "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz"
+          echo "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  $tgz" \
+            | shasum -a 256 -c -
+          tar -xzf "$tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ccache-4.14.4-darwin" >> "$GITHUB_PATH"
+          echo "CCACHE_LOGFILE=$RUNNER_TEMP/ccache.log" >> "$GITHUB_ENV"
+
+      # Its post step runs after all main steps, so after the ccache save.
+      - name: Keep one ccache entry
+        uses: ./.github/actions/ccache-prune
+        with:
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          prefix: ${{ env.CACHE_PREFIX }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A separate save step keeps the entry also after a failed or stopped
+      # build, so the next run does not compile all files again.
+      - name: Restore ccache
+        id: cache-ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: ccache
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          restore-keys: |
+            ${{ env.CACHE_PREFIX }}
+
       - name: Install oras for the dependency store
         if: steps.cache-store.outputs.cache-hit != 'true'
         run: ./dev dep-oras
@@ -471,6 +573,20 @@ jobs:
         run: |
           ./dev preset release-all run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON
+
+      # The slowest steps and the ccache counts show what makes the build
+      # long, also after a failure.
+      - name: Print the slowest build steps
+        if: always()
+        run: bash scripts/ci-build-times.sh release-all
+
+      # An exact hit holds this commit already, so only a miss saves.
+      - name: Save ccache
+        if: always() && steps.cache-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ccache
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
   # The Windows x86_64 environment: the windows-x86_64-msvc store. It resolves
   # both presets, cl.exe and clang-cl; the test matrix below needs it and
@@ -624,7 +740,7 @@ jobs:
           "CCACHE_LOGFILE=$log" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # Before actions/cache, so its post step runs after the ccache save.
+      # Its post step runs after all main steps, so after the ccache save.
       - name: Keep one ccache entry
         uses: ./.github/actions/ccache-prune
         with:
@@ -632,8 +748,11 @@ jobs:
           prefix: ${{ env.CACHE_PREFIX }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      # A separate save step keeps the entry also after a failed or stopped
+      # build, so the next run does not compile all files again.
       - name: Restore ccache
-        uses: actions/cache@v6
+        id: cache-ccache
+        uses: actions/cache/restore@v6
         with:
           path: ccache
           key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
@@ -660,6 +779,14 @@ jobs:
       - name: Print the slowest build steps
         if: always()
         run: bash scripts/ci-build-times.sh ${{ env.PRESET }}
+
+      # An exact hit holds this commit already, so only a miss saves.
+      - name: Save ccache
+        if: always() && steps.cache-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ccache
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
       - name: Save the dependency store (~/.tau/store)
         if: always()
@@ -822,7 +949,7 @@ jobs:
           "CCACHE_LOGFILE=$log" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # Before actions/cache, so its post step runs after the ccache save.
+      # Its post step runs after all main steps, so after the ccache save.
       - name: Keep one ccache entry
         uses: ./.github/actions/ccache-prune
         with:
@@ -830,8 +957,11 @@ jobs:
           prefix: ${{ env.CACHE_PREFIX }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      # A separate save step keeps the entry also after a failed or stopped
+      # build, so the next run does not compile all files again.
       - name: Restore ccache
-        uses: actions/cache@v6
+        id: cache-ccache
+        uses: actions/cache/restore@v6
         with:
           path: ccache
           key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
@@ -858,6 +988,14 @@ jobs:
       - name: Print the slowest build steps
         if: always()
         run: bash scripts/ci-build-times.sh ${{ env.PRESET }}
+
+      # An exact hit holds this commit already, so only a miss saves.
+      - name: Save ccache
+        if: always() && steps.cache-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ccache
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
       - name: Save the dependency store (~/.tau/store)
         if: always()
