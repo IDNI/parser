@@ -2398,9 +2398,10 @@ parser<C, T>::result parser<C, T>::_parse() {
 	MC(const size_t kept_class_tests = g.class_tests_;)
 	auto failed_result = [&](error err = {}) -> result {
 		if (po.tree_path == parse_tree_path::bintree_path)
-			return result(*this, std::move(in_), tref(0), false, err);
+			return result(*this, std::move(in_), tref(0), false,
+				std::move(err));
 		return result(*this, std::move(in_), std::unique_ptr<pforest>(),
-			false, err);
+			false, std::move(err));
 	};
 	auto item_limit_result = [&]() -> result {
 		report_.error(idni::diagnostics::code::out_of_range,
@@ -3043,11 +3044,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 	parse_scope.reset();
 	release_chart();
 	if (po.tree_path == parse_tree_path::bintree_path) {
-		result r(*this, std::move(in_), fr, fnd, err);
+		result r(*this, std::move(in_), fr, fnd, std::move(err));
 		po = o.parse_opts;
 		return r;
 	}
-	result r(*this, std::move(in_), std::move(f), fnd, err);
+	result r(*this, std::move(in_), std::move(f), fnd, std::move(err));
 	po = o.parse_opts;
 	return r;
 }
