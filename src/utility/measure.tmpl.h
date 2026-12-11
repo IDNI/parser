@@ -2,7 +2,11 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
+#ifdef __linux__
+#	include <fcntl.h>
+#endif
 
 #include "measure.h"
 
@@ -13,10 +17,30 @@ namespace idni::measures {
 [[maybe_unused]]
 inline size_t current_rss_kb() {
 #ifdef __linux__
-	std::ifstream f("/proc/self/statm");
-	if (!f.is_open()) return SIZE_MAX;
-	size_t total_pages = 0, rss_pages = 0;
-	if (!(f >> total_pages >> rss_pages)) return SIZE_MAX;
+	// A parse with counters reads the size up to three times, and the open
+	// costs more than the read. A forked child can close the descriptor and
+	// use its number again, so the child opens its own and closes none.
+	struct statm_file {
+		int fd = -1;
+		pid_t pid = 0;
+		~statm_file() { if (fd >= 0 && pid == getpid()) close(fd); }
+	};
+	thread_local statm_file f;
+	if (const pid_t pid = getpid(); f.fd < 0 || f.pid != pid) {
+		f.fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+		f.pid = pid;
+	}
+	if (f.fd < 0) return SIZE_MAX;
+	char buf[128];
+	const ssize_t got = pread(f.fd, buf, sizeof buf - 1, 0);
+	if (got <= 0) return SIZE_MAX;
+	buf[got] = '\0';
+	char* total_end = nullptr;
+	std::strtoull(buf, &total_end, 10);
+	if (total_end == buf) return SIZE_MAX;
+	char* rss_end = nullptr;
+	const size_t rss_pages = std::strtoull(total_end, &rss_end, 10);
+	if (rss_end == total_end) return SIZE_MAX;
 	// sysconf returns long and -1 on error; a page size is positive.
 	const long page_kb = sysconf(_SC_PAGESIZE);
 	if (page_kb <= 0) return SIZE_MAX;
