@@ -23,6 +23,73 @@ function(_parser_deps_cache_prefix dep producer cache_var)
 	set(${cache_var} "${_prefix}" CACHE PATH "" FORCE)
 endfunction()
 
+# file(READ_SYMLINK) of a Windows junction gives an NT path such as \??\C:\x.
+# file(TO_CMAKE_PATH) is not used: off Windows it splits a path at each colon.
+function(_tau_parser_deps_link_path path out)
+	string(REPLACE "\\" "/" _path "${path}")
+	string(REGEX REPLACE "^(/[?][?]/|//[?]/)" "" _path "${_path}")
+	set(${out} "${_path}" PARENT_SCOPE)
+endfunction()
+
+# Keep compiler arguments independent of the store identity.
+# NO_MUTANT: alias removal and its guards protect the store headers.
+function(tau_parser_deps_include dep prefix out)
+	set(_source "${prefix}/include")
+	set(_include "${CMAKE_BINARY_DIR}/_deps/${dep}/include")
+	set(_state "${CMAKE_BINARY_DIR}/_deps/${dep}/include-source.txt")
+	if(NOT IS_DIRECTORY "${_source}")
+		message(FATAL_ERROR "The ${dep} prefix has no include folder: ${prefix}")
+	endif()
+	file(LOCK "${CMAKE_BINARY_DIR}/_deps/${dep}/include.lock" GUARD FUNCTION TIMEOUT 30)
+	if(IS_SYMLINK "${_include}")
+		file(READ_SYMLINK "${_include}" _old_source)
+		_tau_parser_deps_link_path("${_old_source}" _old_source)
+		_tau_parser_deps_link_path("${_source}" _new_source)
+		if(_old_source STREQUAL _new_source)
+			set(${out} "${_include}" PARENT_SCOPE)
+			return()
+		endif()
+	endif()
+	# A copy must also reflect content changes within an unchanged prefix.
+	set(_signature "${_source}\n")
+	if(IS_DIRECTORY "${_include}" AND NOT IS_SYMLINK "${_include}" AND EXISTS "${_state}")
+		file(GLOB_RECURSE _headers LIST_DIRECTORIES false RELATIVE "${_source}" "${_source}/*")
+		foreach(_header IN LISTS _headers)
+			file(SHA256 "${_source}/${_header}" _hash)
+			string(APPEND _signature "${_header} ${_hash}\n")
+		endforeach()
+		file(READ "${_state}" _old_signature)
+		if(_old_signature STREQUAL _signature)
+			set(${out} "${_include}" PARENT_SCOPE)
+			return()
+		endif()
+	endif()
+	if(IS_SYMLINK "${_include}")
+		file(REMOVE "${_include}")
+	elseif(EXISTS "${_include}")
+		file(REMOVE_RECURSE "${_include}")
+	endif()
+	if(CMAKE_HOST_WIN32)
+		file(TO_NATIVE_PATH "${_source}" _native_source)
+		file(TO_NATIVE_PATH "${_include}" _native_include)
+		execute_process(COMMAND cmd /c mklink /J "${_native_include}" "${_native_source}"
+			RESULT_VARIABLE _link_result OUTPUT_QUIET ERROR_QUIET TIMEOUT 30)
+	else()
+		file(CREATE_LINK "${_source}" "${_include}" SYMBOLIC RESULT _link_result)
+	endif()
+	if(NOT _link_result STREQUAL "0")
+		file(COPY "${_source}/" DESTINATION "${_include}")
+		set(_signature "${_source}\n")
+		file(GLOB_RECURSE _headers LIST_DIRECTORIES false RELATIVE "${_source}" "${_source}/*")
+		foreach(_header IN LISTS _headers)
+			file(SHA256 "${_source}/${_header}" _hash)
+			string(APPEND _signature "${_header} ${_hash}\n")
+		endforeach()
+		file(WRITE "${_state}" "${_signature}")
+	endif()
+	set(${out} "${_include}" PARENT_SCOPE)
+endfunction()
+
 if(TAU_PARSER_DEPS_FROM_STORE)
 	_parser_deps_cache_prefix(unordered_dense unordered-dense
 		TAU_PARSER_UNORDERED_DENSE_PREFIX)
@@ -68,6 +135,14 @@ if(TAU_PARSER_BORINGSSL_PREFIX AND NOT EMSCRIPTEN)
 producer (./dev dep-boringssl), or give the prefix of a BoringSSL package."
 		"${TAU_PARSER_BORINGSSL_PREFIX}/include")
 endif()
+
+foreach(_dep IN ITEMS unordered_dense boost_headers ftxui boringssl)
+	string(TOUPPER "${_dep}" _dep_upper)
+	if(TAU_PARSER_${_dep_upper}_PREFIX)
+		tau_parser_deps_include("${_dep}" "${TAU_PARSER_${_dep_upper}_PREFIX}"
+			TAU_PARSER_${_dep_upper}_INCLUDE_DIR)
+	endif()
+endforeach()
 
 # An outer project can define the TLS targets before this module runs.
 if(NOT EMSCRIPTEN AND (TAU_PARSER_BUILD_NET
@@ -138,7 +213,7 @@ if(TAU_PARSER_BORINGSSL_PREFIX AND NOT EMSCRIPTEN)
 		add_library(OpenSSL::Crypto STATIC IMPORTED GLOBAL)
 		set_target_properties(OpenSSL::Crypto PROPERTIES
 			IMPORTED_LOCATION "${_crypto_lib}"
-			INTERFACE_INCLUDE_DIRECTORIES "${TAU_PARSER_BORINGSSL_PREFIX}/include"
+			INTERFACE_INCLUDE_DIRECTORIES "${TAU_PARSER_BORINGSSL_INCLUDE_DIR}"
 			INTERFACE_LINK_LIBRARIES "${_crypto_deps}")
 	endif()
 	if(NOT TARGET OpenSSL::SSL)
@@ -146,7 +221,7 @@ if(TAU_PARSER_BORINGSSL_PREFIX AND NOT EMSCRIPTEN)
 		add_library(OpenSSL::SSL STATIC IMPORTED GLOBAL)
 		set_target_properties(OpenSSL::SSL PROPERTIES
 			IMPORTED_LOCATION "${_ssl_lib}"
-			INTERFACE_INCLUDE_DIRECTORIES "${TAU_PARSER_BORINGSSL_PREFIX}/include"
+			INTERFACE_INCLUDE_DIRECTORIES "${TAU_PARSER_BORINGSSL_INCLUDE_DIR}"
 			INTERFACE_LINK_LIBRARIES OpenSSL::Crypto)
 	endif()
 endif()
