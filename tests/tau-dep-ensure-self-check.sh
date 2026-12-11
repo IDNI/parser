@@ -612,5 +612,32 @@ grep -q "is not key=value" "$SCRATCH/badfield.err" \
 [ ! -e "$TAU_SHARED_PREFIX/store/baddep" ] \
 	|| fail "a bad field created a store directory"
 
+# 17. the block file needs no noclobber in the producer and leaves no file
+fake_producer_overwrite() {
+	printf 'x\n' >> "$COUNTER"
+	mkdir -p "$1"
+	printf 'old\n' > "$1/file.txt"
+	printf 'new\n' > "$1/file.txt"
+}
+CLOBBER_BLOCK="$(printf 'dep=clobberdep\nsource=abc')"
+dep_ensure clobber_out producer clobberdep "$CLOBBER_BLOCK" \
+	fake_producer_overwrite 2>"$SCRATCH/clobber.err" \
+	|| { cat "$SCRATCH/clobber.err" >&2; fail "a producer that overwrites a file failed"; }
+[ "$(cat "$clobber_out/file.txt")" = "new" ] \
+	|| fail "the producer could not overwrite its own file"
+dep_ensure clobber_hit producer clobberdep "$CLOBBER_BLOCK" \
+	fake_producer_overwrite 2>/dev/null || fail "a hit after the overwrite failed"
+if ls "$TMPDIR/"tau-dep-block.* >/dev/null 2>&1; then
+	fail "a build or a hit left a block temp file"
+fi
+before="$(calls)"
+if TMPDIR="$SCRATCH/no-such-dir" dep_ensure unused_tmp producer clobberdep \
+		"$CLOBBER_BLOCK" fake_producer 2>"$SCRATCH/notmp.err"; then
+	fail "a missing TMPDIR was accepted"
+fi
+grep -q "cannot create a temporary field block" "$SCRATCH/notmp.err" \
+	|| fail "a missing TMPDIR was not reported"
+[ "$(calls)" -eq "$before" ] || fail "a missing TMPDIR ran a producer"
+
 echo "tau-dep-ensure self-check passed" >&2
 exit 0
