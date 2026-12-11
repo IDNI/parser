@@ -1004,6 +1004,16 @@ add_test(NAME tau_manifest_input_id
 		"${PROJECT_SOURCE_DIR}/cmake/tau-manifest.cmake"
 		"${CMAKE_CURRENT_BINARY_DIR}")
 
+if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	add_test(NAME store_include_paths
+		COMMAND ${CMAKE_COMMAND} -P
+			"${CMAKE_CURRENT_SOURCE_DIR}/store-includes-self-check.cmake"
+			"${PROJECT_SOURCE_DIR}/cmake/parser-deps.cmake"
+			"${CMAKE_GENERATOR}"
+			"${CMAKE_C_COMPILER}")
+	set_tests_properties(store_include_paths PROPERTIES TIMEOUT 180)
+endif()
+
 # LOCAL store primitive: another pure, hermetic self-check with the same
 # build-local temp dir.
 add_test(NAME tau_store_local
