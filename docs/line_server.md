@@ -36,3 +36,8 @@ A refused client gets its answer, and then the server ends the connection. A ref
 - A secure WebSocket session and a refused origin over TLS end with the close handshake. Then Beast sends the `close_notify`, within the time of the close handshake. A close while output waits, or at a stop, sends no `close_notify`.
 - `tls_handshake_timeout_seconds` bounds only the TLS handshake, not the close.
 - On a secure address, `first_line_timeout_seconds` and `upgrade_timeout_seconds` start after the TLS handshake.
+
+## Session ids
+
+- Each session id is 128 random bits from `session_random`, or from `os_random_bytes` when it is empty.
+- A failed fill refuses the connection with one error line that holds the report of the source. With `os_random_bytes`, the code is `entropy_unavailable`.

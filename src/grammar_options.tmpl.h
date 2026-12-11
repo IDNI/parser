@@ -12,6 +12,7 @@
 #include "grammar_options.h"
 #include "parser_strings.h"
 #include "utility/characters.h"
+#include "utility/hex.h"
 
 namespace idni {
 
@@ -170,11 +171,11 @@ diagnostics::result<lit<C, T>> start_codec<C, T>::from_value(
 
 /// The text `U+XXXX` of @p c, with at least four hex digits.
 inline std::string code_point_text(char32_t c) {
-	static constexpr char hex[] = "0123456789ABCDEF";
-	std::string digits;
-	for (; c || digits.size() < 4; c >>= 4) digits.insert(digits.begin(),
-		hex[c & 0xF]);
-	return "U+" + digits;
+	size_t width = 4;
+	while (width < 8 && (c >> (4 * width)) != 0) ++width;
+	std::string text = "U+";
+	append_hex(text, c, width, true);
+	return text;
 }
 /// The code point of a range bound, so a `char` above 0x7F stays positive.
 template <typename T>

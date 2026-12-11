@@ -1546,6 +1546,15 @@ static string option_text(options_repository& repo, string_view name) {
 	return t.value();
 }
 
+TEST_CASE("code_point_text gives at least four uppercase hex digits") {
+	CHECK(idni::detail::code_point_text(0x41) == "U+0041");
+	CHECK(idni::detail::code_point_text(0xE9) == "U+00E9");
+	CHECK(idni::detail::code_point_text(0x1F600) == "U+1F600");
+	CHECK(idni::detail::code_point_text(0) == "U+0000");
+	CHECK(idni::detail::code_point_text(0x10FFFF) == "U+10FFFF");
+	CHECK(idni::detail::code_point_text(0xFFFFFFFF) == "U+FFFFFFFF");
+}
+
 TEST_CASE("the char-classes option keeps the bounds of a range") {
 	options_repository repo;
 	options_scope scope(repo);
