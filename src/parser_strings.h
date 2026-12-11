@@ -429,6 +429,11 @@ struct messages {
 		"An xml:base value is relative, and no absolute base IRI is in scope";
 	static constexpr sv xml_base_too_long         =
 		"The base IRIs of the document have more bytes than the limit";
+	// wait errors
+	static constexpr sv wait_out_of_range       =
+		"The wait time is below zero or above the limit";
+	static constexpr sv wait_unsupported        =
+		"This WebAssembly build cannot wait, link it with -sJSPI";
 	// decimal integer text errors
 	static constexpr sv decimal_text            =
 		"The text is no decimal integer";
@@ -510,6 +515,8 @@ struct messages {
 		"The connection is gone";
 	static constexpr sv net_read_timeout       =
 		"No line arrived before the read timeout";
+	static constexpr sv net_transport_not_built =
+		"The transport is not in this build";
 	static constexpr sv net_no_trusted_ca =
 		"No trusted CA certificates are available";
 	static constexpr sv net_bad_ca_file =

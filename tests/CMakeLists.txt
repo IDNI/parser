@@ -179,6 +179,7 @@ set(DOCTESTS
 	diagnostics
 	decimal
 	guarded
+	wait
 	program_codes
 	dynamic_grow
 	escapes
@@ -318,6 +319,23 @@ foreach(X IN LISTS DOCTESTS)
 		tauparser_setup(${N} PRIVATE tgf_cli_core)
 	else()
 		tauparser_setup(${N} PRIVATE "")
+	endif()
+	if(EMSCRIPTEN AND X STREQUAL "wait")
+		# emscripten_sleep gives the page its turn only under JSPI, and JSPI
+		# needs the wasm exceptions
+		target_compile_options(${N} PRIVATE
+			-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
+		target_link_options(${N} PRIVATE
+			-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0
+			-sJSPI -Wno-experimental)
+		# the same suite without JSPI, where a wait is not supported
+		set(_nw "doctest_wait_no_async")
+		add_executable(${_nw} "${N}.cpp")
+		tauparser_emcc_setup(${_nw})
+		target_compile_definitions(${_nw} PRIVATE TAU_TEST_WAIT_NO_ASYNC)
+		target_include_directories(${_nw} PUBLIC
+			$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>)
+		add_test(NAME ${_nw} COMMAND ${TEST_RUNNER} ${_nw}${TEST_SUFFIX})
 	endif()
 	if (TAU_PARSER_IS_GNU_OR_CLANG)
 		target_compile_options(${N} PUBLIC "-Wno-parentheses")
@@ -1010,7 +1028,9 @@ add_test(NAME emsdk_node_command
 		"${CMAKE_CURRENT_BINARY_DIR}"
 		"${_emscripten_dir}")
 
-# An installed SDK without net builds a consumer of its net declarations.
+# An installed SDK builds a consumer of its net declarations, natively without
+# net and on wasm with the browser transport. Both are cmake scripts on the
+# host, so the wasm one registers in the wasm build too.
 if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME sdk_consumer_no_net
 		COMMAND "${CMAKE_COMMAND}"
@@ -1022,6 +1042,20 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
+endif()
+if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
+	add_test(NAME sdk_consumer_wasm_net
+		COMMAND "${CMAKE_COMMAND}"
+			"-DMODE=wasm"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/sdk-consumer-wasm-net"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DEMSCRIPTEN_DIR=${_emscripten_dir}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
+	set_tests_properties(sdk_consumer_wasm_net PROPERTIES
+		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped")
 endif()
 
 # dep_ensure shell bridge: hermetic, fake producer, build-local scratch prefix.
@@ -1051,7 +1085,7 @@ if(TAU_TEST_BASH)
 			"${CMAKE_CURRENT_SOURCE_DIR}/dep-scrub-baked-paths-self-check.sh")
 endif()
 
-if(TAU_PARSER_BUILD_NET AND NOT EMSCRIPTEN)
+if(TAU_PARSER_BUILD_NET)
 	add_subdirectory(net)
 endif()
 if(TAU_PARSER_BUILD_FUZZ)
