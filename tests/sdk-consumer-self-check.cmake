@@ -2,6 +2,7 @@
 
 # cmake -DSOURCE=<parser source> -DWORK=<scratch dir> -DGENERATOR=<gen>
 #   -DCXX=<compiler> [-DCC=<compiler>] [-DJOBS=<n>] [-DMODE=native|wasm]
+#   [-DC_LAUNCHER=<launcher>] [-DCXX_LAUNCHER=<launcher>]
 #   [-DUNORDERED_DENSE_SOURCE=<dir>] [-DEMSCRIPTEN_DIR=<dir>] -P <this file>
 
 # native: the SDK has no net library. Its consumer includes
@@ -58,13 +59,29 @@ set(_consumer "${WORK}/consumer")
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${_consumer}/src")
 
+function(phase_time what start)
+	string(TIMESTAMP _now "%s")
+	math(EXPR _seconds "${_now} - ${start}")
+	message(STATUS "sdk-consumer: ${what} took ${_seconds} s")
+endfunction()
+
 function(run what)
+	string(TIMESTAMP _start "%s")
 	execute_process(COMMAND ${ARGN} RESULT_VARIABLE _rc
 		OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
+	phase_time("${what}" "${_start}")
 	if(NOT _rc EQUAL 0)
 		message(FATAL_ERROR "sdk-consumer: ${what} failed (${_rc}):\n${_out}")
 	endif()
 endfunction()
+
+# The launchers of the outer build let the inner builds use its compiler cache.
+# The environment keeps a list launcher whole for each inner configure.
+foreach(_lang C CXX)
+	if(${_lang}_LAUNCHER)
+		set(ENV{CMAKE_${_lang}_COMPILER_LAUNCHER} "${${_lang}_LAUNCHER}")
+	endif()
+endforeach()
 
 if(MODE STREQUAL "native")
 	set(_compilers "-DCMAKE_CXX_COMPILER=${CXX}")
@@ -218,14 +235,40 @@ int main() {
 }
 ]=])
 endif()
+# One project holds each consumer that must build, so the compiler is found
+# once. A second find_package asks for the Unicode version of the SDK.
+file(APPEND "${_consumer}/CMakeLists.txt" [=[
+add_executable(consumer_unicode_macro src/unicode_macro.cpp)
+target_link_libraries(consumer_unicode_macro PRIVATE idni::tauparser_static)
+target_compile_definitions(consumer_unicode_macro PRIVATE
+	EXPECTED_UNICODE_VERSION=${EXPECTED_UNICODE_VERSION})
+set(TAU_PARSER_UNICODE_VERSION "${REQ_UNICODE}")
+find_package(tauparser CONFIG REQUIRED PATHS "${SDK}/cmake" NO_DEFAULT_PATH
+	NO_CMAKE_FIND_ROOT_PATH)
+add_executable(consumer_unicode src/unicode.cpp)
+target_link_libraries(consumer_unicode PRIVATE idni::tauparser_static)
+]=])
+file(WRITE "${_consumer}/src/unicode_macro.cpp" [=[
+#ifndef TAU_PARSER_UNICODE_VERSION
+#error "TAU_PARSER_UNICODE_VERSION is not exported by the SDK target"
+#endif
+static_assert(TAU_PARSER_UNICODE_VERSION == EXPECTED_UNICODE_VERSION,
+	"TAU_PARSER_UNICODE_VERSION mismatch");
+int main() { return 0; }
+]=])
+file(WRITE "${_consumer}/src/unicode.cpp" "int main() { return 0; }\n")
 run("the consumer configure" "${CMAKE_COMMAND}" -S "${_consumer}"
 	-B "${_consumer}/build" -G "${GENERATOR}" ${_consumer_args}
-	-DCMAKE_BUILD_TYPE=Release "-DSDK=${_sdk}")
+	-DCMAKE_BUILD_TYPE=Release "-DSDK=${_sdk}"
+	"-DEXPECTED_UNICODE_VERSION=${_sdk_unicode_version_number}"
+	"-DREQ_UNICODE=${_sdk_unicode_version}")
 if(MODE STREQUAL "native")
 	run("the consumer build" "${CMAKE_COMMAND}" --build "${_consumer}/build")
 else()
+	string(TIMESTAMP _start "%s")
 	execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_consumer}/build"
 		--verbose RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
+	phase_time("the consumer build" "${_start}")
 	if(NOT _rc EQUAL 0)
 		message(FATAL_ERROR
 			"sdk-consumer: the consumer build failed (${_rc}):\n${_out}")
@@ -241,36 +284,7 @@ else()
 	message(STATUS "sdk-consumer: the consumer link: ${_link}")
 endif()
 
-set(_unicode_macro_consumer "${WORK}/consumer-unicode-macro")
-file(MAKE_DIRECTORY "${_unicode_macro_consumer}/src")
-file(WRITE "${_unicode_macro_consumer}/CMakeLists.txt" [=[
-cmake_minimum_required(VERSION 3.22)
-project(sdk_consumer_unicode_macro CXX)
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(tauparser CONFIG REQUIRED PATHS "${SDK}/cmake" NO_DEFAULT_PATH
-	NO_CMAKE_FIND_ROOT_PATH)
-add_executable(consumer_unicode_macro src/main.cpp)
-target_link_libraries(consumer_unicode_macro PRIVATE idni::tauparser_static)
-target_compile_definitions(consumer_unicode_macro PRIVATE
-	EXPECTED_UNICODE_VERSION=${EXPECTED_UNICODE_VERSION})
-]=])
-file(WRITE "${_unicode_macro_consumer}/src/main.cpp" [=[
-#ifndef TAU_PARSER_UNICODE_VERSION
-#error "TAU_PARSER_UNICODE_VERSION is not exported by the SDK target"
-#endif
-static_assert(TAU_PARSER_UNICODE_VERSION == EXPECTED_UNICODE_VERSION,
-	"TAU_PARSER_UNICODE_VERSION mismatch");
-int main() { return 0; }
-]=])
-run("the consumer unicode macro configure" "${CMAKE_COMMAND}"
-	-S "${_unicode_macro_consumer}" -B "${_unicode_macro_consumer}/build"
-	-G "${GENERATOR}" ${_consumer_args}
-	-DCMAKE_BUILD_TYPE=Release "-DSDK=${_sdk}"
-	"-DEXPECTED_UNICODE_VERSION=${_sdk_unicode_version_number}")
-run("the consumer unicode macro build" "${CMAKE_COMMAND}" --build
-	"${_unicode_macro_consumer}/build")
-
+# The mismatch configure must fail, so it has its own project.
 set(_unicode_consumer "${WORK}/consumer-unicode")
 file(MAKE_DIRECTORY "${_unicode_consumer}/src")
 file(WRITE "${_unicode_consumer}/CMakeLists.txt" [=[
@@ -284,11 +298,7 @@ target_link_libraries(consumer_unicode PRIVATE idni::tauparser_static)
 ]=])
 file(WRITE "${_unicode_consumer}/src/main.cpp"
 	"int main() { return 0; }\n")
-run("the unicode-matching consumer configure" "${CMAKE_COMMAND}"
-	-S "${_unicode_consumer}" -B "${_unicode_consumer}/build-same"
-	-G "${GENERATOR}" ${_consumer_args}
-	-DCMAKE_BUILD_TYPE=Release "-DSDK=${_sdk}"
-	"-DREQ_UNICODE=${_sdk_unicode_version}")
+string(TIMESTAMP _start "%s")
 execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_unicode_consumer}"
 	-B "${_unicode_consumer}/build-mismatch" -G "${GENERATOR}"
 	${_consumer_args} -DCMAKE_BUILD_TYPE=Release "-DSDK=${_sdk}"
@@ -296,6 +306,7 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_unicode_consumer}"
 	RESULT_VARIABLE _unicode_mismatch_rc
 	OUTPUT_VARIABLE _unicode_mismatch_out
 	ERROR_VARIABLE _unicode_mismatch_out)
+phase_time("the mismatch configure" "${_start}")
 if(_unicode_mismatch_rc EQUAL 0)
 	message(FATAL_ERROR
 		"sdk-consumer: mismatching TAU_PARSER_UNICODE_VERSION did not fail")
