@@ -47,7 +47,7 @@ const lit<C, T>& parser<C, T>::result::ambiguity_literal() const
 template <typename C, typename T>
 parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 	tref f, bool fnd, error err) :
-		found(fnd), parse_error(err),
+		found(fnd), parse_error(std::move(err)),
 		shaping(p.get_grammar().opt().shaping),
 		measure_scopes(p.po.measure_scopes),
 		measure_counters(p.po.measure_counters),
@@ -55,7 +55,8 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 		p(p), in_(std::move(in_)), froot(tree::geth(f))
 {
 	if (!fnd && p.po.report_syntax_error && !p.po.recognize_only)
-		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
+		report_parse_error<C, T>(diag_report, parse_error,
+			p.po.error_verbosity);
 	if (!froot) return;
 	if (const shaping_options* s = p.po.build_shaping;
 		s && !s->has_inline_path()) shaped_by = s;
@@ -71,7 +72,7 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 template <typename C, typename T>
 parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 	std::unique_ptr<pforest> f, bool fnd, error err) :
-		found(fnd), parse_error(err),
+		found(fnd), parse_error(std::move(err)),
 		shaping(p.get_grammar().opt().shaping),
 		measure_scopes(p.po.measure_scopes),
 		measure_counters(p.po.measure_counters),
@@ -79,7 +80,8 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 		p(p), in_(std::move(in_)), f(std::move(f))
 {
 	if (!fnd && p.po.report_syntax_error && !p.po.recognize_only)
-		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
+		report_parse_error<C, T>(diag_report, parse_error,
+			p.po.error_verbosity);
 	if (is_ambiguous())
 		amb_node = p.get_grammar().ambiguity_nt();
 }
