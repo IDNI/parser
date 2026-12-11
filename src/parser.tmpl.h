@@ -3597,7 +3597,24 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 	DBG(assert(!pack_chart_);)
 	error err;
 	auto& in = *in_;
-	string_out es;
+	if (error_texts_changes_ != g.changes())
+		lit_texts_.clear(), nt_texts_.clear(),
+		error_texts_changes_ = g.changes();
+	auto text_of = [this](const lit<C, T>& l) -> const std::string& {
+		auto it = lit_texts_.find(l);
+		if (it == lit_texts_.end())
+			it = lit_texts_.emplace(l, lit_text(l)).first;
+		return it->second;
+	};
+	auto nt_text_of = [this](const lit<C, T>& l) -> const std::string& {
+		auto it = nt_texts_.find(l);
+		if (it == nt_texts_.end()) {
+			string_out es;
+			es << l;
+			it = nt_texts_.emplace(l, es.str()).first;
+		}
+		return it->second;
+	};
 	// A byte literal of the grammar can hold any byte, as the input can.
 	auto field = [](std::string s) {
 		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
@@ -3609,8 +3626,9 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 	// An item comes back in many lines and back tracks, and a conjunct in
 	// many items, so each gets its text one time.
 	std::unordered_map<item, typename error::exp_prod_t, item_hash> ept_of;
-	std::map<std::pair<size_t, size_t>, std::vector<std::string>> conj_texts;
-	std::map<size_t, std::string> nt_texts;
+	std::map<std::pair<size_t, size_t>, std::vector<const std::string*>>
+		conj_texts;
+	std::map<size_t, const std::string*> nt_texts;
 	auto item2_ept = [&](const item& t) -> const typename error::exp_prod_t& {
 		auto [hit, fresh] = ept_of.try_emplace(t);
 		if (!fresh) return hit->second;
@@ -3618,28 +3636,28 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		auto [ct, new_conj] = conj_texts.try_emplace({ t.prod, t.con });
 		if (new_conj) {
 			ct->second.reserve(cj.size());
-			for (const lit<C, T>& l : cj) ct->second.push_back(lit_text(l));
+			for (const lit<C, T>& l : cj) ct->second.push_back(&text_of(l));
 		}
 		auto [nt, new_nt] = nt_texts.try_emplace(t.prod);
-		if (new_nt) es.str(""), es << get_nt(t), nt->second = es.str();
-		const std::vector<std::string>& texts = ct->second;
+		if (new_nt) nt->second = &nt_text_of(get_nt(t));
+		const std::vector<const std::string*>& texts = ct->second;
 		typename error::exp_prod_t& ept = hit->second;
 		const lit<C, T> l = get_lit(t);
 		// lit_words() gives lit_text() for each literal but a lookaround
 		const bool own_words = l.nt() && g.is_lookahead_fn(l.n());
-		ept.exp = field(t.dot < texts.size() && !own_words ? texts[t.dot]
+		ept.exp = field(t.dot < texts.size() && !own_words ? *texts[t.dot]
 			: lit_words(l));
-		ept.prod_nt = field(nt->second);
+		ept.prod_nt = field(*nt->second);
 		std::string body;
 		size_t len = 16;
-		for (const std::string& s : texts) len += s.size() + 4;
+		for (const std::string* s : texts) len += s->size() + 4;
 		body.reserve(len);
 		if (cj.neg) body += "~( ";
 		body += lookaround_op(cj.la);
 		for (size_t i = 0; i < texts.size(); i++) {
 			body += ' ';
 			if (t.dot == i) body += "• ";
-			body += texts[i];
+			body += *texts[i];
 		}
 		if (cj.neg) body += " )";
 		body += " [", body += std::to_string(t.from), body += ',',

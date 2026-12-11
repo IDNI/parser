@@ -2943,6 +2943,10 @@ private:
 	ankerl::unordered_dense::map<size_t, lr0_kept> lr0_automata_ = {};
 	size_t lr0_changes_ = 0;
 	lr0_automaton<C, T>& lr0_automaton_of(size_t start);
+	/// The error texts of each literal and each rule name for the grammar
+	/// changes error_texts_changes_, so failed parses format each one time.
+	std::map<lit<C, T>, std::string> lit_texts_ = {}, nt_texts_ = {};
+	size_t error_texts_changes_ = SIZE_MAX;
 	/// A span parse keeps all trees of its root, so the root of a helper
 	/// gives its children.
 	bool span_root_ = false;
