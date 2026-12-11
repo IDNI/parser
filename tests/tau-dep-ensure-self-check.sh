@@ -591,5 +591,19 @@ for _tag_block in "$(printf 'target=wasm32\ndep=demo')" \
 		|| fail "the target field did not name the entry"
 done
 
+# 16. a field that is not key=value fails before any lookup or producer
+before="$(calls)"
+if dep_ensure unused_bad producer baddep "$(printf 'dep=demo\nno field')" \
+		fake_producer 2>"$SCRATCH/badfield.err"; then
+	fail "a block with a bad field succeeded"
+fi
+grep -q "cannot compute an input id for baddep" "$SCRATCH/badfield.err" \
+	|| fail "a bad field was not reported as an id failure"
+grep -q "is not key=value" "$SCRATCH/badfield.err" \
+	|| fail "a bad field lost the CMake diagnostic"
+[ "$(calls)" -eq "$before" ] || fail "a bad field ran a producer"
+[ ! -e "$TAU_SHARED_PREFIX/store/baddep" ] \
+	|| fail "a bad field created a store directory"
+
 echo "tau-dep-ensure self-check passed" >&2
 exit 0

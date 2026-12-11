@@ -543,14 +543,25 @@ endfunction()
 #     prints a unique sibling staging entry path, with prefix/ created
 #   lookup <prefix> <dep> <input id>
 #     prints "hit" then the prefix, or "miss"
+#   id-lookup <prefix> <dep> <block file>
+#     prints the input id of the field block, then the lookup result
 #   publish <prefix> <dep> <input id> <staging>
 #     prints the final prefix
 #
 # Stdout carries only the requested value. Diagnostics go to stderr.
 if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
+	# One echo for both lines: each echo is one more process start.
+	function(_tau_store_print_lookup found prefix)
+		if(found)
+			execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "hit\n${prefix}")
+		else()
+			execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "miss")
+		endif()
+	endfunction()
+
 	if(CMAKE_ARGC LESS 4)
 		message(FATAL_ERROR "usage: cmake -P tau-store.cmake "
-			"<staging|lookup|publish> ...")
+			"<staging|lookup|id-lookup|publish> ...")
 	endif()
 	if(CMAKE_ARGV3 STREQUAL "staging")
 		if(CMAKE_ARGC LESS 7)
@@ -572,12 +583,20 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 		endif()
 		tau_store_lookup("${CMAKE_ARGV4}" "${CMAKE_ARGV5}" "${CMAKE_ARGV6}"
 			_found _prefix)
-		if(_found)
-			execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "hit")
-			execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "${_prefix}")
-		else()
-			execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "miss")
+		_tau_store_print_lookup("${_found}" "${_prefix}")
+	elseif(CMAKE_ARGV3 STREQUAL "id-lookup")
+		if(CMAKE_ARGC LESS 7)
+			message(FATAL_ERROR "usage: cmake -P tau-store.cmake id-lookup "
+				"<prefix> <dep> <block file>")
 		endif()
+		file(READ "${CMAKE_ARGV6}" _block)
+		tau_input_id(_id "${_block}")
+		# The id goes out first, so the caller can tell a failed lookup from a
+		# failed id.
+		execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "${_id}")
+		tau_store_lookup("${CMAKE_ARGV4}" "${CMAKE_ARGV5}" "${_id}"
+			_found _prefix)
+		_tau_store_print_lookup("${_found}" "${_prefix}")
 	elseif(CMAKE_ARGV3 STREQUAL "publish")
 		if(CMAKE_ARGC LESS 8)
 			message(FATAL_ERROR "usage: cmake -P tau-store.cmake publish "
