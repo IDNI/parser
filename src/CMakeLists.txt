@@ -20,6 +20,7 @@ set(TAU_PARSER_HEADERS
 	parser_strings.tmpl.h
 	parser_term_color_macros.h
 	recoders.h
+	recoders.impl.h
 	format/tgf/tgf.h
 	format/tgf/tgf_parser.generated.h
 	format/json/json.h

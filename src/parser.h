@@ -3352,7 +3352,18 @@ struct std::hash<idni::pnode_type<C,T>> {
 #include "utility/devhelpers.h"   // various helpers for converting forest
 #endif // DEBUG
 
+namespace idni {
+TAU_PARSER_LIB_INLINE prods<char32_t, char32_t> operator+(
+	const prods<char32_t, char32_t>& x, const std::string& s);
+TAU_PARSER_LIB_INLINE prods<char32_t, char32_t> operator|(
+	const prods<char32_t, char32_t>& x, const std::string& s);
+TAU_PARSER_LIB_INLINE prods<char32_t, char32_t> operator&(
+	const prods<char32_t, char32_t>& x, const std::string& s);
+} // idni namespace
+
+#ifdef TAU_PARSER_BUILD_HEADER_ONLY
 #include "parser.impl.h"
+#endif
 
 // undef local macros
 #undef DEFAULT_BINARIZE
