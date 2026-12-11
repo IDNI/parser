@@ -115,10 +115,12 @@ ARG BUILD_JOBS=1
 ARG TAU_STORE_REMOTE=
 ENV TAU_STORE_REMOTE=${TAU_STORE_REMOTE}
 
-# A TESTS=no build (the nightly packages) never reads the store.
+# A TESTS=no build (the nightly packages) never reads the store. The test
+# preset turns on serve, connect and net, so it asks for all packages of the
+# test build.
 RUN --mount=type=secret,id=gh_token \
 	if [ "$TESTS" = "yes" ]; then \
-		scripts/with-gh-token ./dev preset ${BUILD_PRESET} --configure-only \
+		scripts/with-gh-token ./dev preset ${BUILD_PRESET}-tests --configure-only \
 			-DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_BUILD_SERVE=ON \
 			-DTAU_BUILD_JOBS=${BUILD_JOBS}; \
 	fi
