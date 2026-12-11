@@ -895,6 +895,7 @@ _tau_dep_ensure_run() {
 	local _tau_dep_ensure_tag _tau_dep_ensure_start _tau_dep_ensure_log
 	local _tau_dep_ensure_rc _tau_dep_ensure_groups=""
 	local _tau_dep_ensure_nl=$'\n'
+	local _tau_dep_ensure_noclobber _tau_dep_ensure_try _tau_dep_ensure_name
 	# Not `local`: bash 3.2 unwinds locals before it runs the EXIT trap of a
 	# command-substitution subshell, so the trap would see these empty.
 	_tau_dep_ensure_claim=""
@@ -935,12 +936,28 @@ _tau_dep_ensure_run() {
 	fi
 	_tau_dep_ensure_claim_dir="${_tau_dep_ensure_prefix}/store/${_tau_dep_ensure_dep}"
 	_tau_dep_ensure_host="${_tau_dep_ensure_hostname:-$(uname -n)}"
-	_tau_dep_ensure_block_file="$(mktemp "${TMPDIR:-/tmp}/tau-dep-block.XXXXXX")" || {
+	# A noclobber redirect creates the file with O_EXCL like mktemp, with no
+	# process start. A name that exists in any form is never opened.
+	case $- in
+		*C*) _tau_dep_ensure_noclobber=1 ;;
+		*) _tau_dep_ensure_noclobber="" ;;
+	esac
+	set -C
+	for _tau_dep_ensure_try in 1 2 3 4 5 6 7 8 9 10; do
+		_tau_dep_ensure_name="${TMPDIR:-/tmp}/tau-dep-block.${BASHPID:-$$}.${RANDOM}${RANDOM}"
+		if [ ! -e "$_tau_dep_ensure_name" ] && [ ! -L "$_tau_dep_ensure_name" ] \
+				&& { : > "$_tau_dep_ensure_name"; } 2>/dev/null; then
+			_tau_dep_ensure_block_file="$_tau_dep_ensure_name"
+			break
+		fi
+	done
+	[ -n "$_tau_dep_ensure_noclobber" ] || set +C
+	if [ -z "$_tau_dep_ensure_block_file" ]; then
 		echo "dep_ensure: cannot create a temporary field block" >&2
 		_tau_dep_ensure_cleanup
 		return 1
-	}
-	printf '%s\n' "$_tau_dep_ensure_block" > "$_tau_dep_ensure_block_file" || {
+	fi
+	printf '%s\n' "$_tau_dep_ensure_block" >| "$_tau_dep_ensure_block_file" || {
 		echo "dep_ensure: cannot write the temporary field block" >&2
 		_tau_dep_ensure_cleanup
 		return 1
@@ -951,6 +968,8 @@ _tau_dep_ensure_run() {
 	_tau_dep_ensure_lookup="$(cmake -P "$_tau_dep_ensure_store_cmake" id-lookup \
 		"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" \
 		"$_tau_dep_ensure_block_file")" || _tau_dep_ensure_rc=$?
+	# A hit removes the block file in the same start, so no rm runs.
+	[ -e "$_tau_dep_ensure_block_file" ] || _tau_dep_ensure_block_file=""
 	_tau_dep_ensure_id=${_tau_dep_ensure_lookup%%"$_tau_dep_ensure_nl"*}
 	case "$_tau_dep_ensure_lookup" in
 		*"$_tau_dep_ensure_nl"*)
