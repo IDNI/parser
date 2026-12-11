@@ -43,7 +43,14 @@ mkdir -p "$TMPDIR"
 
 COUNTER="$SCRATCH/producer.calls"
 : > "$COUNTER"
-calls() { wc -l < "$COUNTER" | tr -d ' '; }
+# A read loop, not wc and tr: each process start costs much on Windows.
+calls() {
+	local n=0 line
+	while IFS= read -r line; do
+		n=$((n + 1))
+	done < "$COUNTER"
+	printf '%s\n' "$n"
+}
 
 fake_producer() {
 	printf 'x\n' >> "$COUNTER"
