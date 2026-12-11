@@ -1022,7 +1022,8 @@ _tau_dep_ensure_run() {
 	# then builds. An absent or failed remote is not an error, so configure
 	# falls through to the build. Consumer mode reads only the local store.
 	if [ "$_tau_dep_ensure_mode" = "producer" ] && [ -n "${TAU_STORE_REMOTE:-}" ]; then
-		if ! mkdir -p "$_tau_dep_ensure_claim_dir"; then
+		if [ ! -d "$_tau_dep_ensure_claim_dir" ] \
+				&& ! mkdir -p "$_tau_dep_ensure_claim_dir"; then
 			echo "dep_ensure: cannot create ${_tau_dep_ensure_claim_dir}" >&2
 			_tau_dep_ensure_cleanup
 			return 1
@@ -1057,7 +1058,8 @@ _tau_dep_ensure_run() {
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
-	mkdir -p "$_tau_dep_ensure_claim_dir" || {
+	# An earlier entry of the dependency usually made the folder already.
+	{ [ -d "$_tau_dep_ensure_claim_dir" ] || mkdir -p "$_tau_dep_ensure_claim_dir"; } || {
 		echo "dep_ensure: cannot create ${_tau_dep_ensure_claim_dir}" >&2
 		_tau_dep_ensure_cleanup
 		return 1
