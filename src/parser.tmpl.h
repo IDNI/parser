@@ -103,6 +103,17 @@ inline void append_error_bytes(std::string& out, std::string_view s,
 {
 	for (size_t i = 0; i < s.size(); ) {
 		const unsigned char c = static_cast<unsigned char>(s[i]);
+		// a run of ASCII bytes but NUL stays as it is
+		auto plain = [](char b) {
+			return static_cast<unsigned>(static_cast<unsigned char>(b))
+				- 1u < 0x7fu;
+		};
+		if (!escape_ascii && plain(s[i])) {
+			size_t j = i + 1;
+			while (j < s.size() && plain(s[j])) ++j;
+			out.append(s.data() + i, j - i), i = j;
+			continue;
+		}
 		char32_t cp = 0;
 		const size_t n = peek_error_utf8(s, i, cp);
 		if (escape_ascii && n == 1) out += escapes::encode(
@@ -3594,21 +3605,45 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 			return out;
 		} else return s;
 	};
-	auto item2_ept = [this, &es, &field](const item& t) {
-		typename error::exp_prod_t ept;
-		es.str(""), es << lit_words(get_lit(t)), ept.exp = field(es.str()),
-		es.str(""), es << get_nt(t), ept.prod_nt = field(es.str()),
-		es.str("");
-		if (negative(t)) es << "~( ";
-		es << lookaround_op(g[t.prod][t.con].la);
-		for (size_t i = 0; i < n_literals(t); i++) {
-			es << " ";
-			if (t.dot == i) es << "• " ;
-			es << lit_text(g[t.prod][t.con][i]);
+	// An item comes back in many lines and back tracks, and a conjunct in
+	// many items, so each gets its text one time.
+	std::unordered_map<item, typename error::exp_prod_t, item_hash> ept_of;
+	std::map<std::pair<size_t, size_t>, std::vector<std::string>> conj_texts;
+	std::map<size_t, std::string> nt_texts;
+	auto item2_ept = [&](const item& t) -> const typename error::exp_prod_t& {
+		auto [hit, fresh] = ept_of.try_emplace(t);
+		if (!fresh) return hit->second;
+		const lits<C, T>& cj = g[t.prod][t.con];
+		auto [ct, new_conj] = conj_texts.try_emplace({ t.prod, t.con });
+		if (new_conj) {
+			ct->second.reserve(cj.size());
+			for (const lit<C, T>& l : cj) ct->second.push_back(lit_text(l));
 		}
-		if (negative(t)) es << " )";
-		es << " ["<< t.from << "," << t.set << "]";
-		ept.prod_body = field(es.str());
+		auto [nt, new_nt] = nt_texts.try_emplace(t.prod);
+		if (new_nt) es.str(""), es << get_nt(t), nt->second = es.str();
+		const std::vector<std::string>& texts = ct->second;
+		typename error::exp_prod_t& ept = hit->second;
+		const lit<C, T> l = get_lit(t);
+		// lit_words() gives lit_text() for each literal but a lookaround
+		const bool own_words = l.nt() && g.is_lookahead_fn(l.n());
+		ept.exp = field(t.dot < texts.size() && !own_words ? texts[t.dot]
+			: lit_words(l));
+		ept.prod_nt = field(nt->second);
+		std::string body;
+		size_t len = 16;
+		for (const std::string& s : texts) len += s.size() + 4;
+		body.reserve(len);
+		if (cj.neg) body += "~( ";
+		body += lookaround_op(cj.la);
+		for (size_t i = 0; i < texts.size(); i++) {
+			body += ' ';
+			if (t.dot == i) body += "• ";
+			body += texts[i];
+		}
+		if (cj.neg) body += " )";
+		body += " [", body += std::to_string(t.from), body += ',',
+		body += std::to_string(t.set), body += ']';
+		ept.prod_body = field(std::move(body));
 		return ept;
 	};	// find error location and build error stream
 	in.clear();
