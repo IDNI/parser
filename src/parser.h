@@ -2643,6 +2643,22 @@ private:
 		auto it = index.find({ nt, pos });
 		return it == index.end() ? none : it->second;
 	}
+	struct set_less {
+		// with `using namespace std` before this header, `i.set <` reads
+		// as std::set<
+		bool operator()(const item& i, size_t s) const { return (i.set) < s; }
+		bool operator()(size_t s, const item& i) const { return s < i.set; }
+	};
+	/// The items of sorted_citem from `from` that end at `set`. The
+	/// preprocess walks the chart by set, so each entry is sorted by set.
+	static std::span<const item> citems_to(const cc_index_t& index,
+		size_t nt, size_t from, size_t set)
+	{
+		const auto& v = citems(index, nt, from);
+		auto [lo, hi] = std::equal_range(v.begin(), v.end(), set,
+			set_less{});
+		return { lo, hi };
+	}
 	/// A debug parse reports the index size after the preprocess and
 	/// again after the tree build, so a test sees a build that grows it.
 	void report_citem_sizes() {
