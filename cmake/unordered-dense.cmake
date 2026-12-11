@@ -17,6 +17,7 @@ set(TAU_PARSER_UNORDERED_DENSE_PREFIX "" CACHE PATH
 	"Store prefix holding the unordered_dense package; empty to search the toolchain root and fetch")
 
 if(TAU_PARSER_UNORDERED_DENSE_PREFIX)
+	set(unordered_dense_DIR "unordered_dense_DIR-NOTFOUND")
 	find_package(unordered_dense CONFIG REQUIRED
 		PATHS "${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 		NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
