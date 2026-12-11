@@ -40,7 +40,8 @@ struct reply_sink {
 	/// matching hold. The sink is gone after on_close, so the handler drops
 	/// its sink pointer in on_close and skips each later release.
 	virtual void release() = 0;
-	/// True stops the read of new request lines, false starts it again.
+	/// True stops the request lines at once, also the rest of the current
+	/// read. False gives the kept lines from the io loop, then reads again.
 	/// A handler whose own queue is full uses it as back pressure.
 	virtual void pause_read(bool paused) = 0;
 	/// Write one event of the handler into the server log and the session

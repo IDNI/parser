@@ -246,6 +246,17 @@ struct server_connection : std::enable_shared_from_this<server_connection> {
 	// True while on_open or on_line runs, so a close waits for its return.
 	bool in_handler = false;
 	std::array<char, 8192> read_buf{};
+	// The bytes of a read after a pause of the handler. They go to the
+	// handler before the next socket read.
+	std::string pending;
+	size_t pending_at = 0;
+	// An end of the input or a websocket message that came in a pause.
+	bool input_end_pending = false;
+	bool ws_message_pending = false;
+	bool resume_posted = false;
+	// True while a read goes to the handler. A resume in that time starts
+	// no read, because the read would write into the buffer in use.
+	bool in_input = false;
 	// websocket: one message
 	beast::flat_buffer ws_buf;
 	fs::file_ostream log;
@@ -259,7 +270,17 @@ struct server_connection : std::enable_shared_from_this<server_connection> {
 	void read_some();
 	void on_read(error_code ec, size_t n);
 	bool input_ended(const error_code& ec) const;
+	bool lines_stopped() const {
+		return closed || close_when_drained || read_paused;
+	}
+	bool input_kept() const {
+		return !pending.empty() || input_end_pending || ws_message_pending;
+	}
+	size_t feed(const char* data, size_t n);
+	void end_input();
+	void resume_input();
 	void on_ws_read(error_code ec);
+	void handle_ws_message();
 	void handle_line(std::string& l);
 	void handle_first_line(std::string& l);
 	void handle_text(std::string& l);
@@ -482,7 +503,7 @@ void server_connection::start() {
 }
 
 void server_connection::read_some() {
-	if (closed || close_when_drained || read_paused || reading) return;
+	if (lines_stopped() || reading || in_input || input_kept()) return;
 	reading = true;
 	auto self = shared_from_this();
 	std::visit([this, self](auto& s) {
@@ -503,25 +524,81 @@ void server_connection::on_read(error_code ec, size_t n) {
 		return drain();
 	if (closed) return on_drain(ec, n);
 	if (srv->opt.eof_ends_line && input_ended(ec)) {
-		if (!dropping && !line.empty()) {
-			handle_line(line);
-			line.clear();
-			jt::gc_if_grown();
+		// The last line waits for the end of the pause, as a line does.
+		if (read_paused && !close_when_drained) {
+			input_end_pending = true;
+			return;
 		}
-		close_after_flush();
+		end_input();
 		return;
 	}
 	if (ec) { close(); return; }
-	feed_lines(line, dropping, srv->opt.max_line, read_buf.data(), n,
+	const size_t used = feed(read_buf.data(), n);
+	if (used != n && !closed && !close_when_drained)
+		pending.assign(read_buf.data() + used, n - used);
+	// The lines are answered and logged, so no JSON tref is left.
+	jt::gc_if_grown();
+	read_some();
+}
+
+// Gives the lines of @p data to the handler up to a pause. The result is
+// the count of the used bytes.
+size_t server_connection::feed(const char* data, size_t n) {
+	if (lines_stopped()) return 0;
+	in_input = true;
+	const size_t used = feed_lines(line, dropping, srv->opt.max_line,
+		data, n,
 		[this](std::string& l) {
 			// the split takes the newline, which raw_line_ends gives back
 			if (srv->opt.raw_line_ends) l.push_back('\n');
 			handle_line(l);
 		},
-		[this] { handle_too_long(); });
-	// The lines are answered and logged, so no JSON tref is left.
-	jt::gc_if_grown();
-	if (!closed && !close_when_drained && !read_paused) read_some();
+		[this] { handle_too_long(); },
+		[this] { return lines_stopped(); });
+	in_input = false;
+	return used;
+}
+
+void server_connection::end_input() {
+	if (!dropping && !line.empty()) {
+		handle_line(line);
+		line.clear();
+		jt::gc_if_grown();
+	}
+	close_after_flush();
+}
+
+// Runs from the io loop after a pause ends, so the handler never gets a
+// line inside its own pause_read call.
+void server_connection::resume_input() {
+	resume_posted = false;
+	if (lines_stopped()) return;
+	if (ws_message_pending) {
+		ws_message_pending = false;
+		handle_ws_message();
+		read_some();
+		return;
+	}
+	if (!pending.empty()) {
+		// The handler can close the connection, which clears pending.
+		std::string data = std::move(pending);
+		const size_t at = pending_at;
+		pending.clear();
+		pending_at = 0;
+		const size_t used = feed(data.data() + at, data.size() - at);
+		if (at + used != data.size() && !closed && !close_when_drained) {
+			pending = std::move(data);
+			pending_at = at + used;
+		}
+		jt::gc_if_grown();
+		if (!pending.empty() || lines_stopped()) return;
+	}
+	if (input_end_pending) {
+		input_end_pending = false;
+		end_input();
+		return;
+	}
+	read_some();
 }
 
 bool server_connection::input_ended(const error_code& ec) const {
@@ -541,6 +618,16 @@ void server_connection::on_ws_read(error_code ec) {
 	reading = false;
 	if (closed) return;
 	if (ec) { close(); return; }
+	// A pause that came while the read was in flight holds the message.
+	if (read_paused && !close_when_drained) {
+		ws_message_pending = true;
+		return;
+	}
+	handle_ws_message();
+	read_some();
+}
+
+void server_connection::handle_ws_message() {
 	const bool text = std::visit([](auto& s) {
 		if constexpr (is_ws_v<decltype(s)>) return s.got_text();
 		else return true;
@@ -553,11 +640,12 @@ void server_connection::on_ws_read(error_code ec) {
 	}
 	const auto data = ws_buf.data();
 	line.assign(static_cast<const char*>(data.data()), data.size());
+	in_input = true;
 	handle_line(line);
+	in_input = false;
 	ws_buf.consume(ws_buf.size());
 	line.clear();
 	jt::gc_if_grown();
-	if (!closed && !close_when_drained && !read_paused) read_some();
 }
 
 void server_connection::handle_line(std::string& l) {
@@ -774,13 +862,18 @@ void server_connection::update_read_state() {
 	}
 	if (!read_paused) return;
 	read_paused = false;
-	read_some();
+	if (!input_kept()) { read_some(); return; }
+	if (resume_posted) return;
+	resume_posted = true;
+	ba::post(srv->io, [self = shared_from_this()] { self->resume_input(); });
 }
 
 void server_connection::close() {
 	if (closed) return;
 	closed = true;
 	line.clear();
+	pending.clear();
+	pending_at = 0;
 	// Some Boost versions have no cancel(ec), and a timer cancel reports no error.
 	write_timer.cancel();
 	std::visit([this](auto& s) {
