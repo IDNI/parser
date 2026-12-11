@@ -29,8 +29,17 @@ struct reply_sink {
 	/// A reply that is JSON text already, sent as it is with no parse
 	/// and no print.
 	virtual void write(std::string line) = 0;
-	/// Ends the connection after the queued lines are written.
+	/// Ends the connection after the queued lines are written and each
+	/// hold is released.
 	virtual void close() = 0;
+	/// Io loop only. close() waits for the matching release, so a worker
+	/// reply still goes out. A lost connection ends at once, also with holds.
+	/// docs/line_server.md gives the rules.
+	virtual void hold() = 0;
+	/// Io loop only, and only until on_close returns. Each release needs a
+	/// matching hold. The sink is gone after on_close, so the handler drops
+	/// its sink pointer in on_close and skips each later release.
+	virtual void release() = 0;
 	/// True stops the read of new request lines, false starts it again.
 	/// A handler whose own queue is full uses it as back pressure.
 	virtual void pause_read(bool paused) = 0;
@@ -47,9 +56,9 @@ struct session_handler {
 	/// One parsed request. The default does nothing.
 	virtual void on_line([[maybe_unused]] tref request,
 		[[maybe_unused]] reply_sink& out) {}
-	/// raw_lines: one request line as it came, with no line end. The view
-	/// ends with the call, so the handler copies what it keeps. The
-	/// default does nothing.
+	/// raw_lines: one request line as it came, with no line end, or with it
+	/// under raw_line_ends. The view ends with the call, so the handler
+	/// copies what it keeps. The default does nothing.
 	virtual void on_text([[maybe_unused]] std::string_view line,
 		[[maybe_unused]] reply_sink& out) {}
 	/// The first line of the connection, after the peer check and
@@ -249,7 +258,7 @@ struct line_server_options {
 	oversize_policy when_too_long = oversize_policy::keep_open;
 	/// local_socket and tcp: at the end of the input, the rest with no
 	/// newline is one more line. The server then closes after the queued
-	/// answers. False drops the rest and closes at once.
+	/// answers and holds finish. False drops the rest and closes at once.
 	bool eof_ends_line = false;
 	/// Close a connection that makes no write progress. 0 turns it off.
 	size_t write_timeout_seconds = 30;
@@ -271,10 +280,18 @@ struct line_server_options {
 	/// parse and no login line. A tcp or websocket host other than the
 	/// loopback is open to the network. docs/line_server.md has the rules.
 	bool raw_lines = false;
+	/// raw_lines on a local_socket or tcp address: on_text gets each line
+	/// with its "\r\n" or "\n". docs/line_server.md gives the end of the
+	/// input, a websocket message, max_line and the start check.
+	bool raw_line_ends = false;
 	/// websocket: a binary message is one line as it came, as a text
 	/// message is. False refuses a binary message and closes. The bytes
 	/// need not be UTF-8, so a raw_lines handler decodes them itself.
 	bool binary_as_text = false;
+	/// The limits and the rules of the read of the first line and of each
+	/// request line, for example max_depth. A raw_lines server reads no
+	/// JSON, so this option does not apply to it.
+	format::json::read_options read{};
 	/// Checks the first line of a connection after the peer check. False
 	/// counts a failed login and closes it. Empty accepts.
 	std::function<bool(tref first_line, const peer_info& peer)>

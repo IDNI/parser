@@ -431,6 +431,34 @@ TEST_CASE("connect --json: hello, load and answers as JSON lines") {
 	CHECK(member(lines[3], "status")->get_string() == "quit");
 }
 
+TEST_CASE("connect --json answers a refused line and goes on") {
+	serve_fixture f;
+
+	std::ostringstream sink;
+	repl_client_evaluator remote(sink, repl_options(true, false));
+	REQUIRE(open_local(remote, f.bound_port(), ""));
+	CHECK(remote.load_grammar(grammar_path()) == cmd_status::ok);
+	// The inner CR fails the line check, so the line is never sent.
+	std::istringstream in(
+		"a\rb\n"
+		"{\"id\":1,\"cmd\":\"version\"}\n");
+	CHECK(remote.run_json(in) == 0);
+
+	std::vector<htref> lines;
+	std::istringstream out(sink.str());
+	for (std::string l; std::getline(out, l); ) {
+		lines.push_back(parse_line(l));
+	}
+	REQUIRE(lines.size() == 4);
+	CHECK(member(lines[0], "hello") != nullptr);
+	CHECK(member(lines[1], "status")->get_string() == "ok");
+	REQUIRE(member(lines[2], "id") != nullptr);
+	CHECK(member(lines[2], "id")->is_null());
+	CHECK(member(lines[2], "status")->get_string() == "error");
+	CHECK(member(lines[3], "id")->get_number() == 1);
+	CHECK(member(lines[3], "status")->get_string() == "ok");
+}
+
 TEST_CASE("connect --json forwards non-JSON input unchanged") {
 	line_capture_peer peer;
 	std::ostringstream sink;

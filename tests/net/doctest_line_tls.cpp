@@ -258,10 +258,10 @@ void secure_exchange(uint16_t port) {
 	REQUIRE(result.has_value());
 	auto& link = *result.value();
 	std::string l;
-	CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}"));
+	CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 	REQUIRE(link.read_line(l) == read_status::ok);
 	CHECK(l == "{\"id\":1,\"cmd\":\"open\",\"status\":\"ok\"}");
-	CHECK(link.send_line("{\"id\":2}"));
+	CHECK(link.send_line("{\"id\":2}").has_value());
 	REQUIRE(link.read_line(l) == read_status::ok);
 	CHECK(l == "{\"id\":2,\"status\":\"ok\"}");
 	link.close();
@@ -272,7 +272,7 @@ tcp::endpoint loopback(uint16_t port) {
 }
 
 void echo_and_close(line_transport& link) {
-	CHECK(link.send_line("secure echo"));
+	CHECK(link.send_line("secure echo").has_value());
 	std::string line;
 	CHECK(link.read_line(line) == read_status::ok);
 	CHECK(line == "secure echo");
@@ -530,8 +530,8 @@ TEST_SUITE("line transport: tls") {
 		// a failed connect still lets the peer thread end before the join
 		CHECK(result.has_value());
 		if (result.has_value()) {
-			CHECK(result.value()->send_line("hello"));
-			CHECK(result.value()->send_line("tok"));
+			CHECK(result.value()->send_line("hello").has_value());
+			CHECK(result.value()->send_line("tok").has_value());
 			result.value()->close();
 		}
 		peer.join();
@@ -601,7 +601,7 @@ TEST_SUITE("line server: tls on tcp") {
 		REQUIRE(result.has_value());
 		auto& link = *result.value();
 		std::string l;
-		CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}"));
+		CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 		REQUIRE(link.read_line(l) == read_status::ok);
 		CHECK(l.find("Login refused") != std::string::npos);
 		CHECK(link.read_line(l) == read_status::closed);
@@ -679,7 +679,7 @@ TEST_SUITE("line server: tls on tcp") {
 			REQUIRE(result.has_value());
 			auto& link = *result.value();
 			std::string l;
-			CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}"));
+			CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 			REQUIRE(link.read_line(l) == read_status::ok);
 			CHECK(l.find("Login refused") != std::string::npos);
 		}
@@ -779,10 +779,10 @@ TEST_SUITE("line server: tls on websocket") {
 		REQUIRE(result.has_value());
 		auto& link = *result.value();
 		std::string l;
-		CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}"));
+		CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 		REQUIRE(link.read_line(l) == read_status::ok);
 		CHECK(l == "{\"id\":1,\"cmd\":\"open\",\"status\":\"ok\"}");
-		CHECK(link.send_line("{\"id\":2}"));
+		CHECK(link.send_line("{\"id\":2}").has_value());
 		REQUIRE(link.read_line(l) == read_status::ok);
 		CHECK(l == "{\"id\":2,\"status\":\"ok\"}");
 		// the close frame and the close_notify both get an answer in time
@@ -804,7 +804,7 @@ TEST_SUITE("line server: tls on websocket") {
 		REQUIRE(result.has_value());
 		auto& link = *result.value();
 		std::string l;
-		CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}"));
+		CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 		REQUIRE(link.read_line(l) == read_status::ok);
 		CHECK(l.find("Login refused") != std::string::npos);
 		const auto start = std::chrono::steady_clock::now();
@@ -856,7 +856,7 @@ TEST_SUITE("line server: tls on websocket") {
 		auto first = line_connect(wss(port), trusted_limits());
 		REQUIRE(first.has_value());
 		std::string line;
-		CHECK(first.value()->send_line("{\"id\":1,\"cmd\":\"open\"}"));
+		CHECK(first.value()->send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 		REQUIRE(first.value()->read_line(line) == read_status::ok);
 		raw_tls_client refused(port);
 		std::this_thread::sleep_for(std::chrono::milliseconds(3000));
@@ -908,7 +908,7 @@ TEST_SUITE("line server: tls on websocket") {
 		auto result = line_connect(wss(port), limits);
 		REQUIRE(result.has_value());
 		std::string l;
-		CHECK(result.value()->send_line("{\"id\":1,\"cmd\":\"open\"}"));
+		CHECK(result.value()->send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 		REQUIRE(result.value()->read_line(l) == read_status::ok);
 		CHECK(l == "{\"id\":1,\"cmd\":\"open\",\"status\":\"ok\"}");
 	}

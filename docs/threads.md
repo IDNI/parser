@@ -105,10 +105,19 @@ A handler that gives work to a worker thread follows these rules:
    closure that runs later finds the state closed and drops its reply.
 5. `line_server_post` gives false when no server runs. The worker then drops its reply. It can destroy an
    `htref` on its own thread, because `tree-lock` is on.
-6. The handler stops its workers or lets them finish without the sink. It does not wait in `on_close` for a
+6. On the io loop, call `hold()` before a worker starts. Release each hold after the reply, a failed computation,
+   or a failed thread start. Each graceful close, including orderly EOF with `eof_ends_line`, waits for all holds
+   and queued output. Without a hold, EOF keeps its usual behavior.
+7. The handler stops its workers or lets them finish without the sink. It does not wait in `on_close` for a
    worker that waits for the io loop, because that is a deadlock.
 
-In raw mode, save the sink in `on_text()`, because raw mode skips `on_open()`.
+A detected error, timeout, or server stop closes the session despite its holds. The write timeout applies only
+while output waits. An empty hold has no write deadline. The idle timeout still applies, unless disabled.
+Orderly TCP EOF can mean a half-close, so it waits for held replies. A later failed write can detect a lost peer.
+Holds do not reset the idle clock. An unmatched `release()` is a caller error.
+
+The pure virtual methods `hold()` and `release()` require each external sink implementation to add both methods.
+Consumers must rebuild. In raw mode, save the sink in `on_text()`, because raw mode skips `on_open()`.
 
 ```
 using jt = format::json::tree;
@@ -119,20 +128,27 @@ struct worker_handler : session_handler {
 	void on_open(tref, reply_sink& out) override {
 		*sink = &out;
 	}
-	void on_line(tref request, reply_sink&) override {
+	void on_line(tref request, reply_sink& out) override {
 		std::string text = jt::get(request).to_str();
-		workers.emplace_back([s = sink, text] {
-			htref reply;
-			{
-				bintree<format::json::node>::gc_pause pause;
-				auto r = jt::get(std::string_view(text));
-				if (r.has_value()) reply = jt::geth(r.value());
-			}
-			line_server_post([s, reply] {
-				reply_sink* o = s->load();
-				if (o && reply) o->write(reply->get());
+		out.hold();
+		try {
+			workers.emplace_back([s = sink, text] {
+				htref reply;
+				try {
+					bintree<format::json::node>::gc_pause pause;
+					auto r = jt::get(std::string_view(text));
+					if (r.has_value()) reply = jt::geth(r.value());
+				} catch (...) { reply = {}; }
+				line_server_post([s, reply] {
+					reply_sink* o = s->load();
+					if (!o) return;
+					try {
+						if (reply) o->write(reply->get());
+					} catch (...) { o->release(); throw; }
+					o->release();
+				});
 			});
-		});
+		} catch (...) { out.release(); throw; }
 	}
 	void on_close() override { *sink = nullptr; }
 	~worker_handler() override { for (auto& w : workers) w.join(); }

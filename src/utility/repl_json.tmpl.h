@@ -135,10 +135,12 @@ inline bool json_read_line(std::istream& in, std::string& line,
 	}
 }
 
-inline diagnostics::result<tref> json_parse_line(std::string_view line) {
-	json_parser::parse_options po{ .start = json_parser::wire_line };
-	auto r = json_parser::instance().parse(line.data(), line.size(), po);
-	return format::json::tree::get(r);
+inline diagnostics::result<tref> json_parse_line(std::string_view line,
+	const format::json::read_options& o)
+{
+	format::json::read_options r = o;
+	r.start = json_parser::wire_line;
+	return format::json::tree::get(line, r);
 }
 
 } // namespace idni

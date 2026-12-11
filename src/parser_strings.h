@@ -514,10 +514,14 @@ struct messages {
 	static constexpr sv net_raw_lines_authenticate =
 		"raw_lines and authenticate do not go together, "
 		"a raw line server has no login line";
+	static constexpr sv net_raw_line_ends_needs_raw_lines =
+		"raw_line_ends needs raw_lines, a JSON line has no line end";
 	static constexpr sv net_line_too_long      =
 		"The line is over the limit";
 	static constexpr sv net_connection_lost    =
 		"The connection is gone";
+	static constexpr sv net_line_has_line_end  =
+		"The line holds a line end or a NUL byte";
 	static constexpr sv net_read_timeout       =
 		"No line arrived before the read timeout";
 	static constexpr sv net_transport_not_built =

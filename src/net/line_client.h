@@ -21,9 +21,12 @@ struct connect_options {
 	/// "attach" and its "session" id.
 	htref open_fields = format::json::tree::geth(
 		format::json::tree::build_object({}));
-	/// The limits after the first answer. The first answer has no line
-	/// limit and waits for limits.connect_timeout_seconds.
+	/// The limits of each answer. The first answer also keeps max_line,
+	/// and it waits for limits.connect_timeout_seconds.
 	line_limits limits{};
+	/// The limits and the rules of the read of the first answer, for
+	/// example max_depth. A later answer goes to the caller as text.
+	format::json::read_options read{};
 	/// Read JSON requests on stdin and write each reply as one line.
 	bool json = false;
 	bool colors = true;
