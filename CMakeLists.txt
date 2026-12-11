@@ -1,4 +1,6 @@
 cmake_minimum_required(VERSION 3.10 FATAL_ERROR)
+# The policies stay at 3.10. cmake/tau-store.cmake stops a CMake before 3.22.1,
+# which the cmake modules need.
 # without it cl gets the default /W3 next to the /W4 of target_setup
 if(POLICY CMP0092)
 	cmake_policy(SET CMP0092 NEW)
@@ -536,6 +538,10 @@ if (TAU_PARSER_BUILD_EMSCRIPTEN)
 		if(TAU_PARSER_BUILD_TGF)
 			add_subdirectory("js/tgf")
 		endif()
+		include(tauparser-licenses)
+		tauparser_wasm_licenses(tauparser_wasm_licenses
+			"${CMAKE_BINARY_DIR}/licenses"
+			"${CMAKE_CURRENT_SOURCE_DIR}/js/tau-wasm-terminal/node_modules")
 	endif()
 else()
 	add_subdirectory("src")

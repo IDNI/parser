@@ -199,6 +199,8 @@ if(TAU_PARSER_BUILD_NET)
 	add_subdirectory(net)
 endif()
 
+include(tauparser-licenses)
+
 # install targets
 #################
 include(GNUInstallDirs)
@@ -282,6 +284,15 @@ if(TAU_PARSER_INSTALL)
 			FILES_MATCHING PATTERN "*.h"
 		)
 	endif()
+	tauparser_unordered_dense_license(_license)
+	tauparser_install_license(unordered_dense "${_license}" Documentation)
+	tauparser_unicode_tables_license(_license)
+	tauparser_install_license(unicode_tables "${_license}" Documentation)
+	# tauparser_net compiles in the Boost headers.
+	if(TARGET tauparser_net AND NOT EMSCRIPTEN)
+		tauparser_boost_license(_license)
+		tauparser_install_license(boost "${_license}" Documentation)
+	endif()
 
 	# install cmake configuration if not header-only
 	if(NOT TAU_PARSER_BUILD_HEADER_ONLY)
@@ -340,20 +351,7 @@ if(TAU_PARSER_BORINGSSL_PREFIX)
 		endif()
 		install(DIRECTORY "${TAU_PARSER_BORINGSSL_PREFIX}/include/openssl"
 			DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT "Library")
-		# libcrypto compiles the fiat code, and its license names AUTHORS.
-		set(_tls_license_dir
-			"${TAU_PARSER_BORINGSSL_PREFIX}/share/licenses/boringssl")
-		foreach(_file IN ITEMS LICENSE fiat/LICENSE fiat/AUTHORS)
-			if(NOT EXISTS "${_tls_license_dir}/${_file}")
-				message(FATAL_ERROR
-					"The boringssl package has no license file: ${_tls_license_dir}/${_file}")
-			endif()
-		endforeach()
-		install(DIRECTORY "${_tls_license_dir}/"
-			DESTINATION "${TAU_PARSER_DOC_DESTINATION}/boringssl"
-			COMPONENT "Documentation")
-		install(DIRECTORY "${_tls_license_dir}/"
-			DESTINATION "share/licenses/boringssl" COMPONENT "Documentation")
+		tauparser_install_tls_licenses(Documentation)
 	endif()
 endif()
 write_basic_package_version_file(

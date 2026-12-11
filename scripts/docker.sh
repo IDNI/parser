@@ -12,6 +12,7 @@ build() {
 			--build-arg "TAU_PARSER_GIT_DESCRIBED=$(git describe --tags --always)"
 			--build-arg "TAU_PARSER_GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)"
 			--build-arg "TAU_PARSER_GIT_COMMIT_HASH=$(git log -1 --format=%h)"
+			--build-arg "TAU_PARSER_COMMIT=$(git rev-parse HEAD)"
 		)
 	fi
 	echo "Building: '${*}'"

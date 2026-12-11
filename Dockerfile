@@ -141,12 +141,15 @@ RUN --mount=type=secret,id=gh_token \
 FROM linux-resolve AS linux
 
 # The build context carries no .git, so the stamp arrives as a build argument.
+# The parser-sdk producer reads the full commit from TAU_PARSER_COMMIT.
 ARG TAU_PARSER_GIT_DESCRIBED=
 ARG TAU_PARSER_GIT_BRANCH=
 ARG TAU_PARSER_GIT_COMMIT_HASH=
+ARG TAU_PARSER_COMMIT=
 ENV TAU_PARSER_GIT_DESCRIBED=${TAU_PARSER_GIT_DESCRIBED} \
 	TAU_PARSER_GIT_BRANCH=${TAU_PARSER_GIT_BRANCH} \
-	TAU_PARSER_GIT_COMMIT_HASH=${TAU_PARSER_GIT_COMMIT_HASH}
+	TAU_PARSER_GIT_COMMIT_HASH=${TAU_PARSER_GIT_COMMIT_HASH} \
+	TAU_PARSER_COMMIT=${TAU_PARSER_COMMIT}
 
 # ccache keeps compiled objects in a cache mount, so a source change only
 # recompiles what it touches. CI carries the mount across runs.
