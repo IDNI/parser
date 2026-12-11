@@ -139,8 +139,11 @@ inline diagnostics::result<connect_target> parse_connect_address(
 				t.ws_path = std::string(path);
 				rest = rest.substr(0, slash);
 			}
-		} else if (scheme != rules.scheme) return bad(res, text);
-		else if (!rest.empty() && rest.back() == '/') rest.remove_suffix(1);
+		} else if (scheme == rules.scheme
+				|| scheme == std::string(rules.scheme) + "s") {
+			t.secure = scheme.size() != rules.scheme.size();
+			if (!rest.empty() && rest.back() == '/') rest.remove_suffix(1);
+		} else return bad(res, text);
 	}
 	if (!line_address_detail::parse_host_port(rest, t)) return bad(res, text);
 	return res.with_value(std::move(t));

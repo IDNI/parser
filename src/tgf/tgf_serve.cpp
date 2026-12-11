@@ -1231,8 +1231,10 @@ static diagnostics::result<int> serve_run_impl(const serve_options& opt)
 	}
 	line_server_options o;
 	// the caller checks the range of the port
-	o.listen = { { line_transport_kind::tcp, "",
-		static_cast<uint16_t>(opt.port) } };
+	o.listen = { { .kind = line_transport_kind::tcp,
+		.port = static_cast<uint16_t>(opt.port), .secure = opt.tls } };
+	o.tls_cert_file = opt.tls_cert_file;
+	o.tls_key_file = opt.tls_key_file;
 	// The relay counts the children, so a connection is no session.
 	o.max_sessions = std::numeric_limits<size_t>::max();
 	// The relay ends an idle child, also one with no client.

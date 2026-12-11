@@ -17,6 +17,9 @@ namespace idni {
 /// Why read_line gave no line.
 enum class read_status { ok, closed, timeout, too_long };
 
+/// The bytes that end each line that a client sends.
+enum class line_end { lf, crlf };
+
 /// Limits of a line connection.
 struct line_limits {
 	/// Longest line or WebSocket message that read_line takes. 0 is no limit.
@@ -28,7 +31,7 @@ struct line_limits {
 	/// connect can take three times this value. 0 waits without end.
 	size_t connect_timeout_seconds = 30;
 	/// The time that a WebSocket close waits for the close frame of the
-	/// peer.
+	/// peer, and that a TLS close waits for the close_notify of the peer.
 	size_t close_timeout_seconds = 5;
 	/// Maximum message count in the receive queue. 0 is no limit.
 	/// Only the browser WebSocket transport keeps this queue. Overflow
@@ -38,10 +41,13 @@ struct line_limits {
 	/// Only the browser WebSocket transport keeps this queue. Overflow
 	/// clears it, gives too_long once and closes the connection.
 	size_t max_buffered_bytes = 16u * 1024 * 1024;
-	/// PEM file of trusted CA certificates for a secure WebSocket
+	/// PEM file of trusted CA certificates for a secure tcp or WebSocket
 	/// target. Empty uses SSL_CERT_FILE or SSL_CERT_DIR, else the system CA
 	/// store. Plain transports and the browser ignore it.
 	std::string ca_file{};
+	/// tcp and local_socket only: a WebSocket message has no line end.
+	/// read_line takes both line ends whatever this value is.
+	idni::line_end line_end = idni::line_end::lf;
 };
 
 /// One line connection on any transport. A line is UTF-8 text. On a
