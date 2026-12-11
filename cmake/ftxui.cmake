@@ -27,6 +27,18 @@ else()
 		find_package(ftxui QUIET)
 	endif()
 	if(ftxui_FOUND)
+		if(TAU_PARSER_FTXUI_PREFIX)
+			foreach(_target IN ITEMS ftxui::screen ftxui::dom ftxui::component)
+				foreach(_property IN ITEMS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES)
+					get_target_property(_includes ${_target} ${_property})
+					if(_includes)
+						string(REPLACE "${TAU_PARSER_FTXUI_PREFIX}/include"
+							"${TAU_PARSER_FTXUI_INCLUDE_DIR}" _includes "${_includes}")
+						set_property(TARGET ${_target} PROPERTY ${_property} "${_includes}")
+					endif()
+				endforeach()
+			endforeach()
+		endif()
 		# imported targets are directory scoped, and tests/ links them too
 		set_target_properties(ftxui::screen ftxui::dom ftxui::component
 			PROPERTIES IMPORTED_GLOBAL TRUE)
