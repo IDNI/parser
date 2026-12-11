@@ -544,7 +544,8 @@ endfunction()
 #   lookup <prefix> <dep> <input id>
 #     prints "hit" then the prefix, or "miss"
 #   id-lookup <prefix> <dep> <block file>
-#     prints the input id of the field block, then the lookup result
+#     prints the input id of the field block, then the lookup result, and
+#     removes the block file on a hit
 #   publish <prefix> <dep> <input id> <staging>
 #     prints the final prefix
 #
@@ -596,6 +597,11 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 		execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "${_id}")
 		tau_store_lookup("${CMAKE_ARGV4}" "${CMAKE_ARGV5}" "${_id}"
 			_found _prefix)
+		# Only a build reads the block file again. A remove here saves the rm
+		# process of the caller on each hit.
+		if(_found)
+			file(REMOVE "${CMAKE_ARGV6}")
+		endif()
 		_tau_store_print_lookup("${_found}" "${_prefix}")
 	elseif(CMAKE_ARGV3 STREQUAL "publish")
 		if(CMAKE_ARGC LESS 8)
