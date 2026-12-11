@@ -567,30 +567,33 @@ bool forest<NodeT>::replace_nodes(graph& gr, nodes& s) {
 
 	// Writes rhs into out with every replaceable node expanded, nested
 	// ones included. A node already open on the stack stays as it is.
+	// The set of open nodes keeps the check constant on a deep chain. Each
+	// expand empties it, and a clear() would write all its buckets again.
 	struct frame { const nodes* vec; size_t i; };
 	std::vector<frame> stack;
 	nodes open;
+	std::unordered_set<node, node> open_set;
 	auto expand = [&](const nodes& rhs, nodes& out) {
-		stack.clear(), open.clear();
+		DBG(assert(stack.empty() && open.empty() && open_set.empty());)
 		stack.push_back({ &rhs, 0 });
 		while (!stack.empty()) {
 			frame& fr = stack.back();
 			if (fr.i >= fr.vec->size()) {
 				stack.pop_back();
-				if (!open.empty()) open.pop_back();
+				if (!open.empty())
+					open_set.erase(open.back()), open.pop_back();
 				continue;
 			}
 			const node& cur = (*fr.vec)[fr.i++];
 			auto it = replmap.find(cur);
-			if (it == replmap.end() || std::find(open.begin(),
-				open.end(), cur) != open.end())
-			{
+			if (it == replmap.end() || open_set.contains(cur)) {
 				out.push_back(cur);
 				continue;
 			}
 			MC(total_replacements++);
 			cleanup.insert(cur);
 			open.push_back(cur);
+			open_set.insert(cur);
 			stack.push_back({ &it->second, 0 });
 		}
 	};

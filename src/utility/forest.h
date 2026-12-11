@@ -13,6 +13,7 @@
 #include <ranges>
 #include <deque>
 #include <sstream>
+#include <unordered_set>
 #include "../defs.h"
 #include "tree.h"
 
