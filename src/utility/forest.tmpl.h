@@ -490,11 +490,14 @@ bool forest<NodeT>::_traverse(const node_graph& g, const node& root,
 	// each frame in place, so the pack iterator stays valid.
 	struct frame {
 		node root;
-		nodes_set chosen;
+		// the packs of root in the graph, or own when cb_ambig chose them
+		const nodes_set* chosen;
+		nodes_set own{};
 		typename nodes_set::const_iterator pack{};
 		size_t i = 0;
 		bool ret = true;
 	};
+	static const nodes_set no_packs;
 	std::deque<frame> open;
 	// Open a node, or give false for a nonterminal outside the graph.
 	auto start = [&](const node& n) -> std::optional<bool> {
@@ -507,27 +510,29 @@ bool forest<NodeT>::_traverse(const node_graph& g, const node& root,
 		else std::cout << "t: `" << to_std_string(n->first.t()) << "`";
 		std::cout << "\n";
 #endif
-		nodes_set pack;
+		const nodes_set* pack = &no_packs;
 		if (n->first.nt()) {
 			auto it = g.find(n);
 			if (it == g.end()) return false;
-			pack = it->second;
+			pack = &it->second;
 		}
 		if (!post_ord) cb_enter(n), done.insert(n);
-		open.push_back({ n, pack.size() > 1 ? cb_ambig(n, pack) : pack });
-		open.back().pack = open.back().chosen.begin();
+		open.push_back({ n, pack });
+		frame& f = open.back();
+		if (pack->size() > 1) f.own = cb_ambig(n, *pack), f.chosen = &f.own;
+		f.pack = f.chosen->begin();
 		return std::nullopt;
 	};
 	if (auto r = start(root); r) return *r;
 	bool ret = true;
 	while (!open.empty()) {
 		frame& f = open.back();
-		if (f.pack == f.chosen.end()) {
+		if (f.pack == f.chosen->end()) {
 #ifdef DEBUG_TRAVERSE
 			std::cout << "exit: \t" << f.root->first.to_std_string() << "\n";
 #endif
 			if (post_ord) cb_enter(f.root), done.insert(f.root);
-			cb_exit(f.root, f.chosen);
+			cb_exit(f.root, *f.chosen);
 			const bool r = f.ret;
 			open.pop_back();
 			if (open.empty()) ret = r;
