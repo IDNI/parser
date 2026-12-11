@@ -61,6 +61,55 @@ store_remote_ref() {
 	esac
 }
 
+# The class of a failed oras call, read from its stderr: network, timeout,
+# http 5xx or http 429. Each other failure prints nothing and exits 1.
+_store_remote_oras_transient() {
+	local err="$1"
+	# An auth error or another 4xx answer stays a hard failure.
+	if grep -Eiq 'status code 4([0-1][0-9]|2[0-8]|[3-9][0-9])|(^|[^0-9])40[13] (Unauthorized|Forbidden)|unauthorized|denied|forbidden' "$err"; then
+		return 1
+	fi
+	if grep -Eiq 'REFUSED_STREAM|stream error|connection reset|broken pipe' "$err" \
+			|| grep -qw 'EOF' "$err"; then
+		printf 'network'
+	elif grep -Eiq 'i/o timeout|TLS handshake timeout|context deadline exceeded' "$err"; then
+		printf 'timeout'
+	elif grep -Eiq 'status code 429|(^|[^0-9])429 Too Many Requests' "$err"; then
+		printf 'http 429'
+	elif grep -Eiq 'status code 5[0-9][0-9]|(^|[^0-9])5[0-9][0-9] (Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)' "$err"; then
+		printf 'http 5xx'
+	else
+		return 1
+	fi
+}
+
+# Run `oras <args>` in <dir> up to 3 tries. A registry can refuse or drop one
+# request under load, so only a transient fault gets a retry. The pause grows
+# from TAU_STORE_ORAS_RETRY_PAUSE seconds (default 2).
+_store_remote_oras() {
+	local dir="$1" what="$2" tries=3 try=1 pause rc class err
+	shift 2
+	pause="${TAU_STORE_ORAS_RETRY_PAUSE:-2}"
+	case "$pause" in ''|*[!0-9]*) pause=2 ;; esac
+	err="$(mktemp "${TMPDIR:-/tmp}/tau-oras-err.XXXXXX")" || return 1
+	while :; do
+		(cd "$dir" && oras "$@") >&2 2>"$err"
+		rc=$?
+		cat "$err" >&2
+		if [ "$rc" -eq 0 ]; then
+			rm -f "$err"
+			return 0
+		fi
+		if [ "$try" -ge "$tries" ] || ! class="$(_store_remote_oras_transient "$err")"; then
+			rm -f "$err"
+			return 1
+		fi
+		echo "store: oras ${what} try ${try} of ${tries} failed (${class}), retry in $((pause * try)) s" >&2
+		sleep "$((pause * try))"
+		try=$((try + 1))
+	done
+}
+
 # Exit 0 only when the remote answers for the entry's tag. Any other outcome,
 # including an unreachable remote, is a miss; the caller then builds.
 store_remote_has() {
@@ -78,7 +127,7 @@ store_remote_pull() {
 	dep="${entry%%/*}"; id="${entry##*/}"
 	ref="$(store_remote_ref "$dep" "$id")"
 	tmp="$(mktemp -d "${TMPDIR:-/tmp}/tau-remote.XXXXXX")" || return 1
-	if ! (cd "$tmp" && oras pull "$ref" -o .) >&2; then
+	if ! _store_remote_oras "$tmp" pull pull "$ref" -o .; then
 		rm -rf "$tmp"
 		return 1
 	fi
@@ -116,10 +165,10 @@ store_remote_push() {
 	fi
 	# oras rejects an absolute file path, so push from inside the temp folder
 	# with the bare basename; the subshell keeps the caller's directory.
-	if ! (cd "$tmp" && oras push \
+	if ! _store_remote_oras "$tmp" push push \
 			--artifact-type "application/vnd.tau.store.entry.v1" \
 			--annotation "dev.tau.store.entry=${entry}" \
-			"$ref" store-entry.tar) >&2; then
+			"$ref" store-entry.tar; then
 		rm -rf "$tmp"
 		return 1
 	fi
