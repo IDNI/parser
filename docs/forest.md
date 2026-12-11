@@ -19,7 +19,7 @@ This library uses `forest` to represent all parse trees parsed from a given inpu
 Access the representation you need via the central accessors on `result`:
 
 - `get_forest()` — returns the parse forest; in bintree mode lazily reconstructs it from the stored bintree root (`reconstruct_forest` in diagnostics).
-- `get_bintree()` — returns the first parse tree as a `tref`; in forest mode lazily extracts it via graph extraction (`reconstruct_bintree` and substeps in diagnostics).
+- `get_bintree()` — returns the first parse tree as a `tref`; in forest mode lazily extracts it via graph extraction on the first call and keeps it (`reconstruct_bintree` and substeps in diagnostics).
 
 `get_tree2()` is a backward-compatible alias for `get_bintree()`. Only these accessors perform cross-representation conversion.
 

@@ -2270,6 +2270,9 @@ public:
 		// from `froot`. `mutable` so lazy build stays inside const
 		// get_forest().
 		mutable std::unique_ptr<pforest> f = 0;
+		/// The bintree of the forest root, built at the first get_bintree()
+		/// in forest mode. A shaped tree reads it again.
+		htref forest_tree = 0;
 		/// The nodes that the last inline_nodes() call reads. Set only
 		/// in a measure-counters build.
 		size_t inline_scan_steps = 0;

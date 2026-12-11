@@ -34,7 +34,7 @@ Returns pointer to the parsed forest. In bintree parse mode the forest is built 
 ### tref get_bintree();
 ### tref get_bintree(const pnode& n);
 
-Returns the parse tree as a bintree (`tref`). In forest parse mode the tree is extracted lazily on first call (`reconstruct_bintree` with `extract graph`, `inline grammar`, and `extract tree2` substeps in diagnostics).
+Returns the parse tree as a bintree (`tref`). In forest parse mode the tree is extracted lazily (`reconstruct_bintree` with `extract graph`, `inline grammar`, and `extract tree2` substeps in diagnostics). `get_bintree()` extracts the tree of the root on its first call, and the result keeps it for each later call and for `get_shaped_bintree()`. `get_bintree(n)` extracts the tree of `n` at each call.
 
 `get_tree2()` / `get_tree2(const pnode& n)` are aliases.
 
