@@ -682,6 +682,7 @@ jobs:
       CCACHE_MAXSIZE: 1G
       # each job has its own entry, so the jobs share no entry
       CACHE_PREFIX: ccache-windows-x86_64-${{ matrix.compiler }}-
+      CCACHE_LOGFILE: ${{ github.workspace }}/ccache.log
     strategy:
       fail-fast: false
       matrix:
@@ -779,6 +780,15 @@ jobs:
       - name: Print the slowest build steps
         if: always()
         run: bash scripts/ci-build-times.sh ${{ env.PRESET }}
+
+      - name: Upload ccache log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ccache-log-windows-msvc-${{ matrix.compiler }}
+          path: ${{ env.CCACHE_LOGFILE }}
+          retention-days: 3
+          compression-level: 0
 
       # An exact hit holds this commit already, so only a miss saves.
       - name: Save ccache
@@ -890,6 +900,7 @@ jobs:
       CCACHE_MAXSIZE: 1G
       # each job has its own entry, so the jobs share no entry
       CACHE_PREFIX: ccache-windows-arm64-${{ matrix.compiler }}-
+      CCACHE_LOGFILE: ${{ github.workspace }}/ccache.log
     strategy:
       fail-fast: false
       matrix:
@@ -988,6 +999,15 @@ jobs:
       - name: Print the slowest build steps
         if: always()
         run: bash scripts/ci-build-times.sh ${{ env.PRESET }}
+
+      - name: Upload ccache log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ccache-log-windows-arm64-msvc-${{ matrix.compiler }}
+          path: ${{ env.CCACHE_LOGFILE }}
+          retention-days: 3
+          compression-level: 0
 
       # An exact hit holds this commit already, so only a miss saves.
       - name: Save ccache
