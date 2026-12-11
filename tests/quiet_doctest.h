@@ -5,10 +5,14 @@
 #define __IDNI__PARSER__TESTS__QUIET_DOCTEST_H__
 
 // A suite gets the main below, which reads the TGF_ variables as tgf does.
+// With IDNI_PARSER_TEST_MAIN_LIBRARY, the doctest_main library holds the
+// doctest implementation and this main, so each suite compiles them no more.
 #ifdef DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #	undef DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#	define DOCTEST_CONFIG_IMPLEMENT
-#	define IDNI_PARSER_TEST_MAIN
+#	ifndef IDNI_PARSER_TEST_MAIN_LIBRARY
+#		define DOCTEST_CONFIG_IMPLEMENT
+#		define IDNI_PARSER_TEST_MAIN
+#	endif
 #endif
 
 // doctest.h is a downloaded file, so the build reports none of its warnings
