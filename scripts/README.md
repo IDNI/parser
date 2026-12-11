@@ -245,6 +245,8 @@ without a script has no producer, and `./dev` names the targets that have one.
 The id records `recipe_hash` of the target script and `recipe_common_hash` of
 the shared recipe. A change to the shared recipe changes the id on every
 target. A change to a target script changes the id of that target only.
+The header-only packages `unordered_dense` and `boost_headers` record no
+compiler, cmake or ninja version. So a new tool version keeps their id.
 
 The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
 `dep-boringssl`, `dep-parser-sdk` (the parser SDK and tgf) and

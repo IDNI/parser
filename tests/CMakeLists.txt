@@ -1134,6 +1134,11 @@ if(TAU_TEST_BASH)
 	add_test(NAME tau_store_remote
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/store-remote-self-check.sh")
+	# A header-only package keeps its store id over tool versions, and a
+	# compiled package does not.
+	add_test(NAME tau_store_identity
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/store-identity-self-check.sh")
 	# The release workflow must pin a new tag to the built commit.
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"
