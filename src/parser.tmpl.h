@@ -3835,8 +3835,14 @@ template <typename C, typename T>
 void parser<C, T>::pre_process(const item& i) {
 	//DBGP(print(std::cout << " *  preprocessing\t\t\t", i) << std::endl;)
 	//sorted_citem[G[i.prod][0].n()][i.from].emplace_back(i);
+	// citems_to() searches each entry of sorted_citem by set
+	auto add_from = [this](size_t nt, const item& i) {
+		auto& v = sorted_citem[{ nt, i.from }];
+		DBG(assert(v.empty() || v.back().set <= i.set);)
+		v.emplace_back(i);
+	};
 	if (completed(i))
-		sorted_citem[{ g(i.prod).n(), i.from }].emplace_back(i),
+		add_from(g(i.prod).n(), i),
 		rsorted_citem[{ g(i.prod).n(), i.set }].emplace_back(i);
 	else if (o.binarize) {
 		// Precreating temporaries to help in binarisation later
@@ -3853,7 +3859,7 @@ void parser<C, T>::pre_process(const item& i) {
 			else l = bin_tnt[v];
 						//DBG(print(std::cout, i);)
 			//cout<< "\n" << d->get(tlit.n()) << v << std::endl;
-			sorted_citem[{ l.n(), i.from }].emplace_back(i);
+			add_from(l.n(), i);
 			rsorted_citem[{ l.n(), i.set }].emplace_back(i);
 		}
 	}
@@ -4103,9 +4109,10 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 		std::vector<item> bin_items;
 		const bool temp = use_citem_index
 			&& g.nt_name(nt).starts_with(bin_prefix);
-		if (temp)
-			for (const item& cur : citems(sorted_citem, nt, from))
-				if (cur.set == set) bin_items.push_back(cur);
+		if (temp) {
+			const auto ends = citems_to(sorted_citem, nt, from, set);
+			bin_items.assign(ends.begin(), ends.end());
+		}
 		const std::span<const item> cands = temp
 			? std::span<const item>(bin_items)
 			: lr0_ ? lr0_->completed(set, nt, from, from)
@@ -4512,14 +4519,12 @@ bool parser<C, T>::binarize_comb(const item& eitem, Packs& ambset)
 		auto tnt = bin_tnt.find(v);
 		if (tnt == bin_tnt.end()) return false;
 		const lit<C, T>& leftlit = tnt->second;
-		const auto& leftit = citems(sorted_citem, leftlit.n(),
-			eitem.from);
 		// doing left right optimization
-		for (auto& it : leftit) for (auto& rit : rcomb) {
-			if (it.set == rit.second[0])
+		for (auto& rit : rcomb)
+			for (auto& it : citems_to(sorted_citem, leftlit.n(),
+				eitem.from, rit.second[0]))
 				ambset.insert({ pnode(leftlit,
 					{ it.from, it.set }), rit });
-		}
 	}
 	// exact two literals in rhs
 	else if (eitem.dot == 2) {
@@ -4537,12 +4542,11 @@ bool parser<C, T>::binarize_comb(const item& eitem, Packs& ambset)
 						{ lfrom, lto }), rit });
 		}
 		else {
-			const auto& leftit = citems(sorted_citem, l.n(), eitem.from);
-			for (auto& it : leftit) for (auto& rit : rcomb) {
-				if (it.set == rit.second[0])
+			for (auto& rit : rcomb)
+				for (auto& it : citems_to(sorted_citem, l.n(),
+					eitem.from, rit.second[0]))
 					ambset.insert({ pnode(l,
 						{ it.from, it.set }), rit });
-			}
 		}
 	}
 	else {
@@ -4664,14 +4668,9 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 			&& !g.is_eof_fn(root.first.n())
 			&& !g.is_lookahead_fn(root.first.n());
 		bool fallback = false;
-		if (!recipe && cc_free) {
-			const auto& ccset = citems(sorted_citem, root.first.n(),
-				root.second[0]);
-			bool has = false;
-			for (auto& cur : ccset)
-				if (cur.set == root.second[1]) { has = true; break; }
-			fallback = !has;
-		}
+		if (!recipe && cc_free)
+			fallback = citems_to(sorted_citem, root.first.n(),
+				root.second[0], root.second[1]).empty();
 		if (recipe) {
 			derived_class_packs(root.first.n(), root.second[0],
 				!lift && check_allowed(root), ambset);
@@ -4684,15 +4683,14 @@ bool parser<C, T>::build_forest(pforest& f, const pnode& root0) {
 			snodes.insert(root);
 			f[root] = ambset;
 		} else {
-			const auto& nxtset = citems(sorted_citem, root.first.n(),
-				root.second[0]);
+			const auto nxtset = citems_to(sorted_citem, root.first.n(),
+				root.second[0], root.second[1]);
 			const auto leads = any_conj ? lead_conjuncts(nxtset,
 				root.first.n(), root.second[0], root.second[1])
 				: std::map<size_t, size_t>{};
 
 			for (auto& cur : nxtset) {
 				// print(std::cout << "cur: ", cur) << std::endl;
-				if (cur.set != root.second[1]) continue;
 				if (!gives_children(leads, cur)) continue;
 				pnode cnode(completed(cur) /*&& !negative(cur)*/
 					? g(cur.prod) : root.first,
