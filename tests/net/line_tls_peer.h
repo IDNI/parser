@@ -146,6 +146,14 @@ public:
 		thread = std::thread([this, mode] { serve(mode); });
 	}
 	void wait() { if (thread.joinable()) thread.join(); }
+	/// Accepts a connection that waits now, with no wait for a new one.
+	/// Gives would_block when nobody connected.
+	error_code accept_waiting() {
+		error_code ec;
+		acceptor.non_blocking(true, ec);
+		if (!ec) acceptor.accept(beast::get_lowest_layer(*ws), ec);
+		return ec;
+	}
 };
 
 } // namespace line_tls_test

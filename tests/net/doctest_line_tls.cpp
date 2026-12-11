@@ -463,14 +463,13 @@ TEST_SUITE("line transport: tls") {
 		// a real interface index, so only the TLS library refuses the address
 		const unsigned scope = loopback_v6_index();
 		REQUIRE(scope != 0);
-		peer.start();
 		auto result = line_connect(
 			target(peer, "::1%" + std::to_string(scope)), trusted_limits());
 		check_failure(result, "The TLS handshake failed");
-		peer.wait();
-		CHECK(peer.error);
-		// the check comes before the TCP connect, so the peer accepts nothing
-		CHECK(peer.error == line_tls_test::ba::error::timed_out);
+		// the check comes before the TCP connect, so no connection waits
+		const auto accepted = peer.accept_waiting();
+		CHECK(accepted);
+		CHECK(accepted == line_tls_test::ba::error::would_block);
 	}
 
 	TEST_CASE("an IP address that the TLS library cannot read fails before the TCP connect over TLS on tcp") {
@@ -479,15 +478,14 @@ TEST_SUITE("line transport: tls") {
 		// a real interface index, so only the TLS library refuses the address
 		const unsigned scope = loopback_v6_index();
 		REQUIRE(scope != 0);
-		peer.start();
 		auto result = line_connect(
 			secure_tcp(peer.port(), "::1%" + std::to_string(scope)),
 			trusted_limits());
 		check_failure(result, "The TLS handshake failed");
-		peer.wait();
-		CHECK(peer.error);
-		// the check comes before the TCP connect, so the peer accepts nothing
-		CHECK(peer.error == line_tls_test::ba::error::timed_out);
+		// the check comes before the TCP connect, so no connection waits
+		const auto accepted = peer.accept_waiting();
+		CHECK(accepted);
+		CHECK(accepted == line_tls_test::ba::error::would_block);
 	}
 
 	TEST_CASE("an unanswered TLS handshake ends at the connect time limit") {
