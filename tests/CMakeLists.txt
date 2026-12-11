@@ -667,7 +667,7 @@ if(TARGET tgf AND TAU_PARSER_BUILD_SERVE AND NOT EMSCRIPTEN)
 endif()
 
 # Benchmark executable (not a test - run manually)
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND TAU_PARSER_BUILD_BENCH)
 add_executable(bench_enhancements bench_enhancements.cpp)
 # a benchmark measures the optimized code, so it takes the library options
 set(_tau_parser_test_options "${TAU_PARSER_COMPILE_OPTIONS}")
