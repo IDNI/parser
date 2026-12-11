@@ -934,7 +934,7 @@ _tau_dep_ensure_run() {
 		return 1
 	fi
 	_tau_dep_ensure_claim_dir="${_tau_dep_ensure_prefix}/store/${_tau_dep_ensure_dep}"
-	_tau_dep_ensure_host="$(uname -n)"
+	_tau_dep_ensure_host="${_tau_dep_ensure_hostname:-$(uname -n)}"
 	_tau_dep_ensure_block_file="$(mktemp "${TMPDIR:-/tmp}/tau-dep-block.XXXXXX")" || {
 		echo "dep_ensure: cannot create a temporary field block" >&2
 		_tau_dep_ensure_cleanup
@@ -1206,6 +1206,10 @@ dep_ensure() {
 			return 2
 			;;
 	esac
+	# The run is a subshell, so the host name is kept here, once for each shell.
+	if [ -z "${_tau_dep_ensure_hostname:-}" ]; then
+		_tau_dep_ensure_hostname="$(uname -n)"
+	fi
 	local _tau_dep_ensure_result
 	if ! _tau_dep_ensure_result="$(_tau_dep_ensure_run \
 			"$_tau_dep_ensure_mode" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_block" \
