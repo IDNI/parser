@@ -2,6 +2,8 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 #include "parser.h"
+#include "parser.impl.h"
+#include "recoders.impl.h"
 
 namespace idni {
 
