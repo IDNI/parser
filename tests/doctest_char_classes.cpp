@@ -605,7 +605,8 @@ static void check_all_modes(grammar<char, T>& g,
 }
 
 // Every code point is put in one context the grammar uses. The tree must
-// be the same off and on.
+// be the same off and on. A switch rebuilds the scan tables of the grammar,
+// so all code points parse off first and then all parse on.
 template <typename T>
 static void check_cp_equiv(grammar<char, T>& g,
 	const string& prefix, const string& suffix)
@@ -618,18 +619,24 @@ static void check_cp_equiv(grammar<char, T>& g,
 	for (char32_t cp = 1; cp <= 0x2FF; ++cp) cps.push_back(cp);
 	cps.push_back(0x4E2D);
 	cps.push_back(0x1F600);
+	vector<string> ins, offs;
 	g.derive_char_classes(false);
 	for (char32_t cp : cps) {
-		string in = prefix + to_std_string(cp) + suffix;
+		ins.push_back(prefix + to_std_string(cp) + suffix);
+		const string& in = ins.back();
 		auto off = p.parse(in.data(), in.size(), o.parse_opts);
-		string so = tree_signature<T>(off);
-		g.derive_char_classes(true);
+		offs.push_back(tree_signature<T>(off));
+	}
+	g.derive_char_classes(true);
+	for (size_t i = 0; i != cps.size(); ++i) {
+		const string& in = ins[i];
+		const string& so = offs[i];
 		auto on = p.parse(in.data(), in.size(), o.parse_opts);
 		string sn = tree_signature<T>(on);
-		g.derive_char_classes(false);
-		CHECK_MESSAGE(so == sn, "cp: " << (int)cp << " input: " << in
+		CHECK_MESSAGE(so == sn, "cp: " << (int)cps[i] << " input: " << in
 			<< "\noff: " << so << "\non:  " << sn);
 	}
+	g.derive_char_classes(false);
 }
 
 // Error line, column and unexpected text of one parse.
