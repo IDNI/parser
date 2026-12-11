@@ -3248,3 +3248,294 @@ TEST_SUITE("line server: gc pause") {
 		CHECK(depth.load() > 0);
 	}
 }
+
+struct pause_state {
+	std::mutex m;
+	std::vector<std::string> lines;
+	// The handler pauses the read after each of these lines.
+	std::vector<std::string> pause_after;
+	// After this line, the handler waits, then pauses and resumes at once.
+	std::string toggle_after;
+	// With a limit, the handler pauses at this count of open lines, and a
+	// post on the io loop answers them all and resumes the read.
+	size_t limit = 0;
+	size_t open = 0;
+	std::atomic<size_t> worst{ 0 };
+	std::atomic<bool> inside{ false }, reentered{ false };
+	std::atomic<reply_sink*> sink{ nullptr };
+	std::atomic<int> count{ 0 }, closed{ 0 };
+	std::vector<std::string> got() {
+		std::lock_guard lock(m);
+		return lines;
+	}
+};
+
+struct pause_handler : session_handler {
+	explicit pause_handler(std::shared_ptr<pause_state> s)
+		: state(std::move(s)) {}
+	std::shared_ptr<pause_state> state;
+	void record(std::string line, reply_sink& out) {
+		if (state->inside.exchange(true)) state->reentered = true;
+		state->sink = &out;
+		bool pause;
+		const bool toggle = !state->toggle_after.empty()
+			&& line == state->toggle_after;
+		{
+			std::lock_guard lock(state->m);
+			pause = std::find(state->pause_after.begin(),
+				state->pause_after.end(), line)
+				!= state->pause_after.end();
+			state->lines.push_back(std::move(line));
+		}
+		++state->count;
+		if (pause) out.pause_read(true);
+		if (toggle) {
+			// The next bytes of the client reach the socket in this wait.
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			out.pause_read(true);
+			out.pause_read(false);
+		}
+		if (state->limit != 0) {
+			++state->open;
+			state->worst = std::max(state->worst.load(), state->open);
+			if (state->open >= state->limit) {
+				out.pause_read(true);
+				ba::post(line_server_io(), [s = state] {
+					s->open = 0;
+					if (reply_sink* o = s->sink.load()) o->pause_read(false);
+				});
+			}
+		}
+		state->inside = false;
+	}
+	void on_text(std::string_view line, reply_sink& out) override {
+		record(std::string(line), out);
+	}
+	bool on_line_too_long(reply_sink& out) override {
+		record("<too long>", out);
+		return true;
+	}
+	void on_close() override { state->sink = nullptr; ++state->closed; }
+};
+
+static line_server_options pause_options(line_server_options o,
+	std::shared_ptr<pause_state> state)
+{
+	o.raw_lines = true;
+	o.idle_timeout_seconds = 0;
+	o.make_handler = [state](const line_session&) {
+		return std::make_unique<pause_handler>(state);
+	};
+	return o;
+}
+
+// Runs @p fn on the io loop of the server and waits for its end.
+static void on_io(std::function<void()> fn) {
+	auto done = std::make_shared<std::promise<void>>();
+	auto ended = done->get_future();
+	REQUIRE(line_server_post([fn, done] {
+		fn();
+		done->set_value();
+	}));
+	REQUIRE(ended.wait_for(std::chrono::seconds(10))
+		== std::future_status::ready);
+}
+
+static void set_pause(std::shared_ptr<pause_state> state, bool paused) {
+	on_io([state, paused] {
+		if (reply_sink* o = state->sink.load()) o->pause_read(paused);
+	});
+}
+
+// True when @p v still has the value @p want after a short wait, so no
+// line came during the pause.
+static bool stays(const std::atomic<int>& v, int want) {
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	return v.load() == want;
+}
+
+using lines_t = std::vector<std::string>;
+
+TEST_SUITE("line server: a pause inside one read") {
+	TEST_CASE("the rest of the read waits, the resume gives it in order") {
+		auto state = std::make_shared<pause_state>();
+		state->pause_after = { "carry\n", "l3\n" };
+		auto o = pause_options(tcp_options(), state);
+		o.raw_line_ends = true;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send_raw("car");
+		// The server reads the start of the first line in a read of its own.
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		c.send_raw("ry\nl1\nl2\nl3\nl4\nl5\n");
+		CHECK(wait_for(state->count, 1));
+		CHECK(stays(state->count, 1));
+		// No socket read starts while kept lines wait.
+		c.send_raw("l6\n");
+		CHECK(stays(state->count, 1));
+		set_pause(state, false);
+		CHECK(wait_for(state->count, 4));
+		CHECK(stays(state->count, 4));
+		set_pause(state, false);
+		CHECK(wait_for(state->count, 7));
+		CHECK(state->got() == lines_t{ "carry\n", "l1\n", "l2\n", "l3\n",
+			"l4\n", "l5\n", "l6\n" });
+		CHECK_FALSE(state->reentered.load());
+	}
+	TEST_CASE("many short lines in one read: a limit of 2 holds") {
+		auto state = std::make_shared<pause_state>();
+		state->limit = 2;
+		server_thread s(pause_options(tcp_options(), state));
+		tcp_client c(loopback(s.tcp_port()));
+		std::string many;
+		for (int i = 0; i != 4000; ++i) many += "x\n";
+		c.send_raw(many);
+		CHECK(wait_for(state->count, 4000));
+		CHECK(state->worst.load() <= 2);
+		CHECK_FALSE(state->reentered.load());
+	}
+	TEST_CASE("a pause between two reads holds the next read") {
+		auto state = std::make_shared<pause_state>();
+		auto o = pause_options(tcp_options(), state);
+		o.eof_ends_line = true;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send_raw("a\n");
+		CHECK(wait_for(state->count, 1));
+		// The pause comes from the io loop while the next read waits.
+		set_pause(state, true);
+		send_and_end(c, "b\nrest");
+		CHECK(stays(state->count, 1));
+		set_pause(state, false);
+		CHECK(wait_for(state->count, 3));
+		CHECK(state->got() == lines_t{ "a", "b", "rest" });
+		CHECK(read_to_close(c).empty());
+		CHECK(c.eof_seen);
+		CHECK(wait_for(state->closed, 1));
+	}
+	TEST_CASE("a pause and a resume inside one line start no read") {
+		auto state = std::make_shared<pause_state>();
+		state->toggle_after = "t";
+		server_thread s(pause_options(tcp_options(), state));
+		tcp_client c(loopback(s.tcp_port()));
+		c.send_raw("t\nxy\n");
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		c.send_raw("ab\n");
+		CHECK(wait_for(state->count, 3));
+		CHECK(stays(state->count, 3));
+		CHECK(state->got() == lines_t{ "t", "xy", "ab" });
+	}
+	TEST_CASE("a close in a pause drops the kept lines") {
+		auto state = std::make_shared<pause_state>();
+		state->pause_after = { "a" };
+		server_thread s(pause_options(tcp_options(), state));
+		tcp_client c(loopback(s.tcp_port()));
+		c.send_raw("a\nb\nc\n");
+		CHECK(wait_for(state->count, 1));
+		CHECK(stays(state->count, 1));
+		on_io([state] {
+			if (reply_sink* o = state->sink.load()) o->close();
+		});
+		CHECK(c.at_eof(5000));
+		CHECK(wait_for(state->closed, 1));
+		CHECK(state->got() == lines_t{ "a" });
+	}
+	TEST_CASE("eof_ends_line: the end of the input in a pause comes last") {
+		auto state = std::make_shared<pause_state>();
+		state->pause_after = { "a" };
+		auto o = pause_options(tcp_options(), state);
+		o.eof_ends_line = true;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		send_and_end(c, "a\nb\nrest");
+		CHECK(wait_for(state->count, 1));
+		CHECK(stays(state->count, 1));
+		CHECK_FALSE(c.at_eof(100));
+		set_pause(state, false);
+		CHECK(wait_for(state->count, 3));
+		CHECK(state->got() == lines_t{ "a", "b", "rest" });
+		CHECK(c.at_eof(5000));
+		CHECK(wait_for(state->closed, 1));
+	}
+	TEST_CASE("eof_ends_line: an end of the input in a pause waits") {
+		auto state = std::make_shared<pause_state>();
+		auto o = pause_options(tcp_options(), state);
+		o.eof_ends_line = true;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send_raw("a\nrest");
+		CHECK(wait_for(state->count, 1));
+		// The server holds "rest", and its next read gets only the end.
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		set_pause(state, true);
+		send_and_end(c, "");
+		CHECK(stays(state->count, 1));
+		CHECK_FALSE(c.at_eof(100));
+		set_pause(state, false);
+		CHECK(wait_for(state->count, 2));
+		CHECK(state->got() == lines_t{ "a", "rest" });
+		CHECK(c.at_eof(5000));
+		CHECK(wait_for(state->closed, 1));
+	}
+	TEST_CASE("a pause before the posted resume runs holds the kept lines") {
+		auto state = std::make_shared<pause_state>();
+		state->pause_after = { "a" };
+		server_thread s(pause_options(tcp_options(), state));
+		tcp_client c(loopback(s.tcp_port()));
+		c.send_raw("a\nb\nc\n");
+		CHECK(wait_for(state->count, 1));
+		on_io([state] {
+			reply_sink* o = state->sink.load();
+			if (!o) return;
+			o->pause_read(false);
+			o->pause_read(true);
+		});
+		CHECK(stays(state->count, 1));
+		on_io([state] {
+			reply_sink* o = state->sink.load();
+			if (!o) return;
+			o->pause_read(false);
+			o->pause_read(true);
+			o->pause_read(false);
+		});
+		CHECK(wait_for(state->count, 3));
+		CHECK(state->got() == lines_t{ "a", "b", "c" });
+	}
+	TEST_CASE("a too long line in the kept bytes gets its answer in order") {
+		auto state = std::make_shared<pause_state>();
+		state->pause_after = { "a", "<too long>" };
+		auto o = pause_options(tcp_options(), state);
+		o.max_line = 8;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send_raw("a\n" + std::string(20, 'z') + "\nb\n");
+		CHECK(wait_for(state->count, 1));
+		CHECK(stays(state->count, 1));
+		set_pause(state, false);
+		// A pause in the answer to the too long line holds the next line.
+		CHECK(wait_for(state->count, 2));
+		CHECK(stays(state->count, 2));
+		set_pause(state, false);
+		CHECK(wait_for(state->count, 3));
+		CHECK(state->got() == lines_t{ "a", "<too long>", "b" });
+	}
+	TEST_CASE("websocket: a pause holds the next message") {
+		auto state = std::make_shared<pause_state>();
+		state->pause_after = { "a" };
+		server_thread s(pause_options(ws_options(), state));
+		auto t = ws_connect(s.tcp_port());
+		CHECK(t->send_line("a").has_value());
+		CHECK(t->send_line("b").has_value());
+		CHECK(wait_for(state->count, 1));
+		CHECK(stays(state->count, 1));
+		set_pause(state, false);
+		CHECK(wait_for(state->count, 2));
+		// The pause comes from the io loop while the next read waits.
+		set_pause(state, true);
+		CHECK(t->send_line("c").has_value());
+		CHECK(stays(state->count, 2));
+		set_pause(state, false);
+		CHECK(wait_for(state->count, 3));
+		CHECK(state->got() == lines_t{ "a", "b", "c" });
+	}
+}

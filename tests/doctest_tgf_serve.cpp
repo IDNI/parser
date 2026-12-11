@@ -591,25 +591,33 @@ TEST_SUITE("tgf serve: backpressure") {
 			+ std::string(2000, '1') + "\"}\n";
 		std::string many;
 		for (int i = 0; i != 200; ++i) many += req;
+		// The run ends at a count of answers, so the host speed does not
+		// change the result. The deadline only guards a stuck server.
+		const size_t answers = 40;
 		size_t off = 0, in = 0, out = 0, worst = 0;
 		auto deadline = std::chrono::steady_clock::now()
-			+ std::chrono::seconds(3);
-		while (std::chrono::steady_clock::now() < deadline) {
+			+ std::chrono::seconds(120);
+		while (out < answers && std::chrono::steady_clock::now() < deadline) {
 			error_code ec;
 			if (off != many.size()) off += c.sock.write_some(
 				ba::buffer(many.data() + off, many.size() - off), ec);
 			while (!c.read_line(1).empty()) {}
 			std::string l;
 			while (f.proc.read_stdout_line(l, 1)) {
-				if (l.find("\"dir\":\"in\"") != std::string::npos) ++in;
+				// The init line of a Windows child gets no answer.
+				if (l.find("\"dir\":\"in\"") != std::string::npos
+						&& l.find(R"("line":"{\"init\")")
+							== std::string::npos)
+					++in;
 				if (l.find("\"dir\":\"out\"") != std::string::npos) ++out;
-				// the first in line is the new request
-				if (in > out + 1) worst = std::max(worst, in - out - 1);
+				// The new request and the hello are one in and one out.
+				if (in > out) worst = std::max(worst, in - out);
 			}
 		}
+		CHECK(out >= answers);
 		CHECK(in > 2);
-		// two open requests and the rest of one read of the server
-		CHECK(worst <= 5);
+		// --max-open-requests is a hard limit of the open requests.
+		CHECK(worst <= 2);
 	}
 
 	TEST_CASE("a connection that does not read its output is closed") {
