@@ -43,7 +43,14 @@ mkdir -p "$TMPDIR"
 
 COUNTER="$SCRATCH/producer.calls"
 : > "$COUNTER"
-calls() { wc -l < "$COUNTER" | tr -d ' '; }
+# A read loop, not wc and tr: each process start costs much on Windows.
+calls() {
+	local n=0 line
+	while IFS= read -r line; do
+		n=$((n + 1))
+	done < "$COUNTER"
+	printf '%s\n' "$n"
+}
 
 fake_producer() {
 	printf 'x\n' >> "$COUNTER"
@@ -579,6 +586,58 @@ lookup="$(cmake -P "$PARSER_ROOT/cmake/tau-store.cmake" lookup \
 [ "$lookup" = "miss" ] || fail "a foreign gate failure left a final entry"
 grep -q "absolute build, staging, store, or home path" "$SCRATCH/foreign.err" \
 	|| fail "the foreign gate failure was not reported"
+
+# 15. the first target field names the entry, on the first or a later line
+for _tag_block in "$(printf 'target=wasm32\ndep=demo')" \
+		"$(printf 'dep=demo\ntarget=wasm32\ntarget=other')"; do
+	if dep_ensure unused_tag consumer tagdep "$_tag_block" fake_producer \
+			2>"$SCRATCH/tag.err"; then
+		fail "a consumer miss with a target field succeeded"
+	fi
+	grep -qx "tagdep \[wasm32\]: resolving" "$SCRATCH/tag.err" \
+		|| fail "the target field did not name the entry"
+done
+
+# 16. a field that is not key=value fails before any lookup or producer
+before="$(calls)"
+if dep_ensure unused_bad producer baddep "$(printf 'dep=demo\nno field')" \
+		fake_producer 2>"$SCRATCH/badfield.err"; then
+	fail "a block with a bad field succeeded"
+fi
+grep -q "cannot compute an input id for baddep" "$SCRATCH/badfield.err" \
+	|| fail "a bad field was not reported as an id failure"
+grep -q "is not key=value" "$SCRATCH/badfield.err" \
+	|| fail "a bad field lost the CMake diagnostic"
+[ "$(calls)" -eq "$before" ] || fail "a bad field ran a producer"
+[ ! -e "$TAU_SHARED_PREFIX/store/baddep" ] \
+	|| fail "a bad field created a store directory"
+
+# 17. the block file needs no noclobber in the producer and leaves no file
+fake_producer_overwrite() {
+	printf 'x\n' >> "$COUNTER"
+	mkdir -p "$1"
+	printf 'old\n' > "$1/file.txt"
+	printf 'new\n' > "$1/file.txt"
+}
+CLOBBER_BLOCK="$(printf 'dep=clobberdep\nsource=abc')"
+dep_ensure clobber_out producer clobberdep "$CLOBBER_BLOCK" \
+	fake_producer_overwrite 2>"$SCRATCH/clobber.err" \
+	|| { cat "$SCRATCH/clobber.err" >&2; fail "a producer that overwrites a file failed"; }
+[ "$(cat "$clobber_out/file.txt")" = "new" ] \
+	|| fail "the producer could not overwrite its own file"
+dep_ensure clobber_hit producer clobberdep "$CLOBBER_BLOCK" \
+	fake_producer_overwrite 2>/dev/null || fail "a hit after the overwrite failed"
+if ls "$TMPDIR/"tau-dep-block.* >/dev/null 2>&1; then
+	fail "a build or a hit left a block temp file"
+fi
+before="$(calls)"
+if TMPDIR="$SCRATCH/no-such-dir" dep_ensure unused_tmp producer clobberdep \
+		"$CLOBBER_BLOCK" fake_producer 2>"$SCRATCH/notmp.err"; then
+	fail "a missing TMPDIR was accepted"
+fi
+grep -q "cannot create a temporary field block" "$SCRATCH/notmp.err" \
+	|| fail "a missing TMPDIR was not reported"
+[ "$(calls)" -eq "$before" ] || fail "a missing TMPDIR ran a producer"
 
 echo "tau-dep-ensure self-check passed" >&2
 exit 0

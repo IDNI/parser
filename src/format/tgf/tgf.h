@@ -1581,4 +1581,11 @@ private:
 };
 
 } // idni namespace
+
+#if !defined(TAU_PARSER_BUILD_HEADER_ONLY) && !defined(TAU_PARSER_NO_TGF)
+// explicit template instantiations to avoid recompilation
+extern template struct idni::tgf<char, char>;
+extern template struct idni::tgf<char, char32_t>;
+#endif
+
 #endif // __IDNI__PARSER__TGF_H__

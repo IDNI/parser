@@ -23,6 +23,8 @@ std::ostream& forest<NodeT>::tree::to_print(std::ostream& os, size_t l,
 	std::set<size_t> skip, bool nulls) const
 {
 	std::vector<std::pair<const tree*, size_t>> todo{ { this, l } };
+	// one write for each indent: a deep tree prints many tabs on each line
+	std::string tabs;
 	while (!todo.empty()) {
 		auto [t, level] = todo.back();
 		todo.pop_back();
@@ -32,7 +34,8 @@ std::ostream& forest<NodeT>::tree::to_print(std::ostream& os, size_t l,
 				continue;
 		if (!nulls && v.first.is_null()) continue;
 		os << "\n";
-		for (size_t k = 0; k < level; k++) os << "\t";
+		if (tabs.size() < level) tabs.resize(level, '\t');
+		os.write(tabs.data(), static_cast<std::streamsize>(level));
 		if (v.first.nt()) os << v.first
 			<< "(" << v.first.n() << ")";
 		else if (v.first.is_null()) os << "null";
@@ -60,7 +63,8 @@ template <typename NodeT>
 typename htree::sp forest<NodeT>::graph::_extract_tree2(
 	node& r) {
 
-	std::map<node,size_t> edgcount;
+	std::unordered_map<node, size_t, node> edgcount;
+	edgcount.reserve(this->size());
 	// A nonterminal in progress: its right sibling, the children of its
 	// chosen pack, the next child from the end and the tree of the
 	// children built so far.
@@ -89,16 +93,16 @@ typename htree::sp forest<NodeT>::graph::_extract_tree2(
 		//DBG( assert(! (pack.size()>1) ));
 		if (pack.size() >= 1) {
 			// select pack to traverse not already done;
-			if (edgcount[root] >= pack.size()) {
+			size_t& done = edgcount[root];
+			if (done >= pack.size()) {
 				//have fully explored before, so just return
 				//non terminal with no children
 				return bintree<NodeT>::get(root, nullptr, rchd);
 			}
 			//still an edge to children unexplored
-			auto nodesit = pack.begin();
-			for (size_t i = 0; i < edgcount[root]; i++)
-				++nodesit;
-			edgcount[root]++;
+			auto nodesit = std::next(pack.begin(),
+				static_cast<std::ptrdiff_t>(done));
+			done++;
 			open.push_back({ root, rchd, &*nodesit, nodesit->size() });
 			return std::nullopt;
 		}
@@ -366,43 +370,49 @@ typename forest<NodeT>::graph forest<NodeT>::extract_first_graph(
 	const node& root) const
 {
 	graph gs;
-	std::unordered_set<edge> de;
 	gs.root = root;
 	// A node gets its id and one id for each of its packs when the walk
 	// reaches it, so a call reads only the subgraph of the root.
-	std::unordered_map<node, size_t, node> ndmap;
+	struct entry { size_t id; typename node_graph::const_iterator git; };
+	std::unordered_map<node, entry, node> ndmap;
+	std::unordered_set<edge> de;
 	size_t next_id = 0;
 	MC(last_first_graph_steps = 0;)
-	auto id_of = [&](const node& n) {
-		auto [it, added] = ndmap.try_emplace(n, next_id);
+	auto entry_of = [&](const node& n) -> const entry& {
+		auto [it, added] = ndmap.try_emplace(n);
 		if (added) {
 			MC(++last_first_graph_steps;)
 			auto git = this->g.find(n);
+			it->second = { next_id, git };
 			next_id += 1 + (git == this->g.end()
 				? 0 : git->second.size());
 		}
 		return it->second;
 	};
-	nodes todo;
-	todo.push_back(root);
+	// each entry keeps its graph position, so a pop needs no search
+	std::vector<std::pair<node, entry>> todo;
+	auto push = [&](const node& n, const entry& e) {
+		if (e.git != this->g.end() && e.git->second.size())
+			todo.emplace_back(n, e);
+	};
+	if (auto git = this->g.find(root);
+		git != this->g.end() && git->second.size())
+			push(root, entry_of(root));
 	while (todo.size()) {
-		auto crt = todo.back();
+		auto [crt, ce] = std::move(todo.back());
 		todo.pop_back();
-		auto cit = this->g.find(crt);
-		if(cit == this->g.end() || !cit->second.size()) continue;
-		auto &packs = cit->second;
-		size_t rid = id_of(crt), ambpid = SIZE_MAX; // first ++ambpid gives 0
+		auto &packs = ce.git->second;
+		size_t rid = ce.id, ambpid = SIZE_MAX; // first ++ambpid gives 0
 		for(auto& nextp : packs) {
 			ambpid++;
 			if( de.insert({rid, rid + ambpid + 1}).second) {
-				if(gs.find(crt) == gs.end())
-					gs.insert({crt, {nextp}});
-				// coming back from different edge
-				else gs[crt].insert(nextp);
+				// coming back from different edge adds a pack
+				gs.try_emplace(crt).first->second.insert(nextp);
 				for (auto& nd: nextp) {
-					if(nd->first.nt() && de.insert({rid + ambpid + 1,
-						id_of(nd)}).second)
-							todo.push_back(nd);
+					if (!nd->first.nt()) continue;
+					const entry& e = entry_of(nd);
+					if (de.insert({rid + ambpid + 1, e.id})
+						.second) push(nd, e);
 				}
 				break;  // first graph needed only, so break out
 			}
@@ -480,11 +490,14 @@ bool forest<NodeT>::_traverse(const node_graph& g, const node& root,
 	// each frame in place, so the pack iterator stays valid.
 	struct frame {
 		node root;
-		nodes_set chosen;
+		// the packs of root in the graph, or own when cb_ambig chose them
+		const nodes_set* chosen;
+		nodes_set own{};
 		typename nodes_set::const_iterator pack{};
 		size_t i = 0;
 		bool ret = true;
 	};
+	static const nodes_set no_packs;
 	std::deque<frame> open;
 	// Open a node, or give false for a nonterminal outside the graph.
 	auto start = [&](const node& n) -> std::optional<bool> {
@@ -497,27 +510,29 @@ bool forest<NodeT>::_traverse(const node_graph& g, const node& root,
 		else std::cout << "t: `" << to_std_string(n->first.t()) << "`";
 		std::cout << "\n";
 #endif
-		nodes_set pack;
+		const nodes_set* pack = &no_packs;
 		if (n->first.nt()) {
 			auto it = g.find(n);
 			if (it == g.end()) return false;
-			pack = it->second;
+			pack = &it->second;
 		}
 		if (!post_ord) cb_enter(n), done.insert(n);
-		open.push_back({ n, pack.size() > 1 ? cb_ambig(n, pack) : pack });
-		open.back().pack = open.back().chosen.begin();
+		open.push_back({ n, pack });
+		frame& f = open.back();
+		if (pack->size() > 1) f.own = cb_ambig(n, *pack), f.chosen = &f.own;
+		f.pack = f.chosen->begin();
 		return std::nullopt;
 	};
 	if (auto r = start(root); r) return *r;
 	bool ret = true;
 	while (!open.empty()) {
 		frame& f = open.back();
-		if (f.pack == f.chosen.end()) {
+		if (f.pack == f.chosen->end()) {
 #ifdef DEBUG_TRAVERSE
 			std::cout << "exit: \t" << f.root->first.to_std_string() << "\n";
 #endif
 			if (post_ord) cb_enter(f.root), done.insert(f.root);
-			cb_exit(f.root, f.chosen);
+			cb_exit(f.root, *f.chosen);
 			const bool r = f.ret;
 			open.pop_back();
 			if (open.empty()) ret = r;
@@ -567,30 +582,33 @@ bool forest<NodeT>::replace_nodes(graph& gr, nodes& s) {
 
 	// Writes rhs into out with every replaceable node expanded, nested
 	// ones included. A node already open on the stack stays as it is.
+	// The set of open nodes keeps the check constant on a deep chain. Each
+	// expand empties it, and a clear() would write all its buckets again.
 	struct frame { const nodes* vec; size_t i; };
 	std::vector<frame> stack;
 	nodes open;
+	std::unordered_set<node, node> open_set;
 	auto expand = [&](const nodes& rhs, nodes& out) {
-		stack.clear(), open.clear();
+		DBG(assert(stack.empty() && open.empty() && open_set.empty());)
 		stack.push_back({ &rhs, 0 });
 		while (!stack.empty()) {
 			frame& fr = stack.back();
 			if (fr.i >= fr.vec->size()) {
 				stack.pop_back();
-				if (!open.empty()) open.pop_back();
+				if (!open.empty())
+					open_set.erase(open.back()), open.pop_back();
 				continue;
 			}
 			const node& cur = (*fr.vec)[fr.i++];
 			auto it = replmap.find(cur);
-			if (it == replmap.end() || std::find(open.begin(),
-				open.end(), cur) != open.end())
-			{
+			if (it == replmap.end() || open_set.contains(cur)) {
 				out.push_back(cur);
 				continue;
 			}
 			MC(total_replacements++);
 			cleanup.insert(cur);
 			open.push_back(cur);
+			open_set.insert(cur);
 			stack.push_back({ &it->second, 0 });
 		}
 	};

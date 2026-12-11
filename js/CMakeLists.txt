@@ -11,6 +11,7 @@ option(WITH_THREADS "use Threads" FALSE)
 
 set(JSLIB_SOURCES
 	../src/parser.cpp
+	../src/format/tgf/tgf.cpp
 	../src/format/tgf/tgf_parser.generated.cpp
 	../src/format/json/json_parser.generated.cpp
 	../src/format/treemr/treemr_parser.generated.cpp
@@ -121,6 +122,7 @@ set(TGF_NODE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf/tgf_repl_parser.generated.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/embindings.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/parser.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/format/tgf/tgf.cpp
 )
 if(NOT TAU_PARSER_BUILD_HEADER_ONLY)
     list(APPEND TGF_NODE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../src/format/tgf.test/tgf_test_parser.generated.cpp)

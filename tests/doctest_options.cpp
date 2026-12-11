@@ -1219,6 +1219,23 @@ TEST_CASE("an unknown option before the command with no default") {
 	CHECK(r.has_error());
 }
 
+TEST_CASE("an unknown option before the command is named without its value") {
+	struct form { argv_of a; string name; };
+	form forms[] = {
+		{ { "tool", "--name=hidden-value", "run" }, "name=--name" },
+		{ { "tool", "-shidden-value", "run" }, "name=-s" },
+	};
+	for (auto& fm : forms) {
+		fixture f;
+		auto r = f.repo.parse_args(fm.a.argc(), fm.a.argv(), tool_config());
+		CHECK(r.has_error());
+		const string msg = messages_of(r.report());
+		CHECK(contains(msg, "Unknown option"));
+		CHECK(contains(msg, fm.name));
+		CHECK_FALSE(contains(msg, "hidden-value"));
+	}
+}
+
 TEST_CASE("an unknown command is an error") {
 	fixture f;
 	args_config cfg = tool_config();

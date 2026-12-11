@@ -161,6 +161,22 @@ if(TAU_PARSER_IS_GNU_OR_CLANG)
 endif()
 add_compile_definitions(DOCTEST_CONFIG_ASSERTION_PARAMETERS_BY_VALUE)
 
+# The doctest implementation and the main of quiet_doctest.h compile one time.
+# A static library gives them only to a program that has no own main.
+# The wasm tests link no doctest target, so each keeps its own copy.
+if(NOT EMSCRIPTEN)
+	add_library(doctest_main STATIC quiet_doctest_main.cpp)
+	get_target_property(_doctest_options doctest INTERFACE_COMPILE_OPTIONS)
+	if(_doctest_options)
+		target_compile_options(doctest_main PRIVATE ${_doctest_options})
+	endif()
+	target_compile_definitions(doctest_main PRIVATE TAU_USE_DOCTEST)
+	tauparser_setup(doctest_main PRIVATE "")
+	target_link_libraries(doctest_main PRIVATE tauparser)
+	target_link_libraries(doctest INTERFACE doctest_main)
+	target_compile_definitions(doctest INTERFACE IDNI_PARSER_TEST_MAIN_LIBRARY)
+endif()
+
 enable_testing()
 
 set(_unicode_norm_fixture
@@ -667,7 +683,7 @@ if(TARGET tgf AND TAU_PARSER_BUILD_SERVE AND NOT EMSCRIPTEN)
 endif()
 
 # Benchmark executable (not a test - run manually)
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND TAU_PARSER_BUILD_BENCH)
 add_executable(bench_enhancements bench_enhancements.cpp)
 # a benchmark measures the optimized code, so it takes the library options
 set(_tau_parser_test_options "${TAU_PARSER_COMPILE_OPTIONS}")
@@ -988,6 +1004,16 @@ add_test(NAME tau_manifest_input_id
 		"${PROJECT_SOURCE_DIR}/cmake/tau-manifest.cmake"
 		"${CMAKE_CURRENT_BINARY_DIR}")
 
+if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	add_test(NAME store_include_paths
+		COMMAND ${CMAKE_COMMAND} -P
+			"${CMAKE_CURRENT_SOURCE_DIR}/store-includes-self-check.cmake"
+			"${PROJECT_SOURCE_DIR}/cmake/parser-deps.cmake"
+			"${CMAKE_GENERATOR}"
+			"${CMAKE_C_COMPILER}")
+	set_tests_properties(store_include_paths PROPERTIES TIMEOUT 180)
+endif()
+
 # LOCAL store primitive: another pure, hermetic self-check with the same
 # build-local temp dir.
 add_test(NAME tau_store_local
@@ -1067,6 +1093,8 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCXX=${CMAKE_CXX_COMPILER}"
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DC_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
+			"-DCXX_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
@@ -1080,6 +1108,8 @@ if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 			"-DGENERATOR=${CMAKE_GENERATOR}"
 			"-DEMSCRIPTEN_DIR=${_emscripten_dir}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DC_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
+			"-DCXX_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 	set_tests_properties(sdk_consumer_wasm_net PROPERTIES
@@ -1104,6 +1134,11 @@ if(TAU_TEST_BASH)
 	add_test(NAME tau_store_remote
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/store-remote-self-check.sh")
+	# A header-only package keeps its store id over tool versions, and a
+	# compiled package does not.
+	add_test(NAME tau_store_identity
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/store-identity-self-check.sh")
 	# The release workflow must pin a new tag to the built commit.
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"

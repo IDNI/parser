@@ -744,42 +744,72 @@ function(tau_manifest_write path input_id block)
 	file(WRITE "${path}" "${_manifest}\n")
 endfunction()
 
-# Compare the manifest outputs with the scanned outputs. A missing listed
-# entry, an extra unlisted entry, and a record mismatch are hard errors.
-function(_tau_manifest_compare_outputs manifest actual)
-	string(JSON _mcount LENGTH "${manifest}" "outputs")
-	if(_mcount GREATER 0)
-		math(EXPR _mlast "${_mcount} - 1")
-		foreach(_i RANGE 0 ${_mlast})
-			string(JSON _rel MEMBER "${manifest}" "outputs" ${_i})
-			_tau_manifest_check_relative("${_rel}")
-			string(JSON _actual_record ERROR_VARIABLE _absent
-				GET "${actual}" "outputs" "${_rel}")
-			if(NOT _absent STREQUAL "NOTFOUND")
-				message(FATAL_ERROR
-					"tau-manifest: listed output is missing: '${_rel}'")
-			endif()
-			string(JSON _manifest_record
-				GET "${manifest}" "outputs" "${_rel}")
-			if(NOT _manifest_record STREQUAL _actual_record)
-				message(FATAL_ERROR
-					"tau-manifest: output record mismatch for '${_rel}': "
-					"manifest ${_manifest_record} actual ${_actual_record}")
-			endif()
-		endforeach()
+# The start of the last top-level member of a canonical object that starts
+# before <end>, or -1. The CMake JSON writer starts each such member on its own
+# line with two spaces, and a deeper member with more.
+function(_tau_manifest_last_member canon end out_at)
+	string(SUBSTRING "${canon}" 0 ${end} _head)
+	string(FIND "${_head}" "\n  \"" _at REVERSE)
+	set(${out_at} ${_at} PARENT_SCOPE)
+endfunction()
+
+# The decoded key of the top-level member that starts at <at>.
+function(_tau_manifest_member_key canon at out_key)
+	string(SUBSTRING "${canon}" ${at} -1 _rest)
+	if(NOT _rest MATCHES "^\n  (\"([^\"\\\\]|\\\\.)*\") :")
+		message(FATAL_ERROR "tau-manifest: no member key at ${at}")
 	endif()
-	string(JSON _acount LENGTH "${actual}" "outputs")
-	if(_acount GREATER 0)
-		math(EXPR _alast "${_acount} - 1")
-		foreach(_i RANGE 0 ${_alast})
-			string(JSON _rel MEMBER "${actual}" "outputs" ${_i})
-			string(JSON _record ERROR_VARIABLE _extra
-				GET "${manifest}" "outputs" "${_rel}")
-			if(NOT _extra STREQUAL "NOTFOUND")
-				message(FATAL_ERROR
-					"tau-manifest: unlisted output: '${_rel}'")
-			endif()
-		endforeach()
+	string(JSON _key GET "[${CMAKE_MATCH_1}]" 0)
+	set(${out_key} "${_key}" PARENT_SCOPE)
+endfunction()
+
+# Name the first missing, extra or mismatched entry of two canonical outputs
+# objects. Their keys are sorted, so the first differing byte is in that entry,
+# and no lookup for each entry parses the whole object again.
+function(_tau_manifest_compare_outputs declared actual)
+	string(LENGTH "${declared}" _hi)
+	string(LENGTH "${actual}" _alen)
+	if(_alen LESS _hi)
+		set(_hi ${_alen})
+	endif()
+	set(_lo 0)
+	while(_lo LESS _hi)
+		math(EXPR _mid "(${_lo} + ${_hi} + 1) / 2")
+		string(SUBSTRING "${declared}" 0 ${_mid} _d)
+		string(SUBSTRING "${actual}" 0 ${_mid} _a)
+		if(_d STREQUAL _a)
+			set(_lo ${_mid})
+		else()
+			math(EXPR _hi "${_mid} - 1")
+		endif()
+	endwhile()
+	# A member that only one side has can start one byte after the difference,
+	# where the other side closes the object.
+	math(EXPR _end "${_lo} + 5")
+	_tau_manifest_last_member("${declared}" ${_end} _dat)
+	_tau_manifest_last_member("${actual}" ${_end} _aat)
+	set(_dkey "")
+	set(_akey "")
+	if(_dat GREATER -1)
+		_tau_manifest_member_key("${declared}" ${_dat} _dkey)
+		_tau_manifest_check_relative("${_dkey}")
+	endif()
+	if(_aat GREATER -1)
+		_tau_manifest_member_key("${actual}" ${_aat} _akey)
+	endif()
+	if(_dat GREATER _aat OR (_dat EQUAL _aat AND _dkey STRLESS _akey))
+		message(FATAL_ERROR
+			"tau-manifest: listed output is missing: '${_dkey}'")
+	endif()
+	if(_aat GREATER _dat OR _akey STRLESS _dkey)
+		message(FATAL_ERROR "tau-manifest: unlisted output: '${_akey}'")
+	endif()
+	if(_dat GREATER -1)
+		string(JSON _manifest_record GET "${declared}" "${_dkey}")
+		string(JSON _actual_record GET "${actual}" "${_dkey}")
+		message(FATAL_ERROR
+			"tau-manifest: output record mismatch for '${_dkey}': "
+			"manifest ${_manifest_record} actual ${_actual_record}")
 	endif()
 endfunction()
 
@@ -839,12 +869,9 @@ function(tau_manifest_verify manifest_path package_prefix expected_input_id)
 	_tau_manifest_canonical_object("${_actual_outputs}" _actual)
 	string(JSON _declared GET "${_json}" "outputs")
 	if(NOT _actual STREQUAL "${_declared}")
-		# The canonical forms differ. Re-run the entry-by-entry comparison so the
-		# error names the missing, extra, or mismatched entry. This path runs only
-		# on failure, so its per-entry lookups are not on the hot path.
-		set(_wrapped "{}")
-		string(JSON _wrapped SET "${_wrapped}" "outputs" "${_actual}")
-		_tau_manifest_compare_outputs("${_json}" "${_wrapped}")
+		# The canonical forms differ, so the error names the first missing,
+		# extra, or mismatched entry.
+		_tau_manifest_compare_outputs("${_declared}" "${_actual}")
 		message(FATAL_ERROR
 			"tau-manifest: output set does not match the manifest")
 	endif()

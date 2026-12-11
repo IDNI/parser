@@ -279,7 +279,7 @@ jobs:
 
       - name: Resolve the store packages
         run: |
-          ./dev preset release-all --configure-only \
+          ./dev preset release-all-ci-tests --configure-only \
             -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON
 
@@ -394,17 +394,17 @@ jobs:
           printf '%s' "$STORE_TOKEN" | oras login "${TAU_STORE_REMOTE%%/*}" \
             -u "${{ github.actor }}" --password-stdin
 
-      # `run` on an -all preset makes ./dev call ctest itself.
+      # `run` on a preset with `test` in its name makes ./dev call ctest itself.
       - name: Build and test
         run: |
-          ./dev preset release-all run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
+          ./dev preset release-all-ci-tests run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON
 
       # The slowest steps and the ccache counts show what makes the build
       # long, also after a failure.
       - name: Print the slowest build steps
         if: always()
-        run: bash scripts/ci-build-times.sh release-all
+        run: bash scripts/ci-build-times.sh release-all-ci-tests
 
       # An exact hit holds this commit already, so only a miss saves.
       - name: Save ccache
@@ -453,7 +453,7 @@ jobs:
 
       - name: Resolve the store packages
         run: |
-          ./dev preset release-all --configure-only \
+          ./dev preset release-all-ci-tests --configure-only \
             -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON
 
@@ -568,17 +568,17 @@ jobs:
           printf '%s' "$STORE_TOKEN" | oras login "${TAU_STORE_REMOTE%%/*}" \
             -u "${{ github.actor }}" --password-stdin
 
-      # `run` on an -all preset makes ./dev call ctest itself.
+      # `run` on a preset with `test` in its name makes ./dev call ctest itself.
       - name: Build and test
         run: |
-          ./dev preset release-all run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
+          ./dev preset release-all-ci-tests run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON
 
       # The slowest steps and the ccache counts show what makes the build
       # long, also after a failure.
       - name: Print the slowest build steps
         if: always()
-        run: bash scripts/ci-build-times.sh release-all
+        run: bash scripts/ci-build-times.sh release-all-ci-tests
 
       # An exact hit holds this commit already, so only a miss saves.
       - name: Save ccache
@@ -640,12 +640,12 @@ jobs:
 
       - name: Resolve the cl.exe store packages
         run: |
-          ./dev preset release-msvc-cl-all --configure-only -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
+          ./dev preset release-msvc-cl-all-ci-tests --configure-only -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON
 
       - name: Resolve the clang-cl store packages
         run: |
-          ./dev preset release-msvc-all-clang-cl --configure-only \
+          ./dev preset release-msvc-all-ci-tests-clang-cl --configure-only \
             -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON
 
@@ -674,7 +674,7 @@ jobs:
     env:
       # windows-latest runners are 4-core
       TAU_BUILD_JOBS: 4
-      PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-clang-cl' || 'release-msvc-cl-all' }}
+      PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-ci-tests-clang-cl' || 'release-msvc-cl-all-ci-tests' }}
       # The same launcher variables and size as the Linux image.
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -682,6 +682,7 @@ jobs:
       CCACHE_MAXSIZE: 1G
       # each job has its own entry, so the jobs share no entry
       CACHE_PREFIX: ccache-windows-x86_64-${{ matrix.compiler }}-
+      CCACHE_LOGFILE: ${{ github.workspace }}/ccache.log
     strategy:
       fail-fast: false
       matrix:
@@ -780,6 +781,15 @@ jobs:
         if: always()
         run: bash scripts/ci-build-times.sh ${{ env.PRESET }}
 
+      - name: Upload ccache log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ccache-log-windows-msvc-${{ matrix.compiler }}
+          path: ${{ env.CCACHE_LOGFILE }}
+          retention-days: 3
+          compression-level: 0
+
       # An exact hit holds this commit already, so only a miss saves.
       - name: Save ccache
         if: always() && steps.cache-ccache.outputs.cache-hit != 'true'
@@ -848,12 +858,12 @@ jobs:
 
       - name: Resolve the cl.exe store packages
         run: |
-          ./dev preset release-msvc-cl-all --configure-only -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
+          ./dev preset release-msvc-cl-all-ci-tests --configure-only -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON
 
       - name: Resolve the clang-cl store packages
         run: |
-          ./dev preset release-msvc-all-clang-cl --configure-only \
+          ./dev preset release-msvc-all-ci-tests-clang-cl --configure-only \
             -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
             -DTAU_PARSER_DEPS_FROM_STORE=ON
 
@@ -882,7 +892,7 @@ jobs:
     env:
       # windows-11-arm runners are 4-core
       TAU_BUILD_JOBS: 4
-      PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-clang-cl' || 'release-msvc-cl-all' }}
+      PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-ci-tests-clang-cl' || 'release-msvc-cl-all-ci-tests' }}
       # The same launcher variables and size as the Linux image.
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -890,6 +900,7 @@ jobs:
       CCACHE_MAXSIZE: 1G
       # each job has its own entry, so the jobs share no entry
       CACHE_PREFIX: ccache-windows-arm64-${{ matrix.compiler }}-
+      CCACHE_LOGFILE: ${{ github.workspace }}/ccache.log
     strategy:
       fail-fast: false
       matrix:
@@ -988,6 +999,15 @@ jobs:
       - name: Print the slowest build steps
         if: always()
         run: bash scripts/ci-build-times.sh ${{ env.PRESET }}
+
+      - name: Upload ccache log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ccache-log-windows-arm64-msvc-${{ matrix.compiler }}
+          path: ${{ env.CCACHE_LOGFILE }}
+          retention-days: 3
+          compression-level: 0
 
       # An exact hit holds this commit already, so only a miss saves.
       - name: Save ccache

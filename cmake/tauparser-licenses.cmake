@@ -76,10 +76,18 @@ function(tauparser_boost_license out)
 	endif()
 	# A store package keeps the file under share, a Boost source tree at
 	# its root, which is also its include folder.
-	tauparser_license_file(_file boost ${_given}
-		"${TAU_BOOST_INCLUDE_DIR_RESOLVED}/../share/licenses/boost/LICENSE_1_0.txt"
-		"${TAU_BOOST_INCLUDE_DIR_RESOLVED}/LICENSE_1_0.txt"
-		"${TAU_BOOST_INCLUDE_DIR_RESOLVED}/../share/doc/boost/LICENSE_1_0.txt")
+	# The include folder of a store package is a link in the build folder,
+	# and Windows resolves its "/.." as text, so use the prefix.
+	if(TAU_PARSER_DEPS_FROM_STORE AND TAU_PARSER_BOOST_HEADERS_PREFIX
+			AND NOT TAU_BOOST_INCLUDE_DIR)
+		tauparser_license_file(_file boost ON
+			"${TAU_PARSER_BOOST_HEADERS_PREFIX}/share/licenses/boost/LICENSE_1_0.txt")
+	else()
+		tauparser_license_file(_file boost ${_given}
+			"${TAU_BOOST_INCLUDE_DIR_RESOLVED}/../share/licenses/boost/LICENSE_1_0.txt"
+			"${TAU_BOOST_INCLUDE_DIR_RESOLVED}/LICENSE_1_0.txt"
+			"${TAU_BOOST_INCLUDE_DIR_RESOLVED}/../share/doc/boost/LICENSE_1_0.txt")
+	endif()
 	set(${out} "${_file}" PARENT_SCOPE)
 endfunction()
 

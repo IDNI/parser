@@ -152,6 +152,7 @@ BoringSSL and the Boost headers from the dependency store.
 | `release-examples`, `debug-examples` | + examples | same |
 | `release-packages` | TGF + examples (Linux cpack) | `build/release` |
 | `release-all`, `debug-all`, `all` | everything (`TAU_PARSER_BUILD_ALL`), BoringSSL from the store | `build/release` / `build/debug` (`all` → `build/release`) |
+| `release-all-ci-tests` | `release-all` without the shared library and `bench_enhancements`. The macOS CI test jobs use it | `build/release` |
 | `release-static`, `release-shared` | static/shared + install | `build/release` |
 | `release-measure`, `debug-measure` | + instrumentation | same |
 | `debug-asan` | + address sanitizer | `build/debug` |
@@ -168,12 +169,14 @@ BoringSSL and the Boost headers from the dependency store.
 | `release-wasm-tests-browser` | Emscripten tests + tgf, the browser REPL page and the headless Chrome tests | `build/release-wasm` |
 | `release-msvc-clang-cl` (+ `debug-`, `devel-`) | Native MSVC with clang-cl, the default MSVC toolchain (static lib) | `build/release-msvc`, … |
 | `release-msvc-all-clang-cl` (+ `debug-`, `devel-`) | everything (`TAU_PARSER_BUILD_ALL`), clang-cl | same |
+| `release-msvc-all-ci-tests-clang-cl` | `release-msvc-all-clang-cl` without the shared library and `bench_enhancements`. The Windows CI test jobs use it | `build/release-msvc` |
 | `release-msvc`, `debug-msvc` (+ `devel-msvc`) | alias of the clang-cl preset | same |
 | `release-msvc-tgf`, `debug-msvc-tgf` | + TGF (+ FTXUI fetch), clang-cl | same |
 | `release-msvc-tests`, `debug-msvc-tests` | + tests, clang-cl | same |
 | `release-msvc-all`, `msvc-all` | alias of `release-msvc-all-clang-cl` | `build/release-msvc` |
 | `release-msvc-packages`, `release-msvc-packages-zip` | TGF + examples + NSIS/ZIP, clang-cl | `build/release-msvc` |
 | `release-msvc-cl` (+ `debug-`, `devel-`; `-tgf`, `-tests`, `-examples`, `-all`) | the same with cl.exe | `build/release-msvc-cl`, … |
+| `release-msvc-cl-all-ci-tests` | `release-msvc-cl-all` without the shared library and `bench_enhancements`. The Windows CI test jobs use it | `build/release-msvc-cl` |
 
 `TAU_PARSER_WASM_PTHREADS` (default `OFF`, Emscripten only) builds only the
 wasm test targets with the `THREADS` mark in `tests/CMakeLists.txt`. It
@@ -184,6 +187,10 @@ stays the same. `ON` in a native build is a configure error.
 `TAU_PARSER_MSVC_TESTS_O1` (default `ON`, cl and clang-cl only) builds the
 test programs with `/O1` in place of `/O2`. The library and
 `bench_enhancements` keep `/O2`. Another compiler ignores the option.
+
+`TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
+benchmark with the tests. No test runs it. The `-ci-tests` presets set it
+`OFF`.
 
 Hidden building blocks (`_build-tests`, `_build-packages`, `_build-all`, …) are
 composed by the public presets above; see [`CMakePresets.json`](../CMakePresets.json).
@@ -238,6 +245,8 @@ without a script has no producer, and `./dev` names the targets that have one.
 The id records `recipe_hash` of the target script and `recipe_common_hash` of
 the shared recipe. A change to the shared recipe changes the id on every
 target. A change to a target script changes the id of that target only.
+The header-only packages `unordered_dense` and `boost_headers` record no
+compiler, cmake or ninja version. So a new tool version keeps their id.
 
 The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
 `dep-boringssl`, `dep-parser-sdk` (the parser SDK and tgf) and
