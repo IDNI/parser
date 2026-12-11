@@ -180,6 +180,7 @@ set(DOCTESTS
 	decimal
 	guarded
 	wait
+	request_budget
 	program_codes
 	dynamic_grow
 	escapes

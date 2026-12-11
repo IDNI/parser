@@ -217,6 +217,7 @@ Click on the type name in the following list to see more detailed documentation 
 - [line server](docs/line_server.md) - the rules of the raw lines of `line_server_options`
 - [line address](docs/line_address.md) - the address forms that a line client reads
 - [Secrets](docs/secrets.md) - `secret_bytes` and the limits of the secret protection
+- [`request_budget`](docs/request_budget.md) - the requests that one client can send now, with a capacity and a refill each second
 
 ### Classes and structs usable for building command line interfaces
 
