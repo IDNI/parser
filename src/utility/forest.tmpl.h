@@ -63,7 +63,8 @@ template <typename NodeT>
 typename htree::sp forest<NodeT>::graph::_extract_tree2(
 	node& r) {
 
-	std::map<node,size_t> edgcount;
+	std::unordered_map<node, size_t, node> edgcount;
+	edgcount.reserve(this->size());
 	// A nonterminal in progress: its right sibling, the children of its
 	// chosen pack, the next child from the end and the tree of the
 	// children built so far.
@@ -92,16 +93,16 @@ typename htree::sp forest<NodeT>::graph::_extract_tree2(
 		//DBG( assert(! (pack.size()>1) ));
 		if (pack.size() >= 1) {
 			// select pack to traverse not already done;
-			if (edgcount[root] >= pack.size()) {
+			size_t& done = edgcount[root];
+			if (done >= pack.size()) {
 				//have fully explored before, so just return
 				//non terminal with no children
 				return bintree<NodeT>::get(root, nullptr, rchd);
 			}
 			//still an edge to children unexplored
-			auto nodesit = pack.begin();
-			for (size_t i = 0; i < edgcount[root]; i++)
-				++nodesit;
-			edgcount[root]++;
+			auto nodesit = std::next(pack.begin(),
+				static_cast<std::ptrdiff_t>(done));
+			done++;
 			open.push_back({ root, rchd, &*nodesit, nodesit->size() });
 			return std::nullopt;
 		}
@@ -369,43 +370,49 @@ typename forest<NodeT>::graph forest<NodeT>::extract_first_graph(
 	const node& root) const
 {
 	graph gs;
-	std::unordered_set<edge> de;
 	gs.root = root;
 	// A node gets its id and one id for each of its packs when the walk
 	// reaches it, so a call reads only the subgraph of the root.
-	std::unordered_map<node, size_t, node> ndmap;
+	struct entry { size_t id; typename node_graph::const_iterator git; };
+	std::unordered_map<node, entry, node> ndmap;
+	std::unordered_set<edge> de;
 	size_t next_id = 0;
 	MC(last_first_graph_steps = 0;)
-	auto id_of = [&](const node& n) {
-		auto [it, added] = ndmap.try_emplace(n, next_id);
+	auto entry_of = [&](const node& n) -> const entry& {
+		auto [it, added] = ndmap.try_emplace(n);
 		if (added) {
 			MC(++last_first_graph_steps;)
 			auto git = this->g.find(n);
+			it->second = { next_id, git };
 			next_id += 1 + (git == this->g.end()
 				? 0 : git->second.size());
 		}
 		return it->second;
 	};
-	nodes todo;
-	todo.push_back(root);
+	// each entry keeps its graph position, so a pop needs no search
+	std::vector<std::pair<node, entry>> todo;
+	auto push = [&](const node& n, const entry& e) {
+		if (e.git != this->g.end() && e.git->second.size())
+			todo.emplace_back(n, e);
+	};
+	if (auto git = this->g.find(root);
+		git != this->g.end() && git->second.size())
+			push(root, entry_of(root));
 	while (todo.size()) {
-		auto crt = todo.back();
+		auto [crt, ce] = std::move(todo.back());
 		todo.pop_back();
-		auto cit = this->g.find(crt);
-		if(cit == this->g.end() || !cit->second.size()) continue;
-		auto &packs = cit->second;
-		size_t rid = id_of(crt), ambpid = SIZE_MAX; // first ++ambpid gives 0
+		auto &packs = ce.git->second;
+		size_t rid = ce.id, ambpid = SIZE_MAX; // first ++ambpid gives 0
 		for(auto& nextp : packs) {
 			ambpid++;
 			if( de.insert({rid, rid + ambpid + 1}).second) {
-				if(gs.find(crt) == gs.end())
-					gs.insert({crt, {nextp}});
-				// coming back from different edge
-				else gs[crt].insert(nextp);
+				// coming back from different edge adds a pack
+				gs.try_emplace(crt).first->second.insert(nextp);
 				for (auto& nd: nextp) {
-					if(nd->first.nt() && de.insert({rid + ambpid + 1,
-						id_of(nd)}).second)
-							todo.push_back(nd);
+					if (!nd->first.nt()) continue;
+					const entry& e = entry_of(nd);
+					if (de.insert({rid + ambpid + 1, e.id})
+						.second) push(nd, e);
 				}
 				break;  // first graph needed only, so break out
 			}
