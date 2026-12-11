@@ -30,6 +30,9 @@ _dep_unordered_dense_compiler_id() {
 	dep_compiler_id "$DEP_UNORDERED_DENSE_CXX"
 }
 
+# The installed headers do not depend on the compiler, cmake or ninja
+# version. So these versions stay out of the identity, and a new runner
+# image keeps the entry.
 _dep_unordered_dense_field_block() {
 	{
 		printf '%s\n' \
@@ -44,12 +47,9 @@ _dep_unordered_dense_field_block() {
 			"cflags=${DEP_UNORDERED_DENSE_CFLAGS}" \
 			"cxxflags=${DEP_UNORDERED_DENSE_CXXFLAGS}" \
 			"cmake_path=${DEP_UNORDERED_DENSE_CMAKE}" \
-			"cmake_version=$("$DEP_UNORDERED_DENSE_CMAKE" --version | head -n 1)" \
 			"generator=Ninja" \
 			"ninja_path=${DEP_UNORDERED_DENSE_NINJA}" \
-			"ninja_version=$("$DEP_UNORDERED_DENSE_NINJA" --version)" \
 			"compiler_id=$(_dep_unordered_dense_compiler_id)" \
-			"compiler_version=$(dep_compiler_version "$DEP_UNORDERED_DENSE_CXX")" \
 			"target_triple=$(dep_compiler_triple "$DEP_UNORDERED_DENSE_CXX" "${DEP_UNORDERED_DENSE_TARGET:-$(dep_host_target)}")"
 		dep_common_host_fields
 		printf '%s\n' \
