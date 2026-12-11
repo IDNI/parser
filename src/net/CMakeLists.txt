@@ -4,7 +4,8 @@ add_library(tauparser_net STATIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/line_transport.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/line_server.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/line_client.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/line_support.cpp")
+	"${CMAKE_CURRENT_SOURCE_DIR}/line_support.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tls_trust.cpp")
 tauparser_setup(tauparser_net PUBLIC tauparser)
 if(NOT WIN32)
 	target_compile_options(tauparser_net PRIVATE -fPIC)
@@ -21,11 +22,13 @@ if(NOT EMSCRIPTEN)
 	target_include_directories(tauparser_net SYSTEM PUBLIC
 		$<BUILD_INTERFACE:${TAU_BOOST_INCLUDE_DIR_RESOLVED}>)
 	find_package(Threads REQUIRED)
-	target_link_libraries(tauparser_net PUBLIC Threads::Threads
-		PRIVATE OpenSSL::SSL)
+	target_link_libraries(tauparser_net PUBLIC Threads::Threads)
+	tau_parser_use_boringssl(tauparser_net PRIVATE)
 endif()
 if(WIN32)
-	target_link_libraries(tauparser_net PUBLIC ws2_32 mswsock bcrypt advapi32)
+	# crypt32 gives the Windows ROOT store to the TLS trust store.
+	target_link_libraries(tauparser_net PUBLIC ws2_32 mswsock bcrypt advapi32
+		crypt32)
 endif()
 
 if(TAU_PARSER_INSTALL)
