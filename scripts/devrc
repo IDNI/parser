@@ -833,10 +833,22 @@ _tau_dep_ensure_exit_trap() {
 	exit "$_tau_dep_ensure_exit_rc"
 }
 
+# Set _tau_dep_ensure_now to the epoch seconds. bash 3.2 has no EPOCHSECONDS,
+# and an exported copy there holds a fixed value, so only bash 5 reads it.
+_tau_dep_ensure_clock() {
+	if [ "${BASH_VERSINFO[0]}" -ge 5 ] && [ -n "${EPOCHSECONDS:-}" ]; then
+		_tau_dep_ensure_now=$EPOCHSECONDS
+	else
+		_tau_dep_ensure_now="$(date +%s)"
+	fi
+}
+
 # Clean up, print the verified prefix on stdout and the outcome line on
 # stderr, then return from the caller.
 _tau_dep_ensure_finish() {
-	local _tau_dep_ensure_elapsed=$(( $(date +%s) - _tau_dep_ensure_start ))
+	local _tau_dep_ensure_now _tau_dep_ensure_elapsed
+	_tau_dep_ensure_clock
+	_tau_dep_ensure_elapsed=$((_tau_dep_ensure_now - _tau_dep_ensure_start))
 	_tau_dep_ensure_cleanup
 	trap - EXIT INT TERM
 	printf '%s: %s (%ss)\n' "$_tau_dep_ensure_tag" "$2" \
@@ -917,7 +929,8 @@ _tau_dep_ensure_run() {
 	else
 		_tau_dep_ensure_tag="$_tau_dep_ensure_dep"
 	fi
-	_tau_dep_ensure_start="$(date +%s)"
+	_tau_dep_ensure_clock
+	_tau_dep_ensure_start="$_tau_dep_ensure_now"
 	if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -z "${TAU_DEP_LOG_GROUP:-}" ]; then
 		_tau_dep_ensure_groups=1
 		export TAU_DEP_LOG_GROUP=1
@@ -1047,7 +1060,7 @@ _tau_dep_ensure_run() {
 	case "$_tau_dep_ensure_timeout" in ''|*[!0-9]*) _tau_dep_ensure_timeout=300 ;; esac
 	case "$_tau_dep_ensure_poll" in ''|*[!0-9]*) _tau_dep_ensure_poll=1 ;; esac
 	[ "$_tau_dep_ensure_poll" -lt 1 ] && _tau_dep_ensure_poll=1
-	_tau_dep_ensure_now="$(date +%s)"
+	_tau_dep_ensure_clock
 	_tau_dep_ensure_deadline=$((_tau_dep_ensure_now + _tau_dep_ensure_timeout))
 	_tau_dep_ensure_wait_start=""
 	while :; do
@@ -1095,7 +1108,7 @@ _tau_dep_ensure_run() {
 			_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 			return 0
 		fi
-		_tau_dep_ensure_now="$(date +%s)"
+		_tau_dep_ensure_clock
 		# A wait of minutes with no output looks like a hang.
 		if [ -z "$_tau_dep_ensure_wait_start" ]; then
 			_tau_dep_ensure_wait_start="$_tau_dep_ensure_now"
