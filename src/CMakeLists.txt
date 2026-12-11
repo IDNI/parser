@@ -135,6 +135,7 @@ set(TAU_PARSER_HEADERS
 
 set(TAU_PARSER_SOURCES
 	parser.cpp
+	format/tgf/tgf.cpp
 	format/tgf/tgf_parser.generated.cpp
 	format/json/json_parser.generated.cpp
 	format/iri/iri_parser.generated.cpp
