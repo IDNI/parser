@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 
 namespace idni::testing {
 
@@ -19,11 +20,22 @@ struct tree_entry {
 	auto operator<=>(const tree_entry&) const = default;
 };
 
+struct tree_entry_hash {
+	size_t operator()(const tree_entry& e) const {
+		size_t h = std::hash<std::string>{}(e.literal);
+		for (size_t v : { size_t(e.is_nt), size_t(e.is_null), e.span[0],
+			e.span[1], e.left, e.right })
+				h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+		return h;
+	}
+};
+
 template <typename C, typename T>
 std::vector<tree_entry> tree_snapshot(tref root) {
 	std::vector<tree_entry> nodes;
-	std::map<tref, size_t> ids;
-	std::map<tree_entry, size_t> canonical;
+	// the order of nodes is the order of the walk, not of these maps
+	std::unordered_map<tref, size_t> ids;
+	std::unordered_map<tree_entry, size_t, tree_entry_hash> canonical;
 	std::vector<std::pair<tref, bool>> todo{ { root, false } };
 	auto held = idni::parser<C, T>::tree::geth(root);
 	while (!todo.empty()) {
