@@ -67,6 +67,42 @@ printf '%s\n' "$*" >> "$ORAS_LOG"
 # pull, the output directory.
 _abs() { case "$1" in /*|[A-Za-z]:[\\/]*) return 0 ;; *) return 1 ;; esac; }
 sub="${1:-}"
+# FAKE_ORAS_PLAN gives the outcome of each push or pull call in turn, for
+# example "refused ok". A call past the end of the plan behaves normally.
+if [ -n "${FAKE_ORAS_PLAN:-}" ] && { [ "$sub" = push ] || [ "$sub" = pull ]; }; then
+	n=$(( $(wc -l < "$FAKE_ORAS_COUNT") + 1 ))
+	printf 'x\n' >> "$FAKE_ORAS_COUNT"
+	outcome="$(printf '%s\n' $FAKE_ORAS_PLAN | sed -n "${n}p")"
+	case "$outcome" in
+		refused)
+			echo "Error: http2: Transport: cannot retry err [stream error: stream ID 13; REFUSED_STREAM] after Request.Body was written" >&2
+			exit 1 ;;
+		reset)
+			echo "Error: read tcp 10.0.0.1:443: read: connection reset by peer" >&2
+			exit 1 ;;
+		timeout)
+			echo "Error: dial tcp: i/o timeout" >&2
+			exit 1 ;;
+		401)
+			echo "Error: response status code 401: Unauthorized" >&2
+			exit 1 ;;
+		403)
+			echo "Error: response status code 403: Forbidden" >&2
+			exit 1 ;;
+		404)
+			echo "Error: response status code 404: Not Found" >&2
+			exit 1 ;;
+		429)
+			echo "Error: response status code 429: Too Many Requests" >&2
+			exit 1 ;;
+		503)
+			echo "Error: response status code 503: Service Unavailable" >&2
+			exit 1 ;;
+		other)
+			echo "Error: something else broke" >&2
+			exit 1 ;;
+	esac
+fi
 case "$sub" in
 	manifest)
 		exit 1
@@ -225,6 +261,78 @@ if ! "$PARSER_ROOT/scripts/store-remote.sh" push "$TAU_SHARED_PREFIX" \
 fi
 grep -q "^push .*ghcr.io/self-check/tau-store:demo-${ID}" "$ORAS_LOG" \
 	|| fail_remote "an upper-case repository was not folded down"
+
+# ── 7. a transient registry fault gets a bounded retry ──────────────────
+# A fake token in the environment must never reach the retry lines.
+export FAKE_ORAS_COUNT="$SCRATCH/oras.count"
+export TAU_STORE_ORAS_RETRY_PAUSE=0
+export ORAS_PASSWORD="fake-secret-token-7f3a"
+export STORE_TOKEN="$ORAS_PASSWORD"
+retry_lines() { grep -c '^store: oras ' "$SCRATCH/retry.err"; }
+oras_calls() { wc -l < "$FAKE_ORAS_COUNT" | tr -d ' '; }
+# expect_oras <sub> <plan> <rc> <calls> <retry lines> [<class>]
+expect_oras() {
+	local sub="$1" plan="$2" want_rc="$3" want_calls="$4" want_lines="$5"
+	local class="${6:-}" rc root
+	: > "$FAKE_ORAS_COUNT"
+	export FAKE_ORAS_PLAN="$plan"
+	if [ "$sub" = pull ]; then
+		root="$(mktemp -d "$SCRATCH/pull-store.XXXXXX")"
+		FAKE_ORAS_PULL_SRC="$SCRATCH/remote.tar" \
+			"$PARSER_ROOT/scripts/store-remote.sh" pull "$root" \
+			"demo/${ID}" 2>"$SCRATCH/retry.err"
+		rc=$?
+	else
+		"$PARSER_ROOT/scripts/store-remote.sh" push "$TAU_SHARED_PREFIX" \
+			"demo/${ID}" 2>"$SCRATCH/retry.err"
+		rc=$?
+	fi
+	[ "$rc" -eq "$want_rc" ] \
+		|| { cat "$SCRATCH/retry.err" >&2; fail "${sub} '${plan}': rc ${rc}, expected ${want_rc}"; }
+	[ "$(oras_calls)" -eq "$want_calls" ] \
+		|| fail "${sub} '${plan}': $(oras_calls) oras calls, expected ${want_calls}"
+	[ "$(retry_lines)" -eq "$want_lines" ] \
+		|| fail "${sub} '${plan}': $(retry_lines) retry lines, expected ${want_lines}"
+	if [ -n "$class" ]; then
+		grep -q "^store: oras ${sub} try 1 of 3 failed (${class}), retry in 0 s$" \
+			"$SCRATCH/retry.err" || fail "${sub} '${plan}': no retry line of class ${class}"
+	fi
+	if grep -q "$ORAS_PASSWORD" "$SCRATCH/retry.err"; then
+		fail "${sub} '${plan}': the token reached stderr"
+	fi
+	if [ "$sub" = pull ] && [ "$want_rc" -eq 0 ]; then
+		[ -f "$root/store/demo/${ID}/prefix/file.txt" ] \
+			|| fail "pull '${plan}': the retried pull imported no package"
+	fi
+}
+expect_oras push "refused ok" 0 2 1 network
+expect_oras push "reset ok" 0 2 1 network
+expect_oras push "timeout ok" 0 2 1 timeout
+expect_oras push "429 ok" 0 2 1 "http 429"
+expect_oras push "503 ok" 0 2 1 "http 5xx"
+expect_oras push "refused 503 refused" 1 3 2
+expect_oras push "401" 1 1 0
+expect_oras push "403" 1 1 0
+expect_oras push "404" 1 1 0
+expect_oras push "other" 1 1 0
+expect_oras push "refused 401" 1 2 1
+expect_oras pull "refused ok" 0 2 1 network
+expect_oras pull "429 ok" 0 2 1 "http 429"
+expect_oras pull "503 503 503" 1 3 2
+expect_oras pull "401" 1 1 0
+# The last failed try keeps its oras error on stderr.
+expect_oras push "503 503 refused" 1 3 2
+grep -q "REFUSED_STREAM" "$SCRATCH/retry.err" \
+	|| fail "the error of the last try is not on stderr"
+# A pause that is not a number falls back to the default of 2 s.
+TAU_STORE_ORAS_RETRY_PAUSE=x
+: > "$FAKE_ORAS_COUNT"
+FAKE_ORAS_PLAN="refused ok" "$PARSER_ROOT/scripts/store-remote.sh" push \
+	"$TAU_SHARED_PREFIX" "demo/${ID}" 2>"$SCRATCH/retry.err" \
+	|| fail "a push with a bad pause value failed"
+grep -q "failed (network), retry in 2 s$" "$SCRATCH/retry.err" \
+	|| fail "a bad pause value did not fall back to 2 s"
+unset FAKE_ORAS_PLAN TAU_STORE_ORAS_RETRY_PAUSE ORAS_PASSWORD STORE_TOKEN
 
 echo "store-remote self-check passed" >&2
 exit 0
