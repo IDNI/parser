@@ -23,6 +23,8 @@ std::ostream& forest<NodeT>::tree::to_print(std::ostream& os, size_t l,
 	std::set<size_t> skip, bool nulls) const
 {
 	std::vector<std::pair<const tree*, size_t>> todo{ { this, l } };
+	// one write for each indent: a deep tree prints many tabs on each line
+	std::string tabs;
 	while (!todo.empty()) {
 		auto [t, level] = todo.back();
 		todo.pop_back();
@@ -32,7 +34,8 @@ std::ostream& forest<NodeT>::tree::to_print(std::ostream& os, size_t l,
 				continue;
 		if (!nulls && v.first.is_null()) continue;
 		os << "\n";
-		for (size_t k = 0; k < level; k++) os << "\t";
+		if (tabs.size() < level) tabs.resize(level, '\t');
+		os.write(tabs.data(), static_cast<std::streamsize>(level));
 		if (v.first.nt()) os << v.first
 			<< "(" << v.first.n() << ")";
 		else if (v.first.is_null()) os << "null";
