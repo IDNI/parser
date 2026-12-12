@@ -1119,6 +1119,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # A rerun of the browser job alone keeps the attempt of this job, so the
+    # browser job reads the artifact name from here.
+    outputs:
+      wasm-build-artifact: parser-wasm-build-${{ github.run_attempt }}
     env:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
@@ -1154,6 +1158,32 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # The browser job copies only these two paths of wasm-build. An artifact
+      # takes no space from the layer cache and also works for a fork. The
+      # same arguments as above make the export a cache hit of this builder.
+      - name: Export the wasm-build handoff
+        run: |
+          ./dev docker wasm-build \
+            --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
+            --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
+            --secret id=gh_token,env=GH_TOKEN \
+            --cache-from type=gha,scope=parser-wasm-deps \
+            --cache-from type=gha,scope=parser-wasm-build \
+            --output "type=local,dest=${RUNNER_TEMP}/wasm-build-root"
+          # tar keeps the modes and the links that an artifact drops.
+          tar -C "${RUNNER_TEMP}/wasm-build-root" -cf "${RUNNER_TEMP}/wasm-build.tar" \
+            root/.tau/store parser-wasm-entry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload the wasm-build handoff
+        uses: actions/upload-artifact@v6
+        with:
+          name: parser-wasm-build-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wasm-build.tar
+          retention-days: 1
+          if-no-files-found: error
+
   # The native tgf configure of the browser gate reads the linux-x86_64
   # packages of the Linux x86_64 environment, so it waits for that job, not
   # for the Linux x86_64 test job.
@@ -1173,6 +1203,28 @@ jobs:
 
       - uses: crazy-max/ghaction-github-runtime@v4
 
+      # A missing artifact fails here. A silent wasm rebuild would hide a broken
+      # handoff and cost the time budget of the job.
+      - name: Download the wasm-build handoff
+        id: handoff
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.wasm-node.outputs.wasm-build-artifact }}
+          path: ${{ runner.temp }}
+
+      - name: Explain a missing wasm-build handoff
+        if: failure() && steps.handoff.outcome == 'failure'
+        run: |
+          echo "::error::The artifact ${{ needs.wasm-node.outputs.wasm-build-artifact }} is missing or expired. Run all jobs of the workflow again."
+          exit 1
+
+      - name: Unpack the wasm-build handoff
+        run: |
+          mkdir -p "${RUNNER_TEMP}/wasm-build"
+          tar -C "${RUNNER_TEMP}/wasm-build" -xf "${RUNNER_TEMP}/wasm-build.tar"
+
+      # The named context replaces the stage wasm-build, so its COPY lines read
+      # the handoff and the wasm build does not run again.
       - name: Build and test
         run: |
           ./dev docker wasm-browser \
@@ -1180,6 +1232,7 @@ jobs:
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
             --cache-from type=gha,scope=parser-wasm-browser-deps \
-            --cache-from type=gha,scope=parser-wasm-build
+            --cache-from type=gha,scope=parser-wasm-build \
+            --build-context "wasm-build=${RUNNER_TEMP}/wasm-build"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
