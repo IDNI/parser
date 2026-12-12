@@ -11,20 +11,29 @@ function(add_tgf_specialization_for TGF_FILE)
 
 	set(WORK_DIR  "${CMAKE_BINARY_DIR}/specialize/${SPEC_EXE_NAME}")
 	set(GEN_H     "${WORK_DIR}/${SPEC_GEN_NAME}.generated.h")
+	set(GEN_CPP   "${WORK_DIR}/${SPEC_GEN_NAME}.generated.cpp")
 	set(MAIN_CPP  "${WORK_DIR}/main.cpp")
 
 	file(MAKE_DIRECTORY "${WORK_DIR}")
 
+	# a header-only build resolves productions() inline, so only a library
+	# build can compile the table as data in a source of its own
+	set(GEN_OUTPUTS "${GEN_H}")
+	set(GEN_HEADER_ONLY true)
+	if(NOT TAU_PARSER_BUILD_HEADER_ONLY)
+		list(APPEND GEN_OUTPUTS "${GEN_CPP}")
+		set(GEN_HEADER_ONLY false)
+	endif()
 	add_custom_command(
-		OUTPUT  "${GEN_H}"
+		OUTPUT  ${GEN_OUTPUTS}
 		COMMAND $<TARGET_FILE:tgf> "${TGF_FILE}" gen
 			--name "${SPEC_GEN_NAME}" --output-dir "${WORK_DIR}"
-			--utf8
+			--utf8 --header-only ${GEN_HEADER_ONLY}
 		DEPENDS "${TGF_FILE}" tgf
 		COMMENT "specialize: generating ${SPEC_GEN_NAME}.generated.h"
 		VERBATIM
 	)
-	set_source_files_properties("${GEN_H}" PROPERTIES GENERATED TRUE)
+	set_source_files_properties(${GEN_OUTPUTS} PROPERTIES GENERATED TRUE)
 
 	file(READ "${TGF_FILE}" SPEC_GRAMMAR_SOURCE)
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TGF_FILE}")
@@ -88,7 +97,11 @@ function(add_tgf_specialization_for TGF_FILE)
 		@ONLY
 	)
 
-	add_executable(${SPEC_EXE_NAME} "${MAIN_CPP}" "${GEN_H}")
+	add_executable(${SPEC_EXE_NAME} "${MAIN_CPP}" ${GEN_OUTPUTS})
+	if(NOT TAU_PARSER_BUILD_HEADER_ONLY)
+		set_source_files_properties("${GEN_CPP}" PROPERTIES
+			COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+	endif()
 	target_include_directories(${SPEC_EXE_NAME} PRIVATE
 		"${WORK_DIR}"
 		"${PROJECT_SOURCE_DIR}/src"
