@@ -642,8 +642,9 @@ endfunction()
 # Script mode. Runs only when this file is the top-level script, so an
 # include() from tau-manifest (or a self-check) does not dispatch.
 #
-#   staging <prefix> <dep> <input id>
-#     prints a unique sibling staging entry path, with prefix/ created
+#   staging <prefix> <dep> <input id> [claimed]
+#     prints a unique sibling staging entry path, with prefix/ created. With
+#     "claimed" (only for the claim holder), the path is fixed and empty.
 #   lookup <prefix> <dep> <input id>
 #     prints "hit" then the prefix, or "miss"
 #   id-lookup <prefix> <dep> <block file>
@@ -678,8 +679,19 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 			"${CMAKE_ARGV6}")
 		get_filename_component(_dep_dir "${_entry}" DIRECTORY)
 		file(MAKE_DIRECTORY "${_dep_dir}")
-		string(RANDOM LENGTH 16 _token)
-		set(_staging "${_dep_dir}/${CMAKE_ARGV6}.staging-${_token}")
+		if(CMAKE_ARGC GREATER 7)
+			if(NOT CMAKE_ARGV7 STREQUAL "claimed")
+				message(FATAL_ERROR "usage: cmake -P tau-store.cmake staging "
+					"<prefix> <dep> <id> [claimed]")
+			endif()
+			# A killed build can leave this folder, and its files must not
+			# reach the package.
+			set(_staging "${_dep_dir}/${CMAKE_ARGV6}.staging-claimed")
+			file(REMOVE_RECURSE "${_staging}")
+		else()
+			string(RANDOM LENGTH 16 _token)
+			set(_staging "${_dep_dir}/${CMAKE_ARGV6}.staging-${_token}")
+		endif()
 		file(MAKE_DIRECTORY "${_staging}/prefix")
 		execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "${_staging}")
 	elseif(CMAKE_ARGV3 STREQUAL "lookup")
