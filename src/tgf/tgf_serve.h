@@ -68,6 +68,9 @@ struct serve_options {
 	std::string tls_cert_file{};
 	/// The PEM private key of tls_cert_file.
 	std::string tls_key_file{};
+	/// An extra command of each POSIX session child. Only a test program
+	/// sets it in code, and no option does.
+	tgf_child_command child_command{};
 	/// Grammar and REPL options each new session forks. The caller keeps
 	/// it alive for the whole run.
 	tgf_repl_evaluator* evaluator = nullptr;

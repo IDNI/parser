@@ -268,6 +268,11 @@ int tgf_specialized_run(int argc, char** argv,
 	const char* display_name,
 	const char* grammar_source);
 
+/// An extra command of a session child. It sees each request before the
+/// tgf commands and gives its answer, or nullptr to leave the request to
+/// them.
+using tgf_child_command = std::function<tref(tref request)>;
+
 /// Run the JSON request loop on @p in until end of input or a quit
 /// request. With @p init_stdin, one init line is read first and applied
 /// before the first hello. @p extra is appended to the first hello report.
@@ -275,7 +280,8 @@ inline constexpr size_t tgf_json_max_line = repl_json_max_line;
 int tgf_json_loop(tgf_repl_evaluator& re, std::istream& in,
 	std::ostream& out, size_t max_line = tgf_json_max_line,
 	bool init_stdin = false,
-	diagnostics::report extra = diagnostics::report{});
+	diagnostics::report extra = diagnostics::report{},
+	const tgf_child_command& child_command = {});
 
 /// The {"grammar","start"} state object that every response carries.
 tref state_value(const tgf_repl_evaluator& re);
