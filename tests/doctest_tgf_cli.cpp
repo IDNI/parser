@@ -943,6 +943,102 @@ TEST_SUITE("tgf cli: highlight") {
 	}
 }
 
+// Both variants parse the same words, each with its own token type.
+static string head_tgf(const string& directive) {
+	return "@use char class alpha, alnum, space, any.\n"
+		"@variants v1: g1; v2: g2.\n"
+		"@variant v1.\n"
+		"@highlight keyword: word_a; string: word_b.\n" + directive +
+		"start     => _ [ directive _ ] item (_ item)* _.\n"
+		"head      => _ [ directive ] [ rest ].\n"
+		"rest      => any+ & ~('@' any*).\n"
+		"directive => '@' key ' ' value '.'.\n"
+		"key       => \"variant\" | \"other\".\n"
+		"value     => alnum+.\n"
+		"item[g1]  => word_a.\n"
+		"item[g2]  => word_b.\n"
+		"word_a    => alpha+.\n"
+		"word_b    => alpha+.\n"
+		"_         => space*.\n";
+}
+
+static const char* head_pattern = "directive > (key > \"variant\") % (value)";
+
+TEST_SUITE("tgf cli: highlight variant") {
+
+	namespace fs = std::filesystem;
+
+	// The path of a new grammar file with @p directive.
+	static string head_file(const string& name, const string& directive) {
+		const string path = (fs::temp_directory_path() / name).string();
+		ofstream(path) << head_tgf(directive);
+		return path;
+	}
+
+	static string last_line(const string& out) {
+		std::istringstream is(out);
+		string last;
+		for (string l; std::getline(is, l); ) last = l;
+		return last;
+	}
+
+	TEST_CASE("the head of the text selects the variant of the tokens") {
+		options_repository mine;
+		options_scope scope(mine);
+		const string g = head_file("tgf_cli_head_variant.tgf",
+			string("@highlight variant: head, ") + head_pattern + ".\n");
+		auto plain = capture_tgf_run({ "tgf", g, "highlight", "-e", "abc" },
+			"", false);
+		CHECK(plain.code == 0);
+		CHECK(plain.err.empty());
+		CHECK(last_line(plain.out).find("\"type\":\"keyword\"")
+			!= string::npos);
+		auto v2 = capture_tgf_run({ "tgf", g, "highlight", "-e",
+			"@variant v2.\nabc" }, "", false);
+		CHECK(v2.code == 0);
+		CHECK(v2.err.empty());
+		CHECK(last_line(v2.out) == "{\"start\":13,\"end\":16,\"line\":1,"
+			"\"col\":0,\"type\":\"string\"}");
+		fs::remove(g);
+	}
+
+	TEST_CASE("an unknown head variant prints a warning and gives 0") {
+		options_repository mine;
+		options_scope scope(mine);
+		const string g = head_file("tgf_cli_head_unknown.tgf",
+			string("@highlight variant: head, ") + head_pattern + ".\n");
+		auto r = capture_tgf_run({ "tgf", g, "highlight", "-e",
+			"@variant v9.\nabc" }, "", false);
+		CHECK(r.code == 0);
+		CHECK(r.err.find(parser_strings::messages::unknown_variant)
+			!= string::npos);
+		CHECK(r.err.find("v9") != string::npos);
+		CHECK(last_line(r.out).find("\"type\":\"keyword\"")
+			!= string::npos);
+		fs::remove(g);
+	}
+
+	TEST_CASE("--highlight-variant sets the head rule and the pattern") {
+		options_repository mine;
+		options_scope scope(mine);
+		const string g = head_file("tgf_cli_head_option.tgf", "");
+		const string text = "@variant v2.\nabc";
+		auto off = capture_tgf_run({ "tgf", g, "highlight", "-e", text },
+			"", false);
+		CHECK(off.code == 0);
+		CHECK(last_line(off.out).find("\"type\":\"keyword\"")
+			!= string::npos);
+		auto on = capture_tgf_run({ "tgf", g, "highlight", "-e", text,
+			"--highlight-variant", string("head, ") + head_pattern },
+			"", false);
+		CHECK(on.code == 0);
+		CHECK(on.err.empty());
+		CHECK(last_line(on.out).find("\"type\":\"string\"")
+			!= string::npos);
+		fs::remove(g);
+	}
+}
+
 TEST_SUITE("tgf cli: trim keeps the root") {
 
 	TEST_CASE("parse --trim start prints the tree with the root") {

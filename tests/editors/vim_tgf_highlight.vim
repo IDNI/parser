@@ -50,6 +50,8 @@ let g:tgf_highlight_map = {
 	\ 'bad': ['/no/such/binary'],
 	\ 'val': [s:args_wrapper, '{parser}/src/format/json/json.tgf', '--',
 	\ '-s', 'value'],
+	\ 'hv': [s:tgf, '{parser}/tests/editors/head_variant.tgf'],
+	\ 'hvs': [s:wrapper, '{parser}/tests/editors/head_variant.tgf'],
 	\ }
 execute 'set runtimepath^=' .. fnameescape(s:root .. '/editors/vim')
 runtime plugin/tgf_highlight.vim
@@ -166,6 +168,41 @@ sleep 300m
 let s:msgs = filter(split(execute('messages'), "\n"),
 	\ 'v:val =~# ''tgf_highlight: cannot run /no/such/binary''')
 call s:check(len(s:msgs) == 1, 'one message after two runs: ' .. len(s:msgs))
+
+call s:say('an unknown head variant gives a warning and the default tokens')
+let s:warning = 'tgf_highlight: The grammar defines no such variant (name=v9)'
+let s:known_file = s:dir .. '/f.hv'
+call writefile(['@variant v1.', 'abc'], s:known_file)
+execute 'edit ' .. fnameescape(s:known_file)
+let s:known_buf = bufnr('%')
+call s:check(s:wait_for('!empty(s:props(s:known_buf))'), 'the tokens of v1 arrive')
+call s:check(execute('messages') !~# 'no such variant',
+	\ 'a known variant shows no warning')
+let s:unknown_file = s:dir .. '/g.hv'
+call writefile(['@variant v9.', 'abc'], s:unknown_file)
+execute 'edit ' .. fnameescape(s:unknown_file)
+let s:unknown_buf = bufnr('%')
+call s:check(s:wait_for('stridx(execute(''messages''), s:warning) >= 0'),
+	\ 'the warning is a message')
+call s:check(s:wait_for('s:props(s:unknown_buf) ==# s:props(s:known_buf)'),
+	\ 'the tokens are the tokens of the default variant')
+
+call s:say('an old run of an unloaded buffer shows nothing in the reloaded buffer')
+let s:reload_file = s:dir .. '/h.hvs'
+call writefile(['@variant v8.', 'abc'], s:reload_file)
+call writefile([], s:dir .. '/slow')
+execute 'edit ' .. fnameescape(s:reload_file)
+let s:reload_buf = bufnr('%')
+sleep 300m
+" the old run ends here, and its result waits for the loop after the reload
+call system('sleep 1.5')
+execute 'bunload! ' .. s:reload_buf
+call writefile(['@variant v1.', 'abc'], s:reload_file)
+execute 'edit ' .. fnameescape(s:reload_file)
+call s:settle()
+call s:check(!empty(s:props(s:reload_buf)), 'the reloaded buffer gets its tokens')
+call s:check(execute('messages') !~# '(name=v8)',
+	\ 'the warning of the old run does not show')
 
 call s:say('a file with no map entry runs nothing')
 let s:before = s:runs()

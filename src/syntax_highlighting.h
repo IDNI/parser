@@ -11,6 +11,7 @@
 #include <set>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <unordered_map>
 
@@ -18,6 +19,7 @@
 #include "recoders.h"
 #include "format/treemr/treemr.h"
 #include "utility/diagnostics.h"
+#include "utility/options.h"
 #include "utility/term_colors.h"
 #include "utility/text_position.h"
 #include "utility/utf8_offsets.h"
@@ -146,13 +148,25 @@ struct basic_syntax_highlighting
 
 	bool good() const { return good_; }
 	const std::string& diagnostics() const { return diagnostics_; }
+	/// The printed warnings of the last text of get_tokens() or
+	/// byte_tokens(), with no colors, or empty.
+	const std::string& text_diagnostics() const {
+		return text_diagnostics_;
+	}
+
+	/// Set the grammar option @p name from @p text, as `--<name> <text>`
+	/// of the tgf tool does, and build the parser again. A grammar of
+	/// another parser keeps the options of that parser, so it gives an error.
+	diagnostics::result<void> set_option(std::string_view name,
+		std::string_view text);
 
 	// Parse source text and return delta-encoded semantic tokens (VS Code wire format).
 	std::vector<uint32_t> get_tokens(const std::string& src);
 
 	/// The tokens of @p src in bytes, in the order of the source. An input
 	/// that does not parse gives the tokens of its parsed part and the
-	/// fallback tokens. A highlighter with no grammar gives an error.
+	/// fallback tokens. A highlighter with no grammar gives an error. A
+	/// head variant that the grammar does not define gives a warning.
 	diagnostics::result<std::vector<highlight_token>> byte_tokens(
 		const std::string& src);
 
@@ -175,6 +189,8 @@ private:
 	// a run of one type in bytes, before the split at line ends
 	struct run { uint32_t type; size_t start; size_t end; };
 
+	// the own grammar binds here, so two highlighters share no option
+	std::unique_ptr<options_repository> own_opts_;
 	std::unique_ptr<nonterminals<char, T>> own_nts_;
 	std::unique_ptr<grammar<char, T>> own_g_;
 	std::unique_ptr<parser_type> own_p_;
@@ -182,18 +198,42 @@ private:
 	const nonterminals<char, T>* nts_ = nullptr;
 	classifier_type classifier_;
 	std::string diagnostics_;
+	std::string text_diagnostics_;
+	// the diagnostics of the grammar compile, before setup() adds its own
+	std::string grammar_diagnostics_;
 	bool good_ = false;
 	bool heuristics_ = false;
+	std::optional<bool> heuristics_arg_;
 
 	// Shaping for highlighting: all trimming and all inlining are disabled.
 	shaping_options highlight_shaping_;
 
+	// the variant of a text with no head variant
+	std::string default_variant_;
+	// the start and the matcher of `highlight-variant`, when it is set
+	size_t head_start_ = SIZE_MAX;
+	std::optional<treemr::matcher<pnode_type<char, T>>> head_matcher_;
+
 	// The classifier and the shaping of the grammar of p_.
 	void setup(std::optional<bool> heuristics);
 
+	// The default variant and the head of `highlight-variant`, with a
+	// warning in diagnostics_ for a bad head rule or pattern.
+	void read_head();
+
+	// The text of the last capture of the first match in the head tree.
+	std::optional<std::string> head_variant(const std::string& src,
+		const std::optional<utf8_offsets>& offsets);
+
+	// Switch the grammar to the variant @p name, and set the classifier
+	// up again after a real switch.
+	void use_variant(const std::string& name);
+
 	// The one walk of both token forms: the runs of src in bytes, split
-	// at each line end and merged, in the order of the source.
-	std::vector<highlight_token> collect(const std::string& src);
+	// at each line end and merged, in the order of the source. A head
+	// variant that the grammar does not define is a warning in @p rep.
+	std::vector<highlight_token> collect(const std::string& src,
+		diagnostics::report* rep);
 
 	// A tree position counts terminals, a token counts bytes. Char
 	// terminals have no offsets, because they are the bytes.

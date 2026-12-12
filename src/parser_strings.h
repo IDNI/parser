@@ -243,6 +243,8 @@ struct messages {
 		"A nonterminal name is used by the generated code, so the "
 		"generated code renames it";
 	static constexpr sv empty_grammar = "The grammar has no production";
+	static constexpr sv highlight_option_needs_own_grammar =
+		"Only a highlighter that compiles its own grammar sets an option";
 	// character class load errors
 	static constexpr sv unknown_char_class     = "unknown character class";
 	static constexpr sv char_class_old_name    =
@@ -266,7 +268,7 @@ struct messages {
 	static constexpr sv unknown_highlight_type =
 		"Unknown highlight type";
 	static constexpr sv highlight_variant_form =
-		"A highlight variant is variant : head rule, treemr pattern";
+		"A highlight variant needs a head rule and a treemr pattern";
 	static constexpr sv unknown_highlight_variant_rule =
 		"The head rule of the highlight variant is not defined";
 	static constexpr sv dynamic_names_need_semicolon =
