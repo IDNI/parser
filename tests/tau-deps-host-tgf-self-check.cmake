@@ -18,6 +18,14 @@ endif()
 
 file(REMOVE_RECURSE "${WORK}")
 
+# The store producer of tgf configures its own build and reads the launcher
+# from the environment, so the outer compiler cache reaches it.
+foreach(_lang C CXX)
+	if(${_lang}_COMPILER_LAUNCHER)
+		set(ENV{CMAKE_${_lang}_COMPILER_LAUNCHER} "${${_lang}_COMPILER_LAUNCHER}")
+	endif()
+endforeach()
+
 function(run what)
 	execute_process(COMMAND ${ARGN}
 		RESULT_VARIABLE _rc
