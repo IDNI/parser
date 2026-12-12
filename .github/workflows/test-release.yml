@@ -414,6 +414,15 @@ jobs:
           path: ccache
           key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
+      # The store now also holds the package ids of this runner image. The
+      # restore prefix finds this key, so the next run reads them from cache.
+      - name: Save the dependency store (~/.tau/store)
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.tau/store
+          key: parser-store-macos-x86_64-tests-${{ github.sha }}
+
       - name: Upload ccache log
         if: always()
         uses: actions/upload-artifact@v6
@@ -596,6 +605,15 @@ jobs:
         with:
           path: ccache
           key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
+
+      # The store now also holds the package ids of this runner image. The
+      # restore prefix finds this key, so the next run reads them from cache.
+      - name: Save the dependency store (~/.tau/store)
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.tau/store
+          key: parser-store-macos-arm64-tests-${{ github.sha }}
 
       - name: Upload ccache log
         if: always()
