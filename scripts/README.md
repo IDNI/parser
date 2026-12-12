@@ -440,6 +440,22 @@ the temporary owner file, it stops with this error:
 
     dep_ensure: cannot write the claim owner file for <claim>
 
+The claimed build uses the fixed staging folder `<id>.staging-claimed`. After
+a take, the new owner builds in the same folder. Thus these rules guard it:
+
+- The take of a stale claim holds the lock `<prefix>/store/<dep>/<id>.lock`.
+- The publish holds the same lock. It reads the owner file under the lock,
+  before it renames the staging folder.
+- A run removes or publishes the staging folder only while the claim is its own.
+- A run whose claim another run took publishes nothing. The staging folder
+  stays for the new owner. A take before the publish gives this error:
+
+      dep_ensure: another run took the producer claim <claim> during the build of <dep> <id>; nothing is published, and the staging folder stays for the new owner
+
+  A take during the publish gives this error:
+
+      tau-store: another run took the claim '<claim>', nothing is published
+
 When another run took the new claim folder before the owner write, the run
 does not stop. It prints a note and waits again.
 
