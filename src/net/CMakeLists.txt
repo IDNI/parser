@@ -33,8 +33,10 @@ function(tauparser_net_setup target)
 			$<BUILD_INTERFACE:${TAU_BOOST_INCLUDE_DIR_RESOLVED}>)
 		# boost_src.cpp compiles Asio, Asio SSL and Beast one time. Each Asio
 		# user links this library, so each one gets the same definitions.
+		# No installed header includes Asio, so an SDK consumer gets none.
 		target_compile_definitions(${target} PUBLIC
-			BOOST_ASIO_SEPARATE_COMPILATION BOOST_BEAST_SEPARATE_COMPILATION)
+			$<BUILD_INTERFACE:BOOST_ASIO_SEPARATE_COMPILATION>
+			$<BUILD_INTERFACE:BOOST_BEAST_SEPARATE_COMPILATION>)
 		find_package(Threads REQUIRED)
 		target_link_libraries(${target} PUBLIC Threads::Threads)
 		tau_parser_use_boringssl(${target} PRIVATE)
