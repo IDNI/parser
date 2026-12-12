@@ -220,6 +220,7 @@ Click on the type name in the following list to see more detailed documentation 
 - [Random bytes](docs/secrets.md#random-bytes) - `os_random_bytes`, `random_source` and `random_secret`
 - [Hex output](docs/secrets.md#hex-output) - `append_hex` for a string or a secret
 - [`request_budget`](docs/request_budget.md) - the requests that one client can send now, with a capacity and a refill each second
+- [line net](docs/line_net.md) - the local socket and the named pipe of `tauparser_net`, the check of the server user and the pipe name rule
 
 ### Classes and structs usable for building command line interfaces
 

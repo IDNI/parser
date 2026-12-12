@@ -21,7 +21,12 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <aclapi.h>
 #include <sddl.h>
+#else
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
 #endif
 
 #include "utility/filesystem.h"
@@ -119,23 +124,71 @@ diagnostics::result<std::string> new_session_id(const random_source& source)
 	return res;
 }
 
+#ifndef _WIN32
+std::optional<uint64_t> peer_user(int fd) {
+#if defined(__linux__)
+	ucred cred{};
+	socklen_t len = sizeof cred;
+	// (uid_t)-1 is the uid of a socket with no peer credentials.
+	if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0
+			|| cred.uid == static_cast<uid_t>(-1))
+		return std::nullopt;
+	return static_cast<uint64_t>(cred.uid);
+#else
+	uid_t uid = 0;
+	gid_t gid = 0;
+	if (::getpeereid(fd, &uid, &gid) != 0
+			|| uid == static_cast<uid_t>(-1))
+		return std::nullopt;
+	return static_cast<uint64_t>(uid);
+#endif
+}
+#endif
+
 #ifdef _WIN32
-user_only_security::user_only_security() {
+std::vector<unsigned char> process_token_user(void* process) {
 	HANDLE token = nullptr;
-	if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
-		return;
+	if (!::OpenProcessToken(process, TOKEN_QUERY, &token)) return {};
 	DWORD len = 0;
 	::GetTokenInformation(token, TokenUser, nullptr, 0, &len);
 	std::vector<unsigned char> buf(len);
-	bool ok = len != 0 && ::GetTokenInformation(token, TokenUser,
+	const bool ok = len != 0 && ::GetTokenInformation(token, TokenUser,
 		buf.data(), len, &len);
 	::CloseHandle(token);
-	if (!ok) return;
+	if (!ok) return {};
+	return buf;
+}
+
+void* token_user_sid(const std::vector<unsigned char>& user) noexcept {
+	if (user.size() < sizeof(TOKEN_USER)) return nullptr;
+	return reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid;
+}
+
+bool object_owner_is(void* handle, void* user, bool* read_failed) noexcept {
+	if (read_failed) *read_failed = true;
+	if (!user) return false;
+	PSID owner = nullptr;
+	PSECURITY_DESCRIPTOR sd = nullptr;
+	if (::GetSecurityInfo(handle, SE_KERNEL_OBJECT,
+			OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr,
+			&sd) != ERROR_SUCCESS)
+		return false;
+	const bool same = owner && ::EqualSid(owner, user);
+	if (read_failed) *read_failed = !owner;
+	::LocalFree(sd);
+	return same;
+}
+
+user_only_security::user_only_security() {
+	const auto user = process_token_user(::GetCurrentProcess());
+	if (user.empty()) return;
 	LPWSTR sid = nullptr;
-	if (!::ConvertSidToStringSidW(
-			reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid, &sid))
+	if (!::ConvertSidToStringSidW(token_user_sid(user), &sid))
 		return;
-	std::wstring sddl = L"D:(A;;GA;;;" + std::wstring(sid) + L")";
+	// Without an owner the object takes the default owner of the token, a
+	// group for an administrator, so the user is the owner by name.
+	const std::wstring user_sid(sid);
+	std::wstring sddl = L"O:" + user_sid + L"D:(A;;GA;;;" + user_sid + L")";
 	::LocalFree(sid);
 	PSECURITY_DESCRIPTOR d = nullptr;
 	if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
