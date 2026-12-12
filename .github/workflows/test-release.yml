@@ -414,6 +414,15 @@ jobs:
           path: ccache
           key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
+      - name: Upload ccache log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ccache-log-macos-x86_64
+          path: ${{ env.CCACHE_LOGFILE }}
+          retention-days: 3
+          compression-level: 0
+
   # The darwin-arm64 environment: resolves and publishes the store and saves
   # it for the tests job below. The key names the arch, so the two macOS
   # platforms never share an entry.
@@ -587,6 +596,15 @@ jobs:
         with:
           path: ccache
           key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
+
+      - name: Upload ccache log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ccache-log-macos-arm64
+          path: ${{ env.CCACHE_LOGFILE }}
+          retention-days: 3
+          compression-level: 0
 
   # The Windows x86_64 environment: the windows-x86_64-msvc store. It resolves
   # both presets, cl.exe and clang-cl; the test matrix below needs it and
