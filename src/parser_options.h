@@ -34,6 +34,8 @@ inline const option_set& parser_option_set() {
 			"with regular-span-direct, also parse each span and compare" },
 		{ "recognize-only", "parse", false,
 			"give only whether the input parses, with no tree and no error" },
+		{ "find-error", "parse", true,
+			"look for the error of a rejected input" },
 		{ "stop-at-dead", "parse", parse_defaults().stop_at_dead,
 			"stop a failed parse at the first position where no item is "
 			"alive, so a stream keeps the rest of its input. For a stream "
