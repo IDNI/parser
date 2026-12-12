@@ -113,6 +113,40 @@ function(_tau_deps_target_is_cross_toolchain out)
 	endif()
 endfunction()
 
+# Host tgf runs on the build machine, so use native compilers and release
+# flags; target-only flags may be invalid there.
+function(_tau_deps_host_toolchain_args out)
+	string(STRIP "${CMAKE_C_FLAGS_RELEASE}" _cflags)
+	string(STRIP "${CMAKE_CXX_FLAGS_RELEASE}" _cxxflags)
+	set(_args
+		"-DTAU_DEP_CC=${TAU_HOST_C_COMPILER}"
+		"-DTAU_DEP_CXX=${TAU_HOST_CXX_COMPILER}"
+		"-DTAU_DEP_CFLAGS=${_cflags}"
+		"-DTAU_DEP_CXXFLAGS=${_cxxflags}")
+	set(${out} "${_args}" PARENT_SCOPE)
+endfunction()
+
+# Host target mapping follows the same platform rule as dep_host_target.
+function(_tau_deps_host_target out)
+	set(_t "")
+	if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+		set(_arch "arm64")
+	elseif(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+		set(_arch "x86_64")
+	else()
+		set(_arch "")
+	endif()
+	if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND _arch)
+		set(_t "linux-${_arch}")
+	elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND _arch)
+		set(_t "darwin-${_arch}")
+	elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows"
+			AND _arch STREQUAL "x86_64")
+		set(_t "windows-x86_64-mingw")
+	endif()
+	set(${out} "${_t}" PARENT_SCOPE)
+endfunction()
+
 # Resolve scripts/dep/<target>/<dep>.sh under <root>; on a miss, list the
 # targets that do provide a producer for the requested dependency.
 function(tau_deps_producer_script out root dep)
@@ -179,6 +213,23 @@ function(tau_deps_producer_command out script)
 		PARENT_SCOPE)
 endfunction()
 
+function(tau_deps_host_producer_command out script)
+	_tau_deps_require_bash()
+	_tau_deps_host_toolchain_args(_toolchain)
+	# Git Bash rewrites /D-style flag arguments and exported CFLAGS/CXXFLAGS.
+	# Exclude rewrites here too, because host producers also call nested cmake.
+	set(${out}
+		"${CMAKE_COMMAND}" -E env
+			--unset=CPPFLAGS --unset=CFLAGS --unset=CXXFLAGS --unset=LDFLAGS
+			"MSYS2_ARG_CONV_EXCL=-DTAU_DEP_CFLAGS=\;-DTAU_DEP_CXXFLAGS=\;-DCMAKE_C_FLAGS=\;-DCMAKE_CXX_FLAGS="
+			"MSYS2_ENV_CONV_EXCL=CXXFLAGS\;CFLAGS"
+			"TAU_SHARED_PREFIX=${TAU_SHARED_PREFIX_RESOLVED}"
+			"TAU_BUILD_JOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"${TAU_BASH}" "${script}" ${_toolchain}
+				"-DTAU_BUILD_JOBS=${TAU_BUILD_JOBS_RESOLVED}"
+		PARENT_SCOPE)
+endfunction()
+
 function(_tau_deps_run_producer dep producer_cmd out_var)
 	# Stream producer output live; each producer also keeps an entry log copy.
 	execute_process(
@@ -207,6 +258,12 @@ endfunction()
 
 function(tau_deps_ensure_prefix dep script out_prefix)
 	tau_deps_producer_command(_cmd "${script}")
+	_tau_deps_run_producer("${dep}" "${_cmd}" _prefix ${ARGN})
+	set(${out_prefix} "${_prefix}" PARENT_SCOPE)
+endfunction()
+
+function(tau_deps_ensure_host_prefix dep script out_prefix)
+	tau_deps_host_producer_command(_cmd "${script}")
 	_tau_deps_run_producer("${dep}" "${_cmd}" _prefix ${ARGN})
 	set(${out_prefix} "${_prefix}" PARENT_SCOPE)
 endfunction()
@@ -243,6 +300,32 @@ function(tau_deps_drop_stale_dirs prefix regex)
 			unset(${_var} CACHE)
 		endif()
 	endforeach()
+endfunction()
+
+# The given compilers win, then TAU_HOST_*_COMPILER, then clang from PATH.
+function(_tau_deps_host_compilers out_c out_cxx given_c given_cxx)
+	set(_host_c "${given_c}")
+	set(_host_cxx "${given_cxx}")
+	if(_host_c STREQUAL "")
+		set(_host_c "${TAU_HOST_C_COMPILER}")
+	endif()
+	if(_host_cxx STREQUAL "")
+		set(_host_cxx "${TAU_HOST_CXX_COMPILER}")
+	endif()
+	if(_host_c STREQUAL "")
+		find_program(_tau_deps_host_clang clang NO_CACHE)
+		set(_host_c "${_tau_deps_host_clang}")
+	endif()
+	if(_host_cxx STREQUAL "")
+		find_program(_tau_deps_host_clangxx clang++ NO_CACHE)
+		set(_host_cxx "${_tau_deps_host_clangxx}")
+	endif()
+	# a miss of find_program gives <var>-NOTFOUND, which is false
+	if(NOT _host_c OR NOT _host_cxx)
+		message(FATAL_ERROR "the native host tgf needs clang and clang++")
+	endif()
+	set(${out_c} "${_host_c}" PARENT_SCOPE)
+	set(${out_cxx} "${_host_cxx}" PARENT_SCOPE)
 endfunction()
 
 # Resolve parser-sdk with the same package-id order as its producer.
@@ -286,27 +369,9 @@ function(tau_deps_resolve_parser_sdk out_prefix)
 	tau_deps_ensure_prefix(unordered_dense "${_unordered_dense}" _unordered)
 	tau_deps_ensure_prefix(ftxui "${_ftxui}" _ftxui)
 	_tau_deps_target_is_cross_toolchain(_cross)
-	set(_host_c "${TAU_DEP_SDK_HOST_C_COMPILER}")
-	set(_host_cxx "${TAU_DEP_SDK_HOST_CXX_COMPILER}")
 	if(_cross)
-		if(_host_c STREQUAL "")
-			set(_host_c "${TAU_HOST_C_COMPILER}")
-		endif()
-		if(_host_cxx STREQUAL "")
-			set(_host_cxx "${TAU_HOST_CXX_COMPILER}")
-		endif()
-		if(_host_c STREQUAL "")
-			find_program(_tau_deps_host_clang clang NO_CACHE)
-			set(_host_c "${_tau_deps_host_clang}")
-		endif()
-		if(_host_cxx STREQUAL "")
-			find_program(_tau_deps_host_clangxx clang++ NO_CACHE)
-			set(_host_cxx "${_tau_deps_host_clangxx}")
-		endif()
-		# a miss of find_program gives <var>-NOTFOUND, which is false
-		if(NOT _host_c OR NOT _host_cxx)
-			message(FATAL_ERROR "the native host tgf needs clang and clang++")
-		endif()
+		_tau_deps_host_compilers(_host_c _host_cxx
+			"${TAU_DEP_SDK_HOST_C_COMPILER}" "${TAU_DEP_SDK_HOST_CXX_COMPILER}")
 	endif()
 	set(_parser_args
 		"-DTAU_PARSER_PACKAGE=sdk"
@@ -329,4 +394,59 @@ function(tau_deps_resolve_parser_sdk out_prefix)
 	if(TAU_DEP_SDK_OUT_FTXUI_PREFIX)
 		set(${TAU_DEP_SDK_OUT_FTXUI_PREFIX} "${_ftxui}" PARENT_SCOPE)
 	endif()
+endfunction()
+
+# A cross build generates parsers at build time and cannot run its own tgf,
+# so it takes the tgf package of the host. A native build runs the tgf
+# package of its own target.
+function(tau_deps_resolve_host_tgf out_executable)
+	set(_one_value
+		PARSER_DIR
+		UNICODE_VERSION
+		HOST_C_COMPILER
+		HOST_CXX_COMPILER)
+	cmake_parse_arguments(TAU_DEP_TGF "" "${_one_value}" "" ${ARGN})
+	if(TAU_DEP_TGF_UNPARSED_ARGUMENTS)
+		message(FATAL_ERROR "tau_deps_resolve_host_tgf: unexpected arguments: "
+			"${TAU_DEP_TGF_UNPARSED_ARGUMENTS}")
+	endif()
+	if(TAU_DEP_TGF_PARSER_DIR)
+		set(_root "${TAU_DEP_TGF_PARSER_DIR}")
+	else()
+		get_filename_component(_root
+			"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+	endif()
+	set(_unicode "17.0.0")
+	if(TAU_DEP_TGF_UNICODE_VERSION)
+		set(_unicode "${TAU_DEP_TGF_UNICODE_VERSION}")
+	endif()
+	set(_tgf_args
+		"-DTAU_PARSER_PACKAGE=tgf"
+		"-DTAU_PARSER_UNICODE_VERSION=${_unicode}"
+		"-DTAU_PARSER_LTO=OFF")
+	_tau_deps_target_is_cross_toolchain(_cross)
+	if(_cross)
+		_tau_deps_host_target(_host)
+		if(_host STREQUAL "")
+			message(FATAL_ERROR "tau_deps_resolve_host_tgf: no store target "
+				"for the host ${CMAKE_HOST_SYSTEM_NAME} "
+				"${CMAKE_HOST_SYSTEM_PROCESSOR}")
+		endif()
+		_tau_deps_host_compilers(TAU_HOST_C_COMPILER TAU_HOST_CXX_COMPILER
+			"${TAU_DEP_TGF_HOST_C_COMPILER}" "${TAU_DEP_TGF_HOST_CXX_COMPILER}")
+		tau_deps_producer_script(_script "${_root}" parser-sdk "${_host}")
+		tau_deps_ensure_host_prefix(tgf "${_script}" _prefix ${_tgf_args})
+	else()
+		tau_deps_producer_script(_script "${_root}" parser-sdk)
+		tau_deps_ensure_prefix(tgf "${_script}" _prefix ${_tgf_args})
+	endif()
+	set(_tgf "${_prefix}/bin/tgf")
+	if(CMAKE_HOST_WIN32)
+		set(_tgf "${_tgf}.exe")
+	endif()
+	if(NOT EXISTS "${_tgf}")
+		message(FATAL_ERROR "tau_deps_resolve_host_tgf: the tgf package "
+			"'${_prefix}' has no '${_tgf}'")
+	endif()
+	set(${out_executable} "${_tgf}" PARENT_SCOPE)
 endfunction()

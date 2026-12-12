@@ -15,6 +15,7 @@
 #include "tgf/parser_gen.h"
 #include "cpp_keywords_parser.generated.h"
 #include "range_parser.generated.h"
+#include "non_ascii_parser.generated.h"
 
 using namespace std;
 using namespace idni;
@@ -64,6 +65,39 @@ set<string> enum_names(const string& header) {
 		if (f != string::npos) names.insert(item.substr(f));
 	}
 	return names;
+}
+
+// the offset of the first byte from 0x80 up, or npos
+size_t non_ascii_at(const string& s) {
+	for (size_t i = 0; i != s.size(); ++i)
+		if (static_cast<unsigned char>(s[i]) >= 0x80) return i;
+	return string::npos;
+}
+
+struct generated_files {
+	string header;
+	string source;
+};
+
+// the header and the companion source of a parser of @p tgf_src
+template <typename T>
+generated_files generate_files(const string& tgf_name, const string& tgf_src,
+	bool utf8)
+{
+	namespace fs = std::filesystem;
+	parser_gen_options gopt;
+	gopt.output_dir = fs::temp_directory_path().string() + "/";
+	gopt.output = "gen_ascii_test.generated.h";
+	gopt.name = "gen_ascii_test_parser";
+	gopt.utf8 = utf8;
+	gopt.header_only = false;
+	auto r = generate_parser_cpp_from_string<char, T>(tgf_name, tgf_src,
+		gopt);
+	REQUIRE(r.has_value());
+	REQUIRE(r->size() == 2);
+	generated_files out{ read_file((*r)[0]), read_file((*r)[1]) };
+	for (const auto& f : *r) fs::remove(f);
+	return out;
 }
 
 string shaped_tree(const string& in) {
@@ -177,6 +211,58 @@ TEST_SUITE("parser_gen: code point ranges") {
 		{
 			CAPTURE(in);
 			CHECK_FALSE(parses(in));
+		}
+	}
+}
+
+// A compiler with no charset option reads a source in its own code page.
+TEST_SUITE("parser_gen: ASCII sources") {
+
+	TEST_CASE("a --utf8 parser of terminals outside ASCII takes them") {
+		auto& p = non_ascii_parser::instance();
+		const string in = "\xC3\xA9" "\xE2\x82\xAC" "\xF0\x9F\x98\x80"
+			"\"'\\" "\x01" "\xC3\xBC";
+		CHECK(p.parse(in.data(), in.size()).found);
+		CHECK_FALSE(p.parse(in.data(), in.size() - 1).found);
+		CHECK_FALSE(p.parse(in.data() + 2, in.size() - 2).found);
+	}
+
+	TEST_CASE("the generated parser of a --utf8 fixture is ASCII") {
+		const string header = read_file(NON_ASCII_PARSER_H);
+		CHECK(non_ascii_at(header) == string::npos);
+	}
+
+	TEST_CASE("a --utf8 grammar gives ASCII escapes of its terminals") {
+		const auto f = generate_files<char32_t>(
+			"gen_ascii_\xC3\xBC.tgf",
+			"@dynamic dyn defaults \"\xC3\xA9\xE2\x82\xAC\", plain.\n"
+			"start => 'a' '\xC3\xA9' '\xE2\x82\xAC' '\xF0\x9F\x98\x80'"
+			" \"\\\"'\\\\\" '\\x01' '\\x7f' dyn.\n", true);
+		CHECK(non_ascii_at(f.header) == string::npos);
+		CHECK(non_ascii_at(f.source) == string::npos);
+		for (const string c : { "U'a'", "U'\\xE9'", "U'\\x20AC'",
+			"U'\\x1F600'", "U'\"'", "U'\\''", "U'\\\\'", "U'\\x1'",
+			"U'\x7F'" })
+		{
+			CAPTURE(c);
+			CHECK(f.header.find(c) != string::npos);
+		}
+		CHECK(f.header.find("\"\\303\\251\\342\\202\\254\"")
+			!= string::npos);
+		CHECK(f.source.find("'\\u00E9' '\\u20AC' '\\U0001F600'")
+			!= string::npos);
+		CHECK(f.header.find("a file gen_ascii_\\u00FC.tgf by")
+			!= string::npos);
+	}
+
+	TEST_CASE("a byte grammar gives an escape of each byte from 0x80 up") {
+		const auto f = generate_files<char>("gen_ascii.tgf",
+			"start => \"\xC3\xA9\" 'x'.\n", false);
+		CHECK(non_ascii_at(f.header) == string::npos);
+		CHECK(non_ascii_at(f.source) == string::npos);
+		for (const string c : { "'\\xC3'", "'\\xA9'", "'x'" }) {
+			CAPTURE(c);
+			CHECK(f.header.find(c) != string::npos);
 		}
 	}
 }

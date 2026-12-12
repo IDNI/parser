@@ -1,0 +1,4 @@
+# Terminals of 2, 3 and 4 UTF-8 bytes, and terminals that C++ escapes.
+# The generated parser is ASCII, so each compiler reads it in each code page.
+
+start => 'é' '€' '😀' "\"'\\" '\x01' "ü".
