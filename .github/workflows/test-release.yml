@@ -1159,7 +1159,6 @@ jobs:
       - name: Build wasm-deps stage
         run: |
           ./dev docker wasm-deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
-            --cache-from type=gha,scope=parser-deps \
             --cache-from type=gha,scope=parser-wasm-deps \
             ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-deps,mode=min}
 
@@ -1296,7 +1295,6 @@ jobs:
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
             --cache-from type=gha,scope=parser-wasm-browser-deps \
-            --cache-from type=gha,scope=parser-wasm-build \
             --build-context "wasm-build=${RUNNER_TEMP}/wasm-build"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
