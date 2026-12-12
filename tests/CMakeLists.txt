@@ -714,6 +714,58 @@ if(TARGET tgf AND TAU_PARSER_BASH AND NOT CMAKE_CROSSCOMPILING)
 			$<TARGET_FILE:tgf>)
 endif()
 
+# The Fresh plugin runs under node with a fake editor, so no editor UI is
+# needed. node strips the TypeScript types from 23.6 on.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN AND NOT WIN32)
+	find_program(TAU_PARSER_TEST_NODE node)
+	if(TAU_PARSER_TEST_NODE)
+		execute_process(COMMAND "${TAU_PARSER_TEST_NODE}" --version
+			OUTPUT_VARIABLE _editor_node_version
+			OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+		string(REGEX REPLACE "^v" "" _editor_node_version
+			"${_editor_node_version}")
+		if(_editor_node_version VERSION_GREATER_EQUAL 23.6)
+			add_test(NAME editors_fresh_tgf_highlight
+				COMMAND "${TAU_PARSER_TEST_NODE}"
+					"${CMAKE_CURRENT_SOURCE_DIR}/editors/fresh_tgf_highlight.mjs"
+					$<TARGET_FILE:tgf> "${PROJECT_SOURCE_DIR}")
+		endif()
+	endif()
+endif()
+
+# The Vim plugin runs in a headless Vim 9 with jobs and text properties.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN AND NOT WIN32)
+	find_program(TAU_PARSER_TEST_VIM vim)
+	if(TAU_PARSER_TEST_VIM)
+		execute_process(COMMAND "${TAU_PARSER_TEST_VIM}" -Nu NONE -i NONE -Es
+			-c "if v:version >= 900 && has('textprop') && has('job') && has('timers') | qall! | else | cquit 1 | endif"
+			RESULT_VARIABLE _editor_vim_ok OUTPUT_QUIET ERROR_QUIET
+			TIMEOUT 20)
+		if(_editor_vim_ok EQUAL 0)
+			add_test(NAME editors_vim_tgf_highlight
+				COMMAND "${TAU_PARSER_TEST_VIM}" -Nu NONE -i NONE -Es -S
+					"${CMAKE_CURRENT_SOURCE_DIR}/editors/vim_tgf_highlight.vim")
+			set_tests_properties(editors_vim_tgf_highlight PROPERTIES
+				ENVIRONMENT "TGF_HIGHLIGHT_TGF=$<TARGET_FILE:tgf>;TGF_HIGHLIGHT_ROOT=${PROJECT_SOURCE_DIR}")
+		endif()
+	endif()
+	# The Lua path needs vim.system, which Neovim 0.10 adds.
+	find_program(TAU_PARSER_TEST_NVIM nvim)
+	if(TAU_PARSER_TEST_NVIM)
+		execute_process(COMMAND "${TAU_PARSER_TEST_NVIM}" --headless --clean
+			-c "if has('nvim-0.10') | qall! | else | cquit 1 | endif"
+			RESULT_VARIABLE _editor_nvim_ok OUTPUT_QUIET ERROR_QUIET
+			TIMEOUT 20)
+		if(_editor_nvim_ok EQUAL 0)
+			add_test(NAME editors_nvim_tgf_highlight
+				COMMAND "${TAU_PARSER_TEST_NVIM}" --headless --clean -l
+					"${CMAKE_CURRENT_SOURCE_DIR}/editors/nvim_tgf_highlight.lua")
+			set_tests_properties(editors_nvim_tgf_highlight PROPERTIES
+				ENVIRONMENT "TGF_HIGHLIGHT_TGF=$<TARGET_FILE:tgf>;TGF_HIGHLIGHT_ROOT=${PROJECT_SOURCE_DIR}")
+		endif()
+	endif()
+endif()
+
 # The generated parser of a grammar with C++ keyword rule names must compile.
 if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	set(N doctest_gen_names)
