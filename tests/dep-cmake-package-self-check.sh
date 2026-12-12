@@ -308,10 +308,9 @@ fi
 
 # 18: a compiler cache and its log inside the parser tree do not move the tree
 # hash, and a source file still does.
-for fn in _dep_parser_cache_paths _dep_parser_tree_hash; do
-	eval "$(sed -n "/^${fn}() {/,/^}/p" "$PARSER_ROOT/scripts/dep/common/parser-sdk.sh")"
-	declare -F "$fn" > /dev/null || fail "18: no ${fn} in parser-sdk.sh"
-done
+declare -F _dep_parser_cache_paths > /dev/null || fail "18: no _dep_parser_cache_paths in devrc"
+eval "$(sed -n '/^_dep_parser_tree_hash() {/,/^}/p' "$PARSER_ROOT/scripts/dep/common/parser-sdk.sh")"
+declare -F _dep_parser_tree_hash > /dev/null || fail "18: no _dep_parser_tree_hash in parser-sdk.sh"
 tree="$SCRATCH/tree"
 mkdir -p "$tree/src" "$tree/ccache/a"
 printf 'int x;\n' > "$tree/src/x.cpp"
@@ -328,5 +327,33 @@ printf 'log\n' > "$tree/ccache.log"
 	|| fail "18: without CCACHE_DIR the cache files do not count"
 printf 'int y;\n' >> "$tree/src/x.cpp"
 [ "$(tree_hash)" != "$first" ] || fail "18: a source change kept the tree hash"
+
+# 19: the same for the tree hash of the wasm package. That hash uses the NUL
+# options of GNU sort, grep and xargs, so a host without them skips the case.
+if printf 'a\0' | LC_ALL=C sort -z 2> /dev/null | grep -zvE '^b$' 2> /dev/null \
+		| xargs -0 -r printf '%s' 2> /dev/null | grep -qx a; then
+	eval "$(sed -n '/^_dep_parser_wasm_tree_hash() {/,/^}/p' \
+		"$PARSER_ROOT/scripts/dep/common/parser-wasm.sh")"
+	declare -F _dep_parser_wasm_tree_hash > /dev/null \
+		|| fail "19: no _dep_parser_wasm_tree_hash in parser-wasm.sh"
+	tree="$SCRATCH/wasm-tree"
+	mkdir -p "$tree/src" "$tree/ccache/a"
+	printf 'int x;\n' > "$tree/src/x.cpp"
+	printf 'one\n' > "$tree/ccache/a/entry"
+	wasm_hash() {
+		CCACHE_DIR="$tree/ccache" CCACHE_LOGFILE="$tree/ccache.log" \
+			_dep_parser_wasm_tree_hash "$tree" 2> /dev/null
+	}
+	first="$(wasm_hash)" || fail "19: the wasm tree hash failed"
+	printf 'two\n' > "$tree/ccache/a/other"
+	printf 'log\n' > "$tree/ccache.log"
+	[ "$(wasm_hash)" = "$first" ] || fail "19: the compiler cache moved the wasm tree hash"
+	[ "$(_dep_parser_wasm_tree_hash "$tree" 2> /dev/null)" != "$first" ] \
+		|| fail "19: without CCACHE_DIR the cache files do not count"
+	printf 'int y;\n' >> "$tree/src/x.cpp"
+	[ "$(wasm_hash)" != "$first" ] || fail "19: a source change kept the wasm tree hash"
+else
+	echo "dep-cmake-package self-check: case 19 skipped: no NUL options in sort, grep or xargs"
+fi
 
 echo "dep-cmake-package self-check: passed"
