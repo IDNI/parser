@@ -8,6 +8,17 @@ if(MSVC AND TAU_PARSER_MSVC_TESTS_O1)
 	string(REPLACE "/O2" "/O1" TAU_PARSER_COMPILE_OPTIONS
 		"${TAU_PARSER_COMPILE_OPTIONS}")
 endif()
+# The CI test runs do the same on gcc, clang and em++. CMAKE_CXX_FLAGS_RELEASE
+# keeps -O3, because the store ids read it. A later -O1 wins over it.
+if(TAU_PARSER_IS_GNU_OR_CLANG AND TAU_PARSER_TESTS_O1)
+	string(REPLACE "-O3" "-O1" TAU_PARSER_COMPILE_OPTIONS
+		"${TAU_PARSER_COMPILE_OPTIONS}")
+	add_compile_options(-O1)
+	# em++ optimizes again at the link.
+	if(EMSCRIPTEN)
+		add_link_options(-O1)
+	endif()
+endif()
 
 set(TESTS
 	input
