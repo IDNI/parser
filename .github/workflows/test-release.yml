@@ -1158,23 +1158,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # The browser job copies only these two paths of wasm-build. An artifact
-      # takes no space from the layer cache and also works for a fork. The
-      # same arguments as above make the export a cache hit of this builder.
+      # wasm-handoff holds only the wasm-build paths of the browser job. An
+      # artifact also works for a fork. The same arguments as above make the
+      # export a cache hit of this builder.
       - name: Export the wasm-build handoff
         run: |
-          ./dev docker wasm-build \
+          ./dev docker wasm-handoff \
             --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
             --cache-from type=gha,scope=parser-wasm-deps \
-            --cache-from type=gha,scope=parser-wasm-build \
-            --output "type=local,dest=${RUNNER_TEMP}/wasm-build-root"
+            --cache-from type=gha,scope=parser-wasm-build
           # tar keeps the modes and the links that an artifact drops.
           tar -C "${RUNNER_TEMP}/wasm-build-root" -cf "${RUNNER_TEMP}/wasm-build.tar" \
             root/.tau/store parser-wasm-entry
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PARSER_WASM_HANDOFF_DIR: ${{ runner.temp }}/wasm-build-root
 
       - name: Upload the wasm-build handoff
         uses: actions/upload-artifact@v6
