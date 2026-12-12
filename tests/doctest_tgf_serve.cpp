@@ -562,11 +562,20 @@ TEST_SUITE("tgf serve: backpressure") {
 			c.send(R"({"cmd":"new"})");
 			REQUIRE(member(parse_line(c.read_line()), "hello")
 				!= nullptr);
-			c.send("{\"id\":1,\"cmd\":\"parse\",\"input\":\""
-				+ digits + "\"}");
-			c.send(R"({"id":2,"cmd":"end-session"})");
-			auto e = parse_line(c.read_line());
+			// One write lets the server read both lines at once, so the
+			// answer is in flight at end-session. A split read can still
+			// relay the answer first: the client then gets it before quit.
+			c.send_raw("{\"id\":1,\"cmd\":\"parse\",\"input\":\""
+				+ digits + "\"}\n" R"({"id":2,"cmd":"end-session"})"
+				"\n");
+			std::string line = c.read_line();
+			if (line.rfind("{\"id\":1,\"cmd\":\"parse\",", 0) == 0)
+				line = c.read_line();
+			auto e = parse_line(line);
 			CHECK(member(e, "cmd")->get_string() == "quit");
+			CHECK(member(e, "id")->get_number() == 2);
+			// No answer of id 1 comes after quit.
+			CHECK(c.at_eof());
 		}
 		bool ok = false;
 		for (int i = 0; i != 40 && !ok; ++i) {
