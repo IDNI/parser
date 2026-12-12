@@ -637,7 +637,8 @@ COPY --from=wasm-source /parser /parser
 # The parser-wasm store entry the wasm-build stage published, plus the wasm
 # ftxui and unordered_dense entries its id references, and the entry name the
 # producer recorded. The layer cache keeps this stage from rebuilding wasm: a
-# cache miss reruns the producer, a hit copies it.
+# cache miss reruns the producer, a hit copies it. The CI browser job gives
+# the named build context wasm-build from the handoff artifact instead.
 COPY --from=wasm-build /root/.tau/store /root/.tau/store
 COPY --from=wasm-build /parser-wasm-entry /parser-wasm-entry
 
