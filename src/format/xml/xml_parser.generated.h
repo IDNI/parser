@@ -53,7 +53,7 @@ inline std::vector<terminal_type>& terminals() {
 	U't', U'a', U'y', U'1', U'=', U'!', U'D', U'O', U'C', U'T', 
 	U'Y', U'P', U'E', U'S', U'U', U'B', U'I', U'(', U')', U'+', 
 	U',', U'/', U':', U';', U'*', U'#', U'@', U'$', U'%', U'[', 
-	U']', U'N', U'&', U'A', U'·', 
+	U']', U'N', U'&', U'A', U'\xB7', 
 };
 	return v;
 }
@@ -762,7 +762,7 @@ inline idni::prods<char_type, terminal_type>& productions() {
 	p(NT(155), (T(28)));
 //G300: name_char(155)       => '.'.
 	p(NT(155), (T(26)));
-//G301: name_char(155)       => '·'.
+//G301: name_char(155)       => '\u00B7'.
 	p(NT(155), (T(63)));
 //G302: name_char(155)       => __E_range_0300_036F(169).
 	p(NT(155), (NT(169)));

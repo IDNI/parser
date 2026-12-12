@@ -722,13 +722,23 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			--name range_parser --output-dir "${_gen_dir}"
 		DEPENDS "${_range_tgf}" tgf
 		VERBATIM)
-	add_executable(${N} "${N}.cpp" "${_gen_h}" "${_range_h}")
+	set(_non_ascii_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/non_ascii.tgf")
+	set(_non_ascii_h "${_gen_dir}/non_ascii_parser.generated.h")
+	add_custom_command(
+		OUTPUT  "${_non_ascii_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_non_ascii_tgf}" gen --utf8
+			--name non_ascii_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_non_ascii_tgf}" tgf
+		VERBATIM)
+	add_executable(${N} "${N}.cpp" "${_gen_h}" "${_range_h}"
+		"${_non_ascii_h}")
 	tauparser_setup(${N} PRIVATE "")
 	target_link_libraries(${N} PRIVATE tauparser doctest)
 	target_include_directories(${N} PRIVATE
 		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
 	target_compile_definitions(${N} PRIVATE
-		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+		NON_ASCII_PARSER_H="${_non_ascii_h}")
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
