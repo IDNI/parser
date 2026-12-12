@@ -338,9 +338,9 @@ jobs:
             -r tests/requirements.txt
           echo "$RUNNER_TEMP/tau-python/bin" >> "$GITHUB_PATH"
 
-      # An exact hit holds every package, so configure never reads the remote.
-      # GitHub can evict the entry of this run, so a miss takes an older store,
-      # and configure reads each missing package from the remote or builds it.
+      # The environment job can get another runner image version, so an exact
+      # hit can lack a package id of this image. A miss takes an older store.
+      # Configure reads each missing package from the remote or builds it.
       - name: Restore the dependency store (~/.tau/store)
         id: cache-store
         uses: actions/cache/restore@v6
@@ -383,11 +383,11 @@ jobs:
             ${{ env.CACHE_PREFIX }}
 
       - name: Install oras for the dependency store
-        if: steps.cache-store.outputs.cache-hit != 'true'
         run: ./dev dep-oras
 
+      # A failed login only makes configure build each missing package.
       - name: Log in to the dependency store
-        if: steps.cache-store.outputs.cache-hit != 'true'
+        continue-on-error: true
         env:
           STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -521,9 +521,9 @@ jobs:
             -r tests/requirements.txt
           echo "$RUNNER_TEMP/tau-python/bin" >> "$GITHUB_PATH"
 
-      # An exact hit holds every package, so configure never reads the remote.
-      # GitHub can evict the entry of this run, so a miss takes an older store,
-      # and configure reads each missing package from the remote or builds it.
+      # The environment job can get another runner image version, so an exact
+      # hit can lack a package id of this image. A miss takes an older store.
+      # Configure reads each missing package from the remote or builds it.
       - name: Restore the dependency store (~/.tau/store)
         id: cache-store
         uses: actions/cache/restore@v6
@@ -566,11 +566,11 @@ jobs:
             ${{ env.CACHE_PREFIX }}
 
       - name: Install oras for the dependency store
-        if: steps.cache-store.outputs.cache-hit != 'true'
         run: ./dev dep-oras
 
+      # A failed login only makes configure build each missing package.
       - name: Log in to the dependency store
-        if: steps.cache-store.outputs.cache-hit != 'true'
+        continue-on-error: true
         env:
           STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -781,7 +781,9 @@ jobs:
       - name: Install oras for the dependency store
         run: ./dev dep-oras
 
+      # A failed login only makes configure build each missing package.
       - name: Log in to the dependency store
+        continue-on-error: true
         env:
           STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -1000,7 +1002,9 @@ jobs:
       - name: Install oras for the dependency store
         run: ./dev dep-oras
 
+      # A failed login only makes configure build each missing package.
       - name: Log in to the dependency store
+        continue-on-error: true
         env:
           STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
