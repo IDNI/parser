@@ -1951,6 +1951,10 @@ public:
 		/// error. The result has no tree, no error and no syntax error in
 		/// its report.
 		bool recognize_only = false;
+		/// Look for the error of a rejected input. Off, a reject gives
+		/// no error and no syntax error in its report, and an accept
+		/// keeps its tree.
+		bool find_error = true;
 		/// Runtime tree path selection: build forest eagerly (forest_path) or
 		/// build binary tree directly (bintree_path, the default).
 		parse_tree_path tree_path = parse_tree_path::bintree_path;

@@ -106,6 +106,7 @@
 				"regular-span-direct",
 				"regular-span-direct-check",
 				"recognize-only",
+				"find-error",
 				"stop-at-dead",
 				"build-shaping",
 				"auto-disambiguate",
@@ -164,6 +165,7 @@
 				"regular-span-direct",
 				"regular-span-direct-check",
 				"recognize-only",
+				"find-error",
 				"stop-at-dead",
 				"build-shaping",
 				"auto-disambiguate",
@@ -235,6 +237,9 @@
 					"type": "boolean"
 				},
 				"recognize-only": {
+					"type": "boolean"
+				},
+				"find-error": {
 					"type": "boolean"
 				},
 				"stop-at-dead": {
@@ -392,6 +397,7 @@
 				"regular-span-direct",
 				"regular-span-direct-check",
 				"recognize-only",
+				"find-error",
 				"stop-at-dead",
 				"build-shaping",
 				"auto-disambiguate",

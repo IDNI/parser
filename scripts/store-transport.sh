@@ -26,8 +26,6 @@ STORE_MODULE="${SCRIPT_DIR}/../cmake/tau-store.cmake"
 [ -f "$MANIFEST_MODULE" ] || { echo "store-transport: missing ${MANIFEST_MODULE}" >&2; exit 2; }
 [ -f "$STORE_MODULE" ] || { echo "store-transport: missing ${STORE_MODULE}" >&2; exit 2; }
 
-_token() { printf '%s' "$$-$(date +%s)-${RANDOM}"; }
-
 usage() {
 	echo "usage: store-transport.sh export <store-root> <out.tar> <dep>/<id>..." >&2
 	echo "       store-transport.sh import <archive> <dest-store> [<dep>/<id>...]" >&2
@@ -177,7 +175,8 @@ import)
 	for entry in ${expected[@]+"${expected[@]}"}; do
 		dep="${entry%%/*}"; id="${entry##*/}"
 		dep_dir="${dest_store}/store/${dep}"
-		staging="${dep_dir}/${id}.staging-$(_token)"
+		staging="$(dep_build_staging "$dest_store" "$dep" "$id")" || exit 1
+		rm -rf "$staging"
 		mkdir -p "$dep_dir" || exit 1
 		mv "${extract}/${entry}" "$staging" || {
 			echo "store-transport: cannot stage '${entry}'" >&2; rm -rf "$staging"; exit 1; }

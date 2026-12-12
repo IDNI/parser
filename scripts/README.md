@@ -254,6 +254,54 @@ The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
 On wasm32-emscripten, the net library of the SDK is the browser WebSocket
 client. A local socket target or a TCP target gives `unsupported_operation`.
 
+### Producer claim of `dep_ensure`
+
+`dep_ensure` in `devrc` builds a missing store entry. Two runs must not build
+the same entry at the same time. Thus a producer makes the claim folder
+`<prefix>/store/<dep>/<id>.claim` before it builds. A second run waits for that claim.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TAU_DEP_CLAIM_TIMEOUT` | 300 | The seconds that a run waits for the claim of another run. |
+| `TAU_DEP_CLAIM_STALE` | 21600 | The age in seconds after which a claim of another host is stale. |
+
+A value that is not a number gives the default. A GitHub job runs 6 hours at
+most, so no live claim of a CI run is older than the default of
+`TAU_DEP_CLAIM_STALE`.
+
+The claim folder holds the file `owner`. Line 1 holds the host name and the
+pid of the producer. Line 2 holds the start time of the claim. The age of a
+claim starts at that time. With no line 2, the age starts at the time of the
+owner file. With no owner file, the age starts at the time of the claim folder.
+A waiting run reads the owner file and applies these rules:
+
+- A claim of a live process of this host blocks.
+- A claim of a dead process of this host is removed at once.
+- A claim of another host blocks until it is older than
+  `TAU_DEP_CLAIM_STALE`. Then the run removes it and prints:
+  `dep_ensure: removed the stale producer claim <claim> of <host> <pid>, age <n>s, limit <n>s`
+- A claim with no owner file yet counts as a claim of an unknown host.
+- When the producer publishes the entry during the wait, the run uses it.
+
+The run prints a note when the wait starts, and again each 30 seconds.
+
+The claim folder must support hard links, because the owner file is a hard
+link to a temporary file. When the link fails, the run stops with this error:
+
+    dep_ensure: the claim folder <claim> does not support hard links, or the link failed: <text>
+
+A full disk or a quota also makes the link fail. When the run cannot write
+the temporary owner file, it stops with this error:
+
+    dep_ensure: cannot write the claim owner file for <claim>
+
+When another run took the new claim folder before the owner write, the run
+does not stop. It prints a note and waits again.
+
+When the wait passes `TAU_DEP_CLAIM_TIMEOUT`, the run stops with this error:
+
+    dep_ensure: timed out after <n>s waiting for the producer claim <claim>; if that claim is stale, remove it with: rm -r <claim>
+
 ### CMake consumers of parser-sdk
 
 A CMake consumer can resolve the SDK package through the parser driver:
