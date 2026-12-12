@@ -210,6 +210,13 @@ stays the same. `ON` in a native build is a configure error.
 test programs with `/O1` in place of `/O2`. The library and
 `bench_enhancements` keep `/O2`. Another compiler ignores the option.
 
+`TAU_PARSER_TESTS_O1` (default `OFF`, gcc, clang and em++ only) builds the
+test programs of `tests/` with `-O1` in place of `-O3`. With em++, the test
+programs also link with `-O1`. The libraries, the programs that ship and
+`bench_enhancements` keep `-O3`. The CI test runs set it `ON` in
+`.github/workflows/test-release.yml` and in the test stages of the
+`Dockerfile`. A local build keeps `OFF`. cl and clang-cl ignore the option.
+
 `TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
 benchmark with the tests. No test runs it. The `-ci-tests` presets set it
 `OFF`.

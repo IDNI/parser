@@ -235,7 +235,7 @@ RUN --mount=type=cache,target=/root/.ccache,sharing=locked \
 	if [ "$TESTS" = "yes" ]; then \
 	scripts/with-gh-token ./dev preset ${BUILD_PRESET}-tests run -DTAU_BUILD_JOBS=${BUILD_JOBS} \
 		-DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_BUILD_SERVE=ON \
-		-DTAU_PARSER_TEST_PYTHON_REQUIRED=ON \
+		-DTAU_PARSER_TEST_PYTHON_REQUIRED=ON -DTAU_PARSER_TESTS_O1=ON \
 		|| exit 1; \
 fi
 
@@ -495,7 +495,7 @@ RUN --mount=type=secret,id=gh_token \
 	echo "(BUILD) -- Building the wasm artifacts" && \
 	scripts/with-gh-token ./dev preset release-wasm-tests --keep-cache \
 		-DTAU_BUILD_JOBS=${BUILD_JOBS} -DTAU_PARSER_DEPS_FROM_STORE=ON \
-		-DTAU_PARSER_BUILD_BROWSER_PAGE=ON
+		-DTAU_PARSER_BUILD_BROWSER_PAGE=ON -DTAU_PARSER_TESTS_O1=ON
 
 RUN --mount=type=secret,id=gh_token \
 	set -e; \
@@ -538,7 +538,7 @@ RUN --mount=type=secret,id=gh_token \
 	echo "(BUILD) -- Running the wasm node tests with threads" && \
 	scripts/with-gh-token ./dev preset release-wasm-tests-pthreads \
 		--keep-cache -DTAU_BUILD_JOBS=${BUILD_JOBS} \
-		-DTAU_PARSER_DEPS_FROM_STORE=ON && \
+		-DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TESTS_O1=ON && \
 	ctest --preset release-wasm-tests-pthreads -j ${BUILD_JOBS} \
 		--output-on-failure
 
