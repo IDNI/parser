@@ -517,6 +517,13 @@ foreach(X IN LISTS DOCTESTS)
 	if(${N} STREQUAL "doctest_measure")
 		set_tests_properties(${N} PROPERTIES TIMEOUT 120)
 	endif()
+	# A fresh build folder has no cost data, so ctest starts the slow tests
+	# first only with a COST. Each COST is its seconds on the slowest CI runner.
+	if(${N} STREQUAL "doctest_negation_prefix")
+		set_tests_properties(${N} PROPERTIES COST 123)
+	elseif(${N} STREQUAL "doctest_parser")
+		set_tests_properties(${N} PROPERTIES COST 98)
+	endif()
 	# a hang runs into the limit of the CI job, which ends it with no output
 	if(${N} STREQUAL "doctest_memory_map")
 		set_tests_properties(${N} PROPERTIES TIMEOUT 120)
@@ -1121,6 +1128,8 @@ add_test(NAME examples_cache_keep
 		-DCXX=${CMAKE_CXX_COMPILER}
 		-DCC=${CMAKE_C_COMPILER}
 		-P ${CMAKE_CURRENT_SOURCE_DIR}/examples-cache-self-check.cmake)
+# COST: the seconds on the slowest CI runner, as for the doctests above.
+set_tests_properties(examples_cache_keep PROPERTIES COST 168)
 
 # LOCAL store primitive: another pure, hermetic self-check with the same
 # build-local temp dir.
@@ -1248,6 +1257,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
+	set_tests_properties(sdk_consumer_no_net PROPERTIES COST 330)
 	add_test(NAME version_license_stale
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1321,7 +1331,8 @@ if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 	set_tests_properties(sdk_consumer_wasm_net PROPERTIES
-		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped")
+		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped"
+		COST 149)
 	tau_set_subproject_tests(sdk_consumer_wasm_net)
 endif()
 
@@ -1332,6 +1343,7 @@ if(TAU_TEST_BASH)
 	add_test(NAME tau_dep_ensure
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/tau-dep-ensure-self-check.sh")
+	set_tests_properties(tau_dep_ensure PROPERTIES COST 225)
 	# A cached store prefix follows the store id of its recipe, with a stub
 	# recipe and a build-local store.
 	add_test(NAME store_prefix_identity
@@ -1356,6 +1368,7 @@ if(TAU_TEST_BASH)
 	add_test(NAME tau_store_identity
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/store-identity-self-check.sh")
+	set_tests_properties(tau_store_identity PROPERTIES COST 150)
 	add_test(NAME audit_store_paths
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/audit-store-paths-self-check.sh")
@@ -1384,7 +1397,8 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/dep-cmake-package-self-check.sh")
 	set_tests_properties(dep_cmake_package PROPERTIES
-		SKIP_REGULAR_EXPRESSION "dep-cmake-package self-check: skipped")
+		SKIP_REGULAR_EXPRESSION "dep-cmake-package self-check: skipped"
+		COST 184)
 endif()
 
 if(TAU_PARSER_BUILD_NET)
