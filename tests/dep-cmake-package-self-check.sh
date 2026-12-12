@@ -306,4 +306,27 @@ if [ -n "$CXX_PATH" ]; then
 		|| fail "17: a change of the C compiler kept the id of a c cxx recipe"
 fi
 
+# 18: a compiler cache and its log inside the parser tree do not move the tree
+# hash, and a source file still does.
+for fn in _dep_parser_cache_paths _dep_parser_tree_hash; do
+	eval "$(sed -n "/^${fn}() {/,/^}/p" "$PARSER_ROOT/scripts/dep/common/parser-sdk.sh")"
+	declare -F "$fn" > /dev/null || fail "18: no ${fn} in parser-sdk.sh"
+done
+tree="$SCRATCH/tree"
+mkdir -p "$tree/src" "$tree/ccache/a"
+printf 'int x;\n' > "$tree/src/x.cpp"
+printf 'one\n' > "$tree/ccache/a/entry"
+tree_hash() {
+	CCACHE_DIR="$tree/ccache" CCACHE_LOGFILE="$tree/ccache.log" \
+		_dep_parser_tree_hash "$tree" 2> /dev/null
+}
+first="$(tree_hash)" || fail "18: the tree hash failed"
+printf 'two\n' > "$tree/ccache/a/other"
+printf 'log\n' > "$tree/ccache.log"
+[ "$(tree_hash)" = "$first" ] || fail "18: the compiler cache moved the tree hash"
+[ "$(_dep_parser_tree_hash "$tree" 2> /dev/null)" != "$first" ] \
+	|| fail "18: without CCACHE_DIR the cache files do not count"
+printf 'int y;\n' >> "$tree/src/x.cpp"
+[ "$(tree_hash)" != "$first" ] || fail "18: a source change kept the tree hash"
+
 echo "dep-cmake-package self-check: passed"
