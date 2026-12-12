@@ -12,7 +12,6 @@ DEP_RECIPE_COMMON="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${B
 DEP_RECIPE_LICENSES="$(dirname "$DEP_RECIPE_COMMON")/parser-licenses.sh"
 source "$DEP_RECIPE_LICENSES"
 PARSER_SOURCE_DEFAULT="${DEV_ROOT}"
-PARSER_CXX_STANDARD=17
 
 # SHA-256 over the content of every file in the parser tree, in sorted order.
 # The skip set matches .dockerignore plus the stale build outputs doctest.h and
@@ -294,6 +293,16 @@ else
 	PARSER_LTO_FAT_EFFECTIVE=OFF
 fi
 PARSER_SOURCE="$(cd "$PARSER_SOURCE" && pwd)"
+# The compile feature of target_setup sets the standard of each parser target,
+# so the identity and the configure read the standard there.
+PARSER_CXX_STANDARD="$(sed -n 's/^[[:space:]]*target_compile_features(.*cxx_std_\([0-9][0-9]*\)).*$/\1/p' \
+	"$PARSER_SOURCE/cmake/target_setup.cmake")"
+case "$PARSER_CXX_STANDARD" in
+	''|*[!0-9]*)
+		echo "dep-parser-sdk: ${PARSER_SOURCE}/cmake/target_setup.cmake has no single cxx_std_<n> compile feature" >&2
+		exit 1
+		;;
+esac
 
 # Test for .git itself: a tree that is not its own work tree must not record
 # the HEAD of a parent repository.
