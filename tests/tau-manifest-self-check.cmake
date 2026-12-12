@@ -342,6 +342,28 @@ if(UNIX)
 	endforeach()
 	file(WRITE "${_pkg}/include/x.h" "header")
 
+	# --- a mode that is not octal --------------------------------------------
+	# A fake GNU stat prints a quote in the mode. The scan must stop before
+	# the quote reaches the JSON text.
+	set(_fake_bin "${_root}/fake-stat-bin")
+	file(MAKE_DIRECTORY "${_fake_bin}")
+	file(WRITE "${_fake_bin}/stat"
+		"#!/bin/sh\n"
+		"shift 2\n"
+		"for p in \"$@\"; do printf '6\"4 %s\\n' \"$p\"; done\n")
+	file(CHMOD "${_fake_bin}/stat" PERMISSIONS OWNER_READ OWNER_WRITE
+		OWNER_EXECUTE)
+	execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+			"PATH=${_fake_bin}:$ENV{PATH}"
+			"${CMAKE_COMMAND}" -P "${_map_child}" "${_pkg}"
+		RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+	# CMake wraps a long error message at word boundaries.
+	string(REGEX REPLACE "[ \n]+" " " _err_line "${_err}")
+	if(_rc EQUAL 0 OR NOT _err_line MATCHES
+			"tau-manifest: stat gave the mode '6\"4' for '[^']*/\\.hidden', which is not octal")
+		tau_fail("a mode that is not octal: rc=${_rc} ${_err}")
+	endif()
+
 	# --- identity recomputation ----------------------------------------------
 	# a write whose id does not match its fields is rejected
 	set(_mw_child "${_root}/mismatch-write.cmake")
