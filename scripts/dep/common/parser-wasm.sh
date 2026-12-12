@@ -28,9 +28,15 @@ DEP_RECIPE_COMMON="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${B
 # Content hash of the parser tree. The skip set matches .dockerignore plus the
 # stale build outputs doctest.h and version_license.h in the source tree, so
 # the hash covers the source and stays deterministic without a .git dir.
+# CCACHE_DIR and CCACHE_LOGFILE inside the tree change with each compile, so
+# they stay out too.
 _dep_parser_wasm_tree_hash() {
-	local src="$1" value digest
+	local src="$1" value digest path
 	local exclude='^\./(scripts/(dep/[^/]+/parser-wasm\.sh|devrc|dep-build)|cmake/(tau-manifest\.cmake|tau-store\.cmake))$'
+	local cache_prune=()
+	while IFS= read -r path; do
+		cache_prune+=(-o -path "$path")
+	done < <(_dep_parser_cache_paths "$src")
 	if command -v sha256sum > /dev/null 2>&1; then
 		digest="sha256sum"
 	else
@@ -39,7 +45,8 @@ _dep_parser_wasm_tree_hash() {
 	value="$(cd "$src" && find . \
 		\( -name .git -o -name .local -o -name .claude -o -name node_modules \
 			-o -name __pycache__ -o -name tau-lang -o -name build -o -name 'build-*' \
-			-o -name doctest.h -o -name version_license.h -o -name '.*_history' \) -prune -o \
+			-o -name doctest.h -o -name version_license.h -o -name '.*_history' \
+			${cache_prune[@]+"${cache_prune[@]}"} \) -prune -o \
 		-type f -print0 \
 		| LC_ALL=C sort -z \
 		| grep -zvE "$exclude" \
