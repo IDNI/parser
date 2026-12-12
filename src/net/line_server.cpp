@@ -103,6 +103,10 @@ constexpr size_t answer_write_step = 64 * 1024;
 // A lingering connection or upgrade counts toward no other limit, so this
 // bound keeps a flood of silent refused clients from holding a socket each.
 constexpr size_t max_lingering = 64;
+#if defined(_WIN32) && defined(TAU_LINE_SERVER_TEST_FAULTS)
+// Only the test build defines this fault point. Zero keeps linger_time.
+std::atomic<size_t> test_linger_ms{ 0 };
+#endif
 
 #ifdef _WIN32
 using conn_socket = std::variant<tcp::socket, ba::windows::stream_handle,
@@ -909,8 +913,16 @@ void server_connection::close() {
 		} else {
 #ifdef _WIN32
 			if constexpr (std::is_same_v<socket_t,
-					ba::windows::stream_handle>)
+					ba::windows::stream_handle>) {
+				// A disconnect drops the answer that the client did not read,
+				// so the pipe waits for the end of the client first.
+				if (close_when_drained && !srv->stopping
+						&& srv->linger_room()) {
+					lingering = true;
+					return;
+				}
 				if (srv->keep_pipe(s)) return;
+			}
 #endif
 			if constexpr (requires {
 					s.shutdown(socket_t::shutdown_both, ec); }) {
@@ -939,7 +951,12 @@ void server_connection::close() {
 void server_connection::start_linger() {
 	auto self = shared_from_this();
 	srv->lingering.insert(self);
-	write_timer.expires_after(linger_time);
+	std::chrono::milliseconds wait = linger_time;
+#if defined(_WIN32) && defined(TAU_LINE_SERVER_TEST_FAULTS)
+	if (const size_t ms = test_linger_ms.load(); ms != 0)
+		wait = std::chrono::milliseconds(ms);
+#endif
+	write_timer.expires_after(wait);
 	write_timer.async_wait([self](error_code ec) {
 		if (!ec) self->end_linger();
 	});
@@ -975,8 +992,14 @@ void server_connection::end_linger() {
 	if (!lingering) return;
 	lingering = false;
 	write_timer.cancel();
-	std::visit([](auto& s) {
-		if constexpr (!is_ws_v<std::decay_t<decltype(s)>>) {
+	std::visit([&](auto& s) {
+		using socket_t = std::decay_t<decltype(s)>;
+		if constexpr (!is_ws_v<socket_t>) {
+#ifdef _WIN32
+			if constexpr (std::is_same_v<socket_t,
+					ba::windows::stream_handle>)
+				if (srv->keep_pipe(s)) return;
+#endif
 			error_code ec;
 			beast::get_lowest_layer(s).close(ec);
 		}
@@ -2267,6 +2290,8 @@ void line_server_test_fail_pipe_creates(size_t n) {
 	std::lock_guard lock(running_mutex);
 	if (line_server* s = running.load()) s->test_failed_pipe_creates = n;
 }
+
+void line_server_test_linger_ms(size_t ms) { test_linger_ms = ms; }
 #endif
 
 void line_server_stop() {
