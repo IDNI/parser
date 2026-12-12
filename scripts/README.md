@@ -210,6 +210,13 @@ stays the same. `ON` in a native build is a configure error.
 test programs with `/O1` in place of `/O2`. The library and
 `bench_enhancements` keep `/O2`. Another compiler ignores the option.
 
+`TAU_PARSER_TESTS_O1` (default `OFF`, gcc, clang and em++ only) builds the
+test programs of `tests/` with `-O1` in place of `-O3`. With em++, the test
+programs also link with `-O1`. The libraries, the programs that ship and
+`bench_enhancements` keep `-O3`. The CI test runs set it `ON` in
+`.github/workflows/test-release.yml` and in the test stages of the
+`Dockerfile`. A local build keeps `OFF`. cl and clang-cl ignore the option.
+
 `TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
 benchmark with the tests. No test runs it. The `-ci-tests` presets set it
 `OFF`.
@@ -300,9 +307,12 @@ prefix.
 
 - A hit checks each file of the entry against its manifest, and it never calls
   the producer.
-- In the mode `producer`, a miss builds into a new staging entry beside the
-  entry. Then `dep_ensure` writes the manifest of the full tree and publishes
-  the entry in one step.
+- In the mode `producer`, a miss builds into the staging entry
+  `<id>.staging-claimed` beside the entry. Then `dep_ensure` writes the
+  manifest of the full tree and publishes the entry in one step. Only the
+  holder of the claim of the id uses this path, and the build starts with an
+  empty folder. The path is the same for each build of the id, so the
+  compile commands are equal and the compiler cache can hit.
 - A partial or corrupt entry, or a file with a wrong digest, is an error.
   `dep_ensure` never builds such an entry again.
 
@@ -578,7 +588,9 @@ objects.
 The source is the local parser tree. So the identity records the source
 commit and a content hash of the tree. Changes that are not committed go into
 the tree hash. The recipe does not read the Tau commit, the Tau tree or
-`TAU_BAS`.
+`TAU_BAS`. The tree hash does not include the `CCACHE_DIR` folder and the
+`CCACHE_LOGFILE` file when they are in the tree, because each compile
+changes them.
 
 ## doctest
 

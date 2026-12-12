@@ -15,8 +15,9 @@ permissions:
 
 env:
   TAU_STORE_REMOTE: ghcr.io/${{ github.repository }}
-  # Only a push to master writes the buildkit cache. Each other run reads it,
-  # so its large layers do not push the store caches out of the cache space.
+  # Only a push to master writes the large parser build layers. Each other run
+  # reads them, so they do not push the store caches out of the cache space.
+  # The tool layer jobs use BUILDKIT_TOOL_CACHE_TO instead.
   BUILDKIT_CACHE_TO: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'on' || '' }}
 
 concurrency:
@@ -79,6 +80,9 @@ jobs:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
       TAU_STORE_PUBLISH: ${{ needs.guard.outputs.allowed == 'true' && 'ON' || 'OFF' }}
+      # A trusted push on any branch refreshes the small tool layers, so a
+      # feature branch does not wait for master to fill an evicted scope.
+      BUILDKIT_TOOL_CACHE_TO: ${{ (needs.guard.outputs.allowed == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && 'on' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -93,14 +97,14 @@ jobs:
         run: |
           ./dev docker base --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-base \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-base,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-base,mode=min}
 
       - name: Build deps stage
         run: |
           ./dev docker deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-base \
             --cache-from type=gha,scope=parser-deps \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-deps,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-deps,mode=min}
 
       - name: Resolve and publish the store packages
         run: |
@@ -186,6 +190,8 @@ jobs:
       # ubuntu-24.04-arm runners are 4-core
       BUILD_JOBS: 4
       TAU_STORE_PUBLISH: ${{ needs.guard.outputs.allowed == 'true' && 'ON' || 'OFF' }}
+      # The same tool layer switch as the Linux x86_64 environment job.
+      BUILDKIT_TOOL_CACHE_TO: ${{ (needs.guard.outputs.allowed == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && 'on' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -199,7 +205,7 @@ jobs:
         run: |
           ./dev docker deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-linux-arm64-deps \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-linux-arm64-deps,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-linux-arm64-deps,mode=min}
 
       - name: Resolve and publish the store packages
         run: |
@@ -338,9 +344,9 @@ jobs:
             -r tests/requirements.txt
           echo "$RUNNER_TEMP/tau-python/bin" >> "$GITHUB_PATH"
 
-      # An exact hit holds every package, so configure never reads the remote.
-      # GitHub can evict the entry of this run, so a miss takes an older store,
-      # and configure reads each missing package from the remote or builds it.
+      # The environment job can get another runner image version, so an exact
+      # hit can lack a package id of this image. A miss takes an older store.
+      # Configure reads each missing package from the remote or builds it.
       - name: Restore the dependency store (~/.tau/store)
         id: cache-store
         uses: actions/cache/restore@v6
@@ -383,11 +389,11 @@ jobs:
             ${{ env.CACHE_PREFIX }}
 
       - name: Install oras for the dependency store
-        if: steps.cache-store.outputs.cache-hit != 'true'
         run: ./dev dep-oras
 
+      # A failed login only makes configure build each missing package.
       - name: Log in to the dependency store
-        if: steps.cache-store.outputs.cache-hit != 'true'
+        continue-on-error: true
         env:
           STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -398,7 +404,8 @@ jobs:
       - name: Build and test
         run: |
           ./dev preset release-all-ci-tests run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
-            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON
+            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON \
+            -DTAU_PARSER_TESTS_O1=ON
 
       # The slowest steps and the ccache counts show what makes the build
       # long, also after a failure.
@@ -413,6 +420,24 @@ jobs:
         with:
           path: ccache
           key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
+
+      # The store now also holds the package ids of this runner image. The
+      # restore prefix finds this key, so the next run reads them from cache.
+      - name: Save the dependency store (~/.tau/store)
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.tau/store
+          key: parser-store-macos-x86_64-tests-${{ github.sha }}
+
+      - name: Upload ccache log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ccache-log-macos-x86_64
+          path: ${{ env.CCACHE_LOGFILE }}
+          retention-days: 3
+          compression-level: 0
 
   # The darwin-arm64 environment: resolves and publishes the store and saves
   # it for the tests job below. The key names the arch, so the two macOS
@@ -512,9 +537,9 @@ jobs:
             -r tests/requirements.txt
           echo "$RUNNER_TEMP/tau-python/bin" >> "$GITHUB_PATH"
 
-      # An exact hit holds every package, so configure never reads the remote.
-      # GitHub can evict the entry of this run, so a miss takes an older store,
-      # and configure reads each missing package from the remote or builds it.
+      # The environment job can get another runner image version, so an exact
+      # hit can lack a package id of this image. A miss takes an older store.
+      # Configure reads each missing package from the remote or builds it.
       - name: Restore the dependency store (~/.tau/store)
         id: cache-store
         uses: actions/cache/restore@v6
@@ -557,11 +582,11 @@ jobs:
             ${{ env.CACHE_PREFIX }}
 
       - name: Install oras for the dependency store
-        if: steps.cache-store.outputs.cache-hit != 'true'
         run: ./dev dep-oras
 
+      # A failed login only makes configure build each missing package.
       - name: Log in to the dependency store
-        if: steps.cache-store.outputs.cache-hit != 'true'
+        continue-on-error: true
         env:
           STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -572,7 +597,8 @@ jobs:
       - name: Build and test
         run: |
           ./dev preset release-all-ci-tests run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
-            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON
+            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON \
+            -DTAU_PARSER_TESTS_O1=ON
 
       # The slowest steps and the ccache counts show what makes the build
       # long, also after a failure.
@@ -587,6 +613,24 @@ jobs:
         with:
           path: ccache
           key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
+
+      # The store now also holds the package ids of this runner image. The
+      # restore prefix finds this key, so the next run reads them from cache.
+      - name: Save the dependency store (~/.tau/store)
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.tau/store
+          key: parser-store-macos-arm64-tests-${{ github.sha }}
+
+      - name: Upload ccache log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ccache-log-macos-arm64
+          path: ${{ env.CCACHE_LOGFILE }}
+          retention-days: 3
+          compression-level: 0
 
   # The Windows x86_64 environment: the windows-x86_64-msvc store. It resolves
   # both presets, cl.exe and clang-cl; the test matrix below needs it and
@@ -763,7 +807,9 @@ jobs:
       - name: Install oras for the dependency store
         run: ./dev dep-oras
 
+      # A failed login only makes configure build each missing package.
       - name: Log in to the dependency store
+        continue-on-error: true
         env:
           STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -982,7 +1028,9 @@ jobs:
       - name: Install oras for the dependency store
         run: ./dev dep-oras
 
+      # A failed login only makes configure build each missing package.
       - name: Log in to the dependency store
+        continue-on-error: true
         env:
           STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -1029,12 +1077,14 @@ jobs:
   # Change the scope to force a rebuild.
   wasm-deps:
     name: WebAssembly · environment
-    needs: linux-resolve
+    needs: [guard, linux-resolve]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
+      # The same tool layer switch as the Linux x86_64 environment job.
+      BUILDKIT_TOOL_CACHE_TO: ${{ (needs.guard.outputs.allowed == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && 'on' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1050,14 +1100,14 @@ jobs:
           ./dev docker wasm-deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-deps \
             --cache-from type=gha,scope=parser-wasm-deps \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-deps,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-deps,mode=min}
 
       - name: Build wasm-browser-deps stage
         run: |
           ./dev docker wasm-browser-deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-wasm-deps \
             --cache-from type=gha,scope=parser-wasm-browser-deps \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-browser-deps,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-browser-deps,mode=min}
 
   # The wasm32-emscripten resolver: the wasm-publish stage it drives publishes
   # FTXUI, unordered_dense and doctest. parser-wasm is produced after that
@@ -1071,6 +1121,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # A rerun of the browser job alone keeps the attempt of this job, so the
+    # browser job reads the artifact name from here.
+    outputs:
+      wasm-build-artifact: parser-wasm-build-${{ github.run_attempt }}
     env:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
@@ -1106,6 +1160,32 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # wasm-handoff holds only the wasm-build paths of the browser job. An
+      # artifact also works for a fork. The same arguments as above make the
+      # export a cache hit of this builder.
+      - name: Export the wasm-build handoff
+        run: |
+          ./dev docker wasm-handoff \
+            --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
+            --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
+            --secret id=gh_token,env=GH_TOKEN \
+            --cache-from type=gha,scope=parser-wasm-deps \
+            --cache-from type=gha,scope=parser-wasm-build
+          # tar keeps the modes and the links that an artifact drops.
+          tar -C "${RUNNER_TEMP}/wasm-build-root" -cf "${RUNNER_TEMP}/wasm-build.tar" \
+            root/.tau/store parser-wasm-entry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PARSER_WASM_HANDOFF_DIR: ${{ runner.temp }}/wasm-build-root
+
+      - name: Upload the wasm-build handoff
+        uses: actions/upload-artifact@v6
+        with:
+          name: parser-wasm-build-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wasm-build.tar
+          retention-days: 1
+          if-no-files-found: error
+
   # The native tgf configure of the browser gate reads the linux-x86_64
   # packages of the Linux x86_64 environment, so it waits for that job, not
   # for the Linux x86_64 test job.
@@ -1125,6 +1205,28 @@ jobs:
 
       - uses: crazy-max/ghaction-github-runtime@v4
 
+      # A missing artifact fails here. A silent wasm rebuild would hide a broken
+      # handoff and cost the time budget of the job.
+      - name: Download the wasm-build handoff
+        id: handoff
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.wasm-node.outputs.wasm-build-artifact }}
+          path: ${{ runner.temp }}
+
+      - name: Explain a missing wasm-build handoff
+        if: failure() && steps.handoff.outcome == 'failure'
+        run: |
+          echo "::error::The artifact ${{ needs.wasm-node.outputs.wasm-build-artifact }} is missing or expired. Run all jobs of the workflow again."
+          exit 1
+
+      - name: Unpack the wasm-build handoff
+        run: |
+          mkdir -p "${RUNNER_TEMP}/wasm-build"
+          tar -C "${RUNNER_TEMP}/wasm-build" -xf "${RUNNER_TEMP}/wasm-build.tar"
+
+      # The named context replaces the stage wasm-build, so its COPY lines read
+      # the handoff and the wasm build does not run again.
       - name: Build and test
         run: |
           ./dev docker wasm-browser \
@@ -1132,6 +1234,7 @@ jobs:
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
             --cache-from type=gha,scope=parser-wasm-browser-deps \
-            --cache-from type=gha,scope=parser-wasm-build
+            --cache-from type=gha,scope=parser-wasm-build \
+            --build-context "wasm-build=${RUNNER_TEMP}/wasm-build"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

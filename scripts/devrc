@@ -646,6 +646,26 @@ dep_common_fields() {
 		"provenance.store_writer_hash=${store_hash}"
 }
 
+# Print "./<path>" for each of CCACHE_DIR and CCACHE_LOGFILE that is inside
+# <src>. The log file can be absent. cd and pwd give the Git Bash form
+# of a Windows path.
+_dep_parser_cache_paths() {
+	local src path dir
+	src="$(cd "$1" && pwd)" || return 0
+	for path in "${CCACHE_DIR:-}" "${CCACHE_LOGFILE:-}"; do
+		[ -n "$path" ] || continue
+		if [ -d "$path" ]; then
+			dir="$(cd "$path" && pwd)" || continue
+		else
+			dir="$(cd "$(dirname "$path")" 2> /dev/null && pwd)" || continue
+			dir="${dir}/$(basename "$path")"
+		fi
+		case "$dir" in
+			"$src"/*) printf '%s\n' "./${dir#"$src"/}" ;;
+		esac
+	done
+}
+
 # Host identity lines for producers that record the build machine.
 dep_common_host_fields() {
 	printf '%s\n' \
@@ -1355,8 +1375,12 @@ EOF
 		_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 		return 0
 	fi
-	if ! _tau_dep_ensure_staging="$(dep_build_staging \
-			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id")"; then
+	# The claim keeps each other producer of this id out, so the staging path
+	# can be fixed for the id. Then two builds of one id give equal compile
+	# commands, and the compiler cache hits.
+	if ! _tau_dep_ensure_staging="$(cmake -P "$_tau_dep_ensure_store_cmake" staging \
+			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id" \
+			claimed)"; then
 		echo "dep_ensure: cannot create a staging entry for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
 		_tau_dep_ensure_cleanup
 		return 1
