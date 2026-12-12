@@ -8,6 +8,8 @@
 
 #include "format/json/json.h"
 
+#include "fuzz_asan_options.h"
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 	using jt = idni::format::json::tree;
 	auto r = jt::get(std::string_view(
