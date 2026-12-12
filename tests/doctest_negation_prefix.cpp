@@ -27,6 +27,14 @@ using idni::test::counter;
 
 namespace {
 
+// a parse that reads only found and the trees needs no error
+template <typename P>
+typename P::parse_options no_error(const P& p) {
+	auto po = p.default_parse_options();
+	po.find_error = false;
+	return po;
+}
+
 template <typename T = char>
 grammar<char, T> load(nonterminals<char, T>& nts, const string& src) {
 	auto gr = tgf<char, T>::from_string(nts, src);
@@ -95,7 +103,7 @@ run parse_all(const string& src, const vector<string>& inputs, bool on,
 	run r;
 	r.marks = kind_marks(g, option == conjunct_option);
 	for (const auto& in : inputs) {
-		auto res = p.parse(in.data(), in.size());
+		auto res = p.parse(in.data(), in.size(), no_error(p));
 		r.trees.push_back(!res.found ? string("-")
 			: parser<char, T>::tree::get(res.get_bintree()).print_to_str());
 		// the item engine and the LR(0) states count their work apart
@@ -401,9 +409,9 @@ TEST_CASE("prefix setup rules survive dynamic setup and option toggles") {
 		auto language = [&] {
 			for (const string in : { "b", "ab", "x@b", "y@b", "y@ab" }) {
 				REQUIRE(repo.set("negation-prefix", option_value(false)).has_value());
-				const bool old = p.parse(in.data(), in.size()).found;
+				const bool old = p.parse(in.data(), in.size(), no_error(p)).found;
 				REQUIRE(repo.set("negation-prefix", option_value(true)).has_value());
-				CHECK(p.parse(in.data(), in.size()).found == old);
+				CHECK(p.parse(in.data(), in.size(), no_error(p)).found == old);
 			}
 		};
 		intact();
@@ -445,8 +453,8 @@ TEST_CASE("a host dynamic dependency restores the old prefix body") {
 				REQUIRE(p.bind_options().has_value());
 				for (const auto& [name, value] : m)
 					REQUIRE(repo.set(name, option_value(value)).has_value());
-				CHECK(p.parse("b", 1).found);
-				CHECK_FALSE(p.parse("a", 1).found);
+				CHECK(p.parse("b", 1, no_error(p)).found);
+				CHECK_FALSE(p.parse("a", 1, no_error(p)).found);
 				REQUIRE(repo.set("negation-prefix", option_value(applied)).has_value());
 				if (through_option)
 					REQUIRE(repo.set("dynamic", option_value(option_list{ "p=b" })).has_value());
@@ -459,9 +467,9 @@ TEST_CASE("a host dynamic dependency restores the old prefix body") {
 					REQUIRE(repo.set("negation-prefix", option_value(on)).has_value());
 					CHECK(marks(g) == 0);
 					for (const string in : { "a", "ab", "b", "bc" })
-						CHECK_FALSE(p.parse(in.data(), in.size()).found);
+						CHECK_FALSE(p.parse(in.data(), in.size(), no_error(p)).found);
 					for (const string in : { "", "c", "ca", "cb" })
-						CHECK(p.parse(in.data(), in.size()).found);
+						CHECK(p.parse(in.data(), in.size(), no_error(p)).found);
 				}
 			}
 }
@@ -517,13 +525,13 @@ TEST_CASE("the first enable after a load with the option off") {
 				{ "z@b", false } };
 			// a committed value moves the change count by itself
 			if (commit) {
-				REQUIRE(p.parse("t Q=", 4).found);
+				REQUIRE(p.parse("t Q=", 4, no_error(p)).found);
 				rows.insert(rows.end(), { { "Q@b", true }, { "Q@ab", !candidate },
 					{ "Q@a", false }, { "t Zz=", true } });
 			}
 			for (const auto& [in, found] : rows) {
 				CAPTURE(in);
-				CHECK(p.parse(in.data(), in.size()).found == found);
+				CHECK(p.parse(in.data(), in.size(), no_error(p)).found == found);
 			}
 			const size_t changes = g.changes();
 			REQUIRE(repo.set("negation-prefix", option_value(true)).has_value());
@@ -531,11 +539,13 @@ TEST_CASE("the first enable after a load with the option off") {
 			CHECK(marks(g) == (candidate ? 1 : 0));
 			parser<char>::parse_options probe;
 			probe.start = name_l.n();
+			probe.find_error = false;
 			CHECK(p.parse("Q", 1, probe).found == commit);
 			// another order makes other class productions at the same ids
 			for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
 				CAPTURE(it->first);
-				CHECK(p.parse(it->first.data(), it->first.size()).found
+				CHECK(p.parse(it->first.data(), it->first.size(),
+					no_error(p)).found
 					== it->second);
 			}
 		}
@@ -596,7 +606,7 @@ TEST_CASE("a guard that the host disables after the load") {
 		mk[on] = marks(g);
 		parser<char> p(g);
 		for (const auto& s : in) {
-			auto r = p.parse(s.data(), s.size());
+			auto r = p.parse(s.data(), s.size(), no_error(p));
 			trees[on].push_back(!r.found ? string("-")
 				: parser<char>::tree::get(r.get_bintree()).print_to_str());
 		}
@@ -731,7 +741,7 @@ wild_run parse_wild(wild_tail kind, const vector<string>& in, bool on,
 		po.parse_opts.lr0_states = lr0;
 		parser<char, char32_t> p(g, po);
 		for (const auto& s : in) {
-			auto res = p.parse(s.data(), s.size());
+			auto res = p.parse(s.data(), s.size(), no_error(p));
 			r.trees.push_back(!res.found ? string("-")
 				: parser<char, char32_t>::tree::get(res.get_bintree())
 					.print_to_str());
@@ -942,7 +952,7 @@ TEST_CASE("a positive conjunct with a guarded tail keeps its old body") {
 		mk[on] = marks(g);
 		parser<char> p(g);
 		for (const auto& s : in) {
-			auto r = p.parse(s.data(), s.size());
+			auto r = p.parse(s.data(), s.size(), no_error(p));
 			trees[on].push_back(!r.found ? string("-")
 				: parser<char>::tree::get(r.get_bintree()).print_to_str());
 		}
@@ -1072,13 +1082,14 @@ TEST_CASE("the first conjunct-prefix enable after a load with both off") {
 		const vector<string> in = inputs("ab", 5);
 		vector<bool> found;
 		for (const string& s : in)
-			found.push_back(p.parse(s.data(), s.size()).found);
+			found.push_back(p.parse(s.data(), s.size(), no_error(p)).found);
 		REQUIRE(repo.set(conjunct_option, option_value(true)).has_value());
 		CHECK(kind_marks(g, true) == 1);
 		CHECK(kind_marks(g, false) == 0);
 		for (size_t k = 0; k != in.size(); ++k) {
 			CAPTURE(in[k]);
-			CHECK(p.parse(in[k].data(), in[k].size()).found == found[k]);
+			CHECK(p.parse(in[k].data(), in[k].size(), no_error(p)).found
+				== found[k]);
 		}
 	}
 }
@@ -1161,7 +1172,7 @@ void same_forest(const string& src, const vector<string>& in,
 				for (const auto& [name, value] : modes[mi])
 					REQUIRE(repo.set(name, option_value(value)).has_value());
 				for (const string& s : in) {
-					auto r = p.parse(s.data(), s.size());
+					auto r = p.parse(s.data(), s.size(), no_error(p));
 					trees[on].push_back(!r.found ? string("-")
 						: path == "forest" ? all_forest_trees<T>(r)
 						: sorted_alternatives(parser<char, T>::tree::get(
@@ -1377,8 +1388,8 @@ TEST_CASE("a host dynamic value drops a split") {
 				REQUIRE(p.bind_options().has_value());
 				for (const auto& [name, value] : m)
 					REQUIRE(repo.set(name, option_value(value)).has_value());
-				CHECK(p.parse("qx", 2).found);
-				CHECK_FALSE(p.parse("bx", 2).found);
+				CHECK(p.parse("qx", 2, no_error(p)).found);
+				CHECK_FALSE(p.parse("bx", 2, no_error(p)).found);
 				REQUIRE(repo.set(conjunct_option, option_value(applied)).has_value());
 				if (through_option)
 					REQUIRE(repo.set("dynamic", option_value(option_list{ "q=b" })).has_value());
@@ -1392,9 +1403,9 @@ TEST_CASE("a host dynamic value drops a split") {
 					CHECK(marks(g) == 0);
 					CHECK_FALSE(g.prod_ids_of_literal(gi.start()).contains(sp));
 					for (const string in : { "p", "q", "qp", "qr", "b", "bq", "bpp" })
-						CHECK(p.parse(in.data(), in.size()).found);
+						CHECK(p.parse(in.data(), in.size(), no_error(p)).found);
 					for (const string in : { "", "r", "pq", "rq", "x" })
-						CHECK_FALSE(p.parse(in.data(), in.size()).found);
+						CHECK_FALSE(p.parse(in.data(), in.size(), no_error(p)).found);
 				}
 			}
 }
@@ -1423,11 +1434,11 @@ TEST_CASE("a guarded production with a split") {
 				REQUIRE(p.bind_options().has_value());
 				for (const auto& [name, value] : m)
 					REQUIRE(repo.set(name, option_value(value)).has_value());
-				CHECK(p.parse("z", 1).found);
+				CHECK(p.parse("z", 1, no_error(p)).found);
 				for (const string in : { "p", "q", "qx", "qpq" })
-					CHECK(p.parse(in.data(), in.size()).found == guard);
+					CHECK(p.parse(in.data(), in.size(), no_error(p)).found == guard);
 				for (const string in : { "", "r", "pq", "zz" })
-					CHECK_FALSE(p.parse(in.data(), in.size()).found);
+					CHECK_FALSE(p.parse(in.data(), in.size(), no_error(p)).found);
 			}
 		}
 }
@@ -1838,7 +1849,7 @@ head_run parse_head(head_kind kind, const vector<string>& in, bool on,
 		po.parse_opts.lr0_states = lr0;
 		parser<char, char32_t> p(g, po);
 		for (const auto& str : in) {
-			auto res = p.parse(str.data(), str.size());
+			auto res = p.parse(str.data(), str.size(), no_error(p));
 			r.trees.push_back(!res.found ? string("-") : sorted_alternatives(
 				tree::get(res.get_bintree()).print_to_str()));
 			r.counts.push_back(res.found ? res.count_trees() : 0);
@@ -1850,7 +1861,7 @@ head_run parse_head(head_kind kind, const vector<string>& in, bool on,
 	po.parse_opts.tree_path = parse_tree_path::forest_path;
 	parser<char, char32_t> p(g, po);
 	for (const auto& str : in) {
-		auto res = p.parse(str.data(), str.size());
+		auto res = p.parse(str.data(), str.size(), no_error(p));
 		r.forests.push_back(!res.found ? string("-")
 			: all_forest_trees<char32_t>(res));
 	}
@@ -2203,7 +2214,7 @@ void same_after_steps(const string& src, size_t tests,
 				string trees[2];
 				for (const bool on : { false, true }) {
 					REQUIRE(repo.set(conjunct_option, option_value(on)).has_value());
-					auto res = p.parse(str.data(), str.size());
+					auto res = p.parse(str.data(), str.size(), no_error(p));
 					trees[on] = !res.found ? string("-") : parser<char>::tree
 						::get(res.get_bintree()).print_to_str();
 				}
@@ -2376,7 +2387,7 @@ TEST_CASE("a guard that reads the invalid value after the load keeps the "
 					for (const string str : { "aZb", "Zb", "b", "ab", "aZab",
 						"ZZb", "aab", "Za" })
 					{
-						auto res = p.parse(str.data(), str.size());
+						auto res = p.parse(str.data(), str.size(), no_error(p));
 						out[on].push_back(str + " enabled "
 							+ to_string(enabled) + " lr0 " + to_string(lr0)
 							+ " found " + to_string(res.found));
@@ -2462,7 +2473,7 @@ TEST_CASE("a guard that reads the invalid value after the load keeps the "
 					po.parse_opts.lr0_states = lr0;
 					parser<char, char32_t> p(g, po);
 					for (const string& str : in) {
-						auto res = p.parse(str.data(), str.size());
+						auto res = p.parse(str.data(), str.size(), no_error(p));
 						out[on].push_back("\"" + str + "\" enabled "
 							+ to_string(enabled) + " lr0 " + to_string(lr0)
 							+ " found " + to_string(res.found));
@@ -2539,7 +2550,7 @@ TEST_CASE("a host value of a wide grammar can hold the invalid value") {
 				"aZbb", "ZZb" })
 			{
 				const u32string str(name.begin(), name.end());
-				auto res = p.parse(str.data(), str.size());
+				auto res = p.parse(str.data(), str.size(), no_error(p));
 				out[on].push_back(name + " lr0 " + to_string(lr0)
 					+ " found " + to_string(res.found));
 			}
@@ -2611,7 +2622,7 @@ TEST_CASE("a wide host value on a deeper rule of P drops the suffix test") {
 					"raq", "rZq" })
 				{
 					const u32string str(name.begin(), name.end());
-					auto res = p.parse(str.data(), str.size());
+					auto res = p.parse(str.data(), str.size(), no_error(p));
 					out[on].push_back(step + " " + name + " lr0 "
 						+ to_string(lr0) + " found " + to_string(res.found));
 				}
@@ -2688,7 +2699,7 @@ TEST_CASE("a committed wide value on a deeper rule of P drops the suffix "
 				parser<char32_t, char32_t> p(g, hooked);
 				const u32string str = U"k" + u32string(value.begin(),
 					value.end()) + U"=";
-				REQUIRE(p.parse(str.data(), str.size()).found);
+				REQUIRE(p.parse(str.data(), str.size(), no_error(p)).found);
 			}
 			counts[on].push_back(tests());
 			for (const bool lr0 : { true, false }) {
@@ -2697,13 +2708,14 @@ TEST_CASE("a committed wide value on a deeper rule of P drops the suffix "
 				// the parser with no hook reads the committed value
 				parser<char32_t, char32_t>::parse_options at_d;
 				at_d.start = dl.n();
+				at_d.find_error = false;
 				const u32string v(value.begin(), value.end());
 				CHECK(p.parse(v.data(), v.size(), at_d).found);
 				for (const string name : { "ab", "aZc", "Zc", "aaZc", "ac",
 					"b", "c", "kZc=", "Zb", "xc", "axc", "Zxc" })
 				{
 					const u32string str(name.begin(), name.end());
-					auto res = p.parse(str.data(), str.size());
+					auto res = p.parse(str.data(), str.size(), no_error(p));
 					out[on].push_back(value + " " + name + " lr0 "
 						+ to_string(lr0) + " found " + to_string(res.found));
 				}
@@ -2773,7 +2785,7 @@ TEST_CASE("a lookaround of the invalid value in P keeps the old body") {
 				for (const string str : { "ab", "abZ", "xabZ", "Zb", "aZb",
 					"b", "bZ", "xb" })
 				{
-					auto res = p.parse(str.data(), str.size());
+					auto res = p.parse(str.data(), str.size(), no_error(p));
 					out[on].push_back(str + " lr0 " + to_string(lr0)
 						+ " found " + to_string(res.found));
 				}
