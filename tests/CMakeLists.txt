@@ -1207,6 +1207,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 				"-DCXX=${CMAKE_CXX_COMPILER}"
 				"-DCC=${CMAKE_C_COMPILER}"
 				"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+				${_tau_test_compiler_launcher_args}
 				-DFILL_ONLY=ON
 				-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake"
 			COMMENT "Filling the store with the host tgf package"
@@ -1222,6 +1223,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DEMSCRIPTEN_DIR=${_emscripten_dir}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake")
 	set_tests_properties(tau_deps_host_tgf PROPERTIES
 		SKIP_REGULAR_EXPRESSION "tau-deps host-tgf: cross skipped")
