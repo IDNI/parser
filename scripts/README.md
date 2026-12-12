@@ -300,9 +300,12 @@ prefix.
 
 - A hit checks each file of the entry against its manifest, and it never calls
   the producer.
-- In the mode `producer`, a miss builds into a new staging entry beside the
-  entry. Then `dep_ensure` writes the manifest of the full tree and publishes
-  the entry in one step.
+- In the mode `producer`, a miss builds into the staging entry
+  `<id>.staging-claimed` beside the entry. Then `dep_ensure` writes the
+  manifest of the full tree and publishes the entry in one step. Only the
+  holder of the claim of the id uses this path, and the build starts with an
+  empty folder. The path is the same for each build of the id, so the
+  compile commands are equal and the compiler cache can hit.
 - A partial or corrupt entry, or a file with a wrong digest, is an error.
   `dep_ensure` never builds such an entry again.
 
