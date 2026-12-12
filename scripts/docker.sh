@@ -43,6 +43,7 @@ case "${CMD}" in
 		echo "  wasm-resolve       - resolve the wasm store packages"
 		echo "  wasm-publish       - publish the wasm store packages"
 		echo "  wasm-build         - build the wasm artifacts and produce parser-wasm"
+		echo "  wasm-handoff       - export the wasm-build paths of the browser gate into \$PARSER_WASM_HANDOFF_DIR (default build/wasm-handoff)"
 		echo "  wasm-node          - build the wasm-node image and run the node suite"
 		echo "  wasm-npm           - pack the npm package into \$PARSER_NPM_DIR (default build/npm)"
 		echo "  wasm-browser-deps  - build the wasm-browser-deps image (Chrome, npm packages)"
@@ -94,6 +95,10 @@ case "${CMD}" in
 		;;
 	"wasm-build")
 		build --target wasm-build -t parser:wasm-build "${@:2}"
+		;;
+	"wasm-handoff")
+		build --target wasm-handoff \
+			--output "type=local,dest=${PARSER_WASM_HANDOFF_DIR:-build/wasm-handoff}" "${@:2}"
 		;;
 	"wasm-node")
 		build --target wasm-node -t parser:wasm-node "${@:2}"
