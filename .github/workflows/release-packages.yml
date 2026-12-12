@@ -245,12 +245,40 @@ jobs:
           path: npm/*.tgz
           if-no-files-found: error
 
+  vscode_package:
+    name: VS Code · package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TAU_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Install Emscripten
+        run: ./dev dep-emsdk -DTAU_BUILD_JOBS=4
+
+      - name: Build and test the extension package
+        run: bash tests/syntax_highlighting/test_vscode_package.sh -DTAU_BUILD_JOBS=4
+
+      - name: Upload the extension package
+        uses: actions/upload-artifact@v7
+        with:
+          name: vscode-release
+          path: build/packages/*.vsix
+          if-no-files-found: error
+
   # A release is all or nothing: Publish runs only when every package job
   # passed.
   publish:
     name: Publish
     needs: [linux_x86_64_package, linux_arm64_package, macos_arm64_package,
-      macos_x86_64_package, windows_msvc_package, wasm_npm_package]
+      macos_x86_64_package, windows_msvc_package, wasm_npm_package, vscode_package]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Creating the release needs contents: write. The package jobs keep the
@@ -300,6 +328,12 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: wasm-npm-release
+          path: ${{ github.workspace }}/packages
+
+      - name: Download the extension package
+        uses: actions/download-artifact@v8
+        with:
+          name: vscode-release
           path: ${{ github.workspace }}/packages
 
       - name: Create Release
