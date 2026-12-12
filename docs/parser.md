@@ -44,6 +44,7 @@ Another argument is `parser::parse_options` and it's optional.
 - `max_length` to specify a maximum length of the parsed input or 0 if not limiting (defaults to 0)
 - `eof`, ie end of file character (defaults to `std::char_traits<C>::eof()`). The input ends at its last character. A character value here also ends it at that character
 - `recognize_only` gives only `found` (defaults to false). The parse builds no tree and no forest, and it does not look for the error. The result has no tree, no error and no syntax error in its report. The named option is `recognize-only`. Use it when a caller needs only the answer, or use `matches` below
+- `find_error` looks for the error of a rejected input (defaults to true). With `false`, a rejected input gives `found == false`, an empty error and no syntax error in its report, as `recognize_only` gives them. An accepted input gives the same tree or forest as with `true`. The named option is `find-error`. Use it when a caller reads the trees of an accept but no error of a reject
 
 `parse` method call returns `parse<C, T>::result`
 

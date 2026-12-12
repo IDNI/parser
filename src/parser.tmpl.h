@@ -518,6 +518,7 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	r.merge(repo.bind("regular-span-direct-check",
 		f.regular_span_direct_check, sync));
 	r.merge(repo.bind("recognize-only", f.recognize_only, sync));
+	r.merge(repo.bind("find-error", f.find_error, sync));
 	r.merge(repo.bind("stop-at-dead", f.stop_at_dead, sync));
 	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
 		o.parse_opts.build_shaping = build_grammar_shaping
@@ -2891,7 +2892,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		return get_error();
 	};
 	error err;
-	if (!fnd && !po.recognize_only && !look_failed_) {
+	if (!fnd && !po.recognize_only && po.find_error && !look_failed_) {
 		// The choice of the error set reads the items of the conjuncts,
 		// and the GC drops them.
 		const bool gc_hides = po.enable_gc && any_neg;
