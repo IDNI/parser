@@ -1005,9 +1005,11 @@ dep_ensure fixed_again producer fixeddep "$FIXED_BLOCK" fake_producer_path \
 [ ! -e "$fixed_again/stale.txt" ] || fail "18: a file of a killed build reached the package"
 [ ! -e "$fixed_dir/${fixed_id}.staging-claimed" ] || fail "18: the publish left the staging entry"
 if cmake -P "$PARSER_ROOT/cmake/tau-store.cmake" staging "$TAU_SHARED_PREFIX" fixeddep \
-		"$fixed_id" other > /dev/null 2>&1; then
+		"$fixed_id" other > /dev/null 2>"$SCRATCH/fixed-usage.err"; then
 	fail "18: the store writer took an unknown staging form"
 fi
+grep -q "usage: cmake -P tau-store.cmake staging <prefix> <dep> <id> \[claimed\]" \
+	"$SCRATCH/fixed-usage.err" || fail "18: an unknown staging form gave no usage text"
 
 # 18b. a run whose claim another run took leaves the staging folder of the new
 # owner in place. The stub does the take and the start of the new build.
