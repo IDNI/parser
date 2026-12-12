@@ -17,6 +17,8 @@ runs against any tree through a small adapter.
 
 Everything lives in `namespace idni::treemr`.
 
+The API reference is [docs/treemr.md](../../../docs/treemr.md).
+
 ```cpp
 #include "format/treemr/treemr.h"   // pulls in the .tmpl.h
 using namespace idni;
