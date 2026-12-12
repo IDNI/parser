@@ -1561,7 +1561,7 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	bool universal = false, ended = false;
 	size_t span = 0;
 	std::vector<size_t> ends;
-	const size_t steps = regular_ends(r, n, ends, universal, span, ended);
+	[[maybe_unused]] const size_t steps = regular_ends(r, n, ends, universal, span, ended);
 	MC(count(cnt.regular_scan_steps, steps);)
 	// Earley handles every continuation without a scan of the whole suffix.
 	if (universal) { r.earley = true; return false; }
@@ -3467,7 +3467,7 @@ bool parser<C, T>::positive_reach(size_t j, positive_support& s) {
 	const T ch = in_->tat(j - 1);
 	for (const item& y : S[j - 1]) {
 		if (!positive(y) || completed(y) || !g.conjunctive(y.prod)
-			|| y.dot + 1 != n_literals(y)) continue;
+			|| size_t(y.dot) + 1 != n_literals(y)) continue;
 		const lit<C, T>& l = get_lit(y);
 		if (!l.nt() && !l.is_null() && l.t() == ch) return true;
 	}

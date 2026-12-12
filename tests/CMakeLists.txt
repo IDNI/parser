@@ -1044,6 +1044,22 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	set_tests_properties(store_include_paths PROPERTIES TIMEOUT 180)
 endif()
 
+add_test(NAME tau_toolchain_guard
+	COMMAND ${CMAKE_COMMAND} -P
+		"${CMAKE_CURRENT_SOURCE_DIR}/tau-toolchain-guard-self-check.cmake"
+		"${PROJECT_SOURCE_DIR}/cmake/tau-toolchain-guard.cmake"
+		"${CMAKE_CURRENT_BINARY_DIR}")
+
+add_test(NAME examples_cache_keep
+	COMMAND ${CMAKE_COMMAND}
+		-DSOURCE=${PROJECT_SOURCE_DIR}
+		-DTMPDIR=${CMAKE_CURRENT_BINARY_DIR}
+		-DPython3_EXECUTABLE=${Python3_EXECUTABLE}
+		-DGENERATOR=${CMAKE_GENERATOR}
+		-DCXX=${CMAKE_CXX_COMPILER}
+		-DCC=${CMAKE_C_COMPILER}
+		-P ${CMAKE_CURRENT_SOURCE_DIR}/examples-cache-self-check.cmake)
+
 # LOCAL store primitive: another pure, hermetic self-check with the same
 # build-local temp dir.
 add_test(NAME tau_store_local
@@ -1189,6 +1205,11 @@ if(TAU_TEST_BASH)
 	add_test(NAME specialize_help
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/specialize-help-self-check.sh")
+	# A -D interpreter of ./dev preset wins over the default choice, with a
+	# fake cmake on PATH.
+	add_test(NAME preset_python
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/preset-python-self-check.sh")
 	# The release workflow must pin a new tag to the built commit.
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"

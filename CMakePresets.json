@@ -30,12 +30,12 @@
 		{
 			"name": "_toolchain-mingw",
 			"hidden": true,
-			"toolchainFile": "cmake/mingw-w64-x86_64.cmake"
+			"toolchainFile": "${sourceDir}/cmake/mingw-w64-x86_64.cmake"
 		},
 		{
 			"name": "_toolchain-arm64",
 			"hidden": true,
-			"toolchainFile": "cmake/aarch64-linux-gnu.cmake"
+			"toolchainFile": "${sourceDir}/cmake/aarch64-linux-gnu.cmake"
 		},
 		{
 			"name": "_condition-windows",
@@ -91,6 +91,21 @@
 			"name": "_build_dir-release-tsan",
 			"hidden": true,
 			"binaryDir": "${sourceDir}/build/release-tsan"
+		},
+		{
+			"name": "_build_dir-release-asan",
+			"hidden": true,
+			"binaryDir": "${sourceDir}/build/release-asan"
+		},
+		{
+			"name": "_build_dir-debug-asan",
+			"hidden": true,
+			"binaryDir": "${sourceDir}/build/debug-asan"
+		},
+		{
+			"name": "_build_dir-devel-asan",
+			"hidden": true,
+			"binaryDir": "${sourceDir}/build/devel-asan"
 		},
 		{
 			"name": "_build_dir-debug",
@@ -1233,9 +1248,9 @@
 		{
 			"name": "release-asan",
 			"inherits": [
-				"release",
-				"_sanitize-address",
-				"_build-type-release"
+				"_build_dir-release-asan",
+				"release-tests",
+				"_sanitize-address"
 			]
 		},
 		{
@@ -1249,17 +1264,17 @@
 		{
 			"name": "debug-asan",
 			"inherits": [
-				"debug",
-				"_sanitize-address",
-				"_build-type-debug"
+				"_build_dir-debug-asan",
+				"debug-tests",
+				"_sanitize-address"
 			]
 		},
 		{
 			"name": "devel-asan",
 			"inherits": [
-				"devel",
-				"_sanitize-address",
-				"_build-type-devel"
+				"_build_dir-devel-asan",
+				"devel-tests",
+				"_sanitize-address"
 			]
 		},
 		{

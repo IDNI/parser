@@ -9,6 +9,8 @@ help() {
 	echo ""
 	echo "  -D options may appear anywhere; see scripts/README.md"
 	echo "  TAU_BUILD_JOBS: -D, env, or auto (half of CPU cores)"
+	echo "  preset Python: -DPython_EXECUTABLE or -DPython3_EXECUTABLE"
+	echo "    (an absolute path), else TAU_PYTHON, else a found Python 3.12"
 	echo ""
 	echo "Available scripts:"
 	for script in scripts/*.sh; do

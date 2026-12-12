@@ -1,7 +1,7 @@
 # Lean syntax_highlighting WASM target for VS Code / Cursor extension.
 # Single-threaded, modular, no FTXUI, no preload, no pthreads.
 
-cmake_minimum_required(VERSION 3.10 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 
 # Paths are relative to the top-level source so they work from any
 # subdirectory build.

@@ -381,6 +381,45 @@ run_cpack() {
 	rm -rf "${build_dir}/packages/_CPack_Packages"
 }
 
+# Print the interpreter that a -DPython_EXECUTABLE or -DPython3_EXECUTABLE
+# value of DEV_CMAKE names, or nothing. Two values must name one file.
+preset_given_python() {
+	local arg value given="" given_real real
+	for arg in ${DEV_CMAKE[@]+"${DEV_CMAKE[@]}"}; do
+		case "$arg" in
+			-DPython_EXECUTABLE=*|-DPython_EXECUTABLE:*=*) ;;
+			-DPython3_EXECUTABLE=*|-DPython3_EXECUTABLE:*=*) ;;
+			*) continue ;;
+		esac
+		value="${arg#*=}"
+		# Tests and producers run in other folders, so a relative value breaks.
+		case "$value" in
+			[/]*) ;;
+			[A-Za-z]:[/\\]*)
+				if ! command -v cygpath > /dev/null 2>&1; then
+					echo "preset: ${arg} needs an absolute path" >&2
+					return 1
+				fi ;;
+			*)
+				echo "preset: ${arg} needs an absolute path" >&2
+				return 1 ;;
+		esac
+		if [ ! -f "$value" ]; then
+			echo "preset: ${arg} names no interpreter file" >&2
+			return 1
+		fi
+		real="$(realpath -- "$value")" || return 1
+		if [ -z "$given" ]; then
+			given="$value"
+			given_real="$real"
+		elif [ "$real" != "$given_real" ]; then
+			echo "preset: -DPython_EXECUTABLE and -DPython3_EXECUTABLE name different files: ${given} and ${value}" >&2
+			return 1
+		fi
+	done
+	printf '%s' "$given"
+}
+
 preset_entry() {
 	dev_entry "$@"
 	[[ -z $PRESET ]] && PRESET="release"
@@ -393,9 +432,19 @@ preset_entry() {
 	# One interpreter for the configure, its producers and its tests. A set
 	# TAU_PYTHON stays: a cross build names a target interpreter there.
 	local python python_arg
-	python="$(dep_python)" || return 1
-	if [ -z "${TAU_PYTHON:-}" ]; then
+	python="$(preset_given_python)" || return 1
+	if [ -n "$python" ]; then
+		if [ -n "${TAU_PYTHON:-}" ] && [ "$(realpath -- "$TAU_PYTHON" 2>/dev/null)" \
+				!= "$(realpath -- "$python")" ]; then
+			echo "preset: TAU_PYTHON=${TAU_PYTHON} names another file than the -D interpreter ${python}" >&2
+			return 1
+		fi
 		export TAU_PYTHON="$python"
+	else
+		python="$(dep_python)" || return 1
+		if [ -z "${TAU_PYTHON:-}" ]; then
+			export TAU_PYTHON="$python"
+		fi
 	fi
 	python_arg="$python"
 	if command -v cygpath > /dev/null 2>&1; then
