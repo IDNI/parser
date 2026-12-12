@@ -876,6 +876,14 @@ _tau_dep_ensure_valid_name() {
 	esac
 }
 
+# Succeed while the claim owner file holds the own text of this run. After a
+# take, the same path holds the claim of another run.
+_tau_dep_ensure_claim_is_own() {
+	[ -n "${_tau_dep_ensure_claim:-}" ] && [ -n "${_tau_dep_ensure_own_text:-}" ] \
+		&& [ "$(cat "${_tau_dep_ensure_claim}/owner" 2>/dev/null)" \
+			= "$_tau_dep_ensure_own_text" ]
+}
+
 # Remove the claim, staging, and field block owned by the current invocation.
 _tau_dep_ensure_cleanup() {
 	local _tau_dep_ensure_owns_claim=""
@@ -885,11 +893,9 @@ _tau_dep_ensure_cleanup() {
 		if [ -n "${_tau_dep_ensure_owner_tmp:-}" ]; then
 			set -- ${1+"$@"} "$_tau_dep_ensure_owner_tmp"
 		fi
-		# After a take, the path can hold the claim of another run. Its owner
-		# file or temporary file makes the rmdir fail.
-		if [ -n "${_tau_dep_ensure_own_text:-}" ] \
-				&& [ "$(cat "${_tau_dep_ensure_claim}/owner" 2>/dev/null)" \
-					= "$_tau_dep_ensure_own_text" ]; then
+		# The owner file or the temporary file of another claim makes the
+		# rmdir fail.
+		if _tau_dep_ensure_claim_is_own; then
 			_tau_dep_ensure_owns_claim=1
 			set -- ${1+"$@"} "${_tau_dep_ensure_claim}/owner"
 		fi
@@ -1416,6 +1422,13 @@ EOF
 			"$_tau_dep_ensure_staging/manifest.json" "$_tau_dep_ensure_id" \
 			"$_tau_dep_ensure_block_file" "$_tau_dep_ensure_staging/prefix" >/dev/null; then
 		echo "dep_ensure: cannot write the manifest for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
+		_tau_dep_ensure_cleanup
+		return 1
+	fi
+	# After a take, the new owner fills the same staging folder, and the
+	# manifest check does not see a file that it adds later.
+	if ! _tau_dep_ensure_claim_is_own; then
+		echo "dep_ensure: another run took the producer claim ${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.claim during the build of ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}; nothing is published, and the staging folder stays for the new owner" >&2
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
