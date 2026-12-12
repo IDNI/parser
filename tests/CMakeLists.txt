@@ -1181,6 +1181,9 @@ include(ctest-test-defaults)
 # net and on wasm with the browser transport. Both are cmake scripts on the
 # host, so the wasm one registers in the wasm build too.
 if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	# The two store builds run side by side and start early, so they share
+	# the cores with the main build. Only the Ninja generators use the pool.
+	set_property(GLOBAL APPEND PROPERTY JOB_POOLS tau_test_store=2)
 	set(_tau_test_compiler_launcher_args "")
 	if(CMAKE_C_COMPILER_LAUNCHER)
 		list(APPEND _tau_test_compiler_launcher_args
@@ -1220,7 +1223,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 				-DFILL_ONLY=ON
 				-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake"
 			COMMENT "Filling the store with the host tgf package"
-			USES_TERMINAL
+			JOB_POOL tau_test_store
 			VERBATIM)
 	endif()
 	add_test(NAME tau_deps_host_tgf
@@ -1282,7 +1285,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-test-install.cmake"
 		COMMENT "Installing the SDK of the SDK consumer tests"
-		USES_TERMINAL
+		JOB_POOL tau_test_store
 		VERBATIM)
 	add_test(NAME sdk_generate_parser_consumer
 		COMMAND "${CMAKE_COMMAND}"
