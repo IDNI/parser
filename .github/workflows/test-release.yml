@@ -15,8 +15,9 @@ permissions:
 
 env:
   TAU_STORE_REMOTE: ghcr.io/${{ github.repository }}
-  # Only a push to master writes the buildkit cache. Each other run reads it,
-  # so its large layers do not push the store caches out of the cache space.
+  # Only a push to master writes the large parser build layers. Each other run
+  # reads them, so they do not push the store caches out of the cache space.
+  # The tool layer jobs use BUILDKIT_TOOL_CACHE_TO instead.
   BUILDKIT_CACHE_TO: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'on' || '' }}
 
 concurrency:
@@ -79,6 +80,9 @@ jobs:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
       TAU_STORE_PUBLISH: ${{ needs.guard.outputs.allowed == 'true' && 'ON' || 'OFF' }}
+      # A trusted push on any branch refreshes the small tool layers, so a
+      # feature branch does not wait for master to fill an evicted scope.
+      BUILDKIT_TOOL_CACHE_TO: ${{ (needs.guard.outputs.allowed == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && 'on' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -93,14 +97,14 @@ jobs:
         run: |
           ./dev docker base --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-base \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-base,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-base,mode=min}
 
       - name: Build deps stage
         run: |
           ./dev docker deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-base \
             --cache-from type=gha,scope=parser-deps \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-deps,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-deps,mode=min}
 
       - name: Resolve and publish the store packages
         run: |
@@ -186,6 +190,8 @@ jobs:
       # ubuntu-24.04-arm runners are 4-core
       BUILD_JOBS: 4
       TAU_STORE_PUBLISH: ${{ needs.guard.outputs.allowed == 'true' && 'ON' || 'OFF' }}
+      # The same tool layer switch as the Linux x86_64 environment job.
+      BUILDKIT_TOOL_CACHE_TO: ${{ (needs.guard.outputs.allowed == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && 'on' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -199,7 +205,7 @@ jobs:
         run: |
           ./dev docker deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-linux-arm64-deps \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-linux-arm64-deps,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-linux-arm64-deps,mode=min}
 
       - name: Resolve and publish the store packages
         run: |
@@ -1069,12 +1075,14 @@ jobs:
   # Change the scope to force a rebuild.
   wasm-deps:
     name: WebAssembly · environment
-    needs: linux-resolve
+    needs: [guard, linux-resolve]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
+      # The same tool layer switch as the Linux x86_64 environment job.
+      BUILDKIT_TOOL_CACHE_TO: ${{ (needs.guard.outputs.allowed == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && 'on' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1090,14 +1098,14 @@ jobs:
           ./dev docker wasm-deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-deps \
             --cache-from type=gha,scope=parser-wasm-deps \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-deps,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-deps,mode=min}
 
       - name: Build wasm-browser-deps stage
         run: |
           ./dev docker wasm-browser-deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --cache-from type=gha,scope=parser-wasm-deps \
             --cache-from type=gha,scope=parser-wasm-browser-deps \
-            ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-browser-deps,mode=min}
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-browser-deps,mode=min}
 
   # The wasm32-emscripten resolver: the wasm-publish stage it drives publishes
   # FTXUI, unordered_dense and doctest. parser-wasm is produced after that
