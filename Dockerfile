@@ -511,6 +511,17 @@ RUN --mount=type=secret,id=gh_token \
 
 
 # ------------------------------------------------------------
+# WebAssembly build handoff: only the wasm-build paths that wasm-browser
+# copies. An export of the whole wasm-build root also writes the emsdk.
+
+FROM scratch AS wasm-handoff
+
+# Keep these lines equal to the COPY --from=wasm-build lines of wasm-browser.
+COPY --from=wasm-build /root/.tau/store /root/.tau/store
+COPY --from=wasm-build /parser-wasm-entry /parser-wasm-entry
+
+
+# ------------------------------------------------------------
 # WebAssembly Node.js gate: run the node tests on the wasm-build stage.
 
 FROM wasm-build AS wasm-node
