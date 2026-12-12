@@ -59,13 +59,15 @@ set(_native "-DCMAKE_CXX_COMPILER=${CXX}")
 if(CC)
 	list(APPEND _native "-DCMAKE_C_COMPILER=${CC}")
 endif()
-check_consumer(native ${_native})
 # The target tau_test_host_tgf fills the store at build time, so that the test
 # resolves the tgf package and builds nothing.
 if(FILL_ONLY)
+	check_consumer(native ${_native})
 	return()
 endif()
 
+# A skipped test hides its native result, and the build target already ran
+# the native check, so the skip comes before any resolve.
 set(_toolchain "${EMSCRIPTEN_DIR}/cmake/Modules/Platform/Emscripten.cmake")
 if("${EMSCRIPTEN_DIR}" STREQUAL "" OR NOT EXISTS "${_toolchain}")
 	file(REMOVE_RECURSE "${WORK}")
@@ -73,6 +75,7 @@ if("${EMSCRIPTEN_DIR}" STREQUAL "" OR NOT EXISTS "${_toolchain}")
 		"'${EMSCRIPTEN_DIR}'")
 	return()
 endif()
+check_consumer(native ${_native})
 set(_cross "-DCMAKE_TOOLCHAIN_FILE=${_toolchain}")
 if(CC AND CXX)
 	list(APPEND _cross
