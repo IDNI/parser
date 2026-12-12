@@ -62,26 +62,6 @@ _dep_parser_tree_hash() {
 	printf '%s' "$value"
 }
 
-# Print "./<path>" for each of CCACHE_DIR and CCACHE_LOGFILE that is inside
-# <src>. The log file can be absent. cd and pwd give the Git Bash form
-# of a Windows path.
-_dep_parser_cache_paths() {
-	local src path dir
-	src="$(cd "$1" && pwd)" || return 0
-	for path in "${CCACHE_DIR:-}" "${CCACHE_LOGFILE:-}"; do
-		[ -n "$path" ] || continue
-		if [ -d "$path" ]; then
-			dir="$(cd "$path" && pwd)" || continue
-		else
-			dir="$(cd "$(dirname "$path")" 2> /dev/null && pwd)" || continue
-			dir="${dir}/$(basename "$path")"
-		fi
-		case "$dir" in
-			"$src"/*) printf '%s\n' "./${dir#"$src"/}" ;;
-		esac
-	done
-}
-
 _dep_parser_compiler_id() {
 	dep_compiler_id "$DEP_PARSER_CXX"
 }
