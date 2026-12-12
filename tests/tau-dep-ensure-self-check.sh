@@ -1034,6 +1034,28 @@ fi
 	|| fail "18b: the cleanup removed the claim of the new owner"
 rm -r "$taken_dir/${taken_id}.claim" "$taken_dir/${taken_id}.staging-claimed"
 
+# 18c. a run whose claim another run takes during a good build publishes
+# nothing, and it leaves the staging folder to the new owner.
+taken_ok_producer() {
+	printf 'x\n' >> "$COUNTER"
+	rm -rf "$taken_dir/${taken_id}.claim"
+	mkdir "$taken_dir/${taken_id}.claim"
+	printf 'otherhost 4545\n%s\n' "$(date +%s)" > "$taken_dir/${taken_id}.claim/owner"
+	printf 'new\n' > "$1/new-owner.txt"
+}
+if dep_ensure taken_ok_out producer takendep "$TAKEN_BLOCK" taken_ok_producer \
+		2>"$SCRATCH/taken-ok.err"; then
+	fail "18c: a run with a taken claim published its build"
+fi
+grep -q "another run took the producer claim" "$SCRATCH/taken-ok.err" \
+	|| { cat "$SCRATCH/taken-ok.err" >&2; fail "18c: the taken claim was not reported"; }
+[ ! -e "$taken_dir/$taken_id" ] || fail "18c: a run with a taken claim published the entry"
+[ -f "$taken_dir/${taken_id}.staging-claimed/prefix/new-owner.txt" ] \
+	|| fail "18c: the run removed the staging folder of the new claim owner"
+[ "$(sed -n '1p' "$taken_dir/${taken_id}.claim/owner" 2>/dev/null)" = "otherhost 4545" ] \
+	|| fail "18c: the run removed the claim of the new owner"
+rm -r "$taken_dir/${taken_id}.claim" "$taken_dir/${taken_id}.staging-claimed"
+
 # A child resolved only by a producer still needs a use marker on a hit.
 nested_child_block="$(printf 'dep=nested-child\nsource=child')"
 nested_child_id="$(bridge_id "$nested_child_block")"
