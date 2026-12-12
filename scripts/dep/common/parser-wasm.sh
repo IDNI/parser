@@ -200,10 +200,7 @@ dep_entry "$@"
 dep_require_file_target parser-wasm
 
 mode="$(dep_var TAU_DEP_MODE producer)"
-case "$mode" in
-	producer|consumer) ;;
-	*) echo "dep-parser-wasm: -DTAU_DEP_MODE must be producer or consumer" >&2; exit 2 ;;
-esac
+dep_require_mode dep-parser-wasm "$mode" || exit 2
 
 TAU_PARSER_WASM_BUILD_DIR="$(dep_var TAU_PARSER_WASM_BUILD_DIR "")"
 TAU_PARSER_WASM_CMAKE_CACHE="$(dep_var TAU_PARSER_WASM_CMAKE_CACHE "")"
@@ -246,8 +243,9 @@ else
 	fi
 fi
 
-# Record the entry as used, so store eviction keeps it by last use.
-if [ -n "$out" ] && [ -d "$out" ]; then
+# Record the entry as used, so store eviction keeps it by last use. The id
+# mode writes nothing to the store.
+if [ "$mode" != "id" ] && [ -n "$out" ] && [ -d "$out" ]; then
 	date +%s > "$(dirname "$out")/.last-used"
 fi
 

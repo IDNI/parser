@@ -15,14 +15,14 @@
 #	endif
 #endif
 
-// doctest.h is a downloaded file, so the build reports none of its warnings
+// doctest.h is a third-party header, so the build reports none of its warnings
 #if defined(__clang__)
 #	pragma clang diagnostic push
 #	pragma clang diagnostic ignored "-Weverything"
 #elif defined(_MSC_VER)
 #	pragma warning(push, 0)
 #endif
-#include "doctest.h"
+#include <doctest/doctest.h>
 #if defined(__clang__)
 #	pragma clang diagnostic pop
 #elif defined(_MSC_VER)

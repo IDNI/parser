@@ -1163,6 +1163,15 @@ _tau_dep_ensure_run() {
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
+	# A configure compares this id with the id of a cached prefix. The entry
+	# need not exist, so the mode needs no network and writes nothing.
+	if [ "$_tau_dep_ensure_mode" = "id" ]; then
+		_tau_dep_ensure_cleanup
+		trap - EXIT INT TERM
+		printf '%s: store id: %s\n' "$_tau_dep_ensure_tag" "$_tau_dep_ensure_id" >&2
+		printf '%s\n' "${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}/prefix"
+		return 0
+	fi
 	# The log sits beside the entry, outside the prefix a manifest verifies.
 	_tau_dep_ensure_log="${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.log"
 	if [ "$_tau_dep_ensure_rc" -ne 0 ]; then
@@ -1412,25 +1421,23 @@ EOF
 	return 0
 }
 
-# Ensure a dependency package is in the LOCAL store and set <out-var> to its
-# prefix. MODE is "producer" or "consumer".
-#
-#   dep_ensure <out-var> <mode> <dep> <field-block> <producer> [args...]
-#
-# <field-block> is a newline-separated list of key=value fields. <producer> is a
-# shell function called as <producer> <staging-prefix> [args...]; it must
-# populate <staging-prefix>. A verified hit sets the out variable and never
-# calls the producer. A clean miss in consumer mode is an error. A clean miss in
-# producer mode builds into a unique sibling staging entry, writes the
-# complete-tree manifest, publishes atomically, and sets the out variable. A
-# partial, corrupt, or digest-invalid entry is an error and is never rebuilt.
-#
-# A producer claim serializes cold starts. A waiter polls for at most
-# TAU_DEP_CLAIM_TIMEOUT seconds (default 300). A process of another host cannot
-# be checked, so its claim is stale after TAU_DEP_CLAIM_STALE (default 21600 s).
+# The recipes check their mode here, not in their own text, so a new mode
+# changes no recipe hash and no store id.
+dep_require_mode() {
+	case "$2" in
+		producer|consumer|id) ;;
+		*)
+			echo "$1: -DTAU_DEP_MODE must be producer, consumer or id, got '$2'" >&2
+			return 2
+			;;
+	esac
+}
+
+# Sets <out-var> to the LOCAL store prefix of the package. The section "The
+# modes of a producer" of scripts/README.md gives each mode and each check.
 dep_ensure() {
 	if [ "$#" -lt 5 ]; then
-		echo "dep_ensure: usage: dep_ensure <out-var> <producer|consumer> <dep> <field-block> <producer> [args...]" >&2
+		echo "dep_ensure: usage: dep_ensure <out-var> <producer|consumer|id> <dep> <field-block> <producer> [args...]" >&2
 		return 2
 	fi
 	local _tau_dep_ensure_out="$1" _tau_dep_ensure_mode="$2" _tau_dep_ensure_dep="$3"
@@ -1441,9 +1448,9 @@ dep_ensure() {
 		return 2
 	fi
 	case "$_tau_dep_ensure_mode" in
-		producer|consumer) ;;
+		producer|consumer|id) ;;
 		*)
-			echo "dep_ensure: mode must be producer or consumer: '${_tau_dep_ensure_mode}'" >&2
+			echo "dep_ensure: mode must be producer, consumer or id: '${_tau_dep_ensure_mode}'" >&2
 			return 2
 			;;
 	esac

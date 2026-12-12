@@ -147,13 +147,7 @@ dep_require_file_target ftxui
 dep_require_target_host dep-ftxui "${DEP_TARGET:-$(dep_host_target)}"
 
 mode="$(dep_var TAU_DEP_MODE producer)"
-case "$mode" in
-	producer|consumer) ;;
-	*)
-		echo "dep-ftxui: -DTAU_DEP_MODE must be producer or consumer, got '${mode}'" >&2
-		exit 2
-		;;
-esac
+dep_require_mode dep-ftxui "$mode" || exit 2
 
 FTXUI_REPO="$(dep_var FTXUI_REPO "$FTXUI_DEFAULT_REPO")"
 FTXUI_COMMIT="$(dep_var FTXUI_COMMIT "$FTXUI_DEFAULT_COMMIT")"
