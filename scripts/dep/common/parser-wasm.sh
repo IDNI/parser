@@ -26,8 +26,8 @@ source "${DEV_ROOT}/scripts/devrc"
 DEP_RECIPE_COMMON="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
 # Content hash of the parser tree. The skip set matches .dockerignore plus the
-# build outputs generated in the source tree (doctest.h, version_license.h),
-# so the hash covers the source and stays deterministic without a .git dir.
+# stale build outputs doctest.h and version_license.h in the source tree, so
+# the hash covers the source and stays deterministic without a .git dir.
 _dep_parser_wasm_tree_hash() {
 	local src="$1" value digest
 	local exclude='^\./(scripts/(dep/[^/]+/parser-wasm\.sh|devrc|dep-build)|cmake/(tau-manifest\.cmake|tau-store\.cmake))$'

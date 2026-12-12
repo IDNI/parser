@@ -73,7 +73,8 @@ function(tauparser_js_add_target target output_name suffix extra_link_options wr
 	target_sources(${target} PRIVATE ${JSLIB_SOURCES})
 	target_include_directories(${target} PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR}/../src
-		${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf)
+		${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf
+		${TAU_PARSER_GENERATED_INCLUDE_DIR})
 	target_link_libraries(${target} PRIVATE embind)
 	# unordered_dense is set up by the top-level CMakeLists (unconditional)
 	if(TARGET unordered_dense)
@@ -134,6 +135,7 @@ target_setup(tgf_node PRIVATE "${TAU_PARSER_DEFINITIONS}" "" "" "")
 target_include_directories(tgf_node PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf
+    ${TAU_PARSER_GENERATED_INCLUDE_DIR}
 )
 # unordered_dense is set up by the top-level CMakeLists (unconditional)
 if(TARGET unordered_dense)

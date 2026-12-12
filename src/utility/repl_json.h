@@ -5,9 +5,12 @@
 #define __IDNI__PARSER__UTILITY__REPL_JSON_H__
 
 #include <cstddef>
+#include <functional>
 #include <istream>
+#include <ostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "utility/diagnostics.h"
 #include "utility/repl_result.h"
@@ -65,6 +68,15 @@ tref json_hello_line(tref hello, tref state);
 /// hello request.
 tref json_hello_response(tref id, tref hello, tref state);
 
+/// The cmd_result of one {"cmd","status","result","report"} object. A
+/// missing member keeps its default. A "status" that is no string is
+/// cmd_status::error.
+cmd_result json_cmd_result_of(tref value);
+
+/// The results of an eval response. A response with no "results" array
+/// gives one error result with its "report".
+std::vector<cmd_result> json_eval_results_of(tref response);
+
 /// Read one line of at most @p max_line bytes into @p line. The bytes
 /// past the limit are dropped up to the next newline and set
 /// @p too_long. A CR stays in the line. False only at the end of @p in
@@ -77,6 +89,36 @@ bool json_read_line(std::istream& in, std::string& line,
 /// a value gives its tree.
 diagnostics::result<tref> json_parse_line(std::string_view line,
 	const format::json::read_options& o = {});
+
+/// The answer of one request and true when it ends the session.
+struct json_line_answer {
+	tref response = nullptr;
+	bool quit = false;
+};
+
+/// Answers one request, a JSON object.
+using json_request_handler = std::function<json_line_answer(tref request)>;
+
+struct json_line_loop_options {
+	size_t max_line = repl_json_max_line;
+	/// The read of each line, for example its depth limit. A line that
+	/// breaks a limit gives an error line with "id" null.
+	format::json::read_options read{};
+	/// The "state" of an error line that the loop writes itself.
+	std::function<tref()> state{};
+};
+
+/// The answer of one request line. A blank line gives no response. A
+/// line that is no JSON object, or a line over the line limit, gives an
+/// error line with "id" null. Else @p handle answers the parsed line.
+json_line_answer json_answer_line(std::string_view line,
+	const json_request_handler& handle, const json_line_loop_options& o);
+
+/// Writes @p hello, then one answer line for each request line, up to the
+/// end of @p in or a quit answer. A null @p hello writes no hello line.
+/// Gives 0.
+int json_line_loop(std::istream& in, std::ostream& out, const htref& hello,
+	const json_request_handler& handle, const json_line_loop_options& o);
 
 } // namespace idni
 
