@@ -939,6 +939,25 @@ TEST_SUITE("tgf serve: options") {
 	}
 }
 
+#ifdef TAU_TEST_HAS_TEST_CHILD
+TEST_SUITE("tgf serve: child limits") {
+	TEST_CASE("an extra command of the child answers before the tgf commands") {
+		serve_fixture f(16, 16777216, "", true, "", {},
+			tgf_serve_test::test_child_binary_path());
+		serve_client c(f.bound_port());
+		c.send(R"({"cmd":"new"})");
+		REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
+		c.send(R"({"id":1,"cmd":"stderr","bytes":4})");
+		auto a = parse_line(c.read_line());
+		CHECK(member(a, "cmd")->get_string() == "stderr");
+		CHECK(member(a, "status")->get_string() == "ok");
+		c.send(R"({"id":2,"cmd":"parse","input":"12"})");
+		CHECK(member(parse_line(c.read_line()), "status")->get_string()
+			== "ok");
+	}
+}
+#endif
+
 // A file of the TLS test fixtures.
 static std::string tls_fixture(const std::string& name) {
 	return std::string(PROJECT_SOURCE_DIR) + "/tests/net/tls/" + name;

@@ -438,7 +438,7 @@ static diagnostics::report apply_init(tgf_repl_evaluator& re,
 
 int tgf_json_loop(tgf_repl_evaluator& re, std::istream& in,
 	std::ostream& out, size_t max_line, bool init_stdin,
-	diagnostics::report extra)
+	diagnostics::report extra, const tgf_child_command& child_command)
 {
 	diagnostics::report init_report = std::move(extra);
 	size_t limit = max_line;
@@ -476,7 +476,10 @@ int tgf_json_loop(tgf_repl_evaluator& re, std::istream& in,
 		hello_line = jt::geth(hello(re, init_report));
 	}
 	return json_line_loop(in, out, hello_line,
-		[&re](tref request) {
+		[&re, &child_command](tref request) {
+			if (child_command)
+				if (tref resp = child_command(request); resp)
+					return json_line_answer{ resp };
 			auto [resp, st] = handle_request(re, request);
 			// The child of a server session stays alive after a
 			// quit: the parent owns the connection and closes it
