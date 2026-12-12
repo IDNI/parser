@@ -578,7 +578,9 @@ objects.
 The source is the local parser tree. So the identity records the source
 commit and a content hash of the tree. Changes that are not committed go into
 the tree hash. The recipe does not read the Tau commit, the Tau tree or
-`TAU_BAS`.
+`TAU_BAS`. The tree hash does not include the `CCACHE_DIR` folder and the
+`CCACHE_LOGFILE` file when they are in the tree, because each compile
+changes them.
 
 ## doctest
 
