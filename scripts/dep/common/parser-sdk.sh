@@ -150,7 +150,8 @@ _dep_parser_producer() {
 	staging="$(dirname "$staging_prefix")"
 	work="${staging}/work"
 	build="${work}/build"
-	# The staging work tree is random per build, so it cannot enter the identity.
+	# The staging work tree depends on the store folder, so it cannot enter the
+	# identity.
 	# The real paths go into the compiler flags; the identity records the fixed
 	# placeholder each role maps to. cl and clang-cl have no flag-encoded path
 	# map, so they rely on the install-time rewrite below instead.
