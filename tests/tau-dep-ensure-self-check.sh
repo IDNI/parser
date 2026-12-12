@@ -1009,6 +1009,29 @@ if cmake -P "$PARSER_ROOT/cmake/tau-store.cmake" staging "$TAU_SHARED_PREFIX" fi
 	fail "18: the store writer took an unknown staging form"
 fi
 
+# 18b. a run whose claim another run took leaves the staging folder of the new
+# owner in place. The stub does the take and the start of the new build.
+TAKEN_BLOCK="$(printf 'dep=takendep\nsource=abc')"
+taken_id="$(bridge_id "$TAKEN_BLOCK")"
+taken_dir="$TAU_SHARED_PREFIX/store/takendep"
+taken_producer() {
+	printf 'x\n' >> "$COUNTER"
+	rm -rf "$taken_dir/${taken_id}.claim"
+	mkdir "$taken_dir/${taken_id}.claim"
+	printf 'otherhost 4545\n%s\n' "$(date +%s)" > "$taken_dir/${taken_id}.claim/owner"
+	printf 'new\n' > "$1/new-owner.txt"
+	return 7
+}
+if dep_ensure taken_out producer takendep "$TAKEN_BLOCK" taken_producer \
+		2>"$SCRATCH/taken.err"; then
+	fail "18b: a failed build was accepted"
+fi
+[ -f "$taken_dir/${taken_id}.staging-claimed/prefix/new-owner.txt" ] \
+	|| fail "18b: the cleanup removed the staging folder of the new claim owner"
+[ "$(sed -n '1p' "$taken_dir/${taken_id}.claim/owner" 2>/dev/null)" = "otherhost 4545" ] \
+	|| fail "18b: the cleanup removed the claim of the new owner"
+rm -r "$taken_dir/${taken_id}.claim" "$taken_dir/${taken_id}.staging-claimed"
+
 # A child resolved only by a producer still needs a use marker on a hit.
 nested_child_block="$(printf 'dep=nested-child\nsource=child')"
 nested_child_id="$(bridge_id "$nested_child_block")"
