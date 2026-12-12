@@ -94,6 +94,65 @@ RUN echo "(BUILD) -- Building version: $(head -n 1 VERSION)"
 
 
 # ------------------------------------------------------------
+# WebAssembly base: the native packages of base (mingw-w64, nsis, rpm, doxygen,
+# graphviz) make a cold apt step of about 600 MB that wasm does not use.
+
+FROM ubuntu:24.04@sha256:224a1869083a311ef3f13648a154ba79832fbef6364d31493642ca03082da254 AS wasm-base
+
+# The same versions as base, so the native host tools of the wasm build match.
+RUN apt-get update && apt-get install -y \
+	bash wget git curl ca-certificates \
+	python3 tar unzip xz-utils \
+	cmake=3.28.3-1build7 \
+	g++=4:13.2.0-7ubuntu1 \
+	ninja-build=1.11.1-2 \
+	clang-19=1:19.1.1-1ubuntu1~24.04.2 \
+	ccache
+
+# The same venv as base: the node and browser gates run the Python checks.
+COPY --from=ghcr.io/astral-sh/uv:0.12.13@sha256:b485bd65cc2cf1c9a93b3554012c9c3778cf7b1b5fd3d3096ce9e1226c97e1e6 /uv /usr/local/bin/uv
+COPY tests/requirements.txt /opt/tau-python-requirements.txt
+RUN uv venv --python 3.12 /opt/tau-python && \
+	uv pip install --no-cache --python /opt/tau-python/bin/python \
+		-r /opt/tau-python-requirements.txt
+ENV PATH=/opt/tau-python/bin:$PATH
+
+RUN update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100 && \
+	update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
+
+# oras pulls a missing store package at configure time, as in deps.
+
+FROM wasm-base AS wasm-store-client
+
+ARG BUILD_JOBS=5
+
+COPY ./dev /parser/
+COPY ./scripts/devrc ./scripts/dep-build ./scripts/dep-oras.sh /parser/scripts/
+COPY ./cmake/tau-resolve.cmake /parser/cmake/
+WORKDIR /parser
+
+RUN echo "(BUILD) -- Building the dependency store client: oras" && \
+	./dev dep-oras
+
+# The files of source on the wasm path, so a wasm job never builds base.
+
+FROM wasm-store-client AS wasm-source
+
+ARG BUILD_PRESET=release
+ARG NIGHTLY=no
+
+COPY ./ /parser
+WORKDIR /parser
+
+RUN ./dev clean all
+
+RUN if [ "$NIGHTLY" = "yes" ]; then \
+	echo -n "$(head -n 1 VERSION)-$(date --iso)" > VERSION; \
+fi
+RUN echo "(BUILD) -- Building version: $(head -n 1 VERSION)"
+
+
+# ------------------------------------------------------------
 # linux-x86_64 store resolver: resolve the packages the build reads, so the
 # test job finds them in the layer cache. The publish is a side stage, so an
 # argument that only the publish uses never changes a resolve layer.
@@ -352,12 +411,12 @@ CMD []
 # ------------------------------------------------------------
 # WebAssembly dependencies image: emsdk and its bundled Node.js
 
-FROM deps AS wasm-deps
+FROM wasm-store-client AS wasm-deps
 
 ARG BUILD_JOBS=1
 
-# dep-emsdk.sh needs curl, ca-certificates, unzip and xz; the base image
-# does not carry them.
+# dep-emsdk.sh needs curl, ca-certificates, unzip and xz. wasm-base gives
+# them too, and this step keeps them when that base changes.
 RUN apt-get update && apt-get install -y --no-install-recommends \
 	curl ca-certificates unzip xz-utils
 
@@ -393,7 +452,7 @@ ARG BUILD_JOBS=1
 ARG TAU_STORE_REMOTE=
 ENV TAU_STORE_REMOTE=${TAU_STORE_REMOTE}
 
-COPY --from=source /parser /parser
+COPY --from=wasm-source /parser /parser
 
 # The browser page ships in the package, and its build reads the xterm vendor.
 RUN echo "(BUILD) -- Installing the xterm.js vendor" && \
@@ -562,7 +621,7 @@ ARG BUILD_JOBS=1
 ARG TAU_STORE_REMOTE=
 ENV TAU_STORE_REMOTE=${TAU_STORE_REMOTE}
 
-COPY --from=source /parser /parser
+COPY --from=wasm-source /parser /parser
 
 # The parser-wasm store entry the wasm-build stage published, plus the wasm
 # ftxui and unordered_dense entries its id references, and the entry name the
