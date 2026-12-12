@@ -71,7 +71,11 @@ That process can give the handle to another process and exit, and a new process 
   pipe. After a client that left at once, the pipe listens again at once. After another error, it listens again after
   `accept_retry_ms`. One rare case gives the name free: an accept fails, its disconnect fails, and the next create
   fails. Then no instance holds the name until the retry after `accept_retry_ms`. A stop closes all pipes.
-  A reused session pipe drops the reply that the old client did not read yet. This occurs only after a failed create.
+  A disconnect drops the reply that the client did not read yet. So after a last answer, for example a busy
+  refusal, the server keeps the pipe until the client closes its end. It waits at most 1 second and drops at most
+  64 KiB of input. Then it disconnects the pipe. A stop closes the pipe at once, and the client can still read the
+  answer. The server keeps at most 64 connections of all transports in this wait. When 64 connections wait, a
+  refusal reuses its pipe at once, and the client can lose the answer.
 
 The descriptor names the owner. Without an owner, the pipe gets the default owner of the token. For an
 administrator this is the group `BUILTIN\Administrators`, not the user.
