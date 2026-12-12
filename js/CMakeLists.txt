@@ -57,6 +57,33 @@ include(target_setup)
 
 message(STATUS "JSLIB_LINK_OPTIONS: ${JSLIB_LINK_OPTIONS}")
 
+# Both module formats link the same objects, so the sources compile once.
+add_library(tauparser_js_objects OBJECT ${JSLIB_SOURCES})
+target_setup(tauparser_js_objects PRIVATE
+	"${TAU_PARSER_DEFINITIONS}"
+	"${JSLIB_COMPILE_OPTIONS}"
+	""
+	"")
+target_include_directories(tauparser_js_objects PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/../src
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf
+	${TAU_PARSER_GENERATED_INCLUDE_DIR})
+target_link_libraries(tauparser_js_objects PRIVATE embind)
+# unordered_dense is set up by the top-level CMakeLists (unconditional)
+if(TARGET unordered_dense)
+	target_link_libraries(tauparser_js_objects PRIVATE unordered_dense)
+else()
+	target_include_directories(tauparser_js_objects PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/../external)
+endif()
+target_compile_definitions(tauparser_js_objects PRIVATE
+	"-DNODEFSMOUNT")
+# header-only mode makes tgf_test.h resolve productions() inline instead
+# of needing the out-of-line definition linked in
+if(TAU_PARSER_BUILD_HEADER_ONLY)
+	target_compile_definitions(tauparser_js_objects PRIVATE TAU_PARSER_BUILD_HEADER_ONLY)
+endif()
+
 # EXPORT_ES6 and CommonJS exclude each other in one link, so each module
 # format is its own target. Emscripten names the .wasm after the JS output,
 # so the ES module build writes tauparser.esm.wasm.
@@ -71,25 +98,11 @@ function(tauparser_js_add_target target output_name suffix extra_link_options wr
 		OUTPUT_NAME "${output_name}"
 		SUFFIX "${suffix}"
 		LINK_FLAGS "${JSLIB_LINK_OPTIONS} ${extra_link_options}")
-	target_sources(${target} PRIVATE ${JSLIB_SOURCES})
-	target_include_directories(${target} PRIVATE
-		${CMAKE_CURRENT_SOURCE_DIR}/../src
-		${CMAKE_CURRENT_SOURCE_DIR}/../src/tgf
-		${TAU_PARSER_GENERATED_INCLUDE_DIR})
+	# TARGET_OBJECTS gives the objects only, so the link line keeps its form.
+	target_sources(${target} PRIVATE $<TARGET_OBJECTS:tauparser_js_objects>)
 	target_link_libraries(${target} PRIVATE embind)
-	# unordered_dense is set up by the top-level CMakeLists (unconditional)
 	if(TARGET unordered_dense)
 		target_link_libraries(${target} PRIVATE unordered_dense)
-	else()
-		target_include_directories(${target} PRIVATE
-			${CMAKE_CURRENT_SOURCE_DIR}/../external)
-	endif()
-	target_compile_definitions(${target} PRIVATE
-		"-DNODEFSMOUNT")
-	# header-only mode makes tgf_test.h resolve productions() inline instead
-	# of needing the out-of-line definition linked in
-	if(TAU_PARSER_BUILD_HEADER_ONLY)
-		target_compile_definitions(${target} PRIVATE TAU_PARSER_BUILD_HEADER_ONLY)
 	endif()
 	# The smoke script loads the module by a relative path, so it goes in the
 	# output directory of the module. It has a copy step of its own, so an
