@@ -306,9 +306,10 @@ static void close_inherited_fds() {
 
 // The child runs the JSON loop on the pipes and never returns. @p limits
 // carries the errors of apply_child_limits() into the first hello.
-[[noreturn]] static void child_run(tgf_repl_evaluator* re,
-	const std::string& id, size_t max_line, diagnostics::report limits)
+[[noreturn]] static void child_run(const serve_options& opt,
+	const std::string& id, diagnostics::report limits)
 {
+	tgf_repl_evaluator* re = opt.evaluator;
 	if (!re) ::_exit(1);
 	re->begin_server_session(id);
 	// A forked child keeps the loaded grammar but reload must use the
@@ -320,8 +321,8 @@ static void close_inherited_fds() {
 	bintree<tgf_repl_evaluator::parser_type::pnode>::gc_pause_depth.store(0);
 	std::cin.clear();
 	std::cout.clear();
-	tgf_json_loop(*re, std::cin, std::cout, max_line, false,
-		std::move(limits));
+	tgf_json_loop(*re, std::cin, std::cout, opt.max_line, false,
+		std::move(limits), opt.child_command);
 	std::cout.flush();
 	::_exit(0);
 }
@@ -714,7 +715,7 @@ tgf_serve_state::fork_session(
 		std::signal(SIGCHLD, SIG_DFL);
 		diagnostics::report limits;
 		apply_child_limits(opt.session_memory_mb, limits);
-		child_run(opt.evaluator, id, opt.max_line, std::move(limits));
+		child_run(opt, id, std::move(limits));
 	}
 	io->notify_fork(ba::io_context::fork_parent);
 	::close(p2c[0]);

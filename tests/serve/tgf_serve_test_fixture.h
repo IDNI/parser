@@ -65,15 +65,20 @@ inline std::string tgf_connect_binary_path() {
 	return program_path("TGF_CONNECT_BINARY_PATH", "tgf-connect");
 }
 
+inline std::string test_child_binary_path() {
+	return program_path("TGF_TEST_CHILD_PATH", "tgf_serve_test_child");
+}
+
 // A server on a free port, started as a real process. @p grammar
 // overrides the shared fixture path, so a test can start a server from
-// its own copy of a grammar file.
+// its own copy of a grammar file. @p binary overrides the tgf binary.
 struct serve_fixture {
 	serve_fixture(size_t max_sessions = 16,
 		size_t max_line = 16777216,
 		const std::string& log_dir = "", bool no_log = true,
 		const std::string& grammar = "",
-		const std::vector<std::string>& extra = {})
+		const std::vector<std::string>& extra = {},
+		const std::string& binary = "")
 	{
 		std::vector<std::string> args;
 		args.push_back(grammar.empty() ? grammar_path() : grammar);
@@ -91,7 +96,8 @@ struct serve_fixture {
 		}
 		if (no_log) args.push_back("--no-log");
 		for (const auto& a : extra) args.push_back(a);
-		REQUIRE(proc.start(tgf_binary_path(), args));
+		REQUIRE(proc.start(binary.empty() ? tgf_binary_path() : binary,
+			args));
 		std::string line;
 		REQUIRE(proc.read_stdout_line(line, 30000));
 		auto v = idni::format::json::tree::get(std::string_view(line));
