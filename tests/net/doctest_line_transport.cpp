@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -48,6 +49,7 @@ struct one_peer {
 	ba::io_context io;
 	Acceptor acceptor;
 	std::thread thread;
+	std::promise<void> accept_done;
 
 	template <typename Endpoint>
 	explicit one_peer(const Endpoint& ep) : acceptor(io, ep) {}
@@ -58,8 +60,15 @@ struct one_peer {
 		thread = std::thread([this, serve]() mutable {
 			error_code ec;
 			auto sock = acceptor.accept(ec);
+			accept_done.set_value();
 			if (!ec) serve(sock);
 		});
+	}
+	// The Asio accept on macOS fails for a local client that closed
+	// already, so a client that sends and closes waits for the accept.
+	bool wait_accepted() {
+		return accept_done.get_future().wait_for(std::chrono::seconds(30))
+			== std::future_status::ready;
 	}
 };
 
@@ -106,6 +115,7 @@ static std::string sent_bytes(Peer& p, const Target& target, line_end end) {
 	REQUIRE(t.has_value());
 	CHECK(t.value()->send_line("hello").has_value());
 	CHECK(t.value()->send_line("tok").has_value());
+	CHECK(p.wait_accepted());
 	t.value()->close();
 	if (p.thread.joinable()) p.thread.join();
 	return bytes;
@@ -130,6 +140,7 @@ static void check_refused_lines(Peer& p, const Target& target) {
 		}
 	}
 	CHECK(link.send_line("good").has_value());
+	CHECK(p.wait_accepted());
 	link.close();
 	check_connection_lost(link.send_line("late"));
 	if (p.thread.joinable()) p.thread.join();
