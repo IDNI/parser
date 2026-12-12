@@ -878,11 +878,9 @@ _tau_dep_ensure_valid_name() {
 
 # Remove the claim, staging, and field block owned by the current invocation.
 _tau_dep_ensure_cleanup() {
+	local _tau_dep_ensure_owns_claim=""
 	# One rm for all paths: each process start costs much on Windows.
 	set --
-	if [ -n "${_tau_dep_ensure_staging:-}" ]; then
-		set -- ${1+"$@"} "$_tau_dep_ensure_staging"
-	fi
 	if [ -n "${_tau_dep_ensure_claim:-}" ]; then
 		if [ -n "${_tau_dep_ensure_owner_tmp:-}" ]; then
 			set -- ${1+"$@"} "$_tau_dep_ensure_owner_tmp"
@@ -892,8 +890,14 @@ _tau_dep_ensure_cleanup() {
 		if [ -n "${_tau_dep_ensure_own_text:-}" ] \
 				&& [ "$(cat "${_tau_dep_ensure_claim}/owner" 2>/dev/null)" \
 					= "$_tau_dep_ensure_own_text" ]; then
+			_tau_dep_ensure_owns_claim=1
 			set -- ${1+"$@"} "${_tau_dep_ensure_claim}/owner"
 		fi
+	fi
+	# The staging path is fixed for the id. After a take, the new owner of the
+	# claim builds in the same folder, so only the owner removes it.
+	if [ -n "${_tau_dep_ensure_staging:-}" ] && [ -n "$_tau_dep_ensure_owns_claim" ]; then
+		set -- ${1+"$@"} "$_tau_dep_ensure_staging"
 	fi
 	if [ -n "${_tau_dep_ensure_block_file:-}" ]; then
 		set -- ${1+"$@"} "$_tau_dep_ensure_block_file"
