@@ -385,6 +385,134 @@ TEST_CASE("a negation grammar keeps its text with the GC in each mode") {
 			.regular_scan = fast })) == want);
 	}
 }
+
+namespace {
+
+std::string tree_text(cparser::result r) {
+	if (!r.found) return "-";
+	if (auto t = r.get_bintree()) return cparser::tree::get(t).print_to_str();
+	return "forest " + std::to_string(r.count_trees());
+}
+
+// A reject with find_error runs the replay and reports the error. Without it,
+// the reject gives the result of recognize_only, and an accept keeps its tree.
+void check_no_error(cparser& p, const std::string& reject,
+	const std::string& accept, cparser::parse_options po)
+{
+	INFO(reject);
+	po.measure_counters = true;
+	const auto on = p.parse(reject.data(), reject.size(), po);
+	REQUIRE_FALSE(on.found);
+	CHECK(counter(on, "error replay items") > 0);
+	CHECK(on.report().has_error());
+	auto recognize = po;
+	recognize.recognize_only = true;
+	const std::string want = error_text(
+		p.parse(reject.data(), reject.size(), recognize));
+	auto off = po;
+	off.find_error = false;
+	for (bool rec : { false, true }) {
+		INFO(rec);
+		off.recognize_only = rec;
+		const auto r = p.parse(reject.data(), reject.size(), off);
+		CHECK_FALSE(r.found);
+		CHECK(counter(r, "error replay items") == 0);
+		CHECK_FALSE(r.report().has_error());
+		CHECK(r.parse_error.ctxt.empty());
+		CHECK(error_text(r) == want);
+	}
+	off.recognize_only = false;
+	for (bool lr0 : { true, false }) {
+		INFO(lr0);
+		unseekable_buffer buffer(reject);
+		std::istream is(&buffer);
+		auto stream = off;
+		stream.lr0_states = lr0;
+		const auto r = p.parse(is, stream);
+		CHECK_FALSE(r.found);
+		CHECK(counter(r, "error replay items") == 0);
+		CHECK_FALSE(r.report().has_error());
+	}
+	for (const auto path : { parse_tree_path::bintree_path,
+		parse_tree_path::forest_path })
+	{
+		auto with = po;
+		with.tree_path = off.tree_path = path;
+		const std::string want_tree = tree_text(
+			p.parse(accept.data(), accept.size(), with));
+		REQUIRE(want_tree != "-");
+		CHECK(tree_text(p.parse(accept.data(), accept.size(), off))
+			== want_tree);
+	}
+}
+
+cparser::parse_options engine(bool first_sets, bool regular_scan, bool gc) {
+	cparser::parse_options po;
+	po.first_sets = first_sets, po.regular_scan = regular_scan;
+	po.enable_gc = gc, po.lr0_states = false;
+	return po;
+}
+
+} // namespace
+
+TEST_CASE("a parse with no error search gives no error and the same tree") {
+	CHECK(cparser::parse_options{}.find_error);
+	const std::string ids = "@use char class alpha.\nstart => stmt+.\n"
+		"stmt => id ';' | '(' stmt+ ')'.\n";
+	SUBCASE("first sets") {
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, ids + "id => alpha alpha*.\n");
+		cparser p(g, default_parser_options<char, char32_t>());
+		check_no_error(p, "ab;a#", "ab;(cd;)", engine(true, false, false));
+	}
+	SUBCASE("a DFA scan") {
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, ids + "id => alpha alpha*.\n");
+		cparser p(g, default_parser_options<char, char32_t>());
+		check_no_error(p, "ab;a#", "ab;(cd;)", engine(false, true, false));
+	}
+	SUBCASE("a negation with the GC") {
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, ids + "id => alpha alpha* & ~kw.\n"
+			"kw => \"if\".\n");
+		cparser p(g, default_parser_options<char, char32_t>());
+		check_no_error(p, "ab;if;", "ab;(cd;)", engine(false, false, true));
+	}
+	SUBCASE("a suffix test") {
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, "@use char classes any.\n"
+			"start => s | 'x' start.\nq => 'b' | 'a' 'b'.\n"
+			"any_run => null | any_run any.\n"
+			"s => any_run & (any_run q).\n");
+		REQUIRE(g.bind_options().has_value());
+		REQUIRE_FALSE(g.suffix_tests().empty());
+		cparser p(g, default_parser_options<char, char32_t>());
+		check_no_error(p, "xa", "xab", engine(false, false, false));
+	}
+}
+
+TEST_CASE("the option find-error sets the parse option") {
+	options_repository repo;
+	options_scope scope(repo);
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "start => '(' start ')' | 'x'.\n");
+	REQUIRE(g.bind_options().has_value());
+	cparser p(g, default_parser_options<char, char32_t>());
+	REQUIRE(p.bind_options().has_value());
+	REQUIRE(repo.set("find-error", option_value(false)).has_value());
+	auto r = p.parse("(x", 2);
+	CHECK_FALSE(r.found);
+	CHECK_FALSE(r.report().has_error());
+	CHECK(r.parse_error.ctxt.empty());
+	CHECK(p.parse("(x)", 3).get_bintree() != nullptr);
+	REQUIRE(repo.set("find-error", option_value(true)).has_value());
+	auto e = p.parse("(x", 2);
+	CHECK_FALSE(e.found);
+	CHECK(e.report().has_error());
+	CHECK_FALSE(e.parse_error.ctxt.empty());
+}
 #endif
 #endif
 
