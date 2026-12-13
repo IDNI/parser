@@ -4,8 +4,21 @@
 set -euo pipefail
 TOP="$(cd "$(dirname "$0")/.." && pwd)"
 TGF="${1:-$TOP/build/release/tgf}"
+# Resolve tgf from the root, so each run folder of an entry gets the same
+# tool. On Windows, cygpath knows the drive, UNC and drive-relative forms.
+case "$TGF" in */*|*\\*|*:*)
+	CYGPATH="$(type -P cygpath || true)"
+	if [ -n "$CYGPATH" ]; then
+		case "$CYGPATH" in /*) ;; *) CYGPATH="$PWD/$CYGPATH" ;; esac
+		TGF="$(cd "$TOP" && "$CYGPATH" -au -- "$TGF")"
+	fi ;;
+esac
+case "$TGF" in */*) ;; *) TGF="$(cd "$TOP" && type -P -- "$TGF")" || { echo "roundtrip: $1 not found in PATH" >&2; exit 1; } ;; esac
+case "$TGF" in /*) ;; *) TGF="$TOP/$TGF" ;; esac
 
-# grammar|output_dir|name|utf8(0/1)
+# grammar|output_dir|name|utf8(0/1)[|header_only(0/1)|run_dir]
+# tgf runs in run_dir (default: the root), and the grammar path is relative
+# to it, because the header names the grammar by that path.
 ENTRIES=(
 	"src/format/tgf/tgf.tgf|src/format/tgf|tgf_parser|1"
 	"src/format/json/json.tgf|src/format/json|json_parser|1"
@@ -14,6 +27,8 @@ ENTRIES=(
 	"src/tgf/tgf_repl.tgf|src/tgf|tgf_repl_parser|1"
 	"src/format/treemr/treemr.tgf|src/format/treemr|treemr_parser|1"
 	"src/format/tgf.test/tgf.test.tgf|src/format/tgf.test|tgf_test_parser|1"
+	"examples/csv_parser10/csv.tgf|examples/csv_parser10|csv_parser|1|1"
+	"xid.tgf|tests/fixtures|xid_test_parser|1|1|tests/fixtures"
 )
 
 TMP="$(mktemp -d)"
@@ -23,11 +38,18 @@ checked=0
 skipped=0
 
 for entry in "${ENTRIES[@]}"; do
-	IFS='|' read -r grammar outdir name utf8 <<< "$entry"
-	hdr_committed="$TOP/$outdir/$name.generated.h"
-	cpp_committed="$TOP/$outdir/$name.generated.cpp"
+	IFS='|' read -r grammar outdir name utf8 header_only rundir <<< "$entry"
+	header_only="${header_only:-0}"
+	rundir="${rundir:-.}"
+	exts=(h cpp)
+	[ "$header_only" = "1" ] && exts=(h)
 
-	if [ ! -f "$TOP/$grammar" ] || [ ! -f "$hdr_committed" ] || [ ! -f "$cpp_committed" ]; then
+	missing=0
+	[ -f "$TOP/$rundir/$grammar" ] || missing=1
+	for ext in "${exts[@]}"; do
+		[ -f "$TOP/$outdir/$name.generated.$ext" ] || missing=1
+	done
+	if [ "$missing" = "1" ]; then
 		echo "roundtrip: skip $name (grammar or committed output missing)"
 		skipped=$((skipped + 1))
 		continue
@@ -35,18 +57,21 @@ for entry in "${ENTRIES[@]}"; do
 
 	gendir="$TMP/$name"
 	mkdir -p "$gendir"
-	# cd to TOP so the committed relative path lands in the generated
-	# file's header comment, matching the committed output exactly
-	args=("$grammar" gen --name "$name" --output-dir "$gendir" --header-only false)
+	args=("$grammar" gen --name "$name" --output-dir "$gendir")
+	if [ "$header_only" = "1" ]; then
+		args+=(--header-only true)
+	else
+		args+=(--header-only false)
+	fi
 	[ "$utf8" = "1" ] && args+=(--utf8)
 
-	if ! ( cd "$TOP" && "$TGF" "${args[@]}" ) >"$TMP/$name.log" 2>&1; then
+	if ! ( cd "$TOP/$rundir" && "$TGF" "${args[@]}" ) >"$TMP/$name.log" 2>&1; then
 		echo "roundtrip: FAIL $name: generator exited non-zero"
 		cat "$TMP/$name.log"
 		exit 1
 	fi
 
-	for ext in h cpp; do
+	for ext in "${exts[@]}"; do
 		gen_file="$gendir/$name.generated.$ext"
 		committed_file="$TOP/$outdir/$name.generated.$ext"
 		# A Windows checkout or a Windows tgf can end lines with CR LF.
