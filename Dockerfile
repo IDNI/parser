@@ -229,6 +229,8 @@ ARG BUILD_JOBS=1
 
 # Build tests and run them if TESTS is set to yes. Stop the build if they fail
 RUN echo " (BUILD) -- Running tests: $TESTS"
+# ./dev docker passes CI of the runner. It changes only the layers below.
+ARG CI
 # `run` on a -tests preset makes ./dev call ctest itself. The image has the
 # test venv, so a missing venv is an error here.
 RUN --mount=type=cache,target=/root/.ccache,sharing=locked \
@@ -329,6 +331,9 @@ ARG BUILD_JOBS=1
 # recompiles what it touches. CI carries the mount across runs.
 ENV CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache \
 	CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=1G
+
+# ./dev docker passes CI of the runner. It changes only the layers below.
+ARG CI
 
 # wine, not wine64: the Ubuntu package runs these 64-bit PE binaries on its
 # own, and needs no i386 multiarch.
@@ -528,6 +533,8 @@ COPY --from=wasm-build /parser-wasm-entry /parser-wasm-entry
 FROM wasm-build AS wasm-node
 
 ARG BUILD_JOBS=1
+# ./dev docker passes CI of the runner. It changes only the layers below.
+ARG CI
 
 # The variable lets sdk_consumer_wasm_net build the wasm SDK and its consumer.
 RUN echo "(BUILD) -- Running the wasm node tests" && \
@@ -648,6 +655,9 @@ RUN --mount=type=secret,id=gh_token \
 	echo "(BUILD) -- Building native tgf" && \
 	scripts/with-gh-token ./dev preset release-tgf -DTAU_BUILD_JOBS=${BUILD_JOBS} \
 		-DTAU_PARSER_DEPS_FROM_STORE=ON
+
+# ./dev docker passes CI of the runner. It changes only the layers below.
+ARG CI
 
 # Consume the parser-wasm package the wasm-build stage published and register
 # the browser tests against it. This configure generates the page and test
