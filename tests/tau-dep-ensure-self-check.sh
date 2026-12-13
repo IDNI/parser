@@ -1136,5 +1136,76 @@ fi
 grep -q "cannot record package use" "$SCRATCH/marker.err" \
 	|| fail "a failed use marker write was not reported"
 
+# The doctest and Boost producers fetch from a file URL. A fake sha256sum
+# prints a line with no digest for each download, and the real digest else.
+fetch_target="$(dep_host_target)"
+fetch_src="$SCRATCH/fetch-src"
+fetch_bin="$SCRATCH/fetch-bin"
+mkdir -p "$fetch_src/doctest" "$fetch_bin"
+printf 'doctest header\n' > "$fetch_src/doctest/doctest.h"
+printf 'doctest license\n' > "$fetch_src/LICENSE.txt"
+printf 'no archive\n' > "$fetch_src/boost.tar.gz"
+fetch_url="file:///${fetch_src#/}"
+fetch_zero="0000000000000000000000000000000000000000000000000000000000000000"
+doctest_sha="$(dep_sha256 "$fetch_src/doctest/doctest.h")" || fail "cannot hash the doctest fixture"
+license_sha="$(dep_sha256 "$fetch_src/LICENSE.txt")" || fail "cannot hash the license fixture"
+real_sha256sum="$(command -v sha256sum 2>/dev/null)"
+{
+	printf '#!/bin/bash\n'
+	printf 'case "$1" in *doctest.h|*.tar.gz) echo "no-digest  $1"; exit 0 ;; esac\n'
+	if [ -n "$real_sha256sum" ]; then
+		printf 'exec "%s" "$@"\n' "$real_sha256sum"
+	else
+		printf 'exec shasum -a 256 "$@"\n'
+	fi
+} > "$fetch_bin/sha256sum"
+chmod +x "$fetch_bin/sha256sum"
+# Bash splits PATH at ':', so the C:/ form of SCRATCH cannot stand there.
+fetch_bin_path="$fetch_bin"
+if command -v cygpath > /dev/null 2>&1; then
+	fetch_bin_path="$(cygpath -u "$fetch_bin")"
+fi
+doctest_script="$(dep_producer_script "$PARSER_ROOT" doctest "$fetch_target")" \
+	|| fail "no doctest producer for ${fetch_target}"
+boost_script="$(dep_producer_script "$PARSER_ROOT" boost-headers "$fetch_target")" \
+	|| fail "no boost-headers producer for ${fetch_target}"
+doctest_args=(-DTAU_DEP_MODE=producer "-DDOCTEST_URL=${fetch_url}"
+	"-DDOCTEST_SHA256=${doctest_sha}" "-DDOCTEST_LICENSE_SHA256=${license_sha}")
+boost_args=(-DTAU_DEP_MODE=producer "-DBOOST_URL=${fetch_url}/boost.tar.gz"
+	"-DBOOST_SHA256=${fetch_zero}")
+
+# fetch_case <name> <expected stderr text> <script> [args...]: the producer
+# must exit 1 with the text and with no other cause on stderr.
+fetch_case() {
+	local name="$1" want="$2" rc=0
+	shift 2
+	"$BASH" "$@" > "$SCRATCH/fetch.out" 2> "$SCRATCH/fetch.err" || rc=$?
+	[ "$rc" -eq 1 ] || { cat "$SCRATCH/fetch.err" >&2; fail "${name}: exit ${rc}, expected 1"; }
+	grep -qF "$want" "$SCRATCH/fetch.err" \
+		|| { cat "$SCRATCH/fetch.err" >&2; fail "${name}: no '${want}'"; }
+}
+
+PATH="$fetch_bin_path:$PATH" fetch_case "doctest bad hash line" \
+	"dep-doctest: cannot compute the SHA-256 of doctest/doctest.h" \
+	"$doctest_script" "${doctest_args[@]}"
+! grep -q "checksum mismatch" "$SCRATCH/fetch.err" \
+	|| fail "doctest bad hash line: compared a line with no digest"
+PATH="$fetch_bin_path:$PATH" fetch_case "boost bad hash line" \
+	"dep-boost-headers: cannot compute the SHA-256 of boost_" \
+	"$boost_script" "${boost_args[@]}"
+! grep -q "checksum mismatch" "$SCRATCH/fetch.err" \
+	|| fail "boost bad hash line: compared a line with no digest"
+fetch_case "doctest wrong digest" \
+	"dep-doctest: doctest/doctest.h of doctest 2.4.11: checksum mismatch" \
+	"$doctest_script" "${doctest_args[@]}" "-DDOCTEST_SHA256=${fetch_zero}"
+fetch_case "boost wrong digest" \
+	"dep-boost-headers: Boost 1.86.0 checksum mismatch" \
+	"$boost_script" "${boost_args[@]}"
+"$BASH" "$doctest_script" "${doctest_args[@]}" > "$SCRATCH/fetch.out" 2> "$SCRATCH/fetch.err" \
+	|| { cat "$SCRATCH/fetch.err" >&2; fail "doctest fetch with the right digests failed"; }
+doctest_prefix="$(sed -n 's/^dep-doctest: package prefix: //p' "$SCRATCH/fetch.out")"
+cmp -s "$fetch_src/doctest/doctest.h" "$doctest_prefix/include/doctest/doctest.h" \
+	|| fail "doctest fetch did not publish the checked header"
+
 echo "tau-dep-ensure self-check passed" >&2
 exit 0
