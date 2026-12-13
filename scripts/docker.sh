@@ -15,8 +15,14 @@ build() {
 			--build-arg "TAU_PARSER_COMMIT=$(git rev-parse HEAD)"
 		)
 	fi
+	# A docker build gets no variable of the runner. The test stages read CI.
+	local ci_args=()
+	if [ -n "${CI:-}" ]; then
+		ci_args=(--build-arg "CI=${CI}")
+	fi
 	echo "Building: '${*}'"
-	docker buildx build --progress="${PROGRESS}" ${git_args[@]+"${git_args[@]}"} "$@" .
+	docker buildx build --progress="${PROGRESS}" ${git_args[@]+"${git_args[@]}"} \
+		${ci_args[@]+"${ci_args[@]}"} "$@" .
 }
 
 run() {
