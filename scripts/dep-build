@@ -220,22 +220,35 @@ dep_sha256_stdin() {
 	fi
 }
 
-# Compiler identity, portable across GNU, Clang, AppleClang and MSVC. cl.exe
-# has no --version, so its banner is what running it without input prints.
+# Macros decide because a distribution c++ can omit the compiler name
+# in --version.
 dep_compiler_id() {
-	local cxx="$1" first
+	local cxx="$1" first macros
+	case "$(basename "$cxx")" in
+		cl|cl.exe) echo MSVC; return 0 ;;
+	esac
+	# The error text of a missing compiler can match a compiler name below.
+	if ! command -v "$cxx" >/dev/null 2>&1; then
+		echo unknown
+		return 0
+	fi
+	if macros="$("$cxx" -dM -E -x c++ /dev/null 2>/dev/null)"; then
+		case "$macros" in
+			*"#define __apple_build_version__ "*) echo AppleClang; return 0 ;;
+			*"#define __clang__ "*) echo Clang; return 0 ;;
+			*"#define __GNUC__ "*) echo GNU; return 0 ;;
+		esac
+	fi
 	first="$("$cxx" --version 2>&1 | head -n 1)"
 	case "$first" in
 		*"Apple clang"*) echo AppleClang; return 0 ;;
 		*GCC*|*g++*) echo GNU; return 0 ;;
 		*[Cc]lang*) echo Clang; return 0 ;;
 	esac
-	case "$(basename "$cxx")" in
-		cl|cl.exe) echo MSVC; return 0 ;;
-	esac
 	echo unknown
 }
 
+# cl.exe has no --version, so its banner comes from a run without input.
 dep_compiler_version() {
 	local cxx="$1"
 	if [ "$(dep_compiler_id "$cxx")" = "MSVC" ]; then
