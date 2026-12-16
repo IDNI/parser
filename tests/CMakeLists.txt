@@ -72,6 +72,19 @@ foreach(X IN LISTS TESTS)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endforeach()
 
+# The line editor reads stdin directly. A file preserves a missing
+# final newline on every host, including Windows.
+if(NOT EMSCRIPTEN)
+	add_executable(repl_pipe_fixture repl_pipe_fixture.cpp)
+	target_compile_features(repl_pipe_fixture PRIVATE cxx_std_23)
+	target_include_directories(repl_pipe_fixture PRIVATE "${PROJECT_SOURCE_DIR}/src")
+	add_test(NAME repl_pipe_eof
+		COMMAND "${CMAKE_COMMAND}"
+			"-DFIXTURE=$<TARGET_FILE:repl_pipe_fixture>"
+			"-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/repl_pipe_eof.cmake")
+endif()
+
 set(DOCTEST_HEADER "${PROJECT_SOURCE_DIR}/src/doctest.h" CACHE PATH "Doctest header")
 if (NOT EXISTS "${DOCTEST_HEADER}")
 	set(DOCTEST_VERSION "2.4.11")

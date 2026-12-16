@@ -97,15 +97,15 @@ struct repl {
 				}
 				TDBG(std::cerr << "\n";) TDBG(print_debug();)
 			}
-			if (!s.empty()) { // evaluate input
-				//TDBG(std::cerr << " <input_size(): " << input_.size() << " post: " << (pos_-1) << ">";)
-				//if (pos_ - 1 < input_.size()) split_line();
-				//else {
-					auto ret = evaluate(s);
-					if (ret == 1) break;
-					if (ret == 2) continue;
-				//}
+			// EOF submits the last edit of a pipe just like Enter. A
+			// continuation already passed to eval is still in input_,
+			// so the buffer alone does not tell us there is new text.
+			if (read == 0 && is_pipe_ && edited_ && !input_.empty()) {
+				if (echo) term::out("\n", 1);
+				++pos_;
+				s = enter();
 			}
+			if (!s.empty() && evaluate(s) == 1) break;
 			if (read == 0 && is_pipe_) break;
 		}
 		return 0;
@@ -118,6 +118,7 @@ struct repl {
 		print_input(), go(r, 0);
 	}
 	int evaluate(const std::string& line) {
+		edited_ = false;
 		std::string s = line;
 		// only the first command, maybe over several lines, starts the input
 		if (!input_started_) term::drop_utf8_bom(s);
@@ -158,6 +159,7 @@ struct repl {
 		TDBG(print_debug();)
 		clear_input();
 		input_.insert(it_at(pos_ - 1), ch);
+		edited_ = true;
 		if (is_pipe_) return;
 		print_input();
 		go(r, c);
@@ -189,6 +191,7 @@ private:
 	void set(const std::string& s) {
 		clear_input();
 		input_.assign(s.begin(), s.end()), pos_ = input_.size();
+		edited_ = true;
 		print_input();
 	}
 	/// Clears the input line (set to empty)
@@ -243,6 +246,7 @@ private:
 		else if (r) c = lws_[--r];
 		clear_input();
 		input_.erase(it_at(--pos_));
+		edited_ = true;
 		print_input();
 		go(r, c);
 	}
@@ -252,6 +256,7 @@ private:
 		size_t r = r_, c = c_;
 		clear_input();
 		input_.erase(it_at(pos_));
+		edited_ = true;
 		print_input();
 		go(r, c);
 	}
@@ -406,6 +411,7 @@ private:
 	std::vector<size_t> lws_{ 0 }; /// input line widths
 	bool is_pipe_ = !term::is_tty();
 	bool input_started_ = false;
+	bool edited_ = false; /// input changed since its last evaluation
 };
 
 } // idni namespace
