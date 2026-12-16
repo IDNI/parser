@@ -42,6 +42,9 @@ struct option_spec {
 	bool from_env = true;
 	/// The text as given: no quotes and no trim.
 	bool raw = false;
+	/// Numeric options with a cap may read a decimal beyond SIZE_MAX as
+	/// SIZE_MAX. Other options still reject an unrepresentable number.
+	bool saturate_on_overflow = false;
 	bool operator==(const option_spec&) const = default;
 };
 
@@ -85,7 +88,8 @@ std::optional<option_list> option_list_entries(std::string_view s,
 /// The value of @p text without the spaces around it. A text or a list
 /// entry may be a TGF string in double quotes. @p name labels an error.
 diagnostics::result<option_value> parse_value(option_kind kind,
-	std::string_view text, std::string_view name = {});
+	std::string_view text, std::string_view name = {},
+	bool saturate_on_overflow = false);
 
 /// True when @p v prints bare and reads back as itself.
 bool option_reads_bare(std::string_view v, bool in_list);
