@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <limits>
 #include <system_error>
 
 #include "options_types.h"
@@ -82,7 +83,7 @@ inline std::optional<option_list> option_list_entries(std::string_view s,
 }
 
 inline diagnostics::result<option_value> parse_value(option_kind kind,
-	std::string_view text, std::string_view name)
+	std::string_view text, std::string_view name, bool saturate_on_overflow)
 {
 	namespace ps = parser_strings;
 	diagnostics::result<option_value> r;
@@ -102,8 +103,13 @@ inline diagnostics::result<option_value> parse_value(option_kind kind,
 		std::size_t v = 0;
 		const char* end = trimmed.data() + trimmed.size();
 		auto res = std::from_chars(trimmed.data(), end, v);
-		if (!trimmed.empty() && res.ec == std::errc{} && res.ptr == end)
-			return r.with_value(option_value(v));
+		// Even on overflow, from_chars reports the first unconsumed
+		// byte. A suffix after an oversized number is still an error.
+		if (res.ptr != end) break;
+		if (res.ec == std::errc{}) return r.with_value(option_value(v));
+		if (saturate_on_overflow && res.ec == std::errc::result_out_of_range)
+			return r.with_value(option_value(
+				std::numeric_limits<std::size_t>::max()));
 		break;
 	}
 	case option_kind::text:
