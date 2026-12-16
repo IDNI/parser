@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string>
@@ -766,6 +767,29 @@ TEST_CASE("a bad quoted string is an error") {
 	CHECK(contains(msg, "The option does not take the value"));
 	CHECK(contains(msg, "Unknown escape"));
 	CHECK(f.repo.get<string>("name") == "x");
+}
+
+TEST_CASE("only a numeric option that requests saturation accepts overflow") {
+	options_repository repo;
+	option_set options;
+	options.options.push_back({ .name = "count", .owner = "run",
+		.fallback = size_t{ 1 }, .help = "a count",
+		.saturate_on_overflow = true });
+	REQUIRE(repo.declare(options).has_value());
+	const size_t most = numeric_limits<size_t>::max();
+	const string huge = to_string(most) + "0";
+	REQUIRE(repo.set_text("count", huge).has_value());
+	CHECK(repo.get<size_t>("count") == most);
+	REQUIRE(repo.set_text("count", "3").has_value());
+	CHECK(repo.set_text("count", huge + "x").has_error());
+	CHECK(repo.set_text("count", "-" + huge).has_error());
+	CHECK(repo.set_text("count", "").has_error());
+	CHECK(repo.get<size_t>("count") == 3u);
+	options.options.front().saturate_on_overflow = false;
+	CHECK(repo.declare(options).has_error());
+	fixture strict;
+	CHECK(strict.repo.set_text("count", huge).has_error());
+	CHECK(strict.repo.get<size_t>("count") == 1u);
 }
 
 TEST_CASE("set_text with a bad value is an error") {
