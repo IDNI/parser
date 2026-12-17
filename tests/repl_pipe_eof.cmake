@@ -4,6 +4,8 @@ function(check_pipe text expected)
 	execute_process(COMMAND ${EMULATOR} "${FIXTURE}" INPUT_FILE "${path}"
 		OUTPUT_VARIABLE actual RESULT_VARIABLE rc TIMEOUT 10)
 	file(REMOVE "${path}")
+	# A Windows program writes a newline to a text-mode stdout as CR LF.
+	string(REPLACE "\r\n" "\n" actual "${actual}")
 	if(NOT rc STREQUAL "0" OR NOT actual STREQUAL expected)
 		message(SEND_ERROR "Piped input '${text}' gave '${actual}' (exit ${rc}), expected '${expected}'")
 	endif()
