@@ -26,3 +26,7 @@ namespace idni;
 An interactive evaluation runs on a worker thread, so the FTXUI loop can show the progress and the live output. The keys typed during an evaluation go to the input line after it, in their order. A secret dialog drops them, and it also drops each key that came before its end and that is no part of the secret. In pipe mode, the evaluation runs on the thread of the caller.
 
 A signal that ends a dialog, for example SIGTERM, also ends the loop of the REPL. When the loop ends during an evaluation, the command gets a stop request, and each later question gives `answer_cancelled`. The REPL ends when the command ends.
+
+On POSIX, a SIGHUP ends the loop in the same way. After the loop gives the terminal back in its mode from before the start, the front restores the old action of SIGHUP and raises the signal again. The default action then ends the process by SIGHUP. A handler of the program gets the signal at that time. An ignored SIGHUP stays ignored.
+
+The end of the loop waits for the running command. A second SIGHUP in that time ends the wait. The front writes the end of the screen (style reset, line wrap on, cursor on, the cursor shape that the terminal reported), gives the terminal its old mode, restores the old action and raises the signal at once. Two SIGHUPs give the handler of the program one signal. The patch cmake/ftxui-signal-exit.patch keeps the reported shape where a signal handler can read it. With an FTXUI package that has no such patch, the front writes the default shape of the terminal.
