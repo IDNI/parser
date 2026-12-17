@@ -31,10 +31,14 @@ template <typename C> bool isxdigit(C c);
 
 Three more functions work for each character type:
 ```
-template <typename C> bool iseof(C c);   // c == std::char_traits<C>::eof()
+template <typename C> bool iseof(C c);   // c is the invalid value of a 32-bit type: always false for char
 template <typename C> bool isany(C c);   // !iseof(c)
 template <typename C> bool isascii(C c); // c <= 0x7F
 ```
+
+The parser matches `eof` only at the end of the input, by position. `any`
+never matches there. A byte 0xFF in a `char` input is input, and `any`
+matches it.
 
 ## Plain classes
 

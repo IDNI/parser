@@ -3886,6 +3886,98 @@ TEST_SUITE("parser: every input byte") {
 			CHECK(parse_bytes(p2, std::string("a\0", 2), s).found);
 	}
 
+	static grammar<char> load_bytes_grammar(nonterminals<char>& nts,
+		const std::string& src)
+	{
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE_MESSAGE(gr.has_value(), src);
+		return std::move(gr).value();
+	}
+
+	TEST_CASE("a lookahead and a regular rule read a 0xFF byte from "
+		"each source")
+	{
+		nonterminals<char> nts;
+		grammar<char> g = load_bytes_grammar(nts,
+			"@use char class any.\n"
+			"start => 'a' >any any 'b'.\n");
+		parser<char> p(g, make_parser_options());
+		nonterminals<char> nts2;
+		grammar<char> g2 = load_bytes_grammar(nts2,
+			"start => 'a' >'\\xFF' '\\xFF'.\n");
+		parser<char> p2(g2, make_parser_options());
+		nonterminals<char> nts3;
+		grammar<char> g3 = load_bytes_grammar(nts3,
+			"@use char classes any, ascii.\n"
+			"start => (any & ~ascii)* 'b'.\n");
+		parser<char> p3(g3, make_parser_options());
+		for (source s : sources) {
+			CAPTURE(static_cast<int>(s));
+			CHECK(parse_bytes(p, std::string("a\xff" "b"), s).found);
+			CHECK(parse_bytes(p2, std::string("a\xff"), s).found);
+			auto end = parse_bytes(p2, std::string("a"), s);
+			CHECK_FALSE(end.found);
+			CHECK(end.at_eof);
+			CHECK(parse_bytes(p3, std::string("\xff\xfe" "b"), s).found);
+			auto cut = parse_bytes(p3, std::string("\xff\xfe"), s);
+			CHECK_FALSE(cut.found);
+			CHECK(cut.at_eof);
+			CHECK(cut.loc == 2);
+		}
+	}
+
+	// The comment rule of tau: any & ~ascii takes a 0xFF byte, and never
+	// the end of the input.
+	static const char* comment_tgf =
+		"@use char classes printable, any, ascii.\n"
+		"start => c 'x'.\n"
+		"c => '#' (printable | '\\t' | any & ~ascii)*.\n";
+
+	TEST_CASE("a comment rule with any & ~ascii stops at the end of the "
+		"input")
+	{
+		nonterminals<char> nts;
+		grammar<char> g = load_bytes_grammar(nts, comment_tgf);
+		parser<char> p(g, make_parser_options());
+		for (source s : sources) {
+			CAPTURE(static_cast<int>(s));
+			auto r = parse_bytes(p, "#a", s);
+			CHECK_FALSE(r.found);
+			CHECK(r.at_eof);
+			CHECK(r.loc == 2);
+			CHECK(r.msg.starts_with(
+				"Syntax Error: Unexpected end of file at 1:3 (3):"));
+			CHECK(parse_bytes(p, std::string("#\xff" "ax"), s).found);
+			CHECK(parse_bytes(p, std::string("#a\xff" "x"), s).found);
+			auto ff = parse_bytes(p, std::string("#a\xff"), s);
+			CHECK_FALSE(ff.found);
+			CHECK(ff.at_eof);
+			CHECK(ff.loc == 3);
+		}
+	}
+
+#ifdef PROJECT_SOURCE_DIR
+	TEST_CASE("json.tgf unescaped with char terminals takes a 0xFF byte "
+		"and stops at the end")
+	{
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_file(nts,
+			std::string(PROJECT_SOURCE_DIR) + "/src/format/json/json.tgf");
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g, make_parser_options());
+		for (source s : sources) {
+			CAPTURE(static_cast<int>(s));
+			CHECK(parse_bytes(p, std::string("\"a\xff\""), s).found);
+			auto cut = parse_bytes(p, "\"a", s);
+			CHECK_FALSE(cut.found);
+			CHECK(cut.at_eof);
+			CHECK(cut.loc == 2);
+			CHECK(cut.msg.find("end of file") != std::string::npos);
+		}
+	}
+#endif
+
 	TEST_CASE("syntax error messages preserve their input class") {
 		auto invalid = parse_json(std::string(1, static_cast<char>(0xff)),
 			source::string);

@@ -116,6 +116,10 @@ The library has common [character classes](charclasses.md). A helper function re
 { "unicode_xid_continue", charclasses::unicode::isxid_continue<T> }
 ```
 
+The parser matches `eof` only at the end of the input, by position. `any`
+never matches there. So a class such as `any & ~ascii` never takes the end
+of the input, and in a `char` grammar it takes a byte 0xFF.
+
 The names without a prefix are the plain classes. They answer as `<cctype>`
 in the C locale, also for `char32_t`.
 The names with the prefix `unicode_` are the Unicode classes.

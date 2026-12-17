@@ -186,6 +186,65 @@ TEST_SUITE("input: char") {
 		std::string actual(r.begin(), r.end());
 		CHECK(actual == "Hello τ World!");
 	}
+
+	TEST_CASE("tavail of each source is true at a byte 0xFF and false "
+		"at the end")
+	{
+		const std::string src("a\xff" "b", 3);
+		std::istringstream is(src);
+		parser<char>::input s(is);
+		parser<char>::input m(src.c_str(), src.size());
+		for (auto* in : { &s, &m }) {
+			CHECK(in->tavail(1));
+			CHECK(in->tat(1) == '\xff');
+			CHECK(in->tavail(2));
+			CHECK_FALSE(in->tavail(3));
+		}
+		CHECK(s.tcur() == 'a');
+		CHECK(s.tnext());
+		CHECK(s.tcur() == '\xff');
+		CHECK(s.tnext());
+		CHECK(s.tcur() == 'b');
+		CHECK(s.tnext());
+		CHECK(s.teof());
+		// only a stream with no decoder reads its bytes in tavail
+		std::istringstream is2(src);
+		parser<char, char32_t>::input w(is2);
+		CHECK(w.tavail(1));
+		CHECK(w.tavail(2));
+		CHECK_FALSE(w.tavail(3));
+	}
+
+	TEST_CASE("tavail of a stringbuf stream is false past the end") {
+		// a stringbuf refuses a seek past its end and does not move
+		std::stringbuf buf(std::string("ab"));
+		std::istream is(&buf);
+		parser<char, char32_t>::input w(is);
+		CHECK(w.tavail(1));
+		CHECK_FALSE(w.tavail(2));
+		for (size_t p : { size_t{ 3 }, size_t{ 4 }, size_t{ 100 } }) {
+			CAPTURE(p);
+			CHECK_FALSE(w.tavail(p));
+		}
+		CHECK(w.tavail(0));
+		CHECK(buf.sgetc() == 'a');
+	}
+
+	TEST_CASE("at of a stream reads a byte 0xFF and keeps the read position")
+	{
+		const std::string src("a\xff" "b", 3);
+		std::istringstream is(src);
+		parser<char>::input s(is);
+		CHECK(s.at(2) == 'b');
+		CHECK(s.at(1) == '\xff');
+		CHECK(s.tcur() == 'a');
+		CHECK(s.tnext());
+		CHECK(s.tcur() == '\xff');
+		CHECK(s.tnext());
+		CHECK(s.tcur() == 'b');
+		CHECK(s.tnext());
+		CHECK(s.teof());
+	}
 }
 
 // ---------------------------------------------------------------------------

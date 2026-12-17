@@ -1311,7 +1311,7 @@ void grammar<C, T>::apply_lookaheads() {
 			}
 		} else if (a.is_null()) reason = "null literal";
 		else if (a.t() == T(0)) reason = "zero literal";
-		else if (a.t() == T(-1)) reason = "eof literal";
+		else if (is_invalid_terminal(a.t())) reason = "eof literal";
 		else {
 			e.emplace();
 			e->k = cc_expr<T>::kind::eq;
@@ -2222,7 +2222,7 @@ std::optional<cc_expr<T>> grammar<C, T>::single_char_rule(size_t nt,
 					return cc_reject(nt, w, "null literal");
 				if (l.t() == T(0))
 					return cc_reject(nt, w, "zero literal");
-				if (l.t() == T(-1))
+				if (is_invalid_terminal(l.t()))
 					return cc_reject(nt, w, "eof literal");
 				e.k = cc_expr<T>::kind::eq;
 				e.ch = l.t();

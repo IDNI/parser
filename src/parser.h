@@ -1805,13 +1805,15 @@ public:
 		bool next();
 		/// Whether the input has reached the end of file or a size stated in parse() call.
 		bool eof();
-		/// Reads value at pos (uses seek, if stream)
+		/// Reads value at pos (uses seek, if stream, and keeps the read
+		/// position of the stream)
 		C at(size_t p);
 		/// Transformed stream access
 		T tcur();
 		size_t tpos();
 		bool tnext();
-		/// True when the terminal at p exists. Decodes up to p.
+		/// True when the terminal at p exists. Decodes up to p. The end is
+		/// a position for each source, so a byte 0xFF in a stream is input.
 		bool tavail(size_t p);
 		/// The terminals around a span parse, so a lookaround and eof see
 		/// them. None is the edge of the input.
@@ -1843,6 +1845,9 @@ public:
 		size_t invalid_pos() const;
 	private:
 		void decode();
+		/// The int_type value at p of a stream, so the end and a byte 0xFF
+		/// stay apart. The read position of the stream stays.
+		int_type stream_at(size_t p);
 		/// input type
 		enum type { POINTER, STREAM, MMAP } itype = POINTER;
 		/// end of a stream
