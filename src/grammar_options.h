@@ -215,6 +215,9 @@ std::optional<api_problem> read_api_override(std::string_view shape,
 /// The entry `name`, or `name: shape key=value ...` in key order.
 std::string api_entry(const std::string& target, const api_override& o);
 
+/// The place of the colon after the target of an api entry, or npos
+size_t api_entry_colon(std::string_view entry);
+
 /// The overrides by nonterminal id, as entries of api_entry(). A name the
 /// grammar lacks, a name that @p accepts refuses and a second entry of one
 /// target are errors.

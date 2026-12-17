@@ -457,10 +457,15 @@ inline void basic_token_classifier<T>::init(const grammar<char, T>& g,
 		if (!(std::isalpha((unsigned char)s[0])
 			|| s[0] == '_' || s[0] == '*'))
 			return false;
-		for (char c : s)
-			if (!(std::isalnum((unsigned char)c)
+		// x::word names a rule of a file used as x
+		for (size_t i = 0; i != s.size(); ++i) {
+			const char c = s[i];
+			if (c == ':' && s.compare(i, 2, "::") == 0
+				&& i + 2 < s.size() && s[i + 2] != ':') ++i;
+			else if (!(std::isalnum((unsigned char)c)
 				|| c == '_' || c == '*'))
 				return false;
+		}
 		return true;
 	};
 	for (auto& hl : g.opt().highlights) {
