@@ -907,14 +907,37 @@ TEST_CASE("the generated JSON grammar keeps the same trees off and on") {
 	g.derive_char_classes(true);
 }
 
-TEST_CASE("an eof literal is rejected with reason eof literal") {
+TEST_CASE("a byte 0xFF literal of a char grammar is a class member") {
 	loaded L = load_tgf(
 		"@use char class any.\n"
 		"start => A.\n"
 		"A => 'a'.\n"
 		"A => '\\xFF'.\n");
 	REQUIRE(L.g.has_value());
-	CHECK(reason_of(*L, "A") == "eof literal");
+	CHECK(reason_of(*L, "A") == "");
+	const auto A = rule_of<char>(*L, "A");
+	REQUIRE(A.has_value());
+	CHECK(A->st == cc_rule_info<char>::state::derived);
+	parser<char> p(*L);
+	CHECK(p.parse("\xff", 1).found);
+	CHECK(p.parse("a", 1).found);
+	CHECK_FALSE(p.parse("b", 1).found);
+}
+
+// TGF cannot write the invalid value of char32_t, so the C++ API makes it.
+TEST_CASE("an eof literal of char32_t is rejected with reason eof literal") {
+	nonterminals<char, char32_t> nts;
+	auto cc = predefined_char_classes<char, char32_t>({ "any" }, nts);
+	prods<char, char32_t> ps, start(nts("start")), A(nts("A")), a(U'a'),
+		bad(lit<char, char32_t>(static_cast<char32_t>(0xFFFFFFFF)));
+	ps(start, A);
+	ps(A, a);
+	ps(A, bad);
+	grammar<char, char32_t> g(nts, ps, start, cc);
+	const auto r = rule_of<char32_t>(g, "A");
+	REQUIRE(r.has_value());
+	CHECK(r->st == cc_rule_info<char32_t>::state::rejected);
+	CHECK(r->reason == "eof literal");
 }
 
 TEST_CASE("an unused rule is not a character class") {
