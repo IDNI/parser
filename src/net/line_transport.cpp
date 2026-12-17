@@ -17,13 +17,21 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 // The dep script ships headers only, so Boost.System must stay header-only.
 #ifndef BOOST_ERROR_CODE_HEADER_ONLY
@@ -52,7 +60,10 @@
 #include <sddl.h>
 #include <vector>
 #else
+#include <cerrno>
 #include <charconv>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -107,39 +118,133 @@ void drop_trailing_cr(std::string& line) {
 	if (!line.empty() && line.back() == '\r') line.pop_back();
 }
 
+// The stop function of a read. A throw counts as a stop, so the wait cancels
+// its operation before the exception leaves read_line. A copy, so a
+// set_limits inside the function does not replace the function that runs.
+struct stop_ask {
+	const std::function<bool()> stop;
+	bool stopped = false;
+	std::exception_ptr thrown{};
+
+	bool operator()() {
+		try {
+			stopped = stop();
+		} catch (...) {
+			thrown = std::current_exception();
+			stopped = true;
+		}
+		return stopped;
+	}
+	void rethrow() const {
+		if (thrown) std::rethrow_exception(thrown);
+	}
+};
+
+enum class wait_end { done, timed_out, stopped };
+
+using wait_clock = std::chrono::steady_clock;
+
+// The deadline and the next stop ask of a wait. All waits of one read_line
+// share them, so a peer that fills the buffer fast holds neither of them.
+struct wait_times {
+	explicit wait_times(size_t seconds)
+		: wait_times(seconds, wait_clock::now()) {}
+
+	const bool bounded;
+	const wait_clock::time_point deadline;
+	wait_clock::time_point next_ask;
+
+private:
+	// A limit past the latest time of the clock waits without end, as 0
+	// does, so the sum of the deadline cannot overflow.
+	wait_times(size_t seconds, wait_clock::time_point now)
+		: bounded(seconds != 0 && seconds <= seconds_left(now)),
+		  deadline(bounded ? now + std::chrono::seconds(
+				static_cast<std::chrono::seconds::rep>(seconds))
+			: wait_clock::time_point::max()),
+		  next_ask(now + line_stop_tick) {}
+
+	static uint64_t seconds_left(wait_clock::time_point now) {
+		return static_cast<uint64_t>(std::chrono::duration_cast<
+			std::chrono::seconds>(wait_clock::time_point::max() - now)
+			.count());
+	}
+};
+
 // Asio retries a blocking read that a socket timeout ends, so each
 // operation runs asynchronously and the run of the context is bounded.
 template <typename Finished, typename Cancel>
-bool wait_bounded(ba::io_context& io, size_t seconds, Finished finished,
-	Cancel cancel)
+wait_end wait_bounded(ba::io_context& io, wait_times& times,
+	Finished finished, Cancel cancel, stop_ask* stop = nullptr)
 {
 	io.restart();
+	wait_end end = wait_end::timed_out;
 	// A read that peer_closed leaves running must not hold this wait.
-	const auto deadline = std::chrono::steady_clock::now()
-		+ std::chrono::seconds(seconds);
-	while (!finished())
-		if ((seconds == 0 ? io.run_one() : io.run_one_until(deadline)) == 0)
+	while (!finished()) {
+		if (!stop) {
+			if ((times.bounded ? io.run_one_until(times.deadline)
+					: io.run_one()) == 0)
+				break;
+			continue;
+		}
+		const size_t ran = io.run_one_until(times.bounded
+			? std::min(times.next_ask, times.deadline) : times.next_ask);
+		if (finished()) break;
+		const auto now = wait_clock::now();
+		if (now >= times.next_ask) {
+			if ((*stop)()) {
+				end = wait_end::stopped;
+				break;
+			}
+			// The tick starts after the ask. A function slower than one
+			// tick then still leaves time to run the read.
+			times.next_ask = wait_clock::now() + line_stop_tick;
+		}
+		// no work left, or the deadline passed
+		if (ran == 0
+				&& (io.stopped() || (times.bounded && now >= times.deadline)))
 			break;
-	if (finished()) return true;
+	}
+	if (finished()) return wait_end::done;
 	cancel();
 	io.restart();
 	io.run();
-	return false;
+	return end;
 }
 
+template <typename Finished, typename Cancel>
+wait_end wait_bounded(ba::io_context& io, size_t seconds, Finished finished,
+	Cancel cancel, stop_ask* stop = nullptr)
+{
+	wait_times times{ seconds };
+	return wait_bounded(io, times, finished, cancel, stop);
+}
+
+// A stop gives operation_aborted. stop_ask::stopped tells it apart.
 template <typename Start, typename Cancel>
-error_code run_bounded(ba::io_context& io, size_t seconds, Start start,
-	Cancel cancel, size_t& n)
+error_code run_bounded(ba::io_context& io, wait_times& times, Start start,
+	Cancel cancel, size_t& n, stop_ask* stop = nullptr)
 {
 	std::optional<error_code> done;
 	start([&done, &n](error_code ec, size_t bytes) {
 		done = ec;
 		n = bytes;
 	});
-	if (wait_bounded(io, seconds, [&done] { return done.has_value(); },
-			cancel))
-		return *done;
+	switch (wait_bounded(io, times, [&done] { return done.has_value(); },
+			cancel, stop)) {
+	case wait_end::done: return *done;
+	case wait_end::stopped: return ba::error::operation_aborted;
+	case wait_end::timed_out: break;
+	}
 	return ba::error::timed_out;
+}
+
+template <typename Start, typename Cancel>
+error_code run_bounded(ba::io_context& io, size_t seconds, Start start,
+	Cancel cancel, size_t& n)
+{
+	wait_times times{ seconds };
+	return run_bounded(io, times, start, cancel, n);
 }
 
 // A read with no wait keeps each byte in the buffer of the next read.
@@ -181,6 +286,37 @@ bool is_ip_address(const std::string& host) {
 }
 
 using tls_socket = beast::ssl_stream<tcp::socket>;
+
+// BoringSSL reads records until it has application data, and a server can
+// send session tickets without end. So the read gets one tick, and its
+// cancel keeps each byte that BoringSSL took.
+bool tls_peer_closed(ba::io_context& io, tls_socket& sock,
+	line_streambuf* buf)
+{
+	if (!buf || !beast::get_lowest_layer(sock).is_open()) return true;
+	if (buf->size() > 0) return false;
+	std::optional<error_code> done;
+	size_t n = 0;
+	ba::cancellation_signal end_read;
+	sock.async_read_some(buf->prepare(
+			std::min(size_t{ 4096 }, buf->max_size())),
+		ba::bind_cancellation_slot(end_read.slot(),
+			[&done, &n](error_code ec, size_t bytes) {
+				done = ec;
+				n = bytes;
+			}));
+	io.restart();
+	const auto end = wait_clock::now() + line_stop_tick;
+	while (!done && io.poll_one() != 0 && wait_clock::now() < end) {}
+	if (!done) {
+		end_read.emit(ba::cancellation_type::terminal);
+		io.restart();
+		io.run();
+	}
+	buf->commit(n);
+	if (n > 0) return false;
+	return done && *done && *done != ba::error::operation_aborted;
+}
 
 // Build @p Stream over its next layer @p Layer. A TLS layer takes the SSL
 // context; a plain socket does not.
@@ -295,6 +431,10 @@ struct stream_line_transport final : line_transport {
 	// After a read of the close, Asio waits for a new epoll event, and none
 	// comes. The close of a stream is final, so the next read needs no wait.
 	bool peer_ended = false;
+	// The read that waits holds buf, so a set_limits of its stop function
+	// makes the new buffer only after the wait.
+	bool reading = false;
+	bool resize_pending = false;
 
 	explicit stream_line_transport(const line_limits& l,
 			std::unique_ptr<ssl::context> ctx = nullptr)
@@ -309,20 +449,37 @@ struct stream_line_transport final : line_transport {
 
 	void set_limits(const line_limits& l) override {
 		limits = l;
+		if (reading) {
+			resize_pending = true;
+			return;
+		}
+		resize_buffer();
+	}
+
+	void resize_buffer() {
+		resize_pending = false;
 		if (!buf) return;
 		const size_t n = buf->size();
 		// read_line checks a buffered line against the new limit itself
 		auto next = std::make_unique<line_streambuf>(
-			std::max(buffer_max(l), n));
+			std::max(buffer_max(limits), n));
 		ba::buffer_copy(next->prepare(n), buf->data());
 		next->commit(n);
 		buf = std::move(next);
 	}
 	~stream_line_transport() override { close(); }
 
-	void cancel() {
+	// Ends a running operation for good. A cancel misses a step that is
+	// already complete, and the next step then waits with no bound. Each
+	// step after a close fails.
+	void cut() {
+		auto& lowest = beast::get_lowest_layer(sock);
+		using lowest_t = std::decay_t<decltype(lowest)>;
 		error_code ignored;
-		beast::get_lowest_layer(sock).cancel(ignored);
+		if constexpr (requires { lowest.shutdown(
+				lowest_t::shutdown_both, ignored); })
+			lowest.shutdown(lowest_t::shutdown_both, ignored);
+		lowest.close(ignored);
 	}
 
 	bool write(const std::array<ba::const_buffer, 2>& parts) {
@@ -332,7 +489,7 @@ struct stream_line_transport final : line_transport {
 			[this, &parts](auto done) {
 				ba::async_write(sock, parts, done);
 			},
-			[this] { cancel(); }, n);
+			[this] { cut(); }, n);
 		if (ec) close();
 		return !ec;
 	}
@@ -345,7 +502,10 @@ struct stream_line_transport final : line_transport {
 	}
 
 	bool peer_closed() override {
-		return stream_peer_closed(sock, buf.get());
+		if constexpr (std::is_same_v<Socket, tls_socket>)
+			return tls_peer_closed(io, sock, buf.get());
+		else
+			return stream_peer_closed(sock, buf.get());
 	}
 
 	read_status read_line(std::string& line) override {
@@ -359,13 +519,30 @@ struct stream_line_transport final : line_transport {
 		// The tail of a line over the limit is dropped up to its line
 		// end, so the next line still reads.
 		bool dropping = false;
+		stop_ask ask{ limits.stop };
+		wait_times times{ limits.timeout_seconds };
 		for (;;) {
 			size_t n = 0;
-			const auto ec = run_bounded(io, limits.timeout_seconds,
-				[this](auto done) {
-					ba::async_read_until(sock, *buf, '\n', done);
-				},
-				[this] { cancel(); }, n);
+			error_code ec;
+			{
+				// also a throw of the wait ends the mark
+				struct read_mark {
+					bool& on;
+					explicit read_mark(bool& b) : on(b) { on = true; }
+					~read_mark() { on = false; }
+				} mark{ reading };
+				ec = run_bounded(io, times,
+					[this](auto done) {
+						ba::async_read_until(sock, *buf, '\n', done);
+					},
+					[this] { cut(); }, n, ask.stop ? &ask : nullptr);
+			}
+			if (resize_pending) resize_buffer();
+			if (ask.stopped) {
+				close_connection(false);
+				ask.rethrow();
+				return read_status::stopped;
+			}
 			const auto begin = ba::buffers_begin(buf->data());
 			// a line read before set_limits can be longer than the limit
 			// a CR right before the LF does not count toward the limit
@@ -407,18 +584,16 @@ struct stream_line_transport final : line_transport {
 		}
 	}
 
-	void close() override {
-		auto& lowest = beast::get_lowest_layer(sock);
-		if (lowest.is_open()) {
+	void close() override { close_connection(true); }
+
+	// After a stop, the close waits for no close_notify of the peer.
+	void close_connection(bool notify) {
+		if (beast::get_lowest_layer(sock).is_open()) {
 			if constexpr (std::is_same_v<Socket, tls_socket>)
-				tls_client_shutdown(io, sock, limits.close_timeout_seconds,
-					[this] { cancel(); });
-			using lowest_t = std::decay_t<decltype(lowest)>;
-			error_code ignored;
-			if constexpr (requires { lowest.shutdown(
-					lowest_t::shutdown_both, ignored); })
-				lowest.shutdown(lowest_t::shutdown_both, ignored);
-			lowest.close(ignored);
+				if (notify)
+					tls_client_shutdown(io, sock,
+						limits.close_timeout_seconds, [this] { cut(); });
+			cut();
 		}
 		buf.reset();
 	}
@@ -452,9 +627,10 @@ struct websocket_line_transport final : line_transport {
 	}
 	~websocket_line_transport() override { close(); }
 
-	void cancel() {
+	// Ends a running operation for good, as in stream_line_transport.
+	void cut() {
 		error_code ignored;
-		beast::get_lowest_layer(ws).cancel(ignored);
+		beast::get_lowest_layer(ws).close(ignored);
 	}
 
 	diagnostics::result<void> handshake(const std::string& host_name,
@@ -467,7 +643,7 @@ struct websocket_line_transport final : line_transport {
 				ws.async_handshake(host_port, path,
 					[done](error_code e) mutable { done(e, 0); });
 			},
-			[this] { cancel(); }, n);
+			[this] { cut(); }, n);
 		if (ec) {
 			// The path can hold a token, so the text names only the host.
 			r.error(diagnostics::code::io_error,
@@ -486,7 +662,7 @@ struct websocket_line_transport final : line_transport {
 			[this, message](auto done) {
 				ws.async_write(message, done);
 			},
-			[this] { cancel(); }, n);
+			[this] { cut(); }, n);
 		if (ec) close();
 		return !ec;
 	}
@@ -511,7 +687,11 @@ struct websocket_line_transport final : line_transport {
 			start_read();
 		}
 		io.restart();
-		io.poll();
+		// A peer that sends fast keeps the read ready, and a plain poll then
+		// has no end.
+		const auto end = wait_clock::now() + line_stop_tick;
+		while (!read_result && io.poll_one() != 0
+				&& wait_clock::now() < end) {}
 		if (read_result) return static_cast<bool>(*read_result);
 		return !ws.is_open();
 	}
@@ -523,10 +703,19 @@ struct websocket_line_transport final : line_transport {
 				if (!ws.is_open() || !buf) return read_status::closed;
 				start_read();
 			}
-			if (!wait_bounded(io, limits.timeout_seconds,
+			stop_ask ask{ limits.stop };
+			switch (wait_bounded(io, limits.timeout_seconds,
 					[this] { return read_result.has_value(); },
-					[this] { cancel(); }))
+					[this] { cut(); }, ask.stop ? &ask : nullptr)) {
+			case wait_end::done: break;
+			case wait_end::timed_out:
 				read_result = ba::error::timed_out;
+				break;
+			case wait_end::stopped:
+				close_connection(false);
+				ask.rethrow();
+				return read_status::stopped;
+			}
 		}
 		const error_code ec = *std::exchange(read_result, std::nullopt);
 		if (ec) {
@@ -544,8 +733,11 @@ struct websocket_line_transport final : line_transport {
 		return read_status::ok;
 	}
 
-	void close() override {
-		if (ws.is_open()) {
+	void close() override { close_connection(true); }
+
+	// After a stop, the close sends no close frame and waits for none.
+	void close_connection(bool notify) {
+		if (notify && ws.is_open()) {
 			size_t n = 0;
 			// a peer that never answers the close frame cannot hold it
 			run_bounded(io, limits.close_timeout_seconds,
@@ -553,13 +745,9 @@ struct websocket_line_transport final : line_transport {
 					ws.async_close(beast::websocket::close_code::normal,
 						[done](error_code e) mutable { done(e, 0); });
 				},
-				[this] { cancel(); }, n);
+				[this] { cut(); }, n);
 		}
-		auto& sock = beast::get_lowest_layer(ws);
-		if (sock.is_open()) {
-			error_code ignored;
-			sock.close(ignored);
-		}
+		cut();
 		// a read that peer_closed started ends here with an error
 		io.restart();
 		io.poll();
@@ -579,11 +767,119 @@ private:
 	diagnostics::result<void> handshake_next_layer(tls_socket& layer,
 			const std::string& host) {
 		return tls_client_handshake(io, layer, host,
-			limits.connect_timeout_seconds, [this] { cancel(); });
+			limits.connect_timeout_seconds, [this] { cut(); });
 	}
 };
 
 using line_result = diagnostics::result<std::unique_ptr<line_transport>>;
+
+// The name lookups of the process. No call ends a running getaddrinfo, and
+// an Asio resolver joins its thread. So each lookup has its own thread, which
+// can outlive its callers.
+struct lookup_service {
+	// The addresses of a host have port 0. Each caller sets its own port.
+	struct lookup {
+		explicit lookup(std::string h) : host(std::move(h)) {}
+		const std::string host;
+		bool done = false;
+		error_code ec;
+		tcp::resolver::results_type found;
+	};
+
+	std::mutex m;
+	std::condition_variable ended;
+	// At most line_lookup_cap lookups. Each one leaves at its end.
+	std::vector<std::shared_ptr<lookup>> running;
+
+	// Each lookup thread holds a copy, so the end of the process frees the
+	// service only after the last running lookup.
+	static std::shared_ptr<lookup_service> get() {
+		static const auto service = std::make_shared<lookup_service>();
+		return service;
+	}
+};
+
+tcp::resolver::flags lookup_flags() {
+#ifdef AI_IDN
+	// The resolver turns a non-ASCII host name into its ASCII form.
+	return static_cast<tcp::resolver::flags>(AI_IDN);
+#else
+	return tcp::resolver::flags();
+#endif
+}
+
+// The addresses of @p host, or none after an error, after a failed start of
+// the lookup thread, or at the deadline of @p times. A thread writes only
+// into the shared service and its own lookup.
+std::optional<tcp::resolver::results_type> lookup_host(
+	const std::string& host, uint16_t port, const wait_times& times)
+{
+	{
+		// The system reads an IP address with no name service, so this
+		// read cannot hang and takes no place of the cap.
+		ba::io_context io;
+		tcp::resolver resolver{ io };
+		error_code ec;
+		auto found = resolver.resolve(host, std::to_string(port),
+			lookup_flags() | tcp::resolver::numeric_host, ec);
+		if (!ec) return found;
+	}
+	const auto service = lookup_service::get();
+	std::unique_lock lock(service->m);
+	const auto wait = [&](auto ready) {
+		if (times.bounded) return service->ended.wait_until(lock,
+			times.deadline, ready);
+		service->ended.wait(lock, ready);
+		return true;
+	};
+	// A running lookup of the same host also gives its result to this
+	// caller, also for another port, so a caller that tries again or tries
+	// another port takes no new place.
+	std::shared_ptr<lookup_service::lookup> entry;
+	const auto place = [&] {
+		const auto same = std::ranges::find_if(service->running,
+			[&](const auto& l) { return l->host == host; });
+		if (same != service->running.end()) entry = *same;
+		return entry || service->running.size() < line_lookup_cap;
+	};
+	if (!wait(place)) return std::nullopt;
+	if (!entry) {
+		entry = std::make_shared<lookup_service::lookup>(host);
+		try {
+			std::thread([service, entry] {
+				ba::io_context io;
+				tcp::resolver resolver{ io };
+				error_code ec;
+				// The callers of each port share this lookup. A numeric
+				// port changes only the port of each address, not the
+				// addresses or their order.
+				auto found = resolver.resolve(entry->host, "0",
+					lookup_flags(), ec);
+				const std::lock_guard done(service->m);
+				entry->ec = ec;
+				entry->found = std::move(found);
+				entry->done = true;
+				std::erase(service->running, entry);
+				service->ended.notify_all();
+			}).detach();
+		} catch (const std::system_error&) {
+			// The system gives no thread, for example at its task limit.
+			return std::nullopt;
+		}
+		service->running.push_back(entry);
+	}
+	if (!wait([&entry] { return entry->done; }) || entry->ec)
+		return std::nullopt;
+	std::vector<tcp::endpoint> eps;
+	eps.reserve(entry->found.size());
+	for (const auto& found : entry->found) {
+		auto ep = found.endpoint();
+		ep.port(port);
+		eps.push_back(ep);
+	}
+	return tcp::resolver::results_type::create(eps.begin(), eps.end(), host,
+		std::to_string(port));
+}
 
 // Resolve the host of @p target and connect @p sock to the first of its
 // addresses that takes the connection, within @p seconds.
@@ -600,41 +896,31 @@ bool tcp_open(ba::io_context& io, tcp::socket& sock,
 			return false;
 		}
 #endif
-	tcp::resolver resolver{ io };
-#ifdef AI_IDN
-	// The resolver turns a non-ASCII host name into its ASCII form.
-	auto flags = static_cast<tcp::resolver::flags>(AI_IDN);
-#else
-	auto flags = tcp::resolver::flags();
-#endif
-	bool resolved = false;
-	size_t n = 0;
-	// localhost can give ::1 first while the server binds 127.0.0.1 only,
-	// so every address is tried in turn.
-	const error_code ec = run_bounded(io, seconds,
-		[&](auto done) {
-			resolver.async_resolve(host, std::to_string(target.port),
-				flags, [&, done](error_code e,
-					tcp::resolver::results_type eps) mutable
-				{
-					if (e) { done(e, 0); return; }
-					resolved = true;
-					ba::async_connect(sock, eps,
-						[done](error_code c, const tcp::endpoint&)
-							mutable { done(c, 0); });
-				});
-		},
-		[&] {
-			resolver.cancel();
-			error_code ignored;
-			sock.cancel(ignored);
-		}, n);
-	if (ec && !resolved) {
+	// The lookup and the connect share one deadline.
+	wait_times times{ seconds };
+	const auto eps = lookup_host(host, target.port, times);
+	if (!eps) {
 		res.error(diagnostics::code::io_error,
 			parser_strings::messages::connect_resolve_failed,
 			{ { parser_strings::label::value, host } });
 		return false;
 	}
+	size_t n = 0;
+	// localhost can give ::1 first while the server binds 127.0.0.1 only,
+	// so every address is tried in turn.
+	const error_code ec = run_bounded(io, times,
+		[&](auto done) {
+			ba::async_connect(sock, *eps,
+				[done](error_code c, const tcp::endpoint&) mutable {
+					done(c, 0);
+				});
+		},
+		// After a cancel, async_connect goes on to the next address. Only a
+		// closed socket ends it.
+		[&sock] {
+			error_code ignored;
+			sock.close(ignored);
+		}, n);
 	if (ec) {
 		std::string where = host.find(':') == std::string::npos
 			? host : "[" + host + "]";
@@ -660,6 +946,45 @@ std::optional<uint64_t> expected_server_user(std::string_view text) {
 			|| uid > std::numeric_limits<uid_t>::max() - 1)
 		return std::nullopt;
 	return uid;
+}
+
+// Connects @p sock to @p path within @p seconds. On Linux, a full accept queue
+// holds a blocking connect, and a non-blocking one fails at once with EAGAIN.
+// So the connect blocks, and SO_SNDTIMEO limits it.
+error_code local_open(ba::local::stream_protocol::socket& sock,
+	const std::string& path, size_t seconds)
+{
+	const ba::local::stream_protocol::endpoint to(path);
+	const auto last_error = [] {
+		return error_code(errno, boost::system::system_category());
+	};
+	error_code ec;
+	sock.open(to.protocol(), ec);
+	if (ec) return ec;
+	const wait_times times{ seconds };
+	for (;;) {
+		if (times.bounded) {
+			const auto left = std::chrono::duration_cast<
+				std::chrono::microseconds>(times.deadline - wait_clock::now())
+				.count();
+			// a limit of 0 waits without end
+			if (left <= 0) return ba::error::timed_out;
+			timeval limit{};
+			limit.tv_sec = static_cast<decltype(limit.tv_sec)>(
+				left / 1000000);
+			limit.tv_usec = static_cast<decltype(limit.tv_usec)>(
+				left % 1000000);
+			if (::setsockopt(sock.native_handle(), SOL_SOCKET, SO_SNDTIMEO,
+					&limit, sizeof(limit)) != 0)
+				return last_error();
+		}
+		// The connect of Asio polls with no limit after an EAGAIN.
+		if (::connect(sock.native_handle(), to.data(),
+				static_cast<socklen_t>(to.size())) == 0)
+			return {};
+		// a signal ends the wait, and the socket is still not connected
+		if (errno != EINTR) return last_error();
+	}
 }
 #endif
 
@@ -781,8 +1106,7 @@ line_result local_connect(const connect_target& target,
 	}
 	auto t = std::make_unique<stream_line_transport<
 		ba::local::stream_protocol::socket>>(limits);
-	error_code ec;
-	t->sock.connect(ba::local::stream_protocol::endpoint(path), ec);
+	error_code ec = local_open(t->sock, path, limits.connect_timeout_seconds);
 	if (ec) return failed(parser_strings::messages::connect_server_failed);
 	// A request is private to the user, so no other user's server gets one.
 	const auto user = peer_user(t->sock.native_handle());
@@ -830,7 +1154,7 @@ diagnostics::result<std::unique_ptr<line_transport>> line_connect(
 				return res;
 			if (!res.merge_ok(tls_client_handshake(t->io, t->sock,
 					target.host, limits.connect_timeout_seconds,
-					[&t] { t->cancel(); })))
+					[&t] { t->cut(); })))
 				return res;
 			return res.with_value(std::move(t));
 		}

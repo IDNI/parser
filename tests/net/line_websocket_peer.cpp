@@ -97,7 +97,8 @@ int serve(websocket_stream& ws, std::string_view mode) {
 		std::this_thread::sleep_for(2s);
 		return 0;
 	}
-	if (mode == "timeout") return wait_close(ws);
+	if (mode == "timeout" || mode == "stop" || mode == "stop-timeout")
+		return wait_close(ws);
 	if (mode == "delayed") std::this_thread::sleep_for(200ms);
 	if (mode == "early" || mode == "queued-limits") {
 		if (!send(ws, "ab") || !send(ws, "cd"))
@@ -157,10 +158,11 @@ int refuse_upgrade(tcp::socket& socket) {
 } // namespace
 
 int main(int argc, char** argv) {
-	const std::array<std::string_view, 15> modes{
+	const std::array<std::string_view, 17> modes{
 		"echo", "binary", "early", "immediate-close", "queued-limits",
 		"exact", "oversize", "utf8-limit", "timeout", "refused",
-		"upgrade-refusal", "close-no-answer", "delayed", "wss-refusal", "canned"};
+		"upgrade-refusal", "close-no-answer", "delayed", "wss-refusal", "canned",
+		"stop", "stop-timeout"};
 	if (argc < 2) return fail("usage: line_websocket_peer mode [reply-file]");
 	const std::string_view mode(argv[1]);
 	if (std::find(modes.begin(), modes.end(), mode) == modes.end()
