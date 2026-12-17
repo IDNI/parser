@@ -187,270 +187,324 @@ idni::prods<char_type, terminal_type>& productions() {
 	p(NT(68), (nul));
 //G84:  __E_sym_28(68)       => __E_sym_28(68) __E_sym_27(67).
 	p(NT(68), (NT(68)+NT(67)));
-//G85:  sym(15)              => __E_sym_26(66) __E_sym_28(68).
-	p(NT(15), (NT(66)+NT(68)));
-//G86:  __E_terminal_char_29(69) => unescaped_c(70).
-	p(NT(69), (NT(70)));
-//G87:  __E_terminal_char_29(69) => escaped_c(71).
-	p(NT(69), (NT(71)));
-//G88:  terminal_char(55)    => '\'' __E_terminal_char_29(69) '\''.
-	p(NT(55), (T(24)+NT(69)+T(24)));
-//G89:  __E_unescaped_c_30(72) => '\''.
-	p(NT(72), (T(24)));
-//G90:  __E_unescaped_c_30(72) => '\\'.
-	p(NT(72), (T(25)));
-//G91:  __N_0(130)           => __E_unescaped_c_30(72).
-	p(NT(130), (NT(72)));
-//G92:  unescaped_c(70)      => printable(5) & ~( __N_0(130) ).	 # conjunctive
-	p(NT(70), (NT(5)) & ~(NT(130)));
-//G93:  __E_escaped_c_31(73) => '\''.
-	p(NT(73), (T(24)));
-//G94:  __E_escaped_c_31(73) => escape_char(74).
-	p(NT(73), (NT(74)));
-//G95:  escaped_c(71)        => '\\' __E_escaped_c_31(73).
-	p(NT(71), (T(25)+NT(73)));
-//G96:  __E_terminal_string_32(75) => unescaped_s(76).
-	p(NT(75), (NT(76)));
-//G97:  __E_terminal_string_32(75) => escaped_s(77).
-	p(NT(75), (NT(77)));
-//G98:  __E_terminal_string_33(78) => null.
-	p(NT(78), (nul));
-//G99:  __E_terminal_string_33(78) => __E_terminal_string_33(78) __E_terminal_string_32(75).
-	p(NT(78), (NT(78)+NT(75)));
-//G100: terminal_string(58)  => '"' __E_terminal_string_33(78) '"'.
-	p(NT(58), (T(26)+NT(78)+T(26)));
-//G101: __E_unescaped_s_34(79) => '"'.
-	p(NT(79), (T(26)));
-//G102: __E_unescaped_s_34(79) => '\\'.
+//G85:  __E___E_sym_29_30(70) => alpha(3).
+	p(NT(70), (NT(3)));
+//G86:  __E___E_sym_29_30(70) => '_'.
+	p(NT(70), (T(23)));
+//G87:  __E___E_sym_29_31(71) => alnum(2).
+	p(NT(71), (NT(2)));
+//G88:  __E___E_sym_29_31(71) => '_'.
+	p(NT(71), (T(23)));
+//G89:  __E___E_sym_29_32(72) => null.
+	p(NT(72), (nul));
+//G90:  __E___E_sym_29_32(72) => __E___E_sym_29_32(72) __E___E_sym_29_31(71).
+	p(NT(72), (NT(72)+NT(71)));
+//G91:  __E_sym_29(69)       => ':' ':' __E___E_sym_29_30(70) __E___E_sym_29_32(72).
+	p(NT(69), (T(8)+T(8)+NT(70)+NT(72)));
+//G92:  __E_sym_33(73)       => null.
+	p(NT(73), (nul));
+//G93:  __E_sym_33(73)       => __E_sym_33(73) __E_sym_29(69).
+	p(NT(73), (NT(73)+NT(69)));
+//G94:  sym(15)              => __E_sym_26(66) __E_sym_28(68) __E_sym_33(73).
+	p(NT(15), (NT(66)+NT(68)+NT(73)));
+//G95:  __E_terminal_char_34(74) => unescaped_c(75).
+	p(NT(74), (NT(75)));
+//G96:  __E_terminal_char_34(74) => escaped_c(76).
+	p(NT(74), (NT(76)));
+//G97:  terminal_char(55)    => '\'' __E_terminal_char_34(74) '\''.
+	p(NT(55), (T(24)+NT(74)+T(24)));
+//G98:  __E_unescaped_c_35(77) => '\''.
+	p(NT(77), (T(24)));
+//G99:  __E_unescaped_c_35(77) => '\\'.
+	p(NT(77), (T(25)));
+//G100: __N_0(146)           => __E_unescaped_c_35(77).
+	p(NT(146), (NT(77)));
+//G101: unescaped_c(75)      => printable(5) & ~( __N_0(146) ).	 # conjunctive
+	p(NT(75), (NT(5)) & ~(NT(146)));
+//G102: __E_escaped_c_36(78) => '\''.
+	p(NT(78), (T(24)));
+//G103: __E_escaped_c_36(78) => escape_char(79).
+	p(NT(78), (NT(79)));
+//G104: escaped_c(76)        => '\\' __E_escaped_c_36(78).
+	p(NT(76), (T(25)+NT(78)));
+//G105: __E_terminal_string_37(80) => unescaped_s(81).
+	p(NT(80), (NT(81)));
+//G106: __E_terminal_string_37(80) => escaped_s(82).
+	p(NT(80), (NT(82)));
+//G107: __E_terminal_string_38(83) => null.
+	p(NT(83), (nul));
+//G108: __E_terminal_string_38(83) => __E_terminal_string_38(83) __E_terminal_string_37(80).
+	p(NT(83), (NT(83)+NT(80)));
+//G109: terminal_string(58)  => '"' __E_terminal_string_38(83) '"'.
+	p(NT(58), (T(26)+NT(83)+T(26)));
+//G110: __E_unescaped_s_39(84) => '"'.
+	p(NT(84), (T(26)));
+//G111: __E_unescaped_s_39(84) => '\\'.
+	p(NT(84), (T(25)));
+//G112: __N_1(147)           => __E_unescaped_s_39(84).
+	p(NT(147), (NT(84)));
+//G113: unescaped_s(81)      => printable(5) & ~( __N_1(147) ).	 # conjunctive
+	p(NT(81), (NT(5)) & ~(NT(147)));
+//G114: __E_escaped_s_40(85) => '"'.
+	p(NT(85), (T(26)));
+//G115: __E_escaped_s_40(85) => escape_char(79).
+	p(NT(85), (NT(79)));
+//G116: escaped_s(82)        => '\\' __E_escaped_s_40(85).
+	p(NT(82), (T(25)+NT(85)));
+//G117: escape_char(79)      => 'a'.
+	p(NT(79), (T(27)));
+//G118: escape_char(79)      => 'b'.
+	p(NT(79), (T(28)));
+//G119: escape_char(79)      => 'f'.
+	p(NT(79), (T(29)));
+//G120: escape_char(79)      => 'n'.
+	p(NT(79), (T(30)));
+//G121: escape_char(79)      => 'r'.
+	p(NT(79), (T(31)));
+//G122: escape_char(79)      => 't'.
+	p(NT(79), (T(32)));
+//G123: escape_char(79)      => 'v'.
+	p(NT(79), (T(33)));
+//G124: escape_char(79)      => '\\'.
 	p(NT(79), (T(25)));
-//G103: __N_1(131)           => __E_unescaped_s_34(79).
-	p(NT(131), (NT(79)));
-//G104: unescaped_s(76)      => printable(5) & ~( __N_1(131) ).	 # conjunctive
-	p(NT(76), (NT(5)) & ~(NT(131)));
-//G105: __E_escaped_s_35(80) => '"'.
-	p(NT(80), (T(26)));
-//G106: __E_escaped_s_35(80) => escape_char(74).
-	p(NT(80), (NT(74)));
-//G107: escaped_s(77)        => '\\' __E_escaped_s_35(80).
-	p(NT(77), (T(25)+NT(80)));
-//G108: escape_char(74)      => 'a'.
-	p(NT(74), (T(27)));
-//G109: escape_char(74)      => 'b'.
-	p(NT(74), (T(28)));
-//G110: escape_char(74)      => 'f'.
-	p(NT(74), (T(29)));
-//G111: escape_char(74)      => 'n'.
-	p(NT(74), (T(30)));
-//G112: escape_char(74)      => 'r'.
-	p(NT(74), (T(31)));
-//G113: escape_char(74)      => 't'.
-	p(NT(74), (T(32)));
-//G114: escape_char(74)      => 'v'.
-	p(NT(74), (T(33)));
-//G115: escape_char(74)      => '\\'.
-	p(NT(74), (T(25)));
-//G116: escape_char(74)      => '/'.
-	p(NT(74), (T(19)));
-//G117: escape_char(74)      => esc_hex(81).
-	p(NT(74), (NT(81)));
-//G118: escape_char(74)      => esc_u4(82).
-	p(NT(74), (NT(82)));
-//G119: escape_char(74)      => esc_U8(83).
-	p(NT(74), (NT(83)));
-//G120: __E_esc_hex_36(84)   => 'x'.
-	p(NT(84), (T(22)));
-//G121: __E_esc_hex_36(84)   => 'X'.
-	p(NT(84), (T(34)));
-//G122: __E_esc_hex_37(85)   => xdigit(6).
-	p(NT(85), (NT(6)));
-//G123: __E_esc_hex_37(85)   => null.
-	p(NT(85), (nul));
-//G124: esc_hex(81)          => __E_esc_hex_36(84) xdigit(6) __E_esc_hex_37(85).
-	p(NT(81), (NT(84)+NT(6)+NT(85)));
-//G125: esc_u4(82)           => 'u' xdigit(6) xdigit(6) xdigit(6) xdigit(6).
-	p(NT(82), (T(35)+NT(6)+NT(6)+NT(6)+NT(6)));
-//G126: esc_U8(83)           => 'U' xdigit(6) xdigit(6) xdigit(6) xdigit(6) xdigit(6) xdigit(6) xdigit(6) xdigit(6).
-	p(NT(83), (T(36)+NT(6)+NT(6)+NT(6)+NT(6)+NT(6)+NT(6)+NT(6)+NT(6)));
-//G127: directive_name(88)   => sym(15).
-	p(NT(88), (NT(15)));
-//G128: __E_directive_38(87) => '@' _(9) directive_name(88) _(9).
-	p(NT(87), (T(37)+NT(9)+NT(88)+NT(9)));
-//G129: directive_token(86)  => __E_directive_38(87).
-	p(NT(86), (NT(87)));
-//G130: __E___E___E_directive_39_40_41(93) => sep(92) sym(15).
-	p(NT(93), (NT(92)+NT(15)));
-//G131: __E___E___E_directive_39_40_42(94) => null.
-	p(NT(94), (nul));
-//G132: __E___E___E_directive_39_40_42(94) => __E___E___E_directive_39_40_42(94) __E___E___E_directive_39_40_41(93).
-	p(NT(94), (NT(94)+NT(93)));
-//G133: __E___E_directive_39_40(91) => sep(92) sym(15) __E___E___E_directive_39_40_42(94).
-	p(NT(91), (NT(92)+NT(15)+NT(94)));
-//G134: directive_cmd(90)    => __E___E_directive_39_40(91).
-	p(NT(90), (NT(91)));
-//G135: __E_directive_39(89) => directive_cmd(90).
-	p(NT(89), (NT(90)));
-//G136: __E_directive_43(95) => null.
-	p(NT(95), (nul));
-//G137: __E_directive_43(95) => __E_directive_43(95) __E_directive_39(89).
-	p(NT(95), (NT(95)+NT(89)));
-//G138: __E___E_directive_44_45(98) => _(9) ';' _(9) dir_pair(97).
-	p(NT(98), (NT(9)+T(38)+NT(9)+NT(97)));
-//G139: __E___E_directive_44_46(99) => null.
+//G125: escape_char(79)      => '/'.
+	p(NT(79), (T(19)));
+//G126: escape_char(79)      => esc_hex(86).
+	p(NT(79), (NT(86)));
+//G127: escape_char(79)      => esc_u4(87).
+	p(NT(79), (NT(87)));
+//G128: escape_char(79)      => esc_U8(88).
+	p(NT(79), (NT(88)));
+//G129: __E_esc_hex_41(89)   => 'x'.
+	p(NT(89), (T(22)));
+//G130: __E_esc_hex_41(89)   => 'X'.
+	p(NT(89), (T(34)));
+//G131: __E_esc_hex_42(90)   => xdigit(6).
+	p(NT(90), (NT(6)));
+//G132: __E_esc_hex_42(90)   => null.
+	p(NT(90), (nul));
+//G133: esc_hex(86)          => __E_esc_hex_41(89) xdigit(6) __E_esc_hex_42(90).
+	p(NT(86), (NT(89)+NT(6)+NT(90)));
+//G134: esc_u4(87)           => 'u' xdigit(6) xdigit(6) xdigit(6) xdigit(6).
+	p(NT(87), (T(35)+NT(6)+NT(6)+NT(6)+NT(6)));
+//G135: esc_U8(88)           => 'U' xdigit(6) xdigit(6) xdigit(6) xdigit(6) xdigit(6) xdigit(6) xdigit(6) xdigit(6).
+	p(NT(88), (T(36)+NT(6)+NT(6)+NT(6)+NT(6)+NT(6)+NT(6)+NT(6)+NT(6)));
+//G136: directive_name(93)   => sym(15).
+	p(NT(93), (NT(15)));
+//G137: __E_directive_43(92) => '@' _(9) directive_name(93) _(9).
+	p(NT(92), (T(37)+NT(9)+NT(93)+NT(9)));
+//G138: directive_token(91)  => __E_directive_43(92).
+	p(NT(91), (NT(92)));
+//G139: __E___E___E_directive_44_45_46(98) => sep(97) sym(15).
+	p(NT(98), (NT(97)+NT(15)));
+//G140: __E___E___E_directive_44_45_47(99) => null.
 	p(NT(99), (nul));
-//G140: __E___E_directive_44_46(99) => __E___E_directive_44_46(99) __E___E_directive_44_45(98).
+//G141: __E___E___E_directive_44_45_47(99) => __E___E___E_directive_44_45_47(99) __E___E___E_directive_44_45_46(98).
 	p(NT(99), (NT(99)+NT(98)));
-//G141: __E_directive_44(96) => __(27) dir_pair(97) __E___E_directive_44_46(99).
-	p(NT(96), (NT(27)+NT(97)+NT(99)));
-//G142: __E_directive_44(96) => null.
-	p(NT(96), (nul));
-//G143: directive(12)        => directive_token(86) __E_directive_43(95) __E_directive_44(96) _(9) '.'.
-	p(NT(12), (NT(86)+NT(95)+NT(96)+NT(9)+T(5)));
-//G144: sep(92)              => '-'.
-	p(NT(92), (T(39)));
-//G145: sep(92)              => '_'.
-	p(NT(92), (T(23)));
-//G146: sep(92)              => __(27).
-	p(NT(92), (NT(27)));
-//G147: __E_dir_pair_47(101) => _(9) ':' _(9) dir_list(100).
-	p(NT(101), (NT(9)+T(8)+NT(9)+NT(100)));
-//G148: __E_dir_pair_47(101) => null.
-	p(NT(101), (nul));
-//G149: dir_pair(97)         => dir_list(100) __E_dir_pair_47(101).
-	p(NT(97), (NT(100)+NT(101)));
-//G150: __E_dir_list_48(103) => _(9) ',' _(9) dir_arg(102).
-	p(NT(103), (NT(9)+T(40)+NT(9)+NT(102)));
-//G151: __E_dir_list_49(104) => null.
+//G142: __E___E_directive_44_45(96) => sep(97) sym(15) __E___E___E_directive_44_45_47(99).
+	p(NT(96), (NT(97)+NT(15)+NT(99)));
+//G143: directive_cmd(95)    => __E___E_directive_44_45(96).
+	p(NT(95), (NT(96)));
+//G144: __E_directive_44(94) => directive_cmd(95).
+	p(NT(94), (NT(95)));
+//G145: __E_directive_48(100) => null.
+	p(NT(100), (nul));
+//G146: __E_directive_48(100) => __E_directive_48(100) __E_directive_44(94).
+	p(NT(100), (NT(100)+NT(94)));
+//G147: __E___E_directive_49_50(103) => _(9) ';' _(9) dir_pair(102).
+	p(NT(103), (NT(9)+T(38)+NT(9)+NT(102)));
+//G148: __E___E_directive_49_51(104) => null.
 	p(NT(104), (nul));
-//G152: __E_dir_list_49(104) => __E_dir_list_49(104) __E_dir_list_48(103).
+//G149: __E___E_directive_49_51(104) => __E___E_directive_49_51(104) __E___E_directive_49_50(103).
 	p(NT(104), (NT(104)+NT(103)));
-//G153: dir_list(100)        => dir_arg(102) __E_dir_list_49(104).
-	p(NT(100), (NT(102)+NT(104)));
-//G154: dir_arg(102)         => dir_alias(105).
-	p(NT(102), (NT(105)));
-//G155: dir_arg(102)         => tree_path(106).
-	p(NT(102), (NT(106)));
-//G156: dir_arg(102)         => dir_sym(107).
-	p(NT(102), (NT(107)));
-//G157: dir_arg(102)         => terminal_string(58).
-	p(NT(102), (NT(58)));
-//G158: __E___E___E_dir_arg_50_51_52(113) => pat_space(112).
-	p(NT(113), (NT(112)));
-//G159: __E___E___E_dir_arg_50_51_52(113) => __E___E___E_dir_arg_50_51_52(113) pat_space(112).
-	p(NT(113), (NT(113)+NT(112)));
-//G160: __E___E_dir_arg_50_51(111) => __E___E___E_dir_arg_50_51_52(113) pat_word(110).
-	p(NT(111), (NT(113)+NT(110)));
-//G161: __E___E_dir_arg_50_53(114) => __E___E_dir_arg_50_51(111).
-	p(NT(114), (NT(111)));
-//G162: __E___E_dir_arg_50_53(114) => __E___E_dir_arg_50_53(114) __E___E_dir_arg_50_51(111).
-	p(NT(114), (NT(114)+NT(111)));
-//G163: __E_dir_arg_50(109)  => pat_word(110) __E___E_dir_arg_50_53(114).
-	p(NT(109), (NT(110)+NT(114)));
-//G164: __N_2(132)           => __E_dir_arg_50(109).
-	p(NT(132), (NT(109)));
-//G165: dir_arg(102)         => treemr_pattern(108) & ~( __N_2(132) ).	 # conjunctive
-	p(NT(102), (NT(108)) & ~(NT(132)));
-//G166: dir_alias(105)       => dir_sym(107) __(27) 'a' 's' __(27) dir_sym(107).
-	p(NT(105), (NT(107)+NT(27)+T(27)+T(41)+NT(27)+NT(107)));
-//G167: pat_word(110)        => dir_sym(107).
-	p(NT(110), (NT(107)));
-//G168: pat_word(110)        => terminal_string(58).
-	p(NT(110), (NT(58)));
-//G169: __E_tree_path_54(115) => _(9) '>' _(9) dir_sym(107).
-	p(NT(115), (NT(9)+T(4)+NT(9)+NT(107)));
-//G170: __E_tree_path_55(116) => null.
-	p(NT(116), (nul));
-//G171: __E_tree_path_55(116) => __E_tree_path_55(116) __E_tree_path_54(115).
-	p(NT(116), (NT(116)+NT(115)));
-//G172: tree_path(106)       => dir_sym(107) _(9) '>' _(9) dir_sym(107) __E_tree_path_55(116).
-	p(NT(106), (NT(107)+NT(9)+T(4)+NT(9)+NT(107)+NT(116)));
-//G173: __E_dir_sym_56(117)  => alpha(3).
-	p(NT(117), (NT(3)));
-//G174: __E_dir_sym_56(117)  => '_'.
-	p(NT(117), (T(23)));
-//G175: __E_dir_sym_56(117)  => '*'.
-	p(NT(117), (T(11)));
-//G176: __E_dir_sym_57(118)  => alnum(2).
-	p(NT(118), (NT(2)));
-//G177: __E_dir_sym_57(118)  => '_'.
-	p(NT(118), (T(23)));
-//G178: __E_dir_sym_57(118)  => '*'.
-	p(NT(118), (T(11)));
-//G179: __E_dir_sym_58(119)  => null.
-	p(NT(119), (nul));
-//G180: __E_dir_sym_58(119)  => __E_dir_sym_58(119) __E_dir_sym_57(118).
+//G150: __E_directive_49(101) => __(27) dir_pair(102) __E___E_directive_49_51(104).
+	p(NT(101), (NT(27)+NT(102)+NT(104)));
+//G151: __E_directive_49(101) => null.
+	p(NT(101), (nul));
+//G152: directive(12)        => directive_token(91) __E_directive_48(100) __E_directive_49(101) _(9) '.'.
+	p(NT(12), (NT(91)+NT(100)+NT(101)+NT(9)+T(5)));
+//G153: sep(97)              => '-'.
+	p(NT(97), (T(39)));
+//G154: sep(97)              => '_'.
+	p(NT(97), (T(23)));
+//G155: sep(97)              => __(27).
+	p(NT(97), (NT(27)));
+//G156: __E_dir_pair_52(106) => _(9) ':' _(9) dir_list(105).
+	p(NT(106), (NT(9)+T(8)+NT(9)+NT(105)));
+//G157: __E_dir_pair_52(106) => null.
+	p(NT(106), (nul));
+//G158: dir_pair(102)        => dir_list(105) __E_dir_pair_52(106).
+	p(NT(102), (NT(105)+NT(106)));
+//G159: __E_dir_list_53(108) => _(9) ',' _(9) dir_arg(107).
+	p(NT(108), (NT(9)+T(40)+NT(9)+NT(107)));
+//G160: __E_dir_list_54(109) => null.
+	p(NT(109), (nul));
+//G161: __E_dir_list_54(109) => __E_dir_list_54(109) __E_dir_list_53(108).
+	p(NT(109), (NT(109)+NT(108)));
+//G162: dir_list(105)        => dir_arg(107) __E_dir_list_54(109).
+	p(NT(105), (NT(107)+NT(109)));
+//G163: dir_arg(107)         => use_file(110).
+	p(NT(107), (NT(110)));
+//G164: dir_arg(107)         => dir_alias(111).
+	p(NT(107), (NT(111)));
+//G165: dir_arg(107)         => tree_path(112).
+	p(NT(107), (NT(112)));
+//G166: dir_arg(107)         => dir_sym(113).
+	p(NT(107), (NT(113)));
+//G167: dir_arg(107)         => terminal_string(58).
+	p(NT(107), (NT(58)));
+//G168: __E___E___E_dir_arg_55_56_57(119) => pat_space(118).
+	p(NT(119), (NT(118)));
+//G169: __E___E___E_dir_arg_55_56_57(119) => __E___E___E_dir_arg_55_56_57(119) pat_space(118).
 	p(NT(119), (NT(119)+NT(118)));
-//G181: dir_sym(107)         => __E_dir_sym_56(117) __E_dir_sym_58(119).
-	p(NT(107), (NT(117)+NT(119)));
-//G182: __E___E_treemr_pattern_59_60(122) => null.
-	p(NT(122), (nul));
-//G183: __E___E_treemr_pattern_59_60(122) => __E___E_treemr_pattern_59_60(122) pat_space(112).
-	p(NT(122), (NT(122)+NT(112)));
-//G184: __E_treemr_pattern_59(121) => __E___E_treemr_pattern_59_60(122) pat_unit(120).
-	p(NT(121), (NT(122)+NT(120)));
-//G185: __E_treemr_pattern_61(123) => null.
-	p(NT(123), (nul));
-//G186: __E_treemr_pattern_61(123) => __E_treemr_pattern_61(123) __E_treemr_pattern_59(121).
-	p(NT(123), (NT(123)+NT(121)));
-//G187: treemr_pattern(108)  => pat_unit(120) __E_treemr_pattern_61(123).
-	p(NT(108), (NT(120)+NT(123)));
-//G188: pat_unit(120)        => terminal_string(58).
-	p(NT(120), (NT(58)));
-//G189: pat_unit(120)        => terminal_char(55).
-	p(NT(120), (NT(55)));
-//G190: pat_unit(120)        => pat_char(124).
-	p(NT(120), (NT(124)));
-//G191: __E_pat_char_62(125) => space(4).
-	p(NT(125), (NT(4)));
-//G192: __E_pat_char_62(125) => ','.
-	p(NT(125), (T(40)));
-//G193: __E_pat_char_62(125) => '.'.
-	p(NT(125), (T(5)));
-//G194: __E_pat_char_62(125) => ':'.
-	p(NT(125), (T(8)));
-//G195: __E_pat_char_62(125) => ';'.
-	p(NT(125), (T(38)));
-//G196: __E_pat_char_62(125) => '#'.
-	p(NT(125), (T(42)));
-//G197: __E_pat_char_62(125) => '"'.
-	p(NT(125), (T(26)));
-//G198: __E_pat_char_62(125) => '\''.
-	p(NT(125), (T(24)));
-//G199: __N_3(133)           => __E_pat_char_62(125).
-	p(NT(133), (NT(125)));
-//G200: pat_char(124)        => printable(5) & ~( __N_3(133) ).	 # conjunctive
-	p(NT(124), (NT(5)) & ~(NT(133)));
-//G201: pat_space(112)       => ' '.
-	p(NT(112), (T(43)));
-//G202: pat_space(112)       => '\t'.
-	p(NT(112), (T(44)));
-//G203: _(9)                 => __(27).
+//G170: __E___E_dir_arg_55_56(117) => __E___E___E_dir_arg_55_56_57(119) pat_word(116).
+	p(NT(117), (NT(119)+NT(116)));
+//G171: __E___E_dir_arg_55_58(120) => __E___E_dir_arg_55_56(117).
+	p(NT(120), (NT(117)));
+//G172: __E___E_dir_arg_55_58(120) => __E___E_dir_arg_55_58(120) __E___E_dir_arg_55_56(117).
+	p(NT(120), (NT(120)+NT(117)));
+//G173: __E_dir_arg_55(115)  => pat_word(116) __E___E_dir_arg_55_58(120).
+	p(NT(115), (NT(116)+NT(120)));
+//G174: __N_2(148)           => __E_dir_arg_55(115).
+	p(NT(148), (NT(115)));
+//G175: dir_arg(107)         => treemr_pattern(114) & ~( __N_2(148) ).	 # conjunctive
+	p(NT(107), (NT(114)) & ~(NT(148)));
+//G176: __E___E_use_file_59_60(122) => use_as(123).
+	p(NT(122), (NT(123)));
+//G177: __E___E_use_file_59_60(122) => use_with(124).
+	p(NT(122), (NT(124)));
+//G178: __E_use_file_59(121) => __(27) __E___E_use_file_59_60(122).
+	p(NT(121), (NT(27)+NT(122)));
+//G179: __E_use_file_61(125) => __E_use_file_59(121).
+	p(NT(125), (NT(121)));
+//G180: __E_use_file_61(125) => __E_use_file_61(125) __E_use_file_59(121).
+	p(NT(125), (NT(125)+NT(121)));
+//G181: use_file(110)        => terminal_string(58) __E_use_file_61(125).
+	p(NT(110), (NT(58)+NT(125)));
+//G182: use_as(123)          => 'a' 's' __(27) dir_sym(113).
+	p(NT(123), (T(27)+T(41)+NT(27)+NT(113)));
+//G183: use_with(124)        => 'w' 'i' 't' 'h' __(27) dir_alias(111).
+	p(NT(124), (T(42)+T(20)+T(32)+T(43)+NT(27)+NT(111)));
+//G184: dir_alias(111)       => dir_sym(113) __(27) 'a' 's' __(27) dir_sym(113).
+	p(NT(111), (NT(113)+NT(27)+T(27)+T(41)+NT(27)+NT(113)));
+//G185: pat_word(116)        => dir_sym(113).
+	p(NT(116), (NT(113)));
+//G186: pat_word(116)        => terminal_string(58).
+	p(NT(116), (NT(58)));
+//G187: __E_tree_path_62(126) => _(9) '>' _(9) dir_sym(113).
+	p(NT(126), (NT(9)+T(4)+NT(9)+NT(113)));
+//G188: __E_tree_path_63(127) => null.
+	p(NT(127), (nul));
+//G189: __E_tree_path_63(127) => __E_tree_path_63(127) __E_tree_path_62(126).
+	p(NT(127), (NT(127)+NT(126)));
+//G190: tree_path(112)       => dir_sym(113) _(9) '>' _(9) dir_sym(113) __E_tree_path_63(127).
+	p(NT(112), (NT(113)+NT(9)+T(4)+NT(9)+NT(113)+NT(127)));
+//G191: __E_dir_sym_64(128)  => alpha(3).
+	p(NT(128), (NT(3)));
+//G192: __E_dir_sym_64(128)  => '_'.
+	p(NT(128), (T(23)));
+//G193: __E_dir_sym_64(128)  => '*'.
+	p(NT(128), (T(11)));
+//G194: __E_dir_sym_65(129)  => alnum(2).
+	p(NT(129), (NT(2)));
+//G195: __E_dir_sym_65(129)  => '_'.
+	p(NT(129), (T(23)));
+//G196: __E_dir_sym_65(129)  => '*'.
+	p(NT(129), (T(11)));
+//G197: __E_dir_sym_66(130)  => null.
+	p(NT(130), (nul));
+//G198: __E_dir_sym_66(130)  => __E_dir_sym_66(130) __E_dir_sym_65(129).
+	p(NT(130), (NT(130)+NT(129)));
+//G199: __E___E_dir_sym_67_68(132) => alpha(3).
+	p(NT(132), (NT(3)));
+//G200: __E___E_dir_sym_67_68(132) => '_'.
+	p(NT(132), (T(23)));
+//G201: __E___E_dir_sym_67_69(133) => alnum(2).
+	p(NT(133), (NT(2)));
+//G202: __E___E_dir_sym_67_69(133) => '_'.
+	p(NT(133), (T(23)));
+//G203: __E___E_dir_sym_67_70(134) => null.
+	p(NT(134), (nul));
+//G204: __E___E_dir_sym_67_70(134) => __E___E_dir_sym_67_70(134) __E___E_dir_sym_67_69(133).
+	p(NT(134), (NT(134)+NT(133)));
+//G205: __E_dir_sym_67(131)  => ':' ':' __E___E_dir_sym_67_68(132) __E___E_dir_sym_67_70(134).
+	p(NT(131), (T(8)+T(8)+NT(132)+NT(134)));
+//G206: __E_dir_sym_71(135)  => null.
+	p(NT(135), (nul));
+//G207: __E_dir_sym_71(135)  => __E_dir_sym_71(135) __E_dir_sym_67(131).
+	p(NT(135), (NT(135)+NT(131)));
+//G208: dir_sym(113)         => __E_dir_sym_64(128) __E_dir_sym_66(130) __E_dir_sym_71(135).
+	p(NT(113), (NT(128)+NT(130)+NT(135)));
+//G209: __E___E_treemr_pattern_72_73(138) => null.
+	p(NT(138), (nul));
+//G210: __E___E_treemr_pattern_72_73(138) => __E___E_treemr_pattern_72_73(138) pat_space(118).
+	p(NT(138), (NT(138)+NT(118)));
+//G211: __E_treemr_pattern_72(137) => __E___E_treemr_pattern_72_73(138) pat_unit(136).
+	p(NT(137), (NT(138)+NT(136)));
+//G212: __E_treemr_pattern_74(139) => null.
+	p(NT(139), (nul));
+//G213: __E_treemr_pattern_74(139) => __E_treemr_pattern_74(139) __E_treemr_pattern_72(137).
+	p(NT(139), (NT(139)+NT(137)));
+//G214: treemr_pattern(114)  => pat_unit(136) __E_treemr_pattern_74(139).
+	p(NT(114), (NT(136)+NT(139)));
+//G215: pat_unit(136)        => terminal_string(58).
+	p(NT(136), (NT(58)));
+//G216: pat_unit(136)        => terminal_char(55).
+	p(NT(136), (NT(55)));
+//G217: pat_unit(136)        => pat_char(140).
+	p(NT(136), (NT(140)));
+//G218: __E_pat_char_75(141) => space(4).
+	p(NT(141), (NT(4)));
+//G219: __E_pat_char_75(141) => ','.
+	p(NT(141), (T(40)));
+//G220: __E_pat_char_75(141) => '.'.
+	p(NT(141), (T(5)));
+//G221: __E_pat_char_75(141) => ':'.
+	p(NT(141), (T(8)));
+//G222: __E_pat_char_75(141) => ';'.
+	p(NT(141), (T(38)));
+//G223: __E_pat_char_75(141) => '#'.
+	p(NT(141), (T(44)));
+//G224: __E_pat_char_75(141) => '"'.
+	p(NT(141), (T(26)));
+//G225: __E_pat_char_75(141) => '\''.
+	p(NT(141), (T(24)));
+//G226: __N_3(149)           => __E_pat_char_75(141).
+	p(NT(149), (NT(141)));
+//G227: pat_char(140)        => printable(5) & ~( __N_3(149) ).	 # conjunctive
+	p(NT(140), (NT(5)) & ~(NT(149)));
+//G228: pat_space(118)       => ' '.
+	p(NT(118), (T(45)));
+//G229: pat_space(118)       => '\t'.
+	p(NT(118), (T(46)));
+//G230: _(9)                 => __(27).
 	p(NT(9), (NT(27)));
-//G204: _(9)                 => null.
+//G231: _(9)                 => null.
 	p(NT(9), (nul));
-//G205: __(27)               => space(4).
+//G232: __(27)               => space(4).
 	p(NT(27), (NT(4)));
-//G206: __(27)               => comment(126).
-	p(NT(27), (NT(126)));
-//G207: __(27)               => __(27) space(4).
+//G233: __(27)               => comment(142).
+	p(NT(27), (NT(142)));
+//G234: __(27)               => __(27) space(4).
 	p(NT(27), (NT(27)+NT(4)));
-//G208: __(27)               => __(27) comment(126).
-	p(NT(27), (NT(27)+NT(126)));
-//G209: __E_comment_63(127)  => printable(5).
-	p(NT(127), (NT(5)));
-//G210: __E_comment_63(127)  => '\t'.
-	p(NT(127), (T(44)));
-//G211: __E_comment_64(128)  => null.
-	p(NT(128), (nul));
-//G212: __E_comment_64(128)  => __E_comment_64(128) __E_comment_63(127).
-	p(NT(128), (NT(128)+NT(127)));
-//G213: __E_comment_65(129)  => '\r'.
-	p(NT(129), (T(45)));
-//G214: __E_comment_65(129)  => '\n'.
-	p(NT(129), (T(46)));
-//G215: __E_comment_65(129)  => eof(1).
-	p(NT(129), (NT(1)));
-//G216: comment(126)         => '#' __E_comment_64(128) __E_comment_65(129).
-	p(NT(126), (T(42)+NT(128)+NT(129)));
+//G235: __(27)               => __(27) comment(142).
+	p(NT(27), (NT(27)+NT(142)));
+//G236: __E_comment_76(143)  => printable(5).
+	p(NT(143), (NT(5)));
+//G237: __E_comment_76(143)  => '\t'.
+	p(NT(143), (T(46)));
+//G238: __E_comment_77(144)  => null.
+	p(NT(144), (nul));
+//G239: __E_comment_77(144)  => __E_comment_77(144) __E_comment_76(143).
+	p(NT(144), (NT(144)+NT(143)));
+//G240: __E_comment_78(145)  => '\r'.
+	p(NT(145), (T(47)));
+//G241: __E_comment_78(145)  => '\n'.
+	p(NT(145), (T(48)));
+//G242: __E_comment_78(145)  => eof(1).
+	p(NT(145), (NT(1)));
+//G243: comment(142)         => '#' __E_comment_77(144) __E_comment_78(145).
+	p(NT(142), (T(44)+NT(144)+NT(145)));
 	#undef T
 	#undef NT
 	return p;

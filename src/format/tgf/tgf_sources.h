@@ -166,6 +166,19 @@ struct tgf_sources {
 	struct load_context {
 		std::unique_ptr<source_resolver> resolver;
 		std::deque<source_unit> units{};
+		/// the texts that a prescan read before their units, by identity
+		std::map<std::string, std::basic_string<C>> read_ahead{};
+		/// The text of @p identity, so a prescan and the load read it once
+		idni::diagnostics::result<std::basic_string<C>> read(
+			const std::string& identity)
+		{
+			auto it = read_ahead.find(identity);
+			if (it == read_ahead.end()) return resolver->read(identity);
+			auto text = std::move(it->second);
+			read_ahead.erase(it);
+			return idni::diagnostics::result<std::basic_string<C>>{}
+				.with_value(std::move(text));
+		}
 		/// A unit of a text that outlives the load.
 		const source_unit& add_view(std::basic_string_view<C> text,
 			std::string name, std::string identity)
@@ -275,8 +288,54 @@ struct tgf_sources {
 		/// each file of the chain of imports and the place of its import
 		struct link { const source_unit* unit; size_t line = 0, col = 0; };
 		std::vector<link> chain_{};
-		/// the identities of the files that loaded to their end
+		/// the identity and the prefix of each file use that loaded to
+		/// its end
 		std::set<std::string> done_{};
+		/// the with list of the first use of each key of done_. An outer
+		/// list can rename a name of this list, so again_ checks the rest.
+		std::map<std::string, std::map<std::string, std::string>> with_of_{};
+		/// the scope of the first use of each key of done_
+		std::map<std::string, size_t> first_scope_{};
+		/// A second use of a copy with the same with list as the first use,
+		/// at its place. The builder compares the names of the copy.
+		struct use_again {
+			std::string identity, path;
+			size_t first = 0, scope = 0;
+			const source_unit* unit = nullptr;
+			size_t line = 0, col = 0;
+		};
+		std::vector<use_again> again_{};
+		/// one name of the with list of a used file, at its place
+		struct with_entry {
+			std::string from, to;
+			const source_unit* unit = nullptr;
+			size_t line = 0, col = 0;
+			bool used = false, reported = false;
+		};
+		/// The names of a used file in the file that uses it. A use with no
+		/// prefix keeps the names of its file.
+		struct use_scope {
+			size_t parent = 0;
+			std::string prefix{};
+			/// the index in with_entries_ of each name of the with list
+			std::map<std::string, size_t> with{};
+			bool loaded = false;
+			/// the place of the use, for a head that another file gave
+			const source_unit* unit = nullptr;
+			size_t line = 0, col = 0;
+			bool reported = false;
+		};
+		/// The innermost prefixed scope that named a rule, and the index
+		/// plus one of its with entry that gave the name, or 0
+		using name_origin = std::pair<size_t, size_t>;
+		/// @use "PATH" as PREFIX with RULE as NAME, ...
+		struct use_form {
+			std::string path, prefix;
+			std::vector<with_entry> with{};
+		};
+		/// the root scope is the first
+		std::vector<use_scope> scopes_{ use_scope{} };
+		std::vector<with_entry> with_entries_{};
 		struct escape_state {
 			std::string name;
 			idni::escapes::profile string_profile, char_profile;
@@ -288,6 +347,7 @@ struct tgf_sources {
 			std::u32string points;
 			escape_state escape;
 			htref keep{};
+			size_t scope = 0;
 		};
 		// the line and the column of the parsed text in its file, from 0
 		size_t line_base_ = 0, col_base_ = 0;
@@ -411,6 +471,10 @@ struct tgf_sources {
 			if (nt == tgf_parser::dir_sym)
 				return from_str<C>(dir_arg_text(c));
 			if (nt != tgf_parser::terminal_string) return {};
+			return string_value(c);
+		}
+		/// the decoded text of the terminal_string @p c
+		std::basic_string<C> string_value(const trv& c) {
 			std::basic_string<C> r{};
 			for (auto& ch : (c | trv::children)()) {
 				if ((ch | trv::nonterminal) == tgf_parser::unescaped_s)
@@ -449,8 +513,9 @@ struct tgf_sources {
 			return true;
 		}
 		// @use "PATH". takes one nonempty string, decoded as a directive
-		// string, not with the @escape of the file
-		std::optional<std::string> file_use_path(const trv& t) {
+		// string, not with the @escape of the file. A prefix comes before
+		// the with list, and a with list needs a prefix.
+		std::optional<use_form> file_use_form(const trv& t) {
 			std::vector<trv> args;
 			size_t pairs = 0, lists = 0;
 			for (auto& p : (t || tgf_parser::dir_pair)()) {
@@ -461,25 +526,140 @@ struct tgf_sources {
 						args.push_back(a);
 				}
 			}
-			const bool one = dynamic_cmd_words(t).empty()
-				&& pairs == 1 && lists == 1 && args.size() == 1
-				&& (args[0] | trv::only_child | trv::nonterminal)
-					== tgf_parser::terminal_string;
-			std::string path;
-			if (one) path = idni::to_std_string(dynamic_value(args[0]));
-			if (path.empty()) {
+			bool ok = dynamic_cmd_words(t).empty() && pairs == 1
+				&& lists == 1 && !args.empty();
+			use_form f;
+			const trv first = ok ? args[0] | trv::only_child : trv{};
+			const auto kind = ok ? first | trv::nonterminal : 0;
+			std::vector<trv> aliases;
+			if (kind == tgf_parser::terminal_string) {
+				ok = args.size() == 1;
+				f.path = idni::to_std_string(string_value(first));
+			} else if (kind == tgf_parser::use_file) {
+				f.path = idni::to_std_string(string_value(
+					first | tgf_parser::terminal_string));
+				std::vector<size_t> parts;
+				for (auto& c : (first | trv::children)()) {
+					const auto nt = c | trv::nonterminal;
+					if (nt == tgf_parser::use_as)
+						f.prefix = dir_arg_text(
+							c | tgf_parser::dir_sym);
+					else if (nt == tgf_parser::use_with)
+						aliases.push_back(c | tgf_parser::dir_alias);
+					else continue;
+					parts.push_back(nt);
+				}
+				ok = parts == std::vector<size_t>{ tgf_parser::use_as }
+					|| parts == std::vector<size_t>{
+						tgf_parser::use_as, tgf_parser::use_with };
+				for (size_t i = 1; ok && i != args.size(); ++i) {
+					const trv a = args[i] | trv::only_child;
+					ok = !aliases.empty() && (a | trv::nonterminal)
+						== tgf_parser::dir_alias;
+					aliases.push_back(a);
+				}
+			} else ok = false;
+			std::set<std::string> froms;
+			auto plain = [](const std::string& s) {
+				return !s.empty() && s.find('*') == std::string::npos
+					&& s.find("::") == std::string::npos;
+			};
+			ok = ok && (f.prefix.empty() || plain(f.prefix));
+			for (size_t i = 0; ok && i != aliases.size(); ++i) {
+				auto syms = (aliases[i] || tgf_parser::dir_sym)();
+				ok = syms.size() == 2;
+				if (!ok) break;
+				auto [line, col] = position(aliases[i]);
+				f.with.push_back({ dir_arg_text(syms[0]),
+					dir_arg_text(syms[1]), unit_, line, col });
+				ok = plain(f.with.back().from) && plain(f.with.back().to)
+					&& froms.insert(f.with.back().from).second;
+			}
+			if (!ok || f.path.empty()) {
 				auto [line, col] = position(t);
 				report_at(unit_, true, code::invalid_argument,
 					messages::invalid_file_import, line, col,
 					{ label::value, span_text(t) });
 				return std::nullopt;
 			}
-			return path;
+			return f;
 		}
-		/// The unit of the used file @p path of the directive @p d, or null
-		/// after an error, or for a file that this load already holds.
+		/// A new scope for the use @p f at @p line and @p col in the file
+		/// of the scope @p parent
+		size_t new_scope(size_t parent, use_form f, size_t line,
+			size_t col)
+		{
+			use_scope s{ .parent = parent, .prefix = std::move(f.prefix),
+				.unit = unit_, .line = line, .col = col };
+			for (auto& e : f.with) {
+				s.with.emplace(e.from, with_entries_.size());
+				with_entries_.push_back(std::move(e));
+			}
+			scopes_.push_back(std::move(s));
+			return scopes_.size() - 1;
+		}
+		/// The prefixes of the scope @p s, so the same file with the same
+		/// prefix loads one time
+		std::string scope_prefixes(size_t s) const {
+			std::string r;
+			for (; s != 0; s = scopes_[s].parent)
+				if (!scopes_[s].prefix.empty())
+					r = scopes_[s].prefix + "::" + r;
+			return r;
+		}
+		std::string done_key(const source_unit* u, size_t s) const {
+			return u->identity + '\n' + scope_prefixes(s);
+		}
+		/// The name in the root grammar of the rule @p n of the scope @p s.
+		/// @p origin gets the innermost step, as an outer list can join
+		/// two inner names. Only a rule head marks its entry as used.
+		std::string scoped_name(size_t s, std::string n, bool head,
+			name_origin* origin = nullptr)
+		{
+			if (origin) *origin = {};
+			bool inner = true;
+			for (; s != 0; s = scopes_[s].parent) {
+				const auto& sc = scopes_[s];
+				if (sc.prefix.empty()) continue;
+				size_t entry = 0;
+				if (auto it = sc.with.find(n); it != sc.with.end()) {
+					auto& e = with_entries_[it->second];
+					if (head) e.used = true;
+					entry = it->second + 1;
+					n = e.to;
+				} else n = sc.prefix + "::" + n;
+				if (origin && inner) *origin = { s, entry };
+				inner = false;
+			}
+			return n;
+		}
+		/// Report each name of the with list of the scope @p s, and of the
+		/// scopes below it, that named no rule of its file
+		void report_unused_with(size_t s) {
+			if (!diag) return;
+			for (size_t i = s; i != scopes_.size(); ++i) {
+				if (!scopes_[i].loaded || (i != s
+					&& !scope_below(i, s))) continue;
+				for (const auto& [from, at] : scopes_[i].with) {
+					auto& e = with_entries_[at];
+					if (e.used || e.reported) continue;
+					e.reported = true;
+					report_at(e.unit, true, code::invalid_argument,
+						messages::use_with_no_rule, e.line, e.col,
+						{ label::name, e.from });
+				}
+			}
+		}
+		bool scope_below(size_t s, size_t top) const {
+			for (; s != 0; s = scopes_[s].parent)
+				if (s == top) return true;
+			return top == 0;
+		}
+		/// The unit of the used file @p path of the directive @p d with the
+		/// scope @p scope, or null after an error, or for a file that this
+		/// load already holds with the same prefixes.
 		const source_unit* open_import(const std::string& path,
-			const trv& d)
+			const trv& d, size_t scope)
 		{
 			if (!diag) return nullptr;
 			auto [line, col] = position(d);
@@ -502,8 +682,27 @@ struct tgf_sources {
 								identity) });
 					return nullptr;
 				}
-			if (done_.count(identity)) return nullptr;
-			auto text = ctx_->resolver->read(identity);
+			const std::string key = identity + '\n' + scope_prefixes(scope);
+			std::map<std::string, std::string> with;
+			for (const auto& [from, at] : scopes_[scope].with)
+				with.emplace(from, with_entries_[at].to);
+			// The first use names the rules of the copy, and a presplit
+			// load builds them at once, so a later list cannot rename them.
+			if (done_.count(key)) {
+				if (with_of_[key] != with) report_at(unit_, true,
+					code::invalid_argument, messages::use_with_again,
+					line, col, { label::name, path });
+				else again_.push_back({ identity, path, first_scope_[key],
+					scope, unit_, line, col });
+				return nullptr;
+			}
+			with_of_.emplace(key, std::move(with));
+			first_scope_.emplace(key, scope);
+			// a file with another prefix gives a second copy of its rules
+			for (const auto& u : ctx_->units)
+				if (u.identity == identity && &u != &ctx_->units.front())
+					return &u;
+			auto text = ctx_->read(identity);
 			if (!text.has_value()) return failed(text.report());
 			std::string name = fs::to_utf8(fs::lexically_normal(
 				fs::beside(fs::to_path(from), fs::to_path(path))));
@@ -560,11 +759,15 @@ struct tgf_sources {
 				for (const auto& d : (st || tgf_parser::directive)()) {
 					activate(parts[at]);
 					if (!is_file_use(d)) continue;
-					auto path = file_use_path(d);
-					if (!path) continue;
+					auto form = file_use_form(d);
+					if (!form) continue;
 					auto [line, col] = position(d);
-					const source_unit* u = open_import(*path, d);
+					const std::string path = form->path;
+					const size_t sc = new_scope(parts[at].scope,
+						std::move(*form), line, col);
+					const source_unit* u = open_import(path, d, sc);
 					if (!u) continue;
+					const std::string done = done_key(u, sc);
 					auto po = load_parse_options({
 						.start = tgf_parser::start,
 						.report_syntax_error = false });
@@ -575,20 +778,21 @@ struct tgf_sources {
 					if (!r.found) {
 						report_syntax(r.parse_error, po.error_verbosity,
 							u->name);
-						done_.insert(u->identity);
+						done_.insert(done);
 						continue;
 					}
 					const tref n = r.get_shaped_tree2();
 					parts.push_back({ u, trv(n), r.get_terminals(),
 						{ "tgf", idni::escapes::tgf_string,
 							idni::escapes::tgf_char },
-						tree::geth(n) });
+						tree::geth(n), sc });
+					scopes_[sc].loaded = true;
 					chain_.back().line = line;
 					chain_.back().col = col;
 					chain_.push_back({ u });
 					expand(parts, parts.size() - 1, statement, activate);
 					chain_.pop_back();
-					done_.insert(u->identity);
+					done_.insert(done);
 				}
 			}
 		}

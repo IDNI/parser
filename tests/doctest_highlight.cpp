@@ -10,6 +10,7 @@
 #include "format/json/json_parser.generated.h"
 
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -950,6 +951,44 @@ TEST_CASE("tgf.tgf highlights a lookaround of a range") {
 		CAPTURE(i);
 		CHECK(tokens[i].type == expected[i].first);
 		CHECK(tokens[i].text == expected[i].second);
+	}
+}
+
+TEST_CASE("tgf.tgf highlights @use as, with and a prefixed name") {
+	string g_src = read_grammar("src/format/tgf/tgf.tgf");
+	syntax_highlighting hl(g_src);
+	REQUIRE(hl.good());
+	string input = "@use \"a.tgf\" as x with s as S, t as T.\n"
+		"start => x::w S.";
+	auto tokens = decode(hl.get_tokens(input), input);
+	map<string, vector<string>> types;
+	for (const auto& t : tokens) types[t.text].push_back(t.type);
+	CHECK(types["with"] == vector<string>{ "keyword" });
+	CHECK(types["as"] == vector<string>(3, "keyword"));
+	CHECK(types["\"a.tgf\""] == vector<string>{ "string" });
+	CHECK(types["x::w"] == vector<string>{ "variable" });
+	REQUIRE_FALSE(types["S"].empty());
+	CHECK(types["S"].back() == "variable");
+}
+
+TEST_CASE("@highlight of a rule of a prefixed file types its tokens") {
+	for (const bool prefixed : { true, false }) {
+		CAPTURE(prefixed);
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(prefixed
+				? "@use \"a.tgf\" as x.\nstart => x::w.\n"
+				: "@use \"a.tgf\".\nstart => w.\n"),
+			tgf<char>::source_map{ { "a.tgf",
+				"@highlight keyword: w.\nw => \"q\".\n" } });
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g);
+		syntax_highlighting hl(p);
+		REQUIRE(hl.good());
+		CHECK(hl.diagnostics().find("invalid treemr") == string::npos);
+		auto tokens = decode(hl.get_tokens("q"), "q");
+		REQUIRE(tokens.size() == 1);
+		CHECK(tokens[0].type == "keyword");
 	}
 }
 
