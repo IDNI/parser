@@ -359,6 +359,9 @@ struct messages {
 		"character class range needs char or char32_t terminals";
 	static constexpr sv char_class_range_end =
 		"character class range end is not one Unicode scalar value";
+	static constexpr sv char_class_range_byte =
+		"character class range end of a char grammar is not one byte:"
+		" write a byte above 0x7F as \\xHH";
 	// generated table load errors
 	static constexpr sv prod_table_end =
 		"A generated table ends inside a production";

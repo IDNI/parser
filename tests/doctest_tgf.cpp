@@ -1860,10 +1860,94 @@ TEST_SUITE("tgf: code point ranges") {
 			CHECK(sur.find("line=1") != string::npos);
 			const string high = load_error<char>(
 				"start => 'a'..'\\u00E9'.\n", how);
-			CHECK(high.find("above the terminal type")
-				!= string::npos);
-			CHECK(high.find("U+007F") != string::npos);
+			CHECK(high.find("is not one byte") != string::npos);
+			CHECK(high.find("line=1") != string::npos);
+			CHECK(high.find("col=10") != string::npos);
 		}
+	}
+
+	static bool byte_range_parses(const string& g_tgf, const string& input) {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, g_tgf);
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser<char> p(g, default_parser_options<char, char>());
+		return p.parse(input.c_str(), input.size()).found;
+	}
+
+	TEST_CASE("a byte range loads with char terminals") {
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts,
+			"start => '\\x80'..'\\xBF' | 'a'..'c'.\n");
+		REQUIRE(gr.has_value());
+		grammar_inspector<char, char> gi(gr.value());
+		CHECK(gi.cc_fns().is_range(nts.get("__E_range_x80_xBF")));
+		CHECK(gi.cc_fns().is_range(nts.get("__E_range_0061_0063")));
+		const string g = "start => '\\x20'..'\\xFF'.\n";
+		for (const char c : { '\x20', '\x7F', '\x80', '\xFF' })
+			CHECK(byte_range_parses(g, string(1, c)));
+		CHECK_FALSE(byte_range_parses(g, "\x1F"));
+		CHECK_FALSE(byte_range_parses(g, string(1, '\0')));
+		// a raw ASCII end, a \u end at or below U+007F and an escape
+		// of one byte are each one byte
+		const string mixed = "start => 'a'..'\\xFF' | '\\x00'..'\\u0010'"
+			" | '\\''..'\\''.\n";
+		CHECK(byte_range_parses(mixed, "\xC3"));
+		CHECK(byte_range_parses(mixed, "a"));
+		CHECK(byte_range_parses(mixed, "\x10"));
+		CHECK(byte_range_parses(mixed, "'"));
+		CHECK_FALSE(byte_range_parses(mixed, "\x11"));
+		CHECK_FALSE(byte_range_parses(mixed, "\x60"));
+	}
+
+	TEST_CASE("a range end of a char grammar is one byte") {
+		for (loader how : { loader::string, loader::presplit,
+			loader::file_presplit })
+		{
+			CAPTURE(static_cast<int>(how));
+			for (const string end : { "'\\u00E9'", "'\\U0001F600'",
+				"'\xC3\xA9'" })
+			{
+				CAPTURE(end);
+				const string hi = load_error<char>(
+					"start => x.\nx => 'a'..'" + end.substr(1) + ".\n",
+					how);
+				CHECK(hi.find("is not one byte") != string::npos);
+				CHECK(hi.find("line=2") != string::npos);
+				CHECK(hi.find("col=6") != string::npos);
+				CHECK(hi.find(" to=" + end) != string::npos);
+				CHECK(hi.find(" from=") == string::npos);
+				const string lo = load_error<char>(
+					"start => x.\nx => " + end + "..'\\xFF'.\n", how);
+				CHECK(lo.find("is not one byte") != string::npos);
+				CHECK(lo.find("line=2") != string::npos);
+				CHECK(lo.find("col=6") != string::npos);
+				CHECK(lo.find(" from=" + end) != string::npos);
+				CHECK(lo.find(" to=") == string::npos);
+			}
+			// each bad end is one error with its own label
+			const string both = load_error<char>(
+				"start => '\\u00E9'..'\\U0001F600'.\n", how);
+			CHECK(both.find(" from='\\u00E9'") != string::npos);
+			CHECK(both.find(" to='\\U0001F600'") != string::npos);
+			CHECK(both.find("is not one byte")
+				!= both.rfind("is not one byte"));
+			// a decoder error keeps its own message
+			const string sur = load_error<char>(
+				"start => 'a'..'\\uD800'.\n", how);
+			CHECK(sur.find("not one Unicode scalar value")
+				!= string::npos);
+			CHECK(sur.find("is not one byte") == string::npos);
+			const string rev = load_error<char>(
+				"start => '\\xBF'..'\\x80'.\n", how);
+			CHECK(rev.find("ends before it starts") != string::npos);
+		}
+	}
+
+	TEST_CASE("a \\x end is a code point with char32_t terminals") {
+		CHECK(range_parses("start => '\\x80'..'\\xBF'.\n", "\xC2\x80"));
+		CHECK(range_parses("start => '\\x80'..'\\xBF'.\n", "\xC2\xBF"));
+		CHECK_FALSE(range_parses("start => '\\x80'..'\\xBF'.\n", "\x80"));
 	}
 
 	TEST_CASE("a presplit error column counts from the start of the line") {
