@@ -96,6 +96,12 @@ inline size_t peek_error_utf8(std::string_view s, size_t at, char32_t& cp) {
 		reinterpret_cast<const utf8char*>(s.data()) + at,
 		s.size() - at, cp);
 }
+// A stray byte and a cut sequence count as one byte, shown as \xNN.
+inline size_t error_char_size(std::string_view s) {
+	char32_t cp = 0;
+	const size_t n = peek_error_utf8(s, 0, cp);
+	return n > 1 && n != SIZE_MAX ? n : 1;
+}
 
 // The escapes of a byte literal keep the text of an unexpected ASCII token.
 inline void append_error_bytes(std::string& out, std::string_view s,
@@ -3879,6 +3885,11 @@ void parser<C, T>::locate(error& err) {
 			errctxt.push_back(in.tat(--p));
 		return errctxt;
 	};
+	// Generic, so a token input never compiles the cast to a byte.
+	auto append_char_bytes = [&in](auto& bytes, size_t from) {
+		for (size_t j = from; j < in.tpos() && bytes.size() < 4; ++j)
+			bytes.push_back(static_cast<char>(in.tat(j)));
+	};
 	err.end = err.loc == in.tpos();
 	if (err.loc != SIZE_MAX && err.loc == in.invalid_tpos())
 		err.invalid_input = true, err.input_pos = in.invalid_pos();
@@ -3898,7 +3909,15 @@ void parser<C, T>::locate(error& err) {
 		err.expv.clear();
 		return;
 	}
-	err.ctxt = err.loc != SIZE_MAX ? near_ctxt(line_start, err.loc + 1)
+	size_t width = 1;
+	if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>)
+		if (err.loc != SIZE_MAX) {
+			// the context ends after the whole refused character
+			std::string bytes;
+			append_char_bytes(bytes, err.loc);
+			width = detail::error_char_size(bytes);
+		}
+	err.ctxt = err.loc != SIZE_MAX ? near_ctxt(line_start, err.loc + width)
 		: near_ctxt(0, 0);
 	if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
 		err.unexp_display.clear();
@@ -3907,12 +3926,8 @@ void parser<C, T>::locate(error& err) {
 			bytes.push_back(static_cast<char>(t.t()));
 		// one refused byte can be the lead byte of a longer character
 		if (bytes.size() == 1 && err.loc != SIZE_MAX) {
-			for (size_t j = err.loc + 1;
-				j < in.tpos() && bytes.size() < 4; ++j)
-				bytes.push_back(static_cast<char>(in.tat(j)));
-			char32_t cp = 0;
-			const size_t n = detail::peek_error_utf8(bytes, 0, cp);
-			bytes.resize(n > 1 && n != SIZE_MAX ? n : 1);
+			append_char_bytes(bytes, err.loc + 1);
+			bytes.resize(detail::error_char_size(bytes));
 		}
 		detail::append_error_bytes(err.unexp_display, bytes, true);
 	}

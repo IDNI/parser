@@ -3921,7 +3921,88 @@ TEST_SUITE("parser: every input byte") {
 		for (source s : sources) {
 			auto r = parse_bytes(p, std::string("a\xc3\xa9", 3), s);
 			REQUIRE_FALSE(r.found);
-			CHECK(r.msg == "Syntax Error: Unexpected 'é' at 1:2 (2): a\\xc3");
+			CHECK(r.msg == "Syntax Error: Unexpected 'é' at 1:2 (2): aé");
+		}
+	}
+
+	TEST_CASE("the context ends after the whole refused character") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, x('x'), nl('\n'), a('a'), b('b');
+		ps(start, a + b | x + nl + a + b);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		struct row { std::string in, msg; };
+		const row rows[] = {
+			{ "a\xc3\xa9",
+				"Syntax Error: Unexpected 'é' at 1:2 (2): aé" },
+			{ "a\xe2\x82\xac",
+				"Syntax Error: Unexpected '€' at 1:2 (2): a€" },
+			{ "a\xf0\x9f\x98\x80",
+				"Syntax Error: Unexpected '😀' at 1:2 (2): a😀" },
+			{ "x\na\xc3\xa9",
+				"Syntax Error: Unexpected 'é' at 2:2 (4): aé" },
+			{ "x\na\xe2\x82\xac",
+				"Syntax Error: Unexpected '€' at 2:2 (4): a€" },
+			{ "x\na\xf0\x9f\x98\x80",
+				"Syntax Error: Unexpected '😀' at 2:2 (4): a😀" },
+			{ "a\xe2\x82",
+				"Syntax Error: Unexpected '\\xe2' at 1:2 (2): a\\xe2" },
+			{ "a\xf8\x80\x80",
+				"Syntax Error: Unexpected '\\xf8' at 1:2 (2): a\\xf8" },
+		};
+		for (const row& r : rows) for (source s : sources) {
+			auto got = parse_bytes(p, r.in, s);
+			REQUIRE_FALSE(got.found);
+			CHECK(idni::is_valid_utf8(got.msg));
+			CHECK(got.msg == r.msg);
+		}
+	}
+
+	TEST_CASE("quote_input false shows no byte of the refused character") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, x('x'), nl('\n'), a('a'), b('b');
+		ps(start, a + b | x + nl + a + b);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		using perr = parser<char>::error;
+		struct row { std::string in, msg; };
+		const row rows[] = {
+			{ "a\xc3\xa9", "Syntax Error at 1:2 (2)" },
+			{ "a\xe2\x82\xac", "Syntax Error at 1:2 (2)" },
+			{ "a\xf0\x9f\x98\x80", "Syntax Error at 1:2 (2)" },
+			{ "x\na\xe2\x82\xac", "Syntax Error at 2:2 (4)" },
+			{ "a\xe2\x82", "Syntax Error at 1:2 (2)" },
+		};
+		parser<char>::parse_options po;
+		po.quote_input = false;
+		for (const row& r : rows) {
+			CAPTURE(r.msg);
+			auto got = p.parse(r.in.data(), r.in.size(), po);
+			REQUIRE_FALSE(got.found);
+			const auto& e = got.parse_error;
+			CHECK_FALSE(e.quoted);
+			CHECK(e.ctxt == std::vector<char>{ 0 });
+			CHECK(e.unexp_display.empty());
+			for (const auto& t : e.unexp) CHECK(t.t() == 0);
+			for (auto lv : { perr::INFO_BASIC, perr::INFO_DETAILED,
+				perr::INFO_ROOT_CAUSE })
+			{
+				const std::string msg = e.to_str(lv);
+				CHECK(msg == r.msg);
+				for (char c : msg)
+					CHECK(static_cast<unsigned char>(c) < 0x80);
+			}
+		}
+	}
+
+	TEST_CASE("a code point input keeps its context") {
+		for (source s : sources) {
+			// U+00C3 U+00A9 cast to bytes gives the valid C3 A9.
+			auto r = parse_json(std::string("[\xc3\x83\xc2\xa9]"), s);
+			REQUIRE_FALSE(r.found);
+			CHECK(r.msg == "Syntax Error: Unexpected 'Ã' at 1:2 (2): [Ã");
 		}
 	}
 }
@@ -4022,7 +4103,7 @@ TEST_SUITE("parser: error text is valid UTF-8") {
 		const std::string msg = negation_msg(e1 + e2 | x, e1 + e2,
 			std::string("\xc3\xa9" "c", 3));
 		check_msg_utf8(msg);
-		CHECK(msg == "Syntax Error: Unexpected \"éc\" at 1:1 (1): \\xc3");
+		CHECK(msg == "Syntax Error: Unexpected \"éc\" at 1:1 (1): é");
 	}
 
 	TEST_CASE("a stray byte in a token refused by a negation shows as hex") {
