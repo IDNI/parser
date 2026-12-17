@@ -110,6 +110,7 @@ using id_t = idni::int_t;
 	X(size,               "size") \
 	X(exit_code,          "exit code") \
 	X(timeout,            "timeout") \
+	X(stopped,            "stopped") \
 	X(limit,              "limit") \
 	X(expected,           "expected") \
 	X(actual,             "actual") \
@@ -180,6 +181,7 @@ using id_t = idni::int_t;
 	X(entropy_unavailable,      "Entropy unavailable.") \
 	X(locked,                   "Locked.") \
 	X(link_refused,             "Link refused.") \
+	X(stopped,                  "Stopped.") \
 	X(warning,                  "Warning.") \
 	X(info,                     "Info.") \
 	X(info_micros,              "Time.") \
