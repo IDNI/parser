@@ -1179,7 +1179,8 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 		COMMAND $<TARGET_FILE:tgf> main.tgf gen --utf8
 			--name use_file_gen_parser --output-dir "${_gen_dir}"
 		WORKING_DIRECTORY "${_gen_src}"
-		DEPENDS "${_gen_src}/main.tgf" "${_gen_src}/lib/escapes.tgf" tgf
+		DEPENDS "${_gen_src}/main.tgf" "${_gen_src}/lib/escapes.tgf"
+			"${_gen_src}/lib/tag.tgf" tgf
 		VERBATIM)
 	add_executable(${N} "${N}.cpp" "${_gen_h}")
 	tauparser_setup(${N} PRIVATE "")
@@ -1207,7 +1208,8 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 		COMMAND $<TARGET_FILE:tgf> main.tgf gen --builders --ast --printer
 			--name ${_name} --output-dir "${_gen_dir}"
 		WORKING_DIRECTORY "${_gen_src}"
-		DEPENDS "${_gen_src}/main.tgf" "${_gen_src}/lib/escapes.tgf" tgf
+		DEPENDS "${_gen_src}/main.tgf" "${_gen_src}/lib/escapes.tgf"
+			"${_gen_src}/lib/tag.tgf" tgf
 		VERBATIM)
 	# the control bytes in a byte grammar and in a code point grammar
 	set(_ctl_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/gen_control_bytes.tgf")

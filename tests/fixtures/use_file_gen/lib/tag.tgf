@@ -1,0 +1,3 @@
+# main.tgf uses this file as x, so its rules are x::word and x::mark.
+word => mark+.
+mark => '#'.

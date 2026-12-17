@@ -676,6 +676,47 @@ TEST_SUITE("tgf cli: grammar options") {
 		CHECK(f.read(gopt.output_dir + gopt.output) == expected);
 	}
 
+	TEST_CASE("gen of a file used as x gives the names of the load") {
+		namespace fs = std::filesystem;
+		const auto dir = fs::temp_directory_path() / "tgf_cli_gen_use_as";
+		fs::remove_all(dir);
+		fs::create_directories(dir / "lib");
+		const string main = "@use \"lib/l.tgf\" as l with smile as Smile.\n"
+			"start => \"\\x41\" Smile l::rest.\n";
+		const string lib = "@escape json.\nsmile => \"\\uD83D\\uDE00\".\n"
+			"rest => 'r'.\n";
+		ofstream(dir / "main.tgf", ios::binary) << main;
+		ofstream(dir / "lib" / "l.tgf", ios::binary) << lib;
+		parser_gen_options gopt;
+		gopt.output = "use_as.generated.h";
+		gopt.name = "tgf_cli_gen_use_as_parser";
+		gopt.output_dir = (dir / "from_file").string() + "/";
+		fs::create_directories(gopt.output_dir);
+		auto from_file = generate_parser_cpp_from_file<char>(
+			(dir / "main.tgf").string(), gopt);
+		REQUIRE(from_file.has_value());
+		const string expected = used_file_grammar::read(
+			gopt.output_dir + gopt.output);
+		CHECK(expected.find("\"l::rest\"") != string::npos);
+		CHECK(expected.find("l__rest,") != string::npos);
+		CHECK(expected.find("\"Smile\"") != string::npos);
+		CHECK(expected.find("\"l::smile\"") == string::npos);
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		REQUIRE(re.load_source((dir / "main.tgf").string(), main,
+			{ { "lib/l.tgf", lib } }));
+		gopt.output_dir = (dir / "from_source").string() + "/";
+		fs::create_directories(gopt.output_dir);
+		auto from_source = generate_parser_cpp_from_string<char>(
+			(dir / "main.tgf").string(), re.grammar_text(),
+			re.grammar_sources(), gopt);
+		REQUIRE(from_source.has_value());
+		CHECK(used_file_grammar::read(gopt.output_dir + gopt.output)
+			== expected);
+		fs::remove_all(dir);
+	}
+
 #ifndef _WIN32
 	// A link needs a privilege on Windows, and a backslash is no file name
 	// character there.
