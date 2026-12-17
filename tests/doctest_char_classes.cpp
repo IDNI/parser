@@ -940,6 +940,33 @@ TEST_CASE("an eof literal of char32_t is rejected with reason eof literal") {
 	CHECK(r->reason == "eof literal");
 }
 
+// bool has no invalid value, and true is T(-1), so true is no eof literal
+TEST_CASE("a bool grammar takes the literal true in a class and a lookahead") {
+	nonterminals<char, bool> nts;
+	prods<char, bool> ps, start(nts("start")), A(nts("A")), la(nts("la")),
+		zeros(nts("zeros")), one(lit<char, bool>(true)),
+		zero(lit<char, bool>(false));
+	ps(start, la + A + zeros);
+	ps(la, ahead<char, bool>(one));
+	ps(A, one);
+	ps(zeros, zero + zeros | zero);
+	grammar<char, bool> g(nts, ps, start, {});
+	const auto r = rule_of<bool>(g, "A");
+	REQUIRE(r.has_value());
+	CHECK(r->st == cc_rule_info<bool>::state::derived);
+	CHECK(r->reason == "");
+	parser<char, bool>::options o;
+	o.codec.decode = [](parser<char, bool>::input& in) {
+		vector<bool> bits;
+		for (int i = 7; i >= 0; --i) bits.push_back(in.cur() & (1 << i));
+		return in.next(), bits;
+	};
+	parser<char, bool> p(g, o);
+	CHECK(p.parse("\x80", 1).found);
+	CHECK_FALSE(p.parse("\x00", 1).found);
+	CHECK_FALSE(p.parse("\xC0", 1).found);
+}
+
 TEST_CASE("an unused rule is not a character class") {
 	loaded L = load_tgf(
 		"@use char class any.\n"
@@ -1486,15 +1513,57 @@ TEST_CASE("an ASCII range works with char terminals") {
 	CHECK_FALSE(parses<char>(p, "9:"));
 }
 
-TEST_CASE("a range above U+007F with char terminals is an error") {
+TEST_CASE("a byte range of char terminals ends at 0xFF") {
 	nonterminals<char> nts;
 	auto cc = predefined_char_classes<char>({}, nts);
-	auto r = add_char_class_range<char>(cc, nts, 'a', 0x80, "r");
-	CHECK(report_error(r.report(), "above the terminal type", "U+0080"));
+	CHECK(add_char_class_range<char>(cc, nts, 'a', 0x80, "r").has_value());
+	auto r = add_char_class_range<char>(cc, nts, 0x20, 0x100);
+	CHECK(report_error(r.report(), "above the terminal type", "0x100"));
+	CHECK(report_error(r.report(), "above the terminal type", "0xFF"));
 	CHECK_FALSE(r.has_value());
-	CHECK(cc.ranges.empty());
-	CHECK(add_char_class_range<char>(cc, nts, 0x0, 0x7F, "r")
+	CHECK(cc.ranges.size() == 1);
+	auto ascii = add_char_class_range<char>(cc, nts, 0x0, 0x7F);
+	REQUIRE(ascii.has_value());
+	CHECK(nts.get(*ascii) == "__E_range_0000_007F");
+	auto tail = add_char_class_range<char>(cc, nts, 0x80, 0xBF);
+	REQUIRE(tail.has_value());
+	CHECK(nts.get(*tail) == "__E_range_x80_xBF");
+	CHECK(cc.ranges.at(*tail) == pair<char, char>{ '\x80', '\xBF' });
+	const auto& t = cc.fns.at(*tail);
+	CHECK(t('\x80'));
+	CHECK(t('\xBF'));
+	CHECK_FALSE(t('\x7F'));
+	CHECK_FALSE(t('\xC0'));
+	CHECK_FALSE(t('a'));
+}
+
+// a signed char stores 0xFF as -1, so a signed compare matches nothing here
+TEST_CASE("a byte range of char terminals crosses 0x7F") {
+	nonterminals<char> nts;
+	auto cc = predefined_char_classes<char>({}, nts);
+	auto wide = add_char_class_range<char>(cc, nts, 0x20, 0xFF);
+	REQUIRE(wide.has_value());
+	CHECK(nts.get(*wide) == "__E_range_x20_xFF");
+	const auto& w = cc.fns.at(*wide);
+	for (char c : { ' ', '~', '\x7F', '\x80', '\xFE', '\xFF' }) {
+		CAPTURE(static_cast<int>(static_cast<unsigned char>(c)));
+		CHECK(w(c));
+	}
+	CHECK_FALSE(w('\x1F'));
+	CHECK_FALSE(w('\0'));
+	prods<char> ps, start(nts("start")), tail(nts("tail")),
+		x(nts("__E_range_x20_xFF"));
+	REQUIRE(add_char_class_range<char>(cc, nts, 0x80, 0xBF, "tail")
 		.has_value());
+	ps(start, x + tail);
+	grammar<char> g(nts, ps, start, cc);
+	parser<char> p(g);
+	CHECK(parses<char>(p, "a\x80"));
+	CHECK(parses<char>(p, "\xFF\xBF"));
+	CHECK(parses<char>(p, "\x7F\x80"));
+	CHECK_FALSE(parses<char>(p, "\x1F\x80"));
+	CHECK_FALSE(parses<char>(p, "a\x7F"));
+	CHECK_FALSE(parses<char>(p, "a\xC0"));
 }
 
 TEST_CASE("a range with char16_t terminals is an error") {
@@ -1585,6 +1654,17 @@ TEST_CASE("code_point_text gives at least four uppercase hex digits") {
 	CHECK(idni::detail::code_point_text(0xFFFFFFFF) == "U+FFFFFFFF");
 }
 
+TEST_CASE("byte_text gives at least two uppercase hex digits") {
+	CHECK(idni::detail::byte_text(0) == "0x00");
+	CHECK(idni::detail::byte_text(0xbf) == "0xBF");
+	CHECK(idni::detail::byte_text(0x100) == "0x100");
+	CHECK(idni::detail::byte_from_text("0xbF") == 0xBFu);
+	CHECK_FALSE(idni::detail::byte_from_text("0x8").has_value());
+	CHECK_FALSE(idni::detail::byte_from_text("0x100").has_value());
+	CHECK_FALSE(idni::detail::byte_from_text("U+80").has_value());
+	CHECK_FALSE(idni::detail::byte_from_text("0xG0").has_value());
+}
+
 TEST_CASE("the char-classes option keeps the bounds of a range") {
 	options_repository repo;
 	options_scope scope(repo);
@@ -1606,6 +1686,9 @@ TEST_CASE("the char-classes option keeps the bounds of a range") {
 			.has_error());
 		CHECK(repo.set_text("char-classes", "U+0000..U+0041 as")
 			.has_error());
+		// a byte end is only for char terminals
+		CHECK(repo.set_text("char-classes", "0x00..0x41 as low")
+			.has_error());
 		// only a list value can keep the space after an empty name
 		CHECK(repo.set("char-classes", option_value(
 			option_list{ "U+0000..U+0041 as " })).has_error());
@@ -1622,6 +1705,62 @@ TEST_CASE("the char-classes option keeps the bounds of a range") {
 		.has_value());
 	CHECK(grammar_inspector<char, char32_t>(g).cc_fns().is_range(
 		R.nts->get("__E_range_0030_0039")));
+	g.unbind_options();
+}
+
+TEST_CASE("the char-classes option keeps a byte range of char terminals") {
+	options_repository repo;
+	options_scope scope(repo);
+	auto nts = make_shared<nonterminals<char>>();
+	auto cc = predefined_char_classes<char>({}, *nts);
+	REQUIRE(add_char_class_range<char>(cc, *nts, 0x61, 0x7A, "lower")
+		.has_value());
+	REQUIRE(add_char_class_range<char>(cc, *nts, 0x80, 0xBF).has_value());
+	prods<char> ps, start((*nts)("start")), lower((*nts)("lower")),
+		tail((*nts)("__E_range_x80_xBF"));
+	ps(start, lower + tail);
+	const string text = "U+0061..U+007A as lower, "
+		"0x80..0xBF as __E_range_x80_xBF";
+	auto check = [](grammar<char>& g) {
+		parser<char> p(g);
+		CHECK(parses<char>(p, "a\x80"));
+		CHECK(parses<char>(p, "z\xBF"));
+		CHECK_FALSE(parses<char>(p, "a\x7F"));
+		CHECK_FALSE(parses<char>(p, "a\xC0"));
+	};
+	{
+		grammar<char> g(nts, ps, start, cc);
+		REQUIRE(g.bind_options().has_value());
+		CHECK(option_text(repo, "char-classes") == text);
+		REQUIRE(repo.set_text("char-classes", text).has_value());
+		check(g);
+		// a U+ end above U+007F names a code point, not a byte
+		for (const char* bad : { "U+0080..U+00BF as x",
+			"U+0061..U+00E9 as x", "0x61..U+007A as x",
+			"U+0061..0x7A as x", "0x80..0xBG as x", "0x8..0xBF as x",
+			"0xBF..0x80 as x", "0x80..0xBF as" })
+		{
+			CAPTURE(bad);
+			CHECK(repo.set_text("char-classes", bad).has_error());
+		}
+		CHECK(option_text(repo, "char-classes") == text);
+		g.unbind_options();
+	}
+	// the stored value carries the ranges into a grammar without them
+	grammar<char> g(nts, ps, start, predefined_char_classes<char>({}, *nts));
+	REQUIRE(g.bind_options().has_value());
+	CHECK(option_text(repo, "char-classes") == text);
+	const auto& got = grammar_inspector<char, char>(g).cc_fns();
+	const size_t t = nts->get("__E_range_x80_xBF");
+	REQUIRE(got.is_range(t));
+	CHECK(got.ranges.at(t) == pair<char, char>{ '\x80', '\xBF' });
+	check(g);
+	REQUIRE(repo.set_text("char-classes", text
+		+ ", 0x20..0xFF, 0x20..0x7E as print").has_value());
+	CHECK(got.is_range(nts->get("__E_range_x20_xFF")));
+	CHECK(got.is_range(nts->get("print")));
+	CHECK(got.ranges.at(nts->get("__E_range_x20_xFF"))
+		== pair<char, char>{ '\x20', '\xFF' });
 	g.unbind_options();
 }
 
