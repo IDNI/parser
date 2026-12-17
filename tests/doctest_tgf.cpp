@@ -2892,4 +2892,66 @@ TEST_SUITE("tgf: @use \"PATH\"") {
 			CHECK_FALSE(r.error_text_attr(label::from).has_value());
 		}
 	}
+
+	TEST_CASE("a char class alias of another file names the class") {
+		const string alias = "@use char class digit as dg.\n";
+		const string use = "@use \"a.tgf\".\n";
+		for (const bool alias_first : { true, false }) {
+			CAPTURE(alias_first);
+			grammar_files f("tgf_use_cc_alias", {
+				{ "main.tgf", (alias_first ? alias + use : use + alias)
+					+ "start => d.\n" },
+				{ "a.tgf", "d => dg.\n" } });
+			for (bool presplit : { false, true }) {
+				CAPTURE(presplit);
+				nonterminals<char> nts;
+				auto gr = load_file(nts, f.path("main.tgf"), presplit);
+				CHECK(gr.has_value());
+				if (!gr.has_value()) continue;
+				grammar<char> g = std::move(gr).value();
+				CHECK(accepts(g, "5"));
+				CHECK_FALSE(accepts(g, "a"));
+				for (size_t i = 0; i != g.size(); ++i)
+					CHECK(g(i).to_std_string() != "dg");
+			}
+		}
+		// a statement after the alias in one file
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			const string src = alias + "start => dg.\n";
+			nonterminals<char> nts;
+			auto gr = presplit ? tgf<char>::from_string_presplit(nts, src)
+				: tgf<char>::from_string(nts, src);
+			CHECK(gr.has_value());
+			if (!gr.has_value()) continue;
+			grammar<char> g = std::move(gr).value();
+			CHECK(accepts(g, "5"));
+		}
+		// a class renamed again, or listed beside its rename, gives one
+		// error in both loads
+		for (const string& again : { alias, string("@use char class digit.\n"),
+			string("@use char class digit as dh.\n") })
+		for (bool presplit : { false, true })
+		{
+			CAPTURE(again);
+			CAPTURE(presplit);
+			const string src = alias + again + "start => dg.\n";
+			nonterminals<char> nts;
+			auto gr = presplit ? tgf<char>::from_string_presplit(nts, src)
+				: tgf<char>::from_string(nts, src);
+			REQUIRE_FALSE(gr.has_value());
+			const auto& r = gr.report();
+			CHECK(r.first_error_message()
+				== parser_strings::messages::char_class_listed_again);
+			CHECK(r.error_text_attr(label::name) == "digit");
+			std::ostringstream os;
+			os << r;
+			const string text = os.str();
+			const string msg(parser_strings::messages::char_class_listed_again);
+			size_t n = 0;
+			for (size_t at = text.find(msg); at != string::npos;
+				at = text.find(msg, at + 1)) ++n;
+			CHECK(n == 1);
+		}
+	}
 }

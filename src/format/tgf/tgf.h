@@ -263,6 +263,9 @@ private:
 		std::map<std::string, std::string> cc_renames{};
 		/// every <class> as <name> of @use, in the order of the file
 		std::vector<std::pair<std::string, std::string>> cc_aliases{};
+		/// the count of cc_aliases that collect_cc_renames read. A presplit
+		/// load calls it for each statement, so each alias counts once.
+		size_t cc_aliases_read_ = 0;
 		/// a renamed class listed again, which has its load error
 		std::set<std::string> cc_again{};
 		/// plain (non-glob) @highlight pattern names seen so far.
@@ -786,9 +789,12 @@ private:
 	// A class renamed two times, or listed beside its rename, is an error.
 	// The class stays once in cc_names, at its first place.
 	void collect_cc_renames() {
-		for (const auto& [cc_name, local] : cc_aliases)
+		const std::set<std::string> reported = cc_again;
+		for (; cc_aliases_read_ != cc_aliases.size(); ++cc_aliases_read_) {
+			const auto& [cc_name, local] = cc_aliases[cc_aliases_read_];
 			if (!cc_renames.emplace(cc_name, local).second)
 				cc_again.insert(cc_name);
+		}
 		std::set<std::string> seen;
 		std::vector<std::string> names;
 		for (const auto& cc_name : cc_names) {
@@ -799,7 +805,8 @@ private:
 		}
 		cc_names = std::move(names);
 		for (const auto& cc_name : cc_again)
-			if (diag) diag->error(
+			if (reported.contains(cc_name)) continue;
+			else if (diag) diag->error(
 				idni::diagnostics::code::invalid_argument,
 				messages::char_class_listed_again,
 				{{ label::name, cc_name }});
