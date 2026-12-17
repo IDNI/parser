@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 import select
 import shutil
 import signal
@@ -1344,6 +1345,367 @@ def expect_clean_end(tester, what):
             f", signal {tester.child.signalstatus}", tester)
 
 
+def sighup_fails(fixture_bin, command, ready):
+    """Gives the failure when a SIGHUP after @p command and the text @p ready
+    does not give the terminal back or does not end the REPL by SIGHUP."""
+    with tempfile.TemporaryDirectory(prefix="repl-sighup-") as folder:
+        # sh keeps the pty mode, so the test reads it before the REPL starts
+        child = pexpect.spawn("/bin/sh", ["-c", 'read go; exec "$0"',
+            fixture_bin], timeout=10, dimensions=(24, 80), cwd=folder)
+        try:
+            before = termios.tcgetattr(child.child_fd)
+            child.sendline(b"")
+            child.expect_exact(b"test>")
+            if termios.tcgetattr(child.child_fd)[3] & termios.ICANON:
+                return "the screen did not set the raw mode"
+            if command:
+                child.send(command.encode() + b"\r")
+                child.expect_exact(ready)
+            send_signal(child.pid, signal.SIGHUP)
+            child.expect(pexpect.EOF)
+            after = termios.tcgetattr(child.child_fd)
+            child.close()
+            if after != before:
+                return "the terminal mode differs from the mode before"
+            if child.signalstatus != signal.SIGHUP:
+                return (f"the REPL did not end by SIGHUP: status "
+                    f"{child.exitstatus}, signal {child.signalstatus}")
+            return None
+        except (pexpect.TIMEOUT, pexpect.EOF) as error:
+            return type(error).__name__ + ": " \
+                + child.before.decode(errors="replace")
+        finally:
+            if child.isalive():
+                child.kill(9)
+
+
+def check_sighup_gives_terminal_back(fixture_bin):
+    """SIGHUP gives the terminal back in its mode from before the start and
+    ends the REPL by SIGHUP: at the prompt, in an evaluation and in the
+    secret dialog. Guard: hangup_watch of run_interactive."""
+    failed = False
+    # the REPL shows the output of a command only at its end
+    for command, ready in (("", b""), ("loop", b"evaluating"),
+            ("secret", b"Secret:")):
+        error = sighup_fails(fixture_bin, command, ready)
+        if error:
+            print(f"SIGHUP at '{command or 'the prompt'}': {error}",
+                file=sys.stderr)
+            failed = True
+    if failed:
+        raise SystemExit(1)
+
+
+def ignored_sighup_fails(fixture_bin):
+    """Gives the failure when a SIGHUP that was ignored before the start
+    ends the REPL or changes the terminal mode."""
+    with tempfile.TemporaryDirectory(prefix="repl-sighup-") as folder:
+        # nohup ignores SIGHUP in the same way, and exec keeps it ignored
+        child = pexpect.spawn("/bin/sh", ["-c",
+            'trap "" HUP; read go; exec "$0"', fixture_bin], timeout=10,
+            dimensions=(24, 80), cwd=folder)
+        try:
+            before = termios.tcgetattr(child.child_fd)
+            child.sendline(b"")
+            child.expect_exact(b"test>")
+            send_signal(child.pid, signal.SIGHUP)
+            child.send(b"check\r")
+            child.expect_exact(b"stop: no")
+            if termios.tcgetattr(child.child_fd)[3] & termios.ICANON:
+                return "the screen mode ended after the SIGHUP"
+            child.send(b"\x04")
+            child.expect(pexpect.EOF)
+            after = termios.tcgetattr(child.child_fd)
+            child.close()
+            if after != before:
+                return "the terminal mode differs from the mode before"
+            if child.signalstatus is not None or child.exitstatus != 0:
+                return (f"the REPL did not end with exit code 0: status "
+                    f"{child.exitstatus}, signal {child.signalstatus}")
+            return None
+        except (pexpect.TIMEOUT, pexpect.EOF) as error:
+            return type(error).__name__ + ": " \
+                + child.before.decode(errors="replace")
+        finally:
+            if child.isalive():
+                child.kill(9)
+
+
+def check_ignored_sighup_kept(fixture_bin):
+    """A SIGHUP ignored before the start stays ignored while the screen runs.
+    Guard: the SIG_IGN check of hangup_watch::watch."""
+    error = ignored_sighup_fails(fixture_bin)
+    if error:
+        print(f"ignored SIGHUP: {error}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def spawn_with_mode(fixture_bin, folder, *args):
+    """Starts the fixture on a pty, and gives it with the pty mode from
+    before the start."""
+    # sh keeps the pty mode, so the test reads it before the REPL starts
+    child = pexpect.spawn("/bin/sh", ["-c", 'read go; exec "$@"', "sh",
+        fixture_bin, *args], timeout=10, dimensions=(24, 80), cwd=folder)
+    before = termios.tcgetattr(child.child_fd)
+    child.sendline(b"")
+    child.expect_exact(b"test>")
+    return child, before
+
+
+def wait_screen_end(child, seconds=5.0):
+    """True when the pty is in the line mode again within @p seconds."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if termios.tcgetattr(child.child_fd)[3] & termios.ICANON:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def read_until_quiet(child, quiet=0.3, seconds=3.0):
+    """What @p child shows until it shows nothing for @p quiet seconds, at
+    most @p seconds."""
+    seen = b""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            seen += child.read_nonblocking(65536, timeout=quiet)
+        except (pexpect.TIMEOUT, pexpect.EOF):
+            break
+    return seen
+
+
+# Line wrap on and cursor on: the modes that a TerminalOutput screen with no
+# mouse changes. check_normal_end_modes ties them to the end of FTXUI.
+SCREEN_MODES = (b"\x1b[?7h", b"\x1b[?25h")
+STYLE_RESET = b"\x1b[0m"
+# Not the default shape 1 of FTXUI, so only a kept answer gives it back.
+REPORTED_SHAPE = 4
+MODE_PATTERN = re.compile(rb"\x1b\[\?([0-9;]+)([hl])")
+SHAPE_PATTERN = re.compile(rb"\x1b\[([0-9]+) q")
+
+
+def shape_answer(shape):
+    """The DECRQSS answer of a terminal with the cursor shape @p shape."""
+    # FTXUI reads the shape as one byte minus '0', so 74 and -15 can come
+    return b"\x1bP1$r" + bytes([ord("0") + shape]) + b" q\x1b\\"
+
+
+def screen_end(shape):
+    """The bytes that a second SIGHUP writes for the cursor shape @p shape."""
+    return STYLE_RESET + b"".join(SCREEN_MODES) + b"\x1b[%d q" % shape
+
+
+def mode_states(shown):
+    """The last value, h or l, of each private mode that @p shown sets."""
+    states = {}
+    for numbers, value in MODE_PATTERN.findall(shown):
+        for number in numbers.split(b";"):
+            states[number] = value
+    return states
+
+
+def normal_end_fails(fixture_bin):
+    """Gives the failure when the normal end of the REPL screen and of the
+    secret dialog leaves another mode than SCREEN_MODES, or does not give
+    back the reported cursor shape."""
+    with tempfile.TemporaryDirectory(prefix="repl-sighup-") as folder:
+        child, before = spawn_with_mode(fixture_bin, folder)
+        try:
+            shown = child.before + child.after
+            # a real terminal answers the query of the install
+            child.send(shape_answer(REPORTED_SHAPE))
+            child.send(b"secret\r")
+            shown += read_screen(child, 5, stop=b"Secret:")
+            child.send(b"\x1b")
+            shown += read_screen(child, 5, stop=b"secret: none")
+            shown += read_until_quiet(child)
+            child.send(b"\x04")
+            end = read_screen_until_end(child, 5)
+            end += read_screen(child, 1)
+            shown += end
+            if child.isalive():
+                return "Ctrl-D did not end the REPL: " \
+                    + end.decode(errors="replace")
+            after = termios.tcgetattr(child.child_fd)
+            child.close()
+            if child.signalstatus is not None or child.exitstatus != 0:
+                return (f"the REPL did not end with exit code 0: status "
+                    f"{child.exitstatus}, signal {child.signalstatus}")
+            if after != before:
+                return "the terminal mode differs from the mode before"
+            missing = [mode for mode in SCREEN_MODES if mode not in end]
+            if missing:
+                return f"the normal end has no {missing!r}: {end!r}"
+            expected = mode_states(b"".join(SCREEN_MODES))
+            states = mode_states(shown)
+            if states != expected:
+                return (f"the screens leave the modes {states!r}, the "
+                    f"handler gives back {expected!r}")
+            shapes = SHAPE_PATTERN.findall(shown)
+            if not shapes or int(shapes[-1]) != REPORTED_SHAPE:
+                return f"the normal end gives the cursor shape {shapes[-1:]!r}"
+            return None
+        except (pexpect.TIMEOUT, pexpect.EOF) as error:
+            return type(error).__name__ + ": " \
+                + child.before.decode(errors="replace")
+        finally:
+            if child.isalive():
+                child.kill(9)
+
+
+def check_normal_end_modes(fixture_bin):
+    """The normal end of the REPL screen and of the secret dialog changes
+    the same modes as SCREEN_MODES, so a second SIGHUP gives back each mode.
+    Guard: TerminalOutput() and TrackMouse(false) of both screens."""
+    error = normal_end_fails(fixture_bin)
+    if error:
+        print(f"normal end: {error}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def second_sighup_fails(fixture_bin, change_mode, shape):
+    """Gives the failure when a second SIGHUP during a command that does not
+    stop does not end the REPL by SIGHUP in 3 s with the mode from before
+    and the end of the screen with the cursor shape @p shape. With
+    @p change_mode, the test changes the mode before the second SIGHUP, so
+    only the handler can give the mode back."""
+    with tempfile.TemporaryDirectory(prefix="repl-sighup-") as folder:
+        child, before = spawn_with_mode(fixture_bin, folder)
+        try:
+            # the handler must give back this shape, not a default one
+            child.send(shape_answer(shape))
+            child.send(b"spin\r")
+            child.expect_exact(b"evaluating")
+            send_signal(child.pid, signal.SIGHUP)
+            if not wait_screen_end(child):
+                return "the screen did not end after the first SIGHUP"
+            if not child.isalive():
+                return "the REPL ended before the second SIGHUP"
+            # the end of the first screen must not count for the second one
+            read_until_quiet(child)
+            if change_mode:
+                # two SIGHUPs in a row merge into one, so the screen cannot
+                # stay raw for the second one
+                mode = termios.tcgetattr(child.child_fd)
+                mode[3] &= ~(termios.ICANON | termios.ECHO)
+                termios.tcsetattr(child.child_fd, termios.TCSANOW, mode)
+            send_signal(child.pid, signal.SIGHUP)
+            # far below the 30 s bound of spin
+            shown = read_screen_until_end(child, 3)
+            shown += read_screen(child, 1)
+            if child.isalive():
+                return "the REPL did not end in 3 s: " \
+                    + shown.decode(errors="replace")
+            after = termios.tcgetattr(child.child_fd)
+            child.close()
+            if after != before:
+                return "the terminal mode differs from the mode before"
+            if screen_end(shape) not in shown:
+                return f"no end of the screen after the second SIGHUP: " \
+                    f"{shown!r}"
+            if child.signalstatus != signal.SIGHUP:
+                return (f"the REPL did not end by SIGHUP: status "
+                    f"{child.exitstatus}, signal {child.signalstatus}")
+            return None
+        except (pexpect.TIMEOUT, pexpect.EOF) as error:
+            return type(error).__name__ + ": " \
+                + child.before.decode(errors="replace")
+        finally:
+            if child.isalive():
+                child.kill(9)
+
+
+def check_second_sighup_ends_repl(fixture_bin):
+    """A second SIGHUP ends the REPL when the end of the screen waits for a
+    command that does not read the stop request. Guard: the second SIGHUP
+    in hangup_watch::on_hangup."""
+    failed = False
+    # two digits and a sign take the other ways of the shape bytes
+    for change_mode, shape in ((False, REPORTED_SHAPE),
+            (True, REPORTED_SHAPE), (False, 74), (False, -15)):
+        error = second_sighup_fails(fixture_bin, change_mode, shape)
+        if error:
+            print(f"second SIGHUP"
+                f"{' after a mode change' if change_mode else ''}"
+                f", shape {shape}: {error}", file=sys.stderr)
+            failed = True
+    if failed:
+        raise SystemExit(1)
+
+
+def host_hangup_fails(fixture_bin, after_end):
+    """Gives the failure when a host SIGHUP handler does not run once after
+    the screen ends, or when the second screen does not run. With
+    @p after_end, a SIGTERM ends the first screen during a command that does
+    not stop, and the SIGHUP comes after the end of the screen."""
+    with tempfile.TemporaryDirectory(prefix="repl-sighup-") as folder:
+        child, before = spawn_with_mode(fixture_bin, folder,
+            "--host-hangup")
+        try:
+            if after_end:
+                child.send(b"spin\r")
+                child.expect_exact(b"evaluating")
+                send_signal(child.pid, signal.SIGTERM)
+                if not wait_screen_end(child):
+                    return "the screen did not end after the SIGTERM"
+            send_signal(child.pid, signal.SIGHUP)
+            if after_end:
+                # the SIGHUP must come while the end waits for spin
+                time.sleep(0.3)
+                with open(os.path.join(folder, "spin.gate"), "w"):
+                    pass
+            child.expect_exact(b"host hangups: ")
+            first = child.readline().strip()
+            if first != b"1, raw: no":
+                return f"after the first screen: host hangups: {first}"
+            if termios.tcgetattr(child.child_fd) != before:
+                return "the terminal mode differs from the mode before"
+            child.sendline(b"")
+            child.expect_exact(b"test>")
+            # Ctrl-A and Ctrl-K: a command that the end of the first screen
+            # cut stays in the input line
+            child.send(b"\x01\x0bcheck\r")
+            child.expect_exact(b"stop: no")
+            child.send(b"\x04")
+            child.expect_exact(b"host hangups: ")
+            second = child.readline().strip()
+            if second != b"1, raw: no":
+                return f"after the second screen: host hangups: {second}"
+            child.expect(pexpect.EOF)
+            after = termios.tcgetattr(child.child_fd)
+            child.close()
+            if after != before:
+                return "the terminal mode differs from the mode before"
+            if child.signalstatus is not None or child.exitstatus != 0:
+                return (f"the REPL did not end with exit code 0: status "
+                    f"{child.exitstatus}, signal {child.signalstatus}")
+            return None
+        except (pexpect.TIMEOUT, pexpect.EOF) as error:
+            return type(error).__name__ + ": " \
+                + child.before.decode(errors="replace")
+        finally:
+            if child.isalive():
+                child.kill(9)
+
+
+def check_host_hangup_handler(fixture_bin):
+    """A host SIGHUP handler runs once, after the screen gave the terminal
+    back. A SIGHUP after the end of the screen does not end the next screen.
+    Guard: the restore in hangup_watch::pass_on, and the clear of
+    hangup_exit after loop.Run()."""
+    failed = False
+    for after_end in (False, True):
+        error = host_hangup_fails(fixture_bin, after_end)
+        if error:
+            print(f"host SIGHUP handler"
+                f"{' after the screen end' if after_end else ''}: {error}",
+                file=sys.stderr)
+            failed = True
+    if failed:
+        raise SystemExit(1)
+
+
 def check_secret_dialog_ctrl_d(fixture_bin):
     """Ctrl-D cancels the secret dialog, as in the legacy front. Guard: the
     CtrlD case of ask_secret_in_dialog."""
@@ -1470,6 +1832,11 @@ OTHER_CHECKS = (
     ("sigterm", check_sigterm_ends_repl),
     ("sigterm", check_sigterm_then_enter),
     ("sigterm", check_sigterm_and_stop),
+    ("sighup", check_sighup_gives_terminal_back),
+    ("sighup", check_ignored_sighup_kept),
+    ("sighup", check_second_sighup_ends_repl),
+    ("sighup", check_normal_end_modes),
+    ("sighup", check_host_hangup_handler),
     ("dialog", check_secret_dialog_ctrl_d),
     ("dialog", check_background_drop),
     ("sigterm_dialog_end", check_sigterm_near_dialog_end),
