@@ -335,6 +335,7 @@ word  => 'a'..'z'+.
 - The directive takes exactly one nonempty string. A list, an alias or another argument is an error.
   Each `@use` that does not start with the word `char` is this form, so `@use file "PATH".` is an error too.
 - A rule head in two files joins the productions of both files as more alternatives.
+  To keep the rules of a file apart, give the file a prefix with `as` (see below).
 - A file that a chain of imports loads two times loads one time. Two paths of one file, also through a symbolic link, are the same file.
 - An import of a file that is in the active chain of imports is an error. The label `chain` gives each file with the place of its import.
 - A file that does not open is an error. It gives the resolved path in `path`, the written path in `name`, and the file, the line and the column of the directive in `from`, `line` and `col`.
@@ -348,6 +349,51 @@ The directives of a used file act on the joined grammar, except these:
 - `@escape` acts only in its own file.
 - `@start` and `@variant` act only in the main file.
 - The first `@variants` profile of a used file is not the default profile.
+
+`@use "PATH" as x.` puts each rule of the file under the prefix `x`.
+The rule `word` of the file is `x::word` in the grammar that uses the file.
+```
+@use "lib/digits.tgf" as d.
+start => d::digit+.
+```
+
+`@use "PATH" as x with RULE as NAME, ....` gives the rules of the list a plain name.
+The rule has only this name, also in the parse tree.
+The other rules of the file keep the prefix.
+```
+@use "lib/expr.tgf" as e with start as expr, _ as ws.
+start => expr (ws ';' ws expr)*.
+```
+
+- Inside the used file, its rules use their own plain names. The load adds the prefix.
+  The rule names of `@trim`, `@inline`, `@regular`, `@ambiguous`, `@dynamic`, `@highlight` and `@api` of the file get the prefix too.
+  A name with `*` stays as it is.
+  A name in a body or in a directive names a rule when its name with the prefixes, for example `x::space`, is a rule head or a label of the load.
+  This is true also when a file of the load enables a char class with this name.
+  For example, `('x'):space` makes `space` a rule of the file.
+  When `a.tgf` and `b.tgf` are both used `as x`, and `b.tgf` has the head `space`, a body `space` of `a.tgf` names `x::space`.
+  Another name in a body or in a directive is a char class name when a `@use char class` of any file of the load gives it, before or after the rule.
+  A rule head always gets the prefix, also a head with the name of a char class.
+  A tree path and a treemr pattern of `@highlight` keep their names.
+- `x::name` can stand in the body of a rule and in a directive, for example `@trim x::ws.`
+  In a prefixed file, such a name gets the prefix of the file in front too.
+  A rule head or a label with `::` is an error at its place.
+- Nested uses join the prefixes. When `a.tgf` holds `@use "b.tgf" as y.` and the main file has `@use "a.tgf" as x.`, the rule `word` of `b.tgf` is `x::y::word`.
+- One file with two prefixes loads two times, as two copies of its rules. One file with the same prefix loads one time.
+- Two different files with the same prefix and a rule head with the same name are an error at the place of the second `@use`. The two rules do not join.
+  A used file with no `as` inside a prefixed file is part of that file, so its heads join the heads of that file.
+- A second `@use` of one file with the same prefix needs the same `with` list as the first `@use`.
+  The first `@use` gives the names of the rules, so another list is an error at the place of the second directive.
+  Each rule of the file also needs the same name after the `with` lists of the files that use it. For example, two files used `as x` both use `c.tgf as z with w as w2`. When only the first of them is used `with w2 as W`, the second `@use` of `c.tgf` is an error.
+- `with` comes only after `as x`. Another order, a second `as` or `with`, a name in the list two times, or a name with `*` or `::` is an error at the place of the directive.
+- A name of the `with` list that names no rule of the used file is an error at its place in the list.
+- A plain name of the `with` list that is also a rule head of the grammar that uses the file is an error at its place in the list. The two rules do not join.
+  An outer `with` list that gives the two rules one name does not hide this error.
+- A quoted path with `as` in a directive other than `@use "PATH"` is an error at the place of the path.
+- A reference `x::name` to a rule that does not exist is an unproductive nonterminal, as each other unknown rule.
+- A parser that `tgf gen` generates writes `::` as `__` in the C++ name of a rule, for example `x__word`.
+  When another rule already has this C++ name, the generator adds a suffix and gives a warning.
+  The builder of `x::word` is `make_x__word`. The AST and printer functions of a rule with `::` have the name `rule_<id>`. A `with` name gives a readable name.
 
 `@use char class` and `@use char classes` take a comma separated list of predefined character class function names.
 It writes the grammar option `char-classes`, with one entry `class` or `class as name` for each class.
@@ -627,6 +673,7 @@ The type is one of `keyword`, `operator`, `string`, `comment`, `number`, `type`,
 
 An argument can be one of these forms:
 - a nonterminal name. The name can hold the wildcard `*`, for example `*_kw`. A name with no `*` that the grammar does not define is an unproductive nonterminal.
+  A name of a used file has its prefix, for example `x::word`.
 - a treemr pattern, for example `production > ("=>")`. A pattern with a capture gives the type to the nodes of the capture. A pattern with no capture gives the type to the match root. See [treemr](treemr.md).
 - a tree path such as `a > b`, which is also a treemr pattern.
 

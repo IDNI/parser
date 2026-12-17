@@ -28,6 +28,8 @@ A syntax error and an error at a place in the text also give `line` and `col`.
 A file that does not open gives an `io_error` with its absolute path in `path` and the given name in `name`.
 
 `@use "PATH".` loads another grammar file, see [@use](tau_grammar_format.md#use).
+`@use "PATH" as x.` puts the rules of that file under the prefix `x`, for example `x::word`.
+A source bundle load and `tgf gen` give the same names as the file load.
 A file loader reads each used file through the file layer.
 A string loader reads no file, so its `@use "PATH"` gives the error `Imported source is missing`.
 `from_string(nts, text, sources)` takes a source bundle: a map from the logical name of each used file to its text.
