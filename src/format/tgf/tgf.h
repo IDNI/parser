@@ -1875,11 +1875,14 @@ private:
 			const char32_t l = (*lo)[0], h = (*hi)[0];
 			if (l > h) return error(code::invalid_argument,
 				messages::char_class_range_reversed);
-			if (h > char_class_range_limit<T>())
+			// an end is a code point here, and above 0x7F a code point
+			// is no byte of a char grammar
+			constexpr char32_t limit = std::is_same_v<T, char> ? 0x7F
+				: char_class_range_limit<T>();
+			if (h > limit)
 				return error(code::out_of_range,
 					messages::char_class_range_too_high,
-					detail::code_point_text(
-						char_class_range_limit<T>()));
+					detail::code_point_text(limit));
 			const size_t before = cc.ranges.size();
 			auto nt = add_char_class_range<C, T>(cc, nts, l, h);
 			if (!nt.has_value()) {

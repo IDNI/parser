@@ -447,10 +447,11 @@ char_class_fns<T> predefined_char_classes(
 	const std::map<std::string, std::string>& renames,
 	nonterminals<C, T>& nts, idni::diagnostics::report* diag = nullptr);
 
-/// The last code point of a range of terminals of type T.
+/// The last terminal value of a range: a byte for `char`, a code point for
+/// each other type.
 template <typename T>
 constexpr char32_t char_class_range_limit() {
-	return std::is_same_v<T, char> ? 0x7F : 0x10FFFF;
+	return std::is_same_v<T, char> ? 0xFF : 0x10FFFF;
 }
 
 /// Add the class of the code points from \p lo to \p hi, both included.

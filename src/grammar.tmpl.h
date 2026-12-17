@@ -532,7 +532,12 @@ void char_class_fns<T>::operator()(size_t nt, const char_class_fn<T>& fn) {
 }
 template <typename T>
 void char_class_fns<T>::range(size_t nt, T lo, T hi) {
-	(*this)(nt, [lo, hi](T c) { return lo <= c && c <= hi; });
+	// a signed char above 0x7F is negative, so the compare is unsigned
+	(*this)(nt, [lo, hi](T c) {
+		const char32_t v = detail::code_point_of(c);
+		return detail::code_point_of(lo) <= v
+			&& v <= detail::code_point_of(hi);
+	});
 	ranges.emplace(nt, std::pair<T, T>{ lo, hi });
 }
 template <typename T>
@@ -718,8 +723,9 @@ idni::diagnostics::result<size_t> add_char_class_range(
 			messages::char_class_range_terminal);
 	else {
 		const char32_t limit = char_class_range_limit<T>();
-		const std::string from = detail::code_point_text(lo);
-		const std::string to = detail::code_point_text(hi);
+		const bool bytes = detail::is_byte_range<T>(lo, hi);
+		const std::string from = detail::range_end_text(lo, bytes);
+		const std::string to = detail::range_end_text(hi, bytes);
 		if (lo > hi) return r.with_error(
 			idni::diagnostics::code::invalid_argument,
 			messages::char_class_range_reversed,
@@ -728,7 +734,7 @@ idni::diagnostics::result<size_t> add_char_class_range(
 			idni::diagnostics::code::out_of_range,
 			messages::char_class_range_too_high,
 			{ { label::to, to },
-			{ label::limit, detail::code_point_text(limit) } });
+			{ label::limit, detail::range_end_text(limit, bytes) } });
 		// the TGF path refuses a surrogate end, so this path does too
 		auto surrogate = [](char32_t c) {
 			return c >= 0xD800 && c <= 0xDFFF;
@@ -737,8 +743,10 @@ idni::diagnostics::result<size_t> add_char_class_range(
 			idni::diagnostics::code::invalid_argument,
 			messages::char_class_range_end,
 			{ { label::from, from }, { label::to, to } });
+		// `__E_range_0061_007A` from U+ ends, `__E_range_x80_xBF` from 0x ends
+		const size_t cut = bytes ? 1 : 2;
 		std::string n = name.empty()
-			? "__E_range_" + from.substr(2) + "_" + to.substr(2) : name;
+			? "__E_range_" + from.substr(cut) + "_" + to.substr(cut) : name;
 		size_t nt = nts.get(from_str<C>(n));
 		// one name, one class: the same range twice is the same class
 		if (auto it = cc.ranges.find(nt); it != cc.ranges.end()
