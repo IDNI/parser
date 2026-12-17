@@ -763,19 +763,32 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		for (size_t n = 1; n < x.size(); ++n)
 			used.insert(to_std_string(x[n]));
 		for (size_t n = 1; n < x.size(); ++n) {
-			std::string s = to_std_string(x[n]);
+			const std::string text = to_std_string(x[n]);
+			std::string s = text;
 			const bool keyword = is_cpp_keyword(s);
 			if (!keyword && !generator_name(s)) {
-				enum_names.push_back(s);
-				continue;
+				if (s.find("::") == std::string::npos) {
+					enum_names.push_back(s);
+					continue;
+				}
+				// x::word of a used file is the enumerator x__word
+				std::string id = s;
+				for (size_t i; (i = id.find("::")) != std::string::npos;)
+					id.replace(i, 2, "__");
+				if (used.insert(id).second) {
+					enum_names.push_back(id);
+					continue;
+				}
+				s = id;
 			}
 			std::string e = s + "_";
 			for (size_t k = 2; used.contains(e); ++k)
 				e = s + "_" + std::to_string(k);
 			used.insert(e);
 			r.warning(keyword ? messages::nonterminal_cpp_keyword
+				: text != s ? messages::nonterminal_prefix_id_taken
 				: messages::nonterminal_generator_name,
-				{{ label::name, s }, { label::generated_name, e }});
+				{{ label::name, text }, { label::generated_name, e }});
 			enum_names.push_back(e);
 		}
 	}

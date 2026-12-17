@@ -1,6 +1,9 @@
 # The main file of a generated parser with a used file in a subfolder.
 # This file has the escape profile tgf, and the used file has json.
 @use "lib/escapes.tgf".
+# The rules of tag.tgf have the prefix x. No rule of start names them.
+@use "lib/tag.tgf" as x.
 start => item+.
 item  => "\x41" | smile | digit | word.
 word  => 'a'..'z'+.
+tag   => '!' x::word.
