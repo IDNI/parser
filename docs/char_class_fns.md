@@ -158,11 +158,11 @@ grammar g(nts, ps, nts("start"), cc);
 ```
 
 
-## code point ranges
+## code point and byte ranges
 
 ### result\<size_t> add_char_class_range(char_class_fns\<T>& cc, nonterminals\<C, T>& nts, char32_t lo, char32_t hi, const std::string& name = {});
 
-This function adds the class of the code points from `lo` to `hi`, both included.
+This function adds the class of the terminal values from `lo` to `hi`, both included: code points for `char32_t`, bytes for `char`.
 The value is the id of the class nonterminal.
 The predicate is `lo <= c && c <= hi`, with unsigned values. So a `char` range can cross 0x7F/0x80.
 The parser uses it as any other class.
@@ -177,6 +177,7 @@ A `char` range holds bytes and ends at 0xFF or below.
 A `char` range with an end above 0x7F is a byte range. Its name and its texts use `0xHH` ends.
 For example, the bytes from 0x80 to 0xBF give the name `__E_range_x80_xBF`.
 A `char` range at or below 0x7F keeps the `U+` texts, because there a byte and a code point are equal.
+In TGF, a `char` grammar writes a byte range as `'\x80'..'\xBF'`. See [terminals](tau_grammar_format.md#terminals).
 
 These are errors, and `cc` does not change:
 - `lo` is above `hi`.

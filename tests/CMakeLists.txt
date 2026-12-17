@@ -1184,6 +1184,16 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 		DEPENDS "${_c1_tgf}" tgf
 		VERBATIM)
 	list(APPEND _outs "${_c1_h}")
+	# the byte ranges of a byte grammar
+	set(_br_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/gen_byte_ranges.tgf")
+	set(_br_h "${_gen_dir}/byte_range_char_parser.generated.h")
+	add_custom_command(
+		OUTPUT  "${_br_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_br_tgf}" gen
+			--name byte_range_char_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_br_tgf}" tgf
+		VERBATIM)
+	list(APPEND _outs "${_br_h}")
 	add_executable(${N} "${N}.cpp" ${_outs})
 	tauparser_setup(${N} PRIVATE "")
 	if(TAU_PARSER_IS_GNU_OR_CLANG)
@@ -1192,7 +1202,8 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	target_link_libraries(${N} PRIVATE tauparser doctest)
 	target_include_directories(${N} PRIVATE
 		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
-	target_compile_definitions(${N} PRIVATE GEN_DIR="${_gen_dir}")
+	target_compile_definitions(${N} PRIVATE GEN_DIR="${_gen_dir}"
+		BYTE_RANGE_TGF="${_br_tgf}")
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 

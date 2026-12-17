@@ -1,0 +1,4 @@
+# With no --utf8, each range holds bytes: a two-byte UTF-8 sequence and an
+# ASCII letter.
+start => item+.
+item  => '\xC2'..'\xDF' '\x80'..'\xBF' | 'a'..'z'.

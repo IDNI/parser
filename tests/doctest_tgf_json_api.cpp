@@ -2448,6 +2448,63 @@ TEST_SUITE("tgf json api: load from source") {
 			== "character class range ends before it starts");
 	}
 
+	// The load has char32_t terminals, so a \x end is the code point
+	// U+00HH and the input holds its UTF-8 form.
+	TEST_CASE("load source with a \\x range at its low end and high end") {
+		struct row {
+			const char* name;
+			std::string lo, hi;
+			std::string end, outside;
+		};
+		const std::vector<row> rows{
+			{ "byte range low end", R"('\xE9')", R"('\xFC')",
+				"\xC3\xA9", "\xC3\xA8" },
+			{ "byte range high end", R"('\xC0')", R"('\xE9')",
+				"\xC3\xA9", "\xC3\xAA" } };
+		for (const auto& r : rows) {
+			const std::string name = r.name;
+			CAPTURE(name);
+			const std::string range = r.lo + ".." + r.hi,
+				reversed = r.hi + ".." + r.lo;
+			auto res = run_repl_no_grammar({
+				load_source_request(1, "r.tgf",
+					"start => x.\nx => 'x' " + range + " 'y'.\n"),
+				request_text(2, { { "cmd", "parse" },
+					{ "input", "x" + r.end + "y" } }),
+				request_text(3, { { "cmd", "parse" },
+					{ "input", "x" + r.outside + "y" } }),
+				load_source_request(4, "bad.tgf",
+					"start => x.\nx => 'x' " + reversed + " 'y'.\n"),
+				request_text(5, { { "cmd", "parse" },
+					{ "input", "x" + r.end + "y" } }) });
+			REQUIRE(res.responses.size() == 5);
+			CHECK(member(res.responses[0], "status")->get_string()
+				== "ok");
+			CHECK(member(result_of(res.responses[0]), "loaded")
+				->get_bool());
+			CHECK(member(result_of(res.responses[1]), "tree")
+				!= nullptr);
+			CHECK(member(result_of(res.responses[2]), "tree")
+				== nullptr);
+			CHECK(member(res.responses[3], "status")->get_string()
+				== "error");
+			REQUIRE(member(res.responses[3], "report") != nullptr);
+			auto rep = json::report_of(
+				jt::get(res.responses[3]).find("report"));
+			CHECK(rep.first_error_code()
+				== diagnostics::code::invalid_argument);
+			CHECK(rep.first_error_message() == parser_strings::messages
+				::char_class_range_reversed);
+			CHECK(rep.error_text_attr(parser_strings::label::value)
+				== reversed);
+			CHECK(rep.error_attr(parser_strings::label::line) == 2);
+			CHECK(rep.error_attr(parser_strings::label::col) == 10);
+			// the failed load keeps the grammar of the first load
+			CHECK(member(result_of(res.responses[4]), "tree")
+				!= nullptr);
+		}
+	}
+
 	TEST_CASE("load source with no grammar installs one") {
 		auto r = run_repl_no_grammar({
 			load_source_request(1, "g.tgf", "start => 'a'.\n"),

@@ -3732,14 +3732,16 @@ TEST_SUITE("parser: every input byte") {
 
 	// Parse @p in with @p p from a string, a file or a stream.
 	template <typename P>
-	static byte_parse parse_bytes(P& p, const std::string& in, source s) {
+	static byte_parse parse_bytes(P& p, const std::string& in, source s,
+		typename P::parse_options po = {})
+	{
 		if (s == source::string) {
-			auto r = p.parse(in.data(), in.size());
+			auto r = p.parse(in.data(), in.size(), po);
 			return facts<P>(r);
 		}
 		if (s == source::stream) {
 			std::istringstream is(in);
-			auto r = p.parse(is);
+			auto r = p.parse(is, po);
 			return facts<P>(r);
 		}
 		static size_t counter = 0;
@@ -3751,7 +3753,7 @@ TEST_SUITE("parser: every input byte") {
 		}
 		byte_parse b;
 		{
-			auto r = p.parse(path.string());
+			auto r = p.parse(path.string(), po);
 			b = facts<P>(r);
 		}
 		std::error_code ec;
@@ -3977,6 +3979,162 @@ TEST_SUITE("parser: every input byte") {
 		}
 	}
 #endif
+
+	// RFC 3629, section 4, with byte ranges of a char grammar
+	static const char* utf8_tgf =
+		"start     => utf8_char.\n"
+		"utf8_tail => '\\x80'..'\\xBF'.\n"
+		"utf8_1    => '\\x00'..'\\x7F'.\n"
+		"utf8_2    => '\\xC2'..'\\xDF' utf8_tail.\n"
+		"utf8_3    => '\\xE0' '\\xA0'..'\\xBF' utf8_tail\n"
+		"           | '\\xE1'..'\\xEC' utf8_tail utf8_tail\n"
+		"           | '\\xED' '\\x80'..'\\x9F' utf8_tail\n"
+		"           | '\\xEE'..'\\xEF' utf8_tail utf8_tail.\n"
+		"utf8_4    => '\\xF0' '\\x90'..'\\xBF' utf8_tail utf8_tail\n"
+		"           | '\\xF1'..'\\xF3' utf8_tail utf8_tail utf8_tail\n"
+		"           | '\\xF4' '\\x80'..'\\x8F' utf8_tail utf8_tail.\n"
+		"utf8_char => utf8_1 | utf8_2 | utf8_3 | utf8_4.\n";
+
+	// The length of the UTF-8 sequence of RFC 3629 that starts with
+	// @p lead, and the range of its second byte. Length 0: no lead byte.
+	struct utf8_form { size_t len; unsigned lo, hi; };
+	static utf8_form utf8_form_of(unsigned lead) {
+		if (lead <= 0x7F) return { 1, 0, 0 };
+		if (lead >= 0xC2 && lead <= 0xDF) return { 2, 0x80, 0xBF };
+		if (lead == 0xE0) return { 3, 0xA0, 0xBF };
+		if (lead == 0xED) return { 3, 0x80, 0x9F };
+		if (lead >= 0xE1 && lead <= 0xEF) return { 3, 0x80, 0xBF };
+		if (lead == 0xF0) return { 4, 0x90, 0xBF };
+		if (lead == 0xF4) return { 4, 0x80, 0x8F };
+		if (lead >= 0xF1 && lead <= 0xF3) return { 4, 0x80, 0xBF };
+		return { 0, 0, 0 };
+	}
+	static bool is_utf8_char(const std::string& s) {
+		if (s.empty()) return false;
+		const auto f = utf8_form_of(static_cast<unsigned char>(s[0]));
+		if (f.len == 0 || s.size() != f.len) return false;
+		for (size_t i = 1; i != s.size(); ++i) {
+			const unsigned b = static_cast<unsigned char>(s[i]);
+			const unsigned lo = i == 1 ? f.lo : 0x80;
+			const unsigned hi = i == 1 ? f.hi : 0xBF;
+			if (b < lo || b > hi) return false;
+		}
+		return true;
+	}
+	static std::string bytes_of(std::initializer_list<unsigned> bs) {
+		std::string s;
+		for (const unsigned b : bs) s += static_cast<char>(b);
+		return s;
+	}
+
+	TEST_CASE("an RFC 3629 grammar of byte ranges takes each UTF-8 form "
+		"and refuses its neighbors")
+	{
+		nonterminals<char> nts;
+		grammar<char> g = load_bytes_grammar(nts, utf8_tgf);
+		parser<char> p(g, make_parser_options());
+		const std::vector<std::string> good = {
+			bytes_of({ 0x00 }), bytes_of({ 0x7F }),
+			bytes_of({ 0xC2, 0x80 }), bytes_of({ 0xDF, 0xBF }),
+			bytes_of({ 0xE0, 0xA0, 0x80 }), bytes_of({ 0xE0, 0xBF, 0xBF }),
+			bytes_of({ 0xE1, 0x80, 0x80 }), bytes_of({ 0xEC, 0xBF, 0xBF }),
+			bytes_of({ 0xED, 0x80, 0x80 }), bytes_of({ 0xED, 0x9F, 0xBF }),
+			bytes_of({ 0xEE, 0x80, 0x80 }), bytes_of({ 0xEF, 0xBF, 0xBF }),
+			bytes_of({ 0xF0, 0x90, 0x80, 0x80 }),
+			bytes_of({ 0xF0, 0xBF, 0xBF, 0xBF }),
+			bytes_of({ 0xF1, 0x80, 0x80, 0x80 }),
+			bytes_of({ 0xF3, 0xBF, 0xBF, 0xBF }),
+			bytes_of({ 0xF4, 0x80, 0x80, 0x80 }),
+			bytes_of({ 0xF4, 0x8F, 0xBF, 0xBF }) };
+		const std::vector<std::string> bad = {
+			// lead bytes next to each lead range
+			bytes_of({ 0x80 }), bytes_of({ 0xBF }),
+			bytes_of({ 0xC0, 0x80 }), bytes_of({ 0xC1, 0xBF }),
+			bytes_of({ 0xF5, 0x80, 0x80, 0x80 }), bytes_of({ 0xFF }),
+			// second bytes next to each second-byte range
+			bytes_of({ 0xC2, 0x7F }), bytes_of({ 0xDF, 0xC0 }),
+			bytes_of({ 0xE0, 0x9F, 0xBF }), bytes_of({ 0xE0, 0xC0, 0x80 }),
+			bytes_of({ 0xE1, 0x7F, 0x80 }), bytes_of({ 0xEC, 0xC0, 0x80 }),
+			bytes_of({ 0xED, 0x7F, 0x80 }), bytes_of({ 0xED, 0xA0, 0x80 }),
+			bytes_of({ 0xEE, 0x7F, 0x80 }), bytes_of({ 0xEF, 0xC0, 0x80 }),
+			bytes_of({ 0xF0, 0x8F, 0xBF, 0xBF }),
+			bytes_of({ 0xF0, 0xC0, 0x80, 0x80 }),
+			bytes_of({ 0xF1, 0x7F, 0x80, 0x80 }),
+			bytes_of({ 0xF3, 0xC0, 0x80, 0x80 }),
+			bytes_of({ 0xF4, 0x7F, 0x80, 0x80 }),
+			bytes_of({ 0xF4, 0x90, 0x80, 0x80 }),
+			// continuation bytes next to 80-BF
+			bytes_of({ 0xC2, 0xC0 }), bytes_of({ 0xE1, 0x80, 0x7F }),
+			bytes_of({ 0xE1, 0x80, 0xC0 }),
+			bytes_of({ 0xF1, 0x80, 0x80, 0x7F }),
+			bytes_of({ 0xF1, 0x80, 0x80, 0xC0 }),
+			// cut and long sequences
+			bytes_of({ 0xE2, 0x82 }), bytes_of({ 0xF0, 0x90, 0x80 }),
+			bytes_of({ 0xC2, 0x80, 0x80 }), std::string() };
+		for (const bool scan : { true, false }) {
+			CAPTURE(scan);
+			parser<char>::parse_options po;
+			po.regular_scan = scan;
+			for (source s : sources) {
+				CAPTURE(static_cast<int>(s));
+				for (const auto& in : good) {
+					CAPTURE(in);
+					CHECK(is_utf8_char(in));
+					CHECK(parse_bytes(p, in, s, po).found);
+				}
+				for (const auto& in : bad) {
+					CAPTURE(in);
+					CHECK_FALSE(is_utf8_char(in));
+					CHECK_FALSE(parse_bytes(p, in, s, po).found);
+				}
+			}
+			// the scan reads utf8_char with its DFA only when it is on
+			REQUIRE(parse_bytes(p, good[2], source::string, po).found);
+			CHECK(p.regular_scans(g.nt("utf8_char").n()) == scan);
+		}
+	}
+
+	TEST_CASE("an RFC 3629 grammar of byte ranges agrees with the RFC table "
+		"on each lead and second byte")
+	{
+		nonterminals<char> nts;
+		grammar<char> g = load_bytes_grammar(nts, utf8_tgf);
+		parser<char> p(g, make_parser_options());
+		for (const bool scan : { true, false }) {
+			CAPTURE(scan);
+			parser<char>::parse_options po;
+			po.regular_scan = scan;
+			size_t wrong = 0, taken = 0;
+			auto check_one = [&](const std::string& in) {
+				const bool want = is_utf8_char(in);
+				const bool got = p.parse(in.data(), in.size(), po).found;
+				if (got) ++taken;
+				if (got != want) {
+					++wrong;
+					CAPTURE(in);
+					CHECK(got == want);
+				}
+			};
+			for (unsigned a = 0; a != 0x100; ++a) {
+				check_one(bytes_of({ a }));
+				const size_t len = utf8_form_of(a).len;
+				for (unsigned b = 0; b != 0x100; ++b) {
+					if (len <= 2) check_one(bytes_of({ a, b }));
+					else if (len == 3) for (unsigned c : { 0x7Fu,
+						0x80u, 0xBFu, 0xC0u })
+							check_one(bytes_of({ a, b, c }));
+					else for (unsigned c : { 0x7Fu, 0x80u, 0xBFu,
+						0xC0u }) check_one(bytes_of({ a, b, 0x80, c }));
+				}
+			}
+			CHECK(wrong == 0);
+			// the forms of the RFC table, with two good last bytes for
+			// each second byte of three and four bytes
+			CHECK(taken == 128 + 30 * 64
+				+ (32 + 12 * 64 + 32 + 2 * 64) * 2
+				+ (48 + 3 * 64 + 16) * 2);
+		}
+	}
 
 	TEST_CASE("syntax error messages preserve their input class") {
 		auto invalid = parse_json(std::string(1, static_cast<char>(0xff)),

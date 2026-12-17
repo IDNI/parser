@@ -358,6 +358,9 @@ struct messages {
 		"character class range needs char or char32_t terminals";
 	static constexpr sv char_class_range_end =
 		"character class range end is not one Unicode scalar value";
+	static constexpr sv char_class_range_byte =
+		"character class range end of a char grammar is not one byte:"
+		" write a byte above 0x7F as \\xHH";
 	static constexpr sv preprocess               = "preprocess";
 	static constexpr sv unknown_directive        = "Unknown directive";
 	static constexpr sv unknown_directive_argument =
