@@ -4,7 +4,9 @@
 #ifndef __IDNI__PARSER__NET__LINE_TRANSPORT_H__
 #define __IDNI__PARSER__NET__LINE_TRANSPORT_H__
 
+#include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -16,21 +18,33 @@
 
 namespace idni {
 
-/// Why read_line gave no line.
-enum class read_status { ok, closed, timeout, too_long };
+/// Why read_line gave no line. stopped: line_limits::stop returned true.
+enum class read_status { ok, closed, timeout, too_long, stopped };
+
+/// The step of a read wait that asks line_limits::stop. A stop ends the
+/// read within about this time, and an idle read wakes 20 times a second.
+inline constexpr std::chrono::milliseconds line_stop_tick{ 50 };
+
+/// The name lookups of the process that run at the same time. No call ends
+/// a getaddrinfo that hangs, so each one keeps its thread until the system
+/// gives up. The cap bounds these threads.
+inline constexpr size_t line_lookup_cap = 4;
 
 /// The bytes that end each line that a client sends.
 enum class line_end { lf, crlf };
 
-/// Limits of a line connection.
+/// Limits of a line connection. A time limit past the latest time of
+/// std::chrono::steady_clock waits without end, as 0 does.
 struct line_limits {
 	/// Longest line or WebSocket message that read_line takes. 0 is no limit.
 	size_t max_line = 16u * 1024 * 1024;
-	/// Read and write timeout. 0 waits without end.
+	/// Read and write timeout. A read_line that drops a long line in many
+	/// waits ends at this time too. 0 waits without end. A native transport
+	/// closes the connection at the timeout and sends no close message.
 	size_t timeout_seconds = 0;
-	/// The time of the name lookup and the connect. The TLS handshake and
-	/// the WebSocket handshake each get this time again, so a secure
-	/// connect can take three times this value. 0 waits without end.
+	/// Limits each connect, with the name lookup. Each TLS or WebSocket
+	/// handshake, and the request and the hello read of line_client_open,
+	/// get it again. 0 waits without end.
 	size_t connect_timeout_seconds = 30;
 	/// The time that a WebSocket close waits for the close frame of the
 	/// peer, and that a TLS close waits for the close_notify of the peer.
@@ -50,6 +64,10 @@ struct line_limits {
 	/// tcp and local_socket only: a WebSocket message has no line end.
 	/// read_line takes both line ends whatever this value is.
 	idni::line_end line_end = idni::line_end::lf;
+	/// Asked by read_line once in each line_stop_tick while it waits. True
+	/// ends the read with read_status::stopped and closes the connection at
+	/// once. Empty waits with no tick. A throw closes it and leaves read_line.
+	std::function<bool()> stop{};
 };
 
 /// One line connection on any transport. A line is UTF-8 text. On a
@@ -57,6 +75,7 @@ struct line_limits {
 /// one text message.
 /// peer_closed() reads with no wait and keeps each byte for the next read.
 /// Unread bytes give false. A close that is still on the way gives false.
+/// A WebSocket or TLS peer that sends fast holds it for about line_stop_tick.
 struct line_transport {
 	virtual ~line_transport() = default;
 	/// Send @p line, which holds no line end. A CR, an LF or a NUL gives

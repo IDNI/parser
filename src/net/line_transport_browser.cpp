@@ -177,11 +177,21 @@ EM_ASYNC_JS(int, browser_ws_send, (int handle, const char* data, size_t size,
 	return 0;
 });
 
-EM_ASYNC_JS(int, browser_ws_read, (int handle, size_t timeout_seconds), {
+// The read compares with performance.now(). emscripten_get_now() has another
+// origin in a build with pthreads, so the deadline comes from here.
+EM_JS(double, browser_ws_deadline, (size_t timeout_seconds), {
+	return Module['tau_line_websockets'].deadline(timeout_seconds);
+});
+
+// deadline is a time of browser_ws_deadline. A tick above 0 gives 5 when it
+// passes with no message, so the caller can ask its stop function.
+EM_ASYNC_JS(int, browser_ws_read, (int handle, double deadline,
+	double tick_milliseconds), {
 	const api = Module['tau_line_websockets'];
 	const s = api.handles.get(handle);
 	if (!s) return 2;
-	const deadline = api.deadline(timeout_seconds);
+	const tick_end = tick_milliseconds > 0
+		? performance.now() + tick_milliseconds : Infinity;
 	while (s.active) {
 		if (s.queue.length) {
 			s.current = s.queue.shift();
@@ -193,9 +203,10 @@ EM_ASYNC_JS(int, browser_ws_read, (int handle, size_t timeout_seconds), {
 			s.terminal = 2;
 			return status;
 		}
-		const remaining = deadline - performance.now();
-		if (remaining <= 0) api.stop(s, 3, true);
-		else await api.wait(s, remaining);
+		const now = performance.now();
+		if (deadline - now <= 0) api.stop(s, 3, true);
+		else if (tick_end - now <= 0) return 5;
+		else await api.wait(s, Math.min(deadline, tick_end) - now);
 	}
 	return 2;
 });
@@ -267,16 +278,26 @@ struct browser_websocket_transport final : line_transport {
 	}
 	read_status read_line(std::string& line) override {
 		line.clear();
-		switch (browser_ws_read(handle_, limits_.timeout_seconds)) {
-		case 1:
-			line.resize(browser_ws_size(handle_));
-			browser_ws_take(handle_, line.data(), line.size());
-			if (!line.empty() && line.back() == '\r') line.pop_back();
-			return read_status::ok;
-		case 2: return read_status::closed;
-		case 3: return read_status::timeout;
-		case 4: return read_status::too_long;
-		default: return read_status::closed;
+		const double deadline = browser_ws_deadline(limits_.timeout_seconds);
+		// a set_limits inside the function does not replace the one that runs
+		const std::function<bool()> stop = limits_.stop;
+		const double tick = stop
+			? static_cast<double>(line_stop_tick.count()) : 0.0;
+		for (;;) {
+			switch (browser_ws_read(handle_, deadline, tick)) {
+			case 1:
+				line.resize(browser_ws_size(handle_));
+				browser_ws_take(handle_, line.data(), line.size());
+				if (!line.empty() && line.back() == '\r') line.pop_back();
+				return read_status::ok;
+			case 2: return read_status::closed;
+			case 3: return read_status::timeout;
+			case 4: return read_status::too_long;
+			case 5:
+				if (!asks_stop(stop)) continue;
+				return read_status::stopped;
+			default: return read_status::closed;
+			}
 		}
 	}
 	void close() override {
@@ -290,6 +311,20 @@ struct browser_websocket_transport final : line_transport {
 	}
 
 private:
+	// A stop or a throw of the stop function releases the socket with no
+	// wait for the close event.
+	bool asks_stop(const std::function<bool()>& stop) {
+		bool stopped = false;
+		try {
+			stopped = stop();
+		} catch (...) {
+			browser_ws_release(std::exchange(handle_, 0));
+			throw;
+		}
+		if (stopped) browser_ws_release(std::exchange(handle_, 0));
+		return stopped;
+	}
+
 	int handle_;
 	line_limits limits_;
 };

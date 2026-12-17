@@ -53,6 +53,9 @@ diagnostics::result<std::unique_ptr<line_transport>> line_client_open(
 		if (got == read_status::too_long)
 			return r.with_error(diagnostics::code::out_of_range,
 				messages::net_line_too_long);
+		if (got == read_status::stopped)
+			return r.with_error(diagnostics::code::stopped,
+				messages::net_read_stopped);
 		return r.with_error(diagnostics::code::io_error,
 			messages::net_connection_lost);
 	}
