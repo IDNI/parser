@@ -533,7 +533,7 @@ Top two bits of the `uint16_t` value (`c & 0xC000`) encode severity:
 
 | Prefix | Range | Meaning |
 |--------|-------|---------|
-| `00` | `0x0000`–`0x3FFF` | error codes (`unknown=0`, `invalid_argument`, `io_error`, `parse_error`, `runtime_error`, `unknown_char_class=17`, `invalid_utf8=20`, `out_of_memory=21`, `entropy_unavailable=22`, …) |
+| `00` | `0x0000`–`0x3FFF` | error codes (`unknown=0`, `invalid_argument`, `io_error`, `parse_error`, `runtime_error`, `unknown_char_class=17`, `invalid_utf8=20`, `out_of_memory=21`, `entropy_unavailable=22`, `stopped=25`, …) |
 | `01` | `0x4000`–`0x7FFF` | warnings (`warning` = `0x4000`) |
 | `10` | `0x8000`–`0xBFFF` | info and metrics (`info` = `0x8000`, `info_micros` = `0x8001` — time in µs, auto-scaled on print to µs/ms/s; `info_kb` = `0x8002`; `info_count` = `0x8003`) |
 | `11` | `0xC000`–`0xFFFF` | unused — do not emit |
@@ -563,7 +563,7 @@ struct attr { int_t key = 0; attr_kind kind = attr_kind::i64; int64_t value = 0;
 
 Key-value attribute carried alongside a message node. `key` is an interned name in the same table as scope/message names. `int_t` is the project-wide signed integer type defined in [`defs.h`](../src/defs.h).
 
-The `LABELS` macro in `parser_strings.h` declares a set of well-known labels for `key`: `loc`, `line`, `col`, `name`, and `value`. Ten more labels exist for common diagnostic shapes: `type_name`, `path`, `size`, `exit_code`, `timeout`, `limit`, `expected`, `actual`, `time_point`, and `width`. A caller may also intern an arbitrary string as a key.
+The `LABELS` macro in `parser_strings.h` declares a set of well-known labels for `key`: `loc`, `line`, `col`, `name`, and `value`. Eleven more labels exist for common diagnostic shapes: `type_name`, `path`, `size`, `exit_code`, `timeout`, `stopped`, `limit`, `expected`, `actual`, `time_point`, and `width`. `timeout` marks a step that its time limit ended, and `stopped` marks a step that a stop request ended, for example a child process. A caller may also intern an arbitrary string as a key.
 
 Every `extra` list above takes `attr_in`, not `attr`. `attr_in` also accepts a `std::string_view` value and interns it when the report records the node, so a caller never interns a text value by hand.
 
