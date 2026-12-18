@@ -219,6 +219,52 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 		}
 		return rs.conj(std::move(cs));
 	};
+	// The item engine keeps the items of each conjunct alone, and an item
+	// waits before a lookaround that fails. A fold of the store drops both,
+	// so the live form comes from the productions.
+	auto lit_live = [&](const lit<C, T>& l) -> expr {
+		if (l.nt() && (is_look(l.n()) || cc_fns.is_eof_fn(l.n())))
+			return rs.epsilon();
+		if (l.nt())
+			if (auto it = ri.live.find(l.n()); it != ri.live.end())
+				return it->second;
+		return lit_expr(l);
+	};
+	// an item inside literal j has read the literals before it
+	auto seq_live = [&](const lits<C, T>& c) {
+		std::vector<expr> done, alts;
+		for (const lit<C, T>& l : c) {
+			std::vector<expr> xs(done);
+			xs.push_back(lit_live(l));
+			alts.push_back(rs.seq(xs));
+			done.push_back(lit_expr(l));
+		}
+		alts.push_back(rs.seq(done));
+		return rs.alt(std::move(alts));
+	};
+	// a production with negated conjuncts only completes outside of them
+	auto prod_live = [&](size_t p) {
+		std::vector<expr> cs;
+		bool positive = false;
+		for (const lits<C, T>& c : G[p].second)
+			cs.push_back(seq_live(c)), positive |= !c.neg;
+		if (!positive) cs.push_back(prod_expr(p));
+		return rs.alt(std::move(cs));
+	};
+	// With no conjunction, no lookaround and no rule of the empty language,
+	// the item engine keeps the correct prefix property. A cycle with the
+	// empty language shows only after its solve.
+	auto needs_live = [&](size_t p, const std::set<size_t>& cycle) {
+		const auto& cj = G[p].second;
+		if (cj.size() != 1 || cj[0].neg) return true;
+		for (const lit<C, T>& l : cj[0]) {
+			if (l.nt() && cycle.contains(l.n())) continue;
+			if ((l.nt() && (is_look(l.n()) || cc_fns.is_eof_fn(l.n())
+					|| ri.live.contains(l.n())))
+				|| lit_expr(l) == rs.empty_set()) return true;
+		}
+		return false;
+	};
 
 	// components() numbers the callers first, so callees come from the end
 	for (size_t ci = ncomp; ci-- > 0; ) {
@@ -293,10 +339,17 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 				: "in a cycle with " + name(at) + ": " + reason;
 			continue;
 		}
+		bool live = false;
+		for (size_t h : m)
+			for (size_t p : *prods_of(h)) live = live || needs_live(p, cs);
 		if (!recursive) {
-			std::vector<expr> alts;
-			for (size_t p : *prods_of(m[0])) alts.push_back(prod_expr(p));
+			std::vector<expr> alts, lives;
+			for (size_t p : *prods_of(m[0])) {
+				alts.push_back(prod_expr(p));
+				if (live) lives.push_back(prod_live(p));
+			}
 			ri.exprs[m[0]] = rs.alt(std::move(alts));
+			if (live) ri.live[m[0]] = rs.alt(std::move(lives));
 			continue;
 		}
 		// X = sum of a(Y) Y | b, or of Y a(Y) | b when left-linear
@@ -304,7 +357,46 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 			return left ? rs.cat(b, a) : rs.cat(a, b);
 		};
 		using row = std::map<size_t, expr>;
-		std::map<size_t, std::pair<row, expr>> eq;
+		using system = std::map<size_t, std::pair<row, expr>>;
+		// Gaussian elimination, Arden's lemma for each own variable
+		auto solve = [&](system& eq, std::map<size_t, expr>& out) {
+			for (size_t i = 0; i != m.size(); ++i) {
+				auto& [coef, konst] = eq[m[i]];
+				if (auto it = coef.find(m[i]); it != coef.end()) {
+					const expr loop = rs.star(it->second);
+					coef.erase(it);
+					for (auto& [v, a] : coef) a = cat(loop, a);
+					konst = cat(loop, konst);
+				}
+				for (size_t j = i + 1; j != m.size(); ++j) {
+					auto& [cy, ky] = eq[m[j]];
+					auto it = cy.find(m[i]);
+					if (it == cy.end()) continue;
+					const expr k = it->second;
+					cy.erase(it);
+					for (const auto& [v, a] : coef) {
+						auto [jt, fresh] = cy.try_emplace(v,
+							rs.empty_set());
+						jt->second = rs.alt({ jt->second, cat(k, a) });
+					}
+					ky = rs.alt({ ky, cat(k, konst) });
+				}
+			}
+			for (size_t i = m.size(); i-- > 0; ) {
+				const auto& [coef, konst] = eq[m[i]];
+				std::vector<expr> parts{ konst };
+				for (const auto& [v, a] : coef)
+					parts.push_back(cat(a, out.at(v)));
+				out[m[i]] = rs.alt(std::move(parts));
+			}
+		};
+		auto rest_of = [&](size_t p, size_t at) {
+			lits<C, T> rest;
+			for (size_t i = 0; i != G[p].second[0].size(); ++i)
+				if (i != at) rest.push_back(G[p].second[0][i]);
+			return rest;
+		};
+		system eq;
 		for (size_t h : m) {
 			row coef;
 			std::vector<expr> konst;
@@ -314,45 +406,46 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri,
 					konst.push_back(prod_expr(p));
 					continue;
 				}
-				const lits<C, T>& c = G[p].second[0];
 				std::vector<expr> rest;
-				for (size_t i = 0; i != c.size(); ++i)
-					if (i != r->second) rest.push_back(lit_expr(c[i]));
-				auto [it, fresh] = coef.try_emplace(c[r->second].n(),
-					rs.empty_set());
+				for (const lit<C, T>& l : rest_of(p, r->second))
+					rest.push_back(lit_expr(l));
+				auto [it, fresh] = coef.try_emplace(
+					G[p].second[0][r->second].n(), rs.empty_set());
 				it->second = rs.alt({ it->second, rs.seq(rest) });
 			}
 			eq[h] = { std::move(coef), rs.alt(std::move(konst)) };
 		}
-		// Gaussian elimination, Arden's lemma for each own variable
-		for (size_t i = 0; i != m.size(); ++i) {
-			auto& [coef, konst] = eq[m[i]];
-			if (auto it = coef.find(m[i]); it != coef.end()) {
-				const expr loop = rs.star(it->second);
-				coef.erase(it);
-				for (auto& [v, a] : coef) a = cat(loop, a);
-				konst = cat(loop, konst);
-			}
-			for (size_t j = i + 1; j != m.size(); ++j) {
-				auto& [cy, ky] = eq[m[j]];
-				auto it = cy.find(m[i]);
-				if (it == cy.end()) continue;
-				const expr k = it->second;
-				cy.erase(it);
-				for (const auto& [v, a] : coef) {
-					auto [jt, fresh] = cy.try_emplace(v, rs.empty_set());
-					jt->second = rs.alt({ jt->second, cat(k, a) });
+		solve(eq, ri.exprs);
+		// A cycle with no base case has the empty language, but the item
+		// engine still advances its items.
+		for (size_t h : m) live = live || ri.exprs.at(h) == rs.empty_set();
+		if (!live) continue;
+		// Right-linear: X = a Y lives in a, then in Y after a. Left-linear:
+		// X = Y a lives in Y, then in a after Y, and Y is solved above.
+		system leq;
+		for (size_t h : m) {
+			row coef;
+			std::vector<expr> konst;
+			for (size_t p : *prods_of(h)) {
+				auto r = ref_at.find(p);
+				if (r == ref_at.end()) {
+					konst.push_back(prod_live(p));
+					continue;
 				}
-				ky = rs.alt({ ky, cat(k, konst) });
+				const size_t y = G[p].second[0][r->second].n();
+				const lits<C, T> rest = rest_of(p, r->second);
+				std::vector<expr> exact;
+				for (const lit<C, T>& l : rest) exact.push_back(lit_expr(l));
+				expr a = rs.seq(exact);
+				if (left) konst.push_back(rs.cat(ri.exprs.at(y),
+					seq_live(rest))), a = rs.epsilon();
+				else konst.push_back(seq_live(rest));
+				auto [it, fresh] = coef.try_emplace(y, rs.empty_set());
+				it->second = rs.alt({ it->second, a });
 			}
+			leq[h] = { std::move(coef), rs.alt(std::move(konst)) };
 		}
-		for (size_t i = m.size(); i-- > 0; ) {
-			const auto& [coef, konst] = eq[m[i]];
-			std::vector<expr> parts{ konst };
-			for (const auto& [v, a] : coef)
-				parts.push_back(cat(a, ri.exprs.at(v)));
-			ri.exprs[m[i]] = rs.alt(std::move(parts));
-		}
+		solve(leq, ri.live);
 	}
 
 	for (size_t n : nodes) {
