@@ -6,6 +6,7 @@
 #include "parser.h"
 #include "format/tgf.test/tgf_test.h"
 
+#include <array>
 #include <fstream>
 #include <iterator>
 #include <optional>
@@ -343,6 +344,54 @@ TEST_CASE("a scanned conjunction gives the text of the exact parse") {
 			check_text(p, in, {}, t);
 			CHECK(t.failed == 1);
 		}
+	}
+}
+
+// high => any & ~ascii rejects '/', but another alternative of ch reads it,
+// so the error is the character where the parse fails.
+TEST_CASE("a negation names the text only where it rejects the text") {
+	const std::string ch = "ch => '\\x01'..'=' | '?'..'[' | ']'..'\\x7F' "
+		"| high.\nhigh => any & ~ascii.\n";
+	const std::string use = "@use char classes alpha, any, ascii.\n";
+	const std::vector<std::array<std::string, 3>> cases = {
+		{ use + "start => '<' ch* '>'.\n" + ch, "<http://a/\\x>",
+			"Unexpected '\\\\' at 1:11 (11)" },
+		{ use + "start => \"Ontology(\" full_iri ')'.\n"
+			"full_iri => '<' iri_char* '>'.\n"
+			"iri_char => '\\x01'..'=' | '?'..'[' | ']'..'\\x7F' | high.\n"
+			"high => any & ~ascii.\n", "Ontology(<http://a/\\x>)",
+			"Unexpected '\\\\' at 1:20 (20)" },
+		{ use + "start => \"x\\n\" '<' ch* '>'.\n" + ch, "x\n<http://a/\\x>",
+			"Unexpected '\\\\' at 2:11 (13)" },
+		{ use + "start => id ' ' id.\nid => alpha+ & ~kw.\n"
+			"kw => \"if\" | \"do\".\n", "if b", "Unexpected \"if\" at 1:1 (1)" },
+		// id still waits for a digit after "if", so the negation stops nothing
+		{ use + "@use char class digit.\nstart => id ' ' id.\n"
+			"id => (alpha alpha digit) & ~kw.\nkw => \"if\".\n", "if b",
+			"Unexpected ' ' at 1:3 (3)" },
+		{ use + "@use char class digit.\nstart => id ' ' id.\n"
+			"id => (alpha+ digit) & ~kw.\nkw => \"if\".\n", "if b",
+			"Unexpected ' ' at 1:3 (3)" },
+		// A fails at b, so only the negation reaches the error set
+		{ "start => (A 'c' 'd') & ~(B 'c').\nA => 'a' | 'c'.\n"
+			"B => 'b' | 'c'.\n", "bcx", "Unexpected \"bc\" at 1:1 (1)" }
+	};
+	// With derived classes off, the __N_ items of the chart give the report.
+	for (bool derive : { true, false })
+	for (const auto& [src, in, want] : cases) {
+		INFO(src);
+		INFO(derive);
+		nonterminals<char, char32_t> nts;
+		auto g = from_text(nts, src);
+		g.derive_char_classes(derive);
+		cparser p(g, default_parser_options<char, char32_t>());
+		tally t;
+		check_text(p, in, {}, t);
+		CHECK(t.failed == 1);
+		const auto r = p.parse(in.data(), in.size(), exact_options({}));
+		const std::string basic
+			= r.parse_error.to_str(cparser::error::INFO_BASIC);
+		CHECK_MESSAGE(basic.find(want) != std::string::npos, basic);
 	}
 }
 
