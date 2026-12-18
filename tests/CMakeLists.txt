@@ -46,8 +46,9 @@ function(tau_parser_test_marks list_var)
 	set(${list_var}_THREADS ${threads} PARENT_SCOPE)
 endfunction()
 
-# A wasm build with pthreads builds only the marked tests. The label
-# "threads" selects them in the pthreads test presets.
+# A wasm build with pthreads builds only the marked tests and the net tests.
+# The pthreads test presets select the label "threads": the marked tests
+# and the tests that call this function.
 function(tau_parser_thread_test target)
 	if(NOT EMSCRIPTEN OR TAU_PARSER_WASM_PTHREADS)
 		find_package(Threads REQUIRED)
@@ -1863,6 +1864,12 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
 			host-tgf)
+	# The real WebSocket test skips with no error when its wasm output is
+	# missing.
+	add_test(NAME test_workflow_wasm_websocket
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
+			wasm-websocket)
 	# A lower stack branch skips its tests only while a branch above tests its
 	# commit. A wrong skip leaves a pushed commit with no test.
 	add_test(NAME ci_stack_position
