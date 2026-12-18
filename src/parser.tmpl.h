@@ -451,16 +451,22 @@ bool parser<C, T>::nt_still_completed(size_t nt_id, size_t from, size_t set)
 // waiting items of one position; the nt id groups them by symbol
 template <typename C, typename T>
 void parser<C, T>::cache_insert(size_t nt, size_t pos, const item& i) {
+	DBG(assert(pos == i.set);)
 	if (cache.size() <= pos) cache.resize(pos + 1);
 	auto& v = cache[pos];
-	for (const wait_entry& e : v)
-		if (e.nt == nt && e.it == i) return;
+	if (pos > cache_live_pos) cache_live.clear(), cache_live_pos = pos;
+	if (pos == cache_live_pos) {
+		if (!cache_live.insert(i).second) return;
+	} else // an earlier position, which the parse does not revisit
+		for (const wait_entry& e : v)
+			if (e.nt == nt && e.it == i) return;
 	v.push_back(wait_entry{ static_cast<uint32_t>(nt), i });
 }
 // Erasing tombstones the entry: moving it would break complete_memo.
 template <typename C, typename T>
 void parser<C, T>::cache_erase(size_t nt, size_t pos, const item& i) {
 	if (pos >= cache.size()) return;
+	if (pos == cache_live_pos) cache_live.erase(i);
 	for (wait_entry& e : cache[pos])
 		if (e.nt == nt && e.it == i) { e.nt = dead_wait; return; }
 }
@@ -758,6 +764,10 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch) {
 			has_inherited = true;
 		}
 	}
+	// i waits for parl once, however many productions parl has; the
+	// insert sat in the production loop, and its duplicate check walked
+	// every waiter of the position once per production.
+	bool waiting = false;
 	for (size_t p : g.prod_ids_of_literal(get_lit(i))) {
 		// predicting item should have ref count increased
 		// since predicting item, for its advancement over
@@ -771,7 +781,10 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch) {
 		// Should we use S[n] to see if new item is insertable
 		for (size_t c = 0; c != g.n_conjs(p); ++c) {
 			//just once
-			if (c==0 && parl.nt()) cache_insert(parl.n(), i.set, i);
+			if (!waiting && parl.nt()) {
+				cache_insert(parl.n(), i.set, i);
+				waiting = true;
+			}
 			// One-character lookahead: a conjunct that starts with a
 			// terminal or a character class the current character
 			// cannot satisfy would only be scanned and dropped at
@@ -1063,7 +1076,9 @@ parser<C, T>::result parser<C, T>::_parse() {
 	need_fromS = po.enable_gc || any_conj;
 	S.clear(), U.clear(), snapshot_.clear(), fromS.clear(),
 		bin_tnt.clear(), refi.clear(),
-		cache.clear(), gcready.clear(), sorted_citem.clear(),
+		cache.clear(), cache_live.clear(), cache_live_pos = 0,
+		gcready.clear(),
+		sorted_citem.clear(),
 		rsorted_citem.clear(), completion_deps.clear(),
 		completion_count.clear(), complete_memo.clear(),
 		forward_deps.clear(), counted_completions.clear(),
