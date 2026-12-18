@@ -41,8 +41,14 @@ List of expected tokens and respective productions. Is a vector of `exp_prod_t` 
 		std::string prod_body;
 		// back track information to higher derivations
 		std::vector<_exp_prod> bktrk;
+		// an earlier line has the same item from another origin
+		// (same_item), and also the same items in bktrk (same_chain)
+		bool same_item = false, same_chain = false;
 	} exp_prod_t;
 ```
+
+`expv` holds one line for each item of the error position, also for each origin of the same item. The flags
+are set only in the lines of `expv`, not in `bktrk`. `to_str` reads them as the part "example" says.
 
 ### bool quoted
 
@@ -93,5 +99,17 @@ Syntax Error: Unexpected '@' at 1:2 (2): 5@
 
 The lines come in the order of their items: the position, the production and
 the origin. So each parse mode gives the same text.
+
+An item can wait at the same dot from many origins. An ambiguous rule such as
+`e => e '|' e` does this, but a prefix that two rules share is enough. Each
+level merges only the lines that differ in their origins and in nothing else
+that the level shows. The line of the first origin stands for the others.
+- `INFO_DETAILED` shows no chain, so it shows one line for each item. For
+  example, `e => e '|' e` gives one line `e => e • '|' e [0,n]` and no line
+  for the origins after 0.
+- `INFO_ROOT_CAUSE` shows the chain of each line (`bktrk`). It shows one line
+  for each item and each chain of items. So two origins of an item whose
+  chains go through other rules give two lines.
+- `INFO_BASIC` shows no line of `expv`.
 
 `INFO_BASIC` level prints just the first line (without lines containing what was expected)

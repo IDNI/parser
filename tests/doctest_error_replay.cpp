@@ -30,6 +30,14 @@ std::string error_text(const cparser::result& r) {
 	for (auto lv : { error_t::INFO_BASIC, error_t::INFO_DETAILED,
 		error_t::INFO_ROOT_CAUSE })
 		ss << "\n---\n" << e.to_str(lv);
+	// each line with its origin, which a level can merge away
+	ss << "\n---";
+	for (const auto& x : e.expv) {
+		ss << '\n' << x.exp << ' ' << x.prod_nt << " =>" << x.prod_body
+			<< ' ' << x.same_item << x.same_chain;
+		for (const auto& b : x.bktrk)
+			ss << " < " << b.prod_nt << " =>" << b.prod_body;
+	}
 	return ss.str();
 }
 
@@ -627,6 +635,96 @@ TEST_CASE("the option find-error sets the parse option") {
 	CHECK(e.report().has_error());
 	CHECK_FALSE(e.parse_error.ctxt.empty());
 }
+
+// Each pair of positions holds an e, so a replay from the start builds a
+// set of the size of the input at each position.
+TEST_CASE("the replay of a reject starts at the window of an ambiguous grammar") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "start => e.\ne => e '|' e | e '&' e | 'a'.\n");
+	cparser p(g, default_parser_options<char, char32_t>());
+	std::string in = "a&a";
+	for (size_t k = 0; k != 300; ++k) in += "|a&a";
+	in += ')';
+	const std::string want = error_text(p.parse(in.data(), in.size(),
+		exact_options({})));
+	const std::string at = std::to_string(in.size() - 1);
+	for (bool lr0 : { true, false }) for (bool stop : { true, false }) {
+		INFO(lr0);
+		INFO(stop);
+		auto r = p.parse(in.data(), in.size(), { .measure_counters = true,
+			.lr0_states = lr0, .stop_at_dead = stop });
+		REQUIRE_FALSE(r.found);
+		CHECK(r.parse_error.loc == in.size() - 1);
+		CHECK(error_text(r) == want);
+		const std::string text
+			= r.parse_error.to_str(cparser::error::INFO_DETAILED);
+		CHECK(text.substr(text.find('\n')) == "\n...expecting '|' due to "
+			"(e => e • '|' e [0," + at + "])\n...expecting '&' due to "
+			"(e => e • '&' e [0," + at + "])");
+		if (!lr0) continue;
+		const size_t positions = counter(r, "error replay positions");
+		CHECK(positions > 0);
+		CHECK(positions * 100 < in.size());
+		const size_t replay = counter(r, "error replay items");
+		CHECK(replay > 0);
+		CHECK(replay * 50 < counter(r, "lr0 items of the entries"));
+	}
+}
+
+// A rule with a negation is conjunctive, so the replay starts at 0 and the
+// seed of a reject never runs. r waits from two origins, and the chain level
+// keeps the lines of both, also of the conjunct that shares the back track.
+TEST_CASE("a conjunctive rule with a negation keeps the exact text and tree") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "start => s+.\ns => p | q.\n"
+		"p => 'x' r 'a'.\nq => 'x' 'y' r 'b'.\nr => w 'z' & ~k.\n"
+		"w => w 'y' | 'y'.\nk => \"yz\".\n");
+	cparser p(g, default_parser_options<char, char32_t>());
+	std::string prefix;
+	for (size_t k = 0; k != 300; ++k) prefix += "xyyza";
+	// the second input ends in a span that only the negation rejects
+	const std::string waits = prefix + "xyyy!", negated = prefix + "xyza";
+	const std::string accept = "xyyzaxyyyzb";
+	auto lines = [](const std::string& text) {
+		size_t n = 0;
+		for (size_t at = text.find("\n..."); at != std::string::npos;
+			at = text.find("\n...", at + 1)) ++n;
+		return n;
+	};
+	const std::string want_tree = tree_text(
+		p.parse(accept.data(), accept.size(), exact_options({})));
+	REQUIRE(want_tree != "-");
+	for (const bool two_origins : { true, false }) {
+		INFO(two_origins);
+		const std::string& in = two_origins ? waits : negated;
+		const std::string want = error_text(p.parse(in.data(), in.size(),
+			exact_options({})));
+		REQUIRE(want != "found");
+		for (bool lr0 : { true, false }) for (bool gc : { false, true }) {
+			INFO(lr0);
+			INFO(gc);
+			auto r = p.parse(in.data(), in.size(), {
+				.measure_counters = true, .enable_gc = gc,
+				.lr0_states = lr0 });
+			REQUIRE_FALSE(r.found);
+			CHECK(error_text(r) == want);
+			CHECK(counter(r, "error replay positions") >= in.size());
+			auto ok = p.parse(accept.data(), accept.size(),
+				{ .enable_gc = gc, .lr0_states = lr0 });
+			CHECK(tree_text(std::move(ok)) == want_tree);
+			if (!two_origins) continue;
+			const auto& e = r.parse_error;
+			REQUIRE(e.expv.size() == 6);
+			for (size_t k = 0; k != 6; ++k) {
+				CAPTURE(k);
+				CHECK(e.expv[k].same_item == (k % 2 == 1));
+				CHECK_FALSE(e.expv[k].same_chain);
+			}
+			CHECK(lines(e.to_str(cparser::error::INFO_DETAILED)) == 3);
+			CHECK(lines(e.to_str(cparser::error::INFO_ROOT_CAUSE)) == 6);
+		}
+	}
+}
 #endif
 #endif
 
@@ -939,6 +1037,42 @@ TEST_CASE("a failed span parse gives the text of the exact parse") {
 	std::cout << "failed span parses: " << failed << '\n';
 }
 
+// p and q share the prefix 'x' 'y', so r waits at one dot from two origins.
+TEST_CASE("the chain level keeps a line for each chain of an item") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "start => p | q.\np => 'x' r 'a'.\n"
+		"q => 'x' 'y' r 'b'.\nr => r 'y' | 'y'.\n");
+	cparser p(g, default_parser_options<char, char32_t>());
+	const std::string in = "xyyy!";
+	const std::string want = error_text(p.parse(in.data(), in.size(),
+		exact_options({})));
+	const std::string head = "Syntax Error: Unexpected '!' at 1:5 (5): xyyy!";
+	const std::string lines = "\n...expecting 'a' due to (p => 'x' r • 'a' "
+		"[0,4])\n...expecting 'b' due to (q => 'x' 'y' r • 'b' [0,4])";
+	for (bool lr0 : { true, false }) {
+		INFO(lr0);
+		auto r = p.parse(in.data(), in.size(), { .lr0_states = lr0 });
+		REQUIRE_FALSE(r.found);
+		CHECK(error_text(r) == want);
+		const auto& e = r.parse_error;
+		REQUIRE(e.expv.size() == 4);
+		CHECK(e.to_str(cparser::error::INFO_BASIC) == head);
+		CHECK(e.to_str(cparser::error::INFO_DETAILED) == head + lines
+			+ "\n...expecting 'y' due to (r => r • 'y' [1,4])");
+		CHECK(e.to_str(cparser::error::INFO_ROOT_CAUSE) == head
+			+ "\n...expecting 'a' due to (p => 'x' r • 'a' [0,4])"
+			"\n\t ..required from \"p\" in (start => • p [0,0])"
+			"\n...expecting 'b' due to (q => 'x' 'y' r • 'b' [0,4])"
+			"\n\t ..required from \"q\" in (start => • q [0,0])"
+			"\n...expecting 'y' due to (r => r • 'y' [1,4])"
+			"\n\t ..required from \"r\" in (p => 'x' • r 'a' [0,1])"
+			"\n\t  ..required from \"p\" in (start => • p [0,0])"
+			"\n...expecting 'y' due to (r => r • 'y' [2,4])"
+			"\n\t ..required from \"r\" in (q => 'x' 'y' • r 'b' [0,2])"
+			"\n\t  ..required from \"q\" in (start => • q [0,0])");
+	}
+}
+
 // The conjuncts of a rule can share no first character, so the rule never
 // matches. Its items still live for some steps, and the report shows them.
 TEST_CASE("each mode shows the items of conjuncts that share no first "
@@ -966,11 +1100,9 @@ TEST_CASE("each mode shows the items of conjuncts that share no first "
 TEST_CASE("an error window with no item keeps the place of the error") {
 	check_mode_cases({
 		{ "start => d.\na => null.\nb => 'y' & ~(any* 'x' any*).\n"
-			"d => a b.\n", "start", "xxx",
-			"Unexpected 'x' at 1:1 (1)" },
+			"d => a b.\n", "start", "xxx", "Unexpected 'x' at 1:1 (1)" },
 		{ "start => 'x' & ~c.\nb => 'x' & c.\nc => d b.\nd => 'z' 'y'.\n"
-			"d => 'y'.\n", "start", "yyzy",
-			"Unexpected 'y' at 1:1 (1)" }
+			"d => 'y'.\n", "start", "yyzy", "Unexpected 'y' at 1:1 (1)" }
 	});
 }
 
@@ -1032,23 +1164,41 @@ TEST_CASE("a rule above the start rule keeps the place of the error") {
 TEST_CASE("the error report reads each row after a cycle of an unused rule") {
 	// the input_pos of an error with no invalid input
 	const std::string no_pos = std::to_string(SIZE_MAX);
-	const std::string head = "Syntax Error: Unexpected 'z' at 1:1 (1): z\n",
-		x = "...expecting 'x' due to (b => • 'x' [0,0])\n",
-		c = "...expecting c due to (b => • c [0,0])\n",
-		z = "...expecting 'z' due to (c => • 'z' [0,0])\n",
-		n = "...expecting __N_0 due to (c =>~(  • __N_0 ) [0,0])\n",
-		of_b = "\t ..required from \"b\" in (d => • b [0,0])\n"
-			"\t  ..required from \"d\" in (a => • d [0,0])\n",
-		of_c = "\t ..required from \"c\" in (b => • c [0,0])\n"
-			"\t  ..required from \"b\" in (d => • b [0,0])\n"
-			"\t   ..required from \"d\" in (a => • d [0,0])\n";
 	check_mode_cases({
 		{ "a => d.\nb => 'x' & c.\nc => 'z' & ~c.\nd => b.\n", "a", "zx",
 			"reject\n0 1 1 0 0 " + no_pos + "\n"
-			"---\n" + head + "---\n"
-			+ head + x + c + z + n + "---\n"
-			+ head + x + of_b + c + of_b + z + of_c + n
-			+ of_c.substr(0, of_c.size() - 1),
+			"---\n"
+			"Syntax Error: Unexpected 'z' at 1:1 (1): z\n"
+			"---\n"
+			"Syntax Error: Unexpected 'z' at 1:1 (1): z\n"
+			"...expecting 'x' due to (b => • 'x' [0,0])\n"
+			"...expecting c due to (b => • c [0,0])\n"
+			"...expecting 'z' due to (c => • 'z' [0,0])\n"
+			"...expecting __N_0 due to (c =>~(  • __N_0 ) [0,0])\n"
+			"---\n"
+			"Syntax Error: Unexpected 'z' at 1:1 (1): z\n"
+			"...expecting 'x' due to (b => • 'x' [0,0])\n"
+			"\t ..required from \"b\" in (d => • b [0,0])\n"
+			"\t  ..required from \"d\" in (a => • d [0,0])\n"
+			"...expecting c due to (b => • c [0,0])\n"
+			"\t ..required from \"b\" in (d => • b [0,0])\n"
+			"\t  ..required from \"d\" in (a => • d [0,0])\n"
+			"...expecting 'z' due to (c => • 'z' [0,0])\n"
+			"\t ..required from \"c\" in (b => • c [0,0])\n"
+			"\t  ..required from \"b\" in (d => • b [0,0])\n"
+			"\t   ..required from \"d\" in (a => • d [0,0])\n"
+			"...expecting __N_0 due to (c =>~(  • __N_0 ) [0,0])\n"
+			"\t ..required from \"c\" in (b => • c [0,0])\n"
+			"\t  ..required from \"b\" in (d => • b [0,0])\n"
+			"\t   ..required from \"d\" in (a => • d [0,0])\n"
+			"---\n"
+			"'x' b => • 'x' [0,0] 00 < d => • b [0,0]"
+				" < a => • d [0,0]\n"
+			"c b => • c [0,0] 00 < d => • b [0,0] < a => • d [0,0]\n"
+			"'z' c => • 'z' [0,0] 00 < b => • c [0,0]"
+				" < d => • b [0,0] < a => • d [0,0]\n"
+			"__N_0 c =>~(  • __N_0 ) [0,0] 00 < b => • c [0,0]"
+				" < d => • b [0,0] < a => • d [0,0]",
 			false, first_set_modes },
 		{ "start => 'x' d & b.\na => 'z' 'z' a | d | 'x'.\na => 'z'.\n"
 			"b => b 'z' 'y' | b a a | 'y' 'x' & c.\nb => 'x'.\n"
@@ -1062,8 +1212,9 @@ TEST_CASE("the error report reads each row after a cycle of an unused rule") {
 			"...expecting 'z' due to (a => 'z' • 'z' a [0,1])\n"
 			"---\n"
 			"Syntax Error: Unexpected 'x' at 1:2 (2): zx\n"
-			"...expecting 'z' due to (a => 'z' • 'z' a [0,1])",
-			true, first_set_modes },
+			"...expecting 'z' due to (a => 'z' • 'z' a [0,1])\n"
+			"---\n"
+			"'z' a => 'z' • 'z' a [0,1] 00", true, first_set_modes },
 		// The cycle is on the span of c. The group of p on the longer span
 		// waits for r in the same call, and then it accepts.
 		{ "s => p 'q'.\np => 'y' 'z' & r.\nr => 'y' 'z' & 'y' any.\n"
@@ -1087,8 +1238,9 @@ TEST_CASE("the error report reads each row after a cycle of an unused rule") {
 			"---\n"
 			"Syntax Error: Unexpected end of file at 1:3 (3):"
 				" yz\\0\n"
-			"...expecting 'q' due to (s => p • 'q' [0,2])",
-			false, first_set_modes },
+			"...expecting 'q' due to (s => p • 'q' [0,2])\n"
+			"---\n"
+			"'q' s => p • 'q' [0,2] 00", false, first_set_modes },
 		// With the first sets on and the regular scan off, the parse meets
 		// the cycle of a, so only the modes with both options on agree.
 		{ "s => any any & ~d.\na => d & ~a.\nb => a & 'x'.\n"
@@ -1248,5 +1400,34 @@ TEST_CASE("a guard change and a second parser keep the text of each mode") {
 		for (cparser* each : { &p, &q })
 			CHECK((check_all_modes(*each, "yxy", start).find(
 				"in (f => b • b [0,2])") != std::string::npos) == more);
+	}
+}
+
+// l reads one or two x, and both chains of r go through the same item.
+TEST_CASE("the chain level merges two origins with the same chain") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "start => l r.\nl => 'x' | 'x' 'x'.\n"
+		"r => r 'x' | 'x'.\n");
+	cparser p(g, default_parser_options<char, char32_t>());
+	const std::string in = "xxxx!";
+	const std::string want = error_text(p.parse(in.data(), in.size(),
+		exact_options({})));
+	const std::string line = "\n...expecting 'x' due to (r => r • 'x' [1,4])";
+	for (bool lr0 : { true, false }) {
+		INFO(lr0);
+		auto r = p.parse(in.data(), in.size(), { .lr0_states = lr0 });
+		REQUIRE_FALSE(r.found);
+		CHECK(error_text(r) == want);
+		const auto& e = r.parse_error;
+		REQUIRE(e.expv.size() == 2);
+		CHECK(e.expv[1].prod_body == " r • 'x' [2,4]");
+		CHECK((e.expv[1].same_item && e.expv[1].same_chain));
+		const std::string text
+			= e.to_str(cparser::error::INFO_ROOT_CAUSE);
+		CHECK(text.substr(text.find('\n')) == line
+			+ "\n\t ..required from \"r\" in (start => l • r [0,1])");
+		const std::string detailed
+			= e.to_str(cparser::error::INFO_DETAILED);
+		CHECK(detailed.substr(detailed.find('\n')) == line);
 	}
 }

@@ -362,6 +362,24 @@ struct lr0_recognizer {
 	// complete no rule, so its waiters and its memo are dead.
 	std::vector<uint32_t> claims;
 	std::vector<size_t> dying;
+	// The full closed sets from the error window on, and the claims that
+	// each set gives back when it leaves, so a reject keeps every origin
+	// that the item engine reads in the window.
+	struct kept_set {
+		std::vector<entry> entries;
+		std::vector<item> items, done;
+		std::vector<uint32_t> held;
+		size_t bytes() const {
+			return entries.capacity() * sizeof(entry)
+				+ (items.capacity() + done.capacity()) * sizeof(item)
+				+ held.capacity() * sizeof(uint32_t);
+		}
+	};
+	bool keep_tail = false;
+	std::map<size_t, kept_set> tail;
+	// tail_bytes is the sum over tail, so no step walks the kept sets
+	size_t tail_lo = 0, tail_bytes = 0;
+	std::vector<item> waiting_scratch;
 	size_t dead_origins = 0, compactions = 0, peak_bytes = 0;
 	std::vector<uint32_t> done_here;
 	ankerl::unordered_dense::set<uint32_t> done_set;
@@ -798,6 +816,8 @@ struct lr0_recognizer {
 			// no later set can be reached from a closed one
 			if (last || reach == n || !in.tnext()) break;
 		}
+		// only a reject reports from the kept sets
+		if (accepted) leave_tail(true), collect(), note_peak();
 		return accepted;
 	}
 	size_t head(const item& x) const { return g(x.prod).n(); }
@@ -805,26 +825,34 @@ struct lr0_recognizer {
 	// only the waiters, and the build reads only the completed items.
 	void close_set() {
 		open_set& o = cur();
+		std::vector<uint32_t> held;
+		auto let_go = [&](size_t from) {
+			if (keep_tail) held.push_back(static_cast<uint32_t>(from));
+			else release(from);
+		};
 		std::vector<entry> w;
 		// a waiter of its own position waits for a completion that only
 		// another claim on that origin can give, so it claims nothing
 		for (const entry& e : o.entries) {
 			const bool waits = !a[e.s].waits.empty();
 			if (waits) w.push_back(e);
-			if (!waits || e.from == n) release(e.from);
+			if (!waits || e.from == n) let_go(e.from);
 			for (const auto& [h, q] : a[e.s].ends)
 				o.done.push_back(item(n, q, 0, e.from, g.len(q, 0)));
 		}
 		waiting.close(w);
-		std::erase_if(o.items, [this](const item& it) {
+		waiting_scratch.clear();
+		for (const item& it : o.items) {
 			const lits<C, T>& b = g[it.prod][it.con];
 			const bool drop = it.dot >= b.size() || !b[it.dot].nt();
-			if (drop || it.from == n) release(it.from);
-			return drop;
-		});
-		waiting_items.close(o.items);
-		// an origin that no entry claims dies here as well
-		if (!claims[n]) dying.push_back(n);
+			if (drop || it.from == n) let_go(it.from);
+			if (!drop) waiting_scratch.push_back(it);
+		}
+		waiting_items.close(waiting_scratch);
+		// an origin that no entry claims dies here as well, and a kept set
+		// pins its own position until it leaves
+		if (keep_tail) ++claims[n];
+		else if (!claims[n]) dying.push_back(n);
 		auto key = [this](const item& x) {
 			return std::tuple<size_t, uint32_t, uint32_t, uint16_t>(
 				head(x), x.from, x.prod, x.con);
@@ -835,16 +863,65 @@ struct lr0_recognizer {
 		o.done.erase(std::unique(o.done.begin(), o.done.end()),
 			o.done.end());
 		done.close(o.done);
+		// the move of a dense table allocates, so a kept set takes only
+		// the vectors
+		if (keep_tail) tail_bytes += tail.emplace(n, kept_set{
+			std::move(o.entries), std::move(o.items), std::move(o.done),
+			std::move(held) }).first->second.bytes();
 		open.erase(open.begin()), here = nullptr;
+		leave_tail();
 		collect();
-		peak_bytes = std::max(peak_bytes, closed_bytes());
+		note_peak();
 	}
 	// close_set of a position that no entry and no item reaches
 	void close_empty() {
 		waiting.close({}), waiting_items.close({}), done.close({});
 		dying.push_back(n);
+		leave_tail();
 		collect();
-		peak_bytes = std::max(peak_bytes, closed_bytes());
+		note_peak();
+	}
+	void note_peak() {
+		peak_bytes = std::max(peak_bytes, closed_bytes() + tail_bytes);
+	}
+	// The window of a later reach starts at the window of n or after it.
+	void leave_tail(bool all = false) {
+		if (!keep_tail) return;
+		const size_t w = all ? SIZE_MAX : p.error_window_of(n);
+		while (!tail.empty() && tail.begin()->first < w) {
+			auto it = tail.begin();
+			const size_t m = it->first;
+			for (const uint32_t f : it->second.held) release(f);
+			// the pin, also of the open position at the end of an accept
+			if (!--claims[m]) dying.push_back(m);
+			tail_lo = m + 1;
+			tail_bytes -= it->second.bytes();
+			tail.erase(it);
+		}
+	}
+	// The full set at w, null when no kept set holds it.
+	const kept_set* kept_at(size_t w) const {
+		if (w < tail_lo) return nullptr;
+		auto it = tail.find(w);
+		return it == tail.end() ? nullptr : &it->second;
+	}
+	// The items of a full set at its position, as the item engine has them.
+	template <typename F>
+	void items_of(const kept_set& o, size_t at, F&& f) const {
+		for (const entry& e : o.entries)
+			for (const std::uint64_t x : a[e.s].items)
+				f(item(at, a.prod_of(x), 0, e.from, a.dot_of(x)));
+		for (const item& it : o.items) f(it);
+		for (const item& it : o.done) f(it);
+	}
+	// The waiters of a closed origin d, each with its nonterminal.
+	template <typename F>
+	void waiters_of(size_t d, F&& f) const {
+		for (const entry& e : waiting.at(d))
+			for (const typename automaton::wait& x : a[e.s].waits)
+				f(x.nt, item(d, x.prod, 0, e.from, x.dot));
+		for (const item& it : waiting_items.at(d))
+			f(g[it.prod][it.con][it.dot].n(), it);
 	}
 	// the open position dies in close_set, after all its releases
 	void release(size_t from) {
@@ -907,7 +984,7 @@ struct lr0_recognizer {
 		drop(done_here),
 		drop(done_set), drop(predicted_here), drop(ends_here),
 		drop(kept_here), drop(step_cache), drop(step_scratch),
-		drop(accepted_items);
+		drop(accepted_items), drop(tail), drop(waiting_scratch);
 	}
 	// The completed items of nt in a set with an origin in [lo, hi], as
 	// parser::packed_items gives them.
@@ -930,6 +1007,7 @@ struct lr0_recognizer {
 		for (const auto& [at, o] : open)
 			b += o.entries.capacity() * sizeof(entry)
 				+ (o.items.capacity() + o.done.capacity()) * sizeof(item);
+		for (const auto& [at, k] : tail) b += k.bytes();
 		return b;
 	}
 };
@@ -975,6 +1053,9 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 	cycle_ = {}, negation_hits_.clear();
 	scan_spans_.clear(), reset_suffixes();
 	auto lr = std::make_unique<lr0_recognizer<C, T>>(*this, start_lit.n());
+	// only the error report of a reject reads the sets of the window
+	lr->keep_tail = !any_conj && !po.recognize_only && po.find_error
+		&& !po.enable_gc && !po.lr0_check;
 	MC(const size_t kept_states = lr->a.size();)
 	const std::optional<bool> r = lr->run();
 	lr0_reach_ = lr->reach;
@@ -998,12 +1079,38 @@ std::optional<bool> parser<C, T>::lr0_recognize() {
 	}
 #endif
 	if (tree) lr->finish(), lr0_ = std::move(lr);
-	else lr.reset(), in_->rewind();
+	else {
+		// only a replay in the fast mode starts at the window, and a failed
+		// lookahead check gets no replay
+		if (r && !*r && lr->keep_tail && !cycle_.hit && !look_failed_
+			&& (po.first_sets || !regular_scan_.empty()))
+			lr0_reject_ = std::move(lr);
+		lr.reset(), in_->rewind();
+	}
 	MC(if (po.measure_counters)
 		report_.kb(label::lr0_peak_rss_after, measures::peak_rss_kb());)
 	// the caller reads the cycle, and the item engine clears it
 	groups_.clear(), done_nts_.clear(), reset_suffixes();
 	return r;
+}
+// The waiters of an origin before the window, sorted by nonterminal as
+// close_waiters leaves a closed position.
+template <typename C, typename T>
+void parser<C, T>::seed_waiters(size_t d) {
+	if (seeded_[d]) return;
+	seeded_[d] = true;
+	auto& v = cache[d];
+	lr0_reject_->waiters_of(d, [&v](size_t nt, const item& x) {
+		v.push_back(wait_entry{ static_cast<uint32_t>(nt), x }); });
+	auto key = [](const wait_entry& e) {
+		const item& x = e.it;
+		return std::tie(e.nt, x.prod, x.con, x.from, x.dot);
+	};
+	std::sort(v.begin(), v.end(), [&key](const wait_entry& a,
+		const wait_entry& b) { return key(a) < key(b); });
+	// two states of one origin can hold the same item
+	v.erase(std::unique(v.begin(), v.end(), [&key](const wait_entry& a,
+		const wait_entry& b) { return key(a) == key(b); }), v.end());
 }
 
 } // namespace idni
