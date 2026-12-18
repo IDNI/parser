@@ -184,6 +184,8 @@ num_end    => digit+ !>(alpha | '_' | '.').
 after_word => ident <word_char '('.
 hex_end    => xdigit+ !>'g'..'z'.
 ```
+The terminal `'\x00'` is a normal argument. `>'\x00'` does not match at the end of the input, and `<'\x00'` does not match at the start.
+
 The argument of a lookahead can be one of these forms, or a regular rule that can match more than one character.
 A string of more than one character is such a rule.
 

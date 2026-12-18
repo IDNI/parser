@@ -4464,6 +4464,29 @@ TEST_SUITE("parser tree: terminal collection") {
 		CHECK(parser<char>::tree::get(r.get_bintree()).get_terminals()
 			== input);
 	}
+
+	TEST_CASE_TEMPLATE("the text of a tree keeps a terminal 0 and skips the "
+		"null literal", T, char, char32_t)
+	{
+		using parser_t = parser<char, T>;
+		using tree = typename parser_t::tree;
+		const typename parser_t::pnode null_leaf(lit<char, T>{}, { 0, 0 });
+		CHECK(tree::get(tree::get(null_leaf)).get_terminals().empty());
+		nonterminals<char, T> nts;
+		prods<char, T> ps, start(nts("start")), tail(nts("tail")),
+			a(lit<char, T>(T('a'))), b(lit<char, T>(T('b'))),
+			zero(lit<char, T>(T(0))), none(lit<char, T>{});
+		ps(start, zero + a + zero + b + zero + tail);
+		ps(tail, none);
+		grammar<char, T> g(nts, ps, start, {});
+		parser_t p(g, default_parser_options<char, T>());
+		const std::string input("\0a\0b\0", 5);
+		auto r = p.parse(input.data(), input.size(),
+			{ .tree_path = parse_tree_path::bintree_path });
+		REQUIRE(r.found);
+		const auto& t = tree::get(r.get_bintree());
+		CHECK(t.get_terminals() == input);
+	}
 }
 
 TEST_SUITE("parser tree: chart index") {
