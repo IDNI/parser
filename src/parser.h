@@ -1553,6 +1553,12 @@ struct lr0_automaton {
 	size_t transitions() const { return n_transitions; }
 	std::string item_text(std::uint64_t x) const;
 	std::vector<std::string> state_text(uint32_t s) const;
+	static size_t prod_of(std::uint64_t x) {
+		return static_cast<size_t>(x >> 32);
+	}
+	static size_t dot_of(std::uint64_t x) {
+		return static_cast<size_t>(x & UINT32_MAX);
+	}
 private:
 	struct items_hash {
 		size_t operator()(const std::vector<std::uint64_t>& v) const {
@@ -1564,12 +1570,6 @@ private:
 	static constexpr uint8_t unknown_kind = UINT8_MAX;
 	static std::uint64_t pack(size_t prod, size_t dot) {
 		return std::uint64_t(prod) << 32 | dot;
-	}
-	static size_t prod_of(std::uint64_t x) {
-		return static_cast<size_t>(x >> 32);
-	}
-	static size_t dot_of(std::uint64_t x) {
-		return static_cast<size_t>(x & UINT32_MAX);
 	}
 	const lits<C, T>& body(std::uint64_t x) const { return g[prod_of(x)][0]; }
 	static bool closes(std::uint64_t key);
@@ -1903,6 +1903,9 @@ public:
 			std::string prod_body;
 			/// Back track information to higher derivations
 			std::vector<_exp_prod> bktrk;
+			/// An earlier line of expv has the same item from another
+			/// origin, and with it also the same items in bktrk.
+			bool same_item = false, same_chain = false;
 		} exp_prod_t;
 
 		/// List of expected token and respective productions
@@ -2601,6 +2604,11 @@ private:
 	size_t lr0_reach_ = 0;
 	/// The replay counts its items in the window when the parse measures.
 	bool count_replay_ = false;
+	/// The item engine of a replay from the window reads the waiters of an
+	/// origin before seed_end_ from the rejected recognizer, once.
+	size_t seed_end_ = 0;
+	std::vector<bool> seeded_;
+	void seed_waiters(size_t d);
 	/// the current position
 	size_t pos_ = 0;
 	/// the character at the current position, and whether the input ends
@@ -2972,6 +2980,8 @@ private:
 	/// The chart of the recognizer with LR(0) states, which the build
 	/// reads in place of S.
 	std::unique_ptr<lr0_recognizer<C, T>> lr0_ = {};
+	/// The chart of a reject, which the error replay reads before its window.
+	std::unique_ptr<lr0_recognizer<C, T>> lr0_reject_ = {};
 	/// The LR(0) automaton of a start and the regular scan that it reads.
 	struct lr0_kept {
 		std::vector<bool> scanned;

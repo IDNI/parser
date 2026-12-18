@@ -17,6 +17,9 @@
 #include <iomanip>
 #include <map>
 #include <new>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <regex>
 #include <sstream>
 #include <string>
@@ -37,11 +40,14 @@ std::atomic<std::size_t> new_calls = 0;
 std::atomic<std::size_t> new_bytes = 0;
 std::atomic<bool> count_new = false;
 std::atomic<std::size_t> fail_at = 0;
+// the bytes in use since the scope started, and their peak
+std::atomic<std::ptrdiff_t> live_bytes = 0, peak_bytes = 0;
 
 struct allocation_scope {
 	explicit allocation_scope(std::size_t nth) {
 		new_calls = 0;
 		new_bytes = 0;
+		live_bytes = peak_bytes = 0;
 		fail_at = nth;
 		count_new = true;
 	}
@@ -51,10 +57,29 @@ struct allocation_scope {
 	}
 };
 
+std::ptrdiff_t usable_size([[maybe_unused]] void* p) noexcept {
+#ifdef __GLIBC__
+	return static_cast<std::ptrdiff_t>(malloc_usable_size(p));
+#else
+	return 0;
+#endif
+}
+
 void* allocate(std::size_t n) noexcept {
 	if (count_new && ++new_calls == fail_at) return nullptr;
-	if (count_new) new_bytes += n;
-	return std::malloc(n ? n : 1);
+	void* p = std::malloc(n ? n : 1);
+	if (count_new && p) {
+		new_bytes += n;
+		const std::ptrdiff_t live = live_bytes += usable_size(p);
+		for (std::ptrdiff_t peak = peak_bytes; live > peak
+			&& !peak_bytes.compare_exchange_weak(peak, live); ) {}
+	}
+	return p;
+}
+
+void release(void* p) noexcept {
+	if (count_new && p) live_bytes -= usable_size(p);
+	std::free(p);
 }
 
 } // namespace lr0_alloc
@@ -79,12 +104,18 @@ void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmismatched-new-delete"
 #endif
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete(void* p) noexcept { lr0_alloc::release(p); }
+void operator delete(void* p, std::size_t) noexcept { lr0_alloc::release(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept {
+	lr0_alloc::release(p);
+}
+void operator delete[](void* p) noexcept { lr0_alloc::release(p); }
+void operator delete[](void* p, std::size_t) noexcept {
+	lr0_alloc::release(p);
+}
+void operator delete[](void* p, const std::nothrow_t&) noexcept {
+	lr0_alloc::release(p);
+}
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
@@ -857,6 +888,53 @@ void sweep_twice(const parser<char>::parse_options& po) {
 	sweep(p, words_input, po, tree);
 }
 
+string all_levels(const parser<char>::result& r) {
+	using error = parser<char>::error;
+	string s;
+	for (auto lv : { error::INFO_BASIC, error::INFO_DETAILED,
+		error::INFO_ROOT_CAUSE })
+		s += r.parse_error.to_str(lv) + "\n---\n";
+	return s;
+}
+
+// Fails each allocation of a rejected parse in turn, until a parse needs no
+// more, and runs `after` on the same parser after each failure.
+template <typename F>
+void sweep_reject(parser<char>& p, const string& in,
+	const parser<char>::parse_options& po, const string& want, F&& after)
+{
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		bool escaped = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		string got;
+		try {
+			lr0_alloc::allocation_scope allocations(nth);
+			auto r = diagnostics::guarded<bool>([&] {
+				diagnostics::result<bool> R;
+				auto pr = p.parse(in.data(), in.size(), po);
+				R.append(std::move(pr.report()));
+				if (!pr.found) got = all_levels(pr);
+				return R;
+			}, code::internal_error,
+				diagnostics::code_name(code::internal_error));
+			calls = lr0_alloc::new_calls;
+			oom = r.report().first_error_code() == code::out_of_memory;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			CHECK_FALSE(oom);
+			CHECK(got == want);
+			return;
+		}
+		REQUIRE(oom);
+		after();
+	}
+}
+
 } // namespace
 
 TEST_SUITE("lr0 states: allocation failure") {
@@ -880,6 +958,137 @@ TEST_CASE("each failed allocation in a compaction gives out_of_memory") {
 	}
 	sweep_twice(po);
 }
+
+// Each pair of positions holds an e, so the replay from the window reads the
+// waiters of each origin before it from the recognizer.
+TEST_CASE("each failed allocation of a replay from the window gives out_of_memory") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts,
+		"start => e.\ne => e '|' e | e '&' e | 'a'.\n");
+	parser<char> p(g);
+	const string good = "a&a|a&a|a&a|a";
+	const string bad = good + ')';
+	const parser<char>::parse_options po{ .lr0_states = true };
+	string want;
+	{
+		auto measured = po;
+		measured.measure_counters = true;
+		auto r = p.parse(bad.data(), bad.size(), measured);
+		REQUIRE_FALSE(r.found);
+		want = all_levels(r);
+		const size_t positions = counter(r.report(),
+			"error replay positions");
+		CHECK(positions > 0);
+		CHECK(positions < 5);
+	}
+	sweep_reject(p, bad, po, want, [&] {
+		CHECK(all_levels(p.parse(bad.data(), bad.size(), po)) == want);
+		CHECK(p.parse(good.data(), good.size(), po).found);
+	});
+}
+
+// A conjunction keeps each end of a scan only in the window of a replay.
+TEST_CASE("a failed allocation in a replay leaves no window for the next parse") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, "@use char classes alpha.\n"
+		"start => stmt ('.' stmt)*.\nstmt => word & ~bad.\n"
+		"bad => 'x' 'x'.\nword => alpha+.\n");
+	parser<char> p(g);
+	const string good = "ab.cd.ef", bad = "ab.cd.!";
+	const parser<char>::parse_options po{ .measure_counters = true,
+		.lr0_states = true };
+	auto dropped = [&] {
+		auto r = p.parse(good.data(), good.size(), po);
+		REQUIRE(r.found);
+		return counter(r.report(), "regular longest end dropped ends");
+	};
+	const size_t want_dropped = dropped();
+	REQUIRE(want_dropped > 0);
+	string want;
+	{
+		auto r = p.parse(bad.data(), bad.size(), po);
+		REQUIRE_FALSE(r.found);
+		want = all_levels(r);
+		CHECK(counter(r.report(), "error replay positions") > 0);
+	}
+	sweep_reject(p, bad, po, want, [&] {
+		CHECK(dropped() == want_dropped);
+	});
+}
+
+#ifdef __GLIBC__
+// Without the first sets and the scan, the item engine parses from 0 after
+// a reject, so the recognizer must not stay beside its chart.
+TEST_CASE("a reject with no replay frees the recognizer before the item engine") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, "start => e.\ne => e '|' e | 'a'.\n");
+	string in = "a";
+	for (size_t k = 0; k != 200; ++k) in += "|a";
+	in += ')';
+	auto peak = [&](bool lr0) {
+		parser<char> p(g);
+		lr0_alloc::allocation_scope count(0);
+		auto r = p.parse(in.data(), in.size(), { .first_sets = false,
+			.regular_scan = false, .lr0_states = lr0 });
+		CHECK_FALSE(r.found);
+		return static_cast<size_t>(lr0_alloc::peak_bytes.load());
+	};
+	const size_t item_engine = peak(false), both = peak(true);
+	INFO("peak bytes: item engine " << item_engine << ", with lr0 " << both);
+	CHECK(both * 10 < item_engine * 11);
+}
+
+// The bytes in use at the end of the recognition of a reject.
+std::ptrdiff_t bytes_after_reject(grammar<char>& g, const string& in,
+	parser<char>::parse_options po)
+{
+	parser<char> p(g);
+	std::ptrdiff_t live = -1;
+	po.lr0_states = true;
+	// the first parse fills the caches of the grammar, which are no bytes
+	// of a parse
+	CHECK_FALSE(parser<char>(g).parse(in.data(), in.size(), po).found);
+	po.on_recognition_end = [&live](const parser<char>&) {
+		live = lr0_alloc::live_bytes; };
+	lr0_alloc::allocation_scope count(0);
+	auto r = p.parse(in.data(), in.size(), po);
+	CHECK_FALSE(r.found);
+	return live;
+}
+
+// Only a replay reads the recognizer of a reject. recognize_only never runs
+// one, so it gives the bytes of a parse that keeps no recognizer.
+TEST_CASE("a reject with no replay keeps no recognizer") {
+	const string rules = "e => e '|' e | 'a'.\n";
+	string in = "a";
+	for (size_t k = 0; k != 200; ++k) in += "|a";
+	constexpr std::ptrdiff_t slack = 4096;
+	SUBCASE("the error search is off") {
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, "start => e.\n" + rules);
+		const auto off = bytes_after_reject(g, in + ')',
+			{ .find_error = false });
+		const auto recognize = bytes_after_reject(g, in + ')',
+			{ .recognize_only = true });
+		CAPTURE(off);
+		CAPTURE(recognize);
+		CHECK(off < recognize + slack);
+	}
+	SUBCASE("a lookahead has no valid check") {
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, "@use char class any.\n"
+			"start => e 'q' !>bc any*.\nbc => 'b' 'c'.\n"
+			"bc[g] => 'b' bc 'c'.\n" + rules);
+		g.productions_enable("g");
+		const auto failed = bytes_after_reject(g, in + "qbd", {});
+		const auto recognize = bytes_after_reject(g, in + "qbd",
+			{ .recognize_only = true });
+		CAPTURE(failed);
+		CAPTURE(recognize);
+		CHECK(failed < recognize + slack);
+	}
+}
+#endif
 
 // The sweep of a parse reaches the print only at some failures, and a stream
 // insert of the STL turns a failed allocation into a stream state.
@@ -1019,6 +1228,32 @@ TEST_CASE("a parse with the counters off has no head node") {
 		CHECK(by_head(r.report(), "conjunction attempts by head").empty());
 		CHECK(by_head(r.report(), "conjunction failures by head").empty());
 		CHECK(by_head(r.report(), "lr0 fallback items by head").empty());
+	}
+}
+
+// No origin with waiters dies before the error, so the chart of a reject is
+// largest there. Only the kept sets of the window can then move the peak,
+// and they hold far less than 100 kb.
+TEST_CASE("the chart peak of the recognizer is never below its chart") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, "start => e.\ne => e '|' e | 'a'.\n");
+	parser<char> p(g);
+	string good = "a";
+	for (size_t k = 0; k != 400; ++k) good += "|a";
+	for (const bool accept : { false, true }) {
+		CAPTURE(accept);
+		const string in = accept ? good : good + ')';
+		auto r = p.parse(in.data(), in.size(), { .measure_counters = true,
+			.lr0_states = true });
+		REQUIRE(r.found == accept);
+		REQUIRE(counter(r.report(), "lr0 runs") == 1);
+		const size_t chart = counter(r.report(), "lr0 chart kb");
+		const size_t peak = counter(r.report(), "lr0 chart peak kb");
+		CAPTURE(chart);
+		CAPTURE(peak);
+		CHECK(chart > 0);
+		CHECK(peak >= chart);
+		if (!accept) CHECK(peak < chart + 100);
 	}
 }
 
