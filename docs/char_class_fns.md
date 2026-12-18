@@ -120,6 +120,9 @@ The parser matches `eof` only at the end of the input, by position. `any`
 never matches there. So a class such as `any & ~ascii` never takes the end
 of the input, and in a `char` grammar it takes a byte 0xFF.
 
+A terminal 0 is a normal member of a class: a NUL byte of `char`, U+0000 of
+`char32_t` or `false` of `bool`. The end of the input is never a terminal 0.
+
 The names without a prefix are the plain classes. They answer as `<cctype>`
 in the C locale, also for `char32_t`.
 The names with the prefix `unicode_` are the Unicode classes.

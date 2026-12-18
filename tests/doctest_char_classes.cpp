@@ -322,14 +322,20 @@ TEST_CASE("a @dynamic rule is rejected with reason dynamic") {
 	CHECK(reason_of(*L, "d") == "dynamic");
 }
 
-TEST_CASE("a zero literal is rejected with reason zero literal") {
+TEST_CASE("a zero literal is a class member") {
 	loaded L = load_tgf(
 		"@use char class any.\n"
 		"start => A.\n"
 		"A => 'a'.\n"
 		"A => '\\x00'.\n");
 	REQUIRE(L.g.has_value());
-	CHECK(reason_of(*L, "A") == "zero literal");
+	const auto A = rule_of<char>(*L, "A");
+	REQUIRE(A.has_value());
+	CHECK(A->st == cc_rule_info<char>::state::derived);
+	CHECK(A->reason == "");
+	CHECK(A->fn('\0'));
+	CHECK(A->fn('a'));
+	CHECK_FALSE(A->fn('b'));
 }
 
 TEST_CASE("a rule with no source production is rejected with reason no production") {
@@ -496,19 +502,25 @@ TEST_CASE("CSV guard change follows the guards with the scanner on") {
 TEST_CASE("a zero inside and at the end is the same off and on") {
 	loaded L = load_tgf(
 		"@use char class any.\n"
-		"start => x.\n"
+		"start => x | x start.\n"
 		"x => any.\n");
 	REQUIRE(L.g.has_value());
 	parser<char> p(*L.g);
-	string zero_only = "\0";
+	string zero_only(1, '\0');
 	string zero_at_end = "a";
 	zero_at_end.push_back('\0');
+	string zero_inside = zero_at_end + "b";
 	p.get_grammar().derive_char_classes(false);
 	bool off_zero = parses<char>(p, zero_only);
 	bool off_end = parses<char>(p, zero_at_end);
+	bool off_inside = parses<char>(p, zero_inside);
+	CHECK(off_zero);
+	CHECK(off_end);
+	CHECK(off_inside);
 	p.get_grammar().derive_char_classes(true);
 	CHECK(parses<char>(p, zero_only) == off_zero);
 	CHECK(parses<char>(p, zero_at_end) == off_end);
+	CHECK(parses<char>(p, zero_inside) == off_inside);
 }
 
 TEST_CASE("a malformed JSON string is rejected in both modes") {
@@ -965,6 +977,104 @@ TEST_CASE("a bool grammar takes the literal true in a class and a lookahead") {
 	CHECK(p.parse("\x80", 1).found);
 	CHECK_FALSE(p.parse("\x00", 1).found);
 	CHECK_FALSE(p.parse("\xC0", 1).found);
+}
+
+// false is also the value that fills the place after the last terminal
+TEST_CASE("a bool grammar takes the literal false in a class and a lookahead") {
+	parser<char, bool>::options o;
+	o.codec.decode = [](parser<char, bool>::input& in) {
+		vector<bool> bits;
+		for (int i = 7; i >= 0; --i) bits.push_back(in.cur() & (1 << i));
+		return in.next(), bits;
+	};
+	{
+		nonterminals<char, bool> nts;
+		prods<char, bool> ps, start(nts("start")), A(nts("A")),
+			la(nts("la")), ones(nts("ones")),
+			one(lit<char, bool>(true)), zero(lit<char, bool>(false));
+		ps(start, la + A + ones);
+		ps(la, ahead<char, bool>(zero));
+		ps(A, zero);
+		ps(ones, one + ones | one);
+		grammar<char, bool> g(nts, ps, start, {});
+		const auto r = rule_of<bool>(g, "A");
+		REQUIRE(r.has_value());
+		CHECK(r->st == cc_rule_info<bool>::state::derived);
+		CHECK(r->reason == "");
+		parser<char, bool> p(g, o);
+		CHECK(p.parse("\x7F", 1).found);
+		CHECK_FALSE(p.parse("\xFF", 1).found);
+		CHECK_FALSE(p.parse("\x3F", 1).found);
+	}
+	for (bool want : { true, false }) {
+		CAPTURE(want);
+		nonterminals<char, bool> nts;
+		prods<char, bool> ps, start(nts("start")), la(nts("la")),
+			ones(nts("ones")), one(lit<char, bool>(true)),
+			zero(lit<char, bool>(false));
+		ps(start, ones + la);
+		ps(la, want ? ahead<char, bool>(zero)
+			: not_ahead<char, bool>(zero));
+		ps(ones, one + ones | one);
+		grammar<char, bool> g(nts, ps, start, {});
+		parser<char, bool> p(g, o);
+		CHECK(p.parse("\xFF", 1).found == !want);
+	}
+}
+
+// Each case runs from memory with the derived classes off and on, and from
+// a stream.
+template <typename T>
+static void zero_cases(const string& src,
+	const vector<pair<string, bool>>& cases)
+{
+	CAPTURE(src);
+	nonterminals<char, T> nts;
+	auto gr = tgf<char, T>::from_string(nts, src);
+	REQUIRE(gr.has_value());
+	grammar<char, T> g = std::move(gr).value();
+	same_on_off_on<T>(g, cases);
+	parser<char, T> p(g, default_parser_options<char, T>());
+	for (const auto& [in, want] : cases) {
+		CAPTURE(in.size());
+		istringstream is(in);
+		CHECK(p.parse(is).found == want);
+	}
+}
+
+TEST_CASE_TEMPLATE("a class takes a zero in the middle and at the end, and "
+	"not the end of the input", T, char, char32_t)
+{
+	zero_cases<T>(
+		"start => 'b' A 'b' | 'b' A | A.\n"
+		"A => 'a' | '\\x00'.\n", {
+		{ string("b\0b", 3), true }, { string("b\0", 2), true },
+		{ string("\0", 1), true }, { "bab", true },
+		{ "", false }, { "b", false }, { "bb", false },
+		{ string("b\0\0", 3), false },
+	});
+}
+
+TEST_CASE_TEMPLATE("a lookahead and a lookbehind take a zero, and not the "
+	"edges of the input", T, char, char32_t)
+{
+	const string any = "@use char class any.\n";
+	zero_cases<T>(any + "start => 'a' >'\\x00' any* | 'a' >'\\x00'.\n", {
+		{ string("a\0", 2), true }, { string("a\0b", 3), true },
+		{ "ab", false }, { "a", false },
+	});
+	zero_cases<T>(any + "start => 'a' !>'\\x00' any*.\n", {
+		{ "a", true }, { "ab", true },
+		{ string("a\0", 2), false }, { string("a\0b", 3), false },
+	});
+	zero_cases<T>(any + "start => any* <'\\x00' 'b'.\n", {
+		{ string("\0b", 2), true }, { string("a\0b", 3), true },
+		{ "ab", false }, { "b", false },
+	});
+	zero_cases<T>(any + "start => any* <!'\\x00' 'b'.\n", {
+		{ "b", true }, { "ab", true },
+		{ string("\0b", 2), false }, { string("a\0b", 3), false },
+	});
 }
 
 TEST_CASE("an unused rule is not a character class") {

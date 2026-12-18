@@ -426,6 +426,9 @@ TEST_SUITE("input: binarize (char -> bool)") {
 		const std::vector<bool> expected{
 			true, false, true, false, false, true, false, true };
 		CHECK(r.get_terminals() == expected);
+		// the text of a tree writes each bit as U+0000 or U+0001
+		CHECK(parser<char, bool>::tree::get(r.get_tree2()).get_terminals()
+			== std::string("\1\0\1\0\0\1\0\1", 8));
 	}
 
 	TEST_CASE("a parse error on a true bit is no invalid input") {
