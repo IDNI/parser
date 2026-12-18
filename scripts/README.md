@@ -186,7 +186,7 @@ tests. It exports this interpreter as `TAU_PYTHON` and gives it to CMake as
 | `release-arm64-tests` (+ `debug-`, `devel-`) | Linux arm64 cross-compile + tests under qemu | `build/release-arm64` |
 | `release-wasm`, `debug-wasm` (+ `devel-wasm`) | Emscripten (`EMSCRIPTEN_DIR` defaults via `TAU_SHARED_PREFIX`) | `build/release-wasm`, … |
 | `release-wasm-tests` (+ `debug-`, `devel-`) | Emscripten + tests, run under Node.js | `build/release-wasm` |
-| `release-wasm-tests-pthreads` (+ `debug-`, `devel-`) | only the tests with the `THREADS` mark and the label `threads`, with `TAU_PARSER_WASM_PTHREADS=ON` | `build/release-wasm` |
+| `release-wasm-tests-pthreads` (+ `debug-`, `devel-`) | the tests with the `THREADS` mark and the net tests, with `TAU_PARSER_WASM_PTHREADS=ON`. The test preset runs the tests with the label `threads` | `build/release-wasm` |
 | `release-wasm-tgf`, `debug-wasm-tgf` | Emscripten + the tgf FTXUI REPL, run by `./dev tgf-node` | `build/release-wasm`, … |
 | `release-wasm-tests-browser` | Emscripten tests + tgf, the browser REPL page and the headless Chrome tests | `build/release-wasm` |
 | `release-msvc-clang-cl` (+ `debug-`, `devel-`) | Native MSVC with clang-cl, the default MSVC toolchain (static lib) | `build/release-msvc`, … |
@@ -200,11 +200,28 @@ tests. It exports this interpreter as `TAU_PYTHON` and gives it to CMake as
 | `release-msvc-cl` (+ `debug-`, `devel-`; `-tgf`, `-tests`, `-examples`, `-all`) | the same with cl.exe | `build/release-msvc-cl`, … |
 | `release-msvc-cl-all-ci-tests` | `release-msvc-cl-all` without the shared library and `bench_enhancements`. The Windows CI test jobs use it | `build/release-msvc-cl` |
 
-`TAU_PARSER_WASM_PTHREADS` (default `OFF`, Emscripten only) builds only the
-wasm test targets with the `THREADS` mark in `tests/CMakeLists.txt`. It
-compiles and links them with `-pthread` and a pool of node workers. It
-does not change the library flags, so the store id of the parser package
-stays the same. `ON` in a native build is a configure error.
+`TAU_PARSER_WASM_PTHREADS` (default `OFF`, Emscripten only) builds only
+these wasm test targets: the targets with the `THREADS` mark in
+`tests/CMakeLists.txt`, and the net targets `doctest_line_address`,
+`doctest_line_transport_wasm` and `doctest_line_websocket_wasm`. It compiles
+and links them with `-pthread` and a pool of node workers. It does not change
+the library flags, so the store id of the parser package stays the same. `ON`
+in a native build is a configure error.
+
+The pthreads test presets run the tests with the label `threads`: the marked
+tests, `doctest_line_address` and `doctest_line_transport_wasm`. The test
+`doctest_line_websocket_wasm` needs a native peer, so a native build with
+`TAU_PARSER_WASM_TEST_DIR` runs it.
+
+In CI, the Docker stage `wasm-browser` runs this test two times with one
+native peer: with the wasm output of the build without pthreads, and with the
+output of the pthreads build. The stage `wasm-node` copies the files of each
+build to `/wasm-websocket/default` and `/wasm-websocket/pthreads`. The stage
+`wasm-handoff` exports both folders, and the artifact gives them to the
+browser job. A missing file stops the stage.
+`tests/release-workflow-self-check.sh wasm-websocket` checks this. Without the
+two named build contexts, `./dev docker wasm-browser` runs the node suite
+first.
 
 `TAU_PARSER_MSVC_TESTS_O1` (default `ON`, cl and clang-cl only) builds the
 test programs with `/O1` in place of `/O2`. The library and
