@@ -269,6 +269,9 @@ if(UNIX)
 	tau_expect_fatal("${_root}" "empty outputs against a non-empty prefix"
 		"${CMAKE_COMMAND}" -P "${_verify_child}" "${_m_empty}" "${_pkg}"
 		"${_empty_id}")
+	tau_expect_fatal("${_root}" "listed outputs against an empty prefix"
+		"${CMAKE_COMMAND}" -P "${_verify_child}" "${_mpath}"
+		"${_empty_prefix}" "${_pkg_id}")
 
 	# extra file
 	file(WRITE "${_pkg}/extra.txt" "extra")

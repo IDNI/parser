@@ -7,6 +7,7 @@ namespace idni {
 
 template struct grammar<char, char>;
 template struct grammar<char, char32_t>;
+template struct grammar<char32_t, char32_t>;
 template class parser<char, char>;
 template class parser<char, char32_t>;
 template class parser<char32_t, char32_t>;
@@ -30,5 +31,12 @@ template char_class_fns<char32_t> predefined_char_classes<char, char32_t>(
 	const std::vector<std::string>&,
 	const std::map<std::string, std::string>&,
 	nonterminals<char, char32_t>&, diagnostics::report*);
+template char_class_fns<char32_t> predefined_char_classes<char32_t, char32_t>(
+	const std::vector<std::string>&, nonterminals<char32_t, char32_t>&,
+	diagnostics::report*);
+template char_class_fns<char32_t> predefined_char_classes<char32_t, char32_t>(
+	const std::vector<std::string>&,
+	const std::map<std::string, std::string>&,
+	nonterminals<char32_t, char32_t>&, diagnostics::report*);
 
 } // namespace idni

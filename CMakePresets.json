@@ -327,6 +327,19 @@
 			}
 		},
 		{
+			"name": "_build-all-ci-tests",
+			"hidden": true,
+			"cacheVariables": {
+				"TAU_PARSER_BUILD_STATIC_LIBRARY": "ON",
+				"TAU_PARSER_BUILD_TESTS": "ON",
+				"TAU_PARSER_BUILD_TGF": "ON",
+				"TAU_PARSER_BUILD_EXAMPLES": "ON",
+				"TAU_PARSER_BUILD_DOC": "ON",
+				"TAU_RUN_GRAMMAR_TESTS": "ON",
+				"TAU_PARSER_BUILD_BENCH": "OFF"
+			}
+		},
+		{
 			"name": "_build-static",
 			"hidden": true,
 			"cacheVariables": {
@@ -703,6 +716,16 @@
 			]
 		},
 		{
+			"name": "release-msvc-all-ci-tests-clang-cl",
+			"displayName": "Release CI tests, no shared library (clang-cl / Ninja / x64)",
+			"inherits": [
+				"release-msvc-clang-cl",
+				"_build-all-ci-tests",
+				"_build-connect",
+				"_build-net"
+			]
+		},
+		{
 			"name": "debug-msvc-all-clang-cl",
 			"inherits": [
 				"debug-msvc-clang-cl",
@@ -933,6 +956,16 @@
 			]
 		},
 		{
+			"name": "release-msvc-cl-all-ci-tests",
+			"displayName": "Release CI tests, no shared library (MSVC cl / Ninja / x64)",
+			"inherits": [
+				"release-msvc-cl",
+				"_build-all-ci-tests",
+				"_build-connect",
+				"_build-net"
+			]
+		},
+		{
 			"name": "debug-msvc-cl-all",
 			"inherits": [
 				"debug-msvc-cl",
@@ -1087,6 +1120,15 @@
 			"inherits": [
 				"release",
 				"_build-all",
+				"_build-connect",
+				"_build-net"
+			]
+		},
+		{
+			"name": "release-all-ci-tests",
+			"inherits": [
+				"release",
+				"_build-all-ci-tests",
 				"_build-connect",
 				"_build-net"
 			]
@@ -1632,6 +1674,10 @@
 			"configurePreset": "release-msvc-all-clang-cl"
 		},
 		{
+			"name": "release-msvc-all-ci-tests-clang-cl",
+			"configurePreset": "release-msvc-all-ci-tests-clang-cl"
+		},
+		{
 			"name": "debug-msvc-all-clang-cl",
 			"configurePreset": "debug-msvc-all-clang-cl"
 		},
@@ -1756,6 +1802,10 @@
 			"configurePreset": "release-msvc-cl-all"
 		},
 		{
+			"name": "release-msvc-cl-all-ci-tests",
+			"configurePreset": "release-msvc-cl-all-ci-tests"
+		},
+		{
 			"name": "debug-msvc-cl-all",
 			"configurePreset": "debug-msvc-cl-all"
 		},
@@ -1830,6 +1880,10 @@
 		{
 			"name": "release-all",
 			"configurePreset": "release-all"
+		},
+		{
+			"name": "release-all-ci-tests",
+			"configurePreset": "release-all-ci-tests"
 		},
 		{
 			"name": "debug-all",
@@ -2102,6 +2156,10 @@
 			"configurePreset": "release-all"
 		},
 		{
+			"name": "release-all-ci-tests",
+			"configurePreset": "release-all-ci-tests"
+		},
+		{
 			"name": "debug-all",
 			"configurePreset": "debug-all"
 		},
@@ -2124,6 +2182,10 @@
 		{
 			"name": "release-msvc-all-clang-cl",
 			"configurePreset": "release-msvc-all-clang-cl"
+		},
+		{
+			"name": "release-msvc-all-ci-tests-clang-cl",
+			"configurePreset": "release-msvc-all-ci-tests-clang-cl"
 		},
 		{
 			"name": "debug-msvc-all-clang-cl",
@@ -2176,6 +2238,10 @@
 		{
 			"name": "release-msvc-cl-all",
 			"configurePreset": "release-msvc-cl-all"
+		},
+		{
+			"name": "release-msvc-cl-all-ci-tests",
+			"configurePreset": "release-msvc-cl-all-ci-tests"
 		},
 		{
 			"name": "debug-msvc-cl-all",

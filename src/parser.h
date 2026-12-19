@@ -2270,6 +2270,9 @@ public:
 		// from `froot`. `mutable` so lazy build stays inside const
 		// get_forest().
 		mutable std::unique_ptr<pforest> f = 0;
+		/// The bintree of the forest root, built at the first get_bintree()
+		/// in forest mode. A shaped tree reads it again.
+		htref forest_tree = 0;
 		/// The nodes that the last inline_nodes() call reads. Set only
 		/// in a measure-counters build.
 		size_t inline_scan_steps = 0;
@@ -2643,6 +2646,22 @@ private:
 		auto it = index.find({ nt, pos });
 		return it == index.end() ? none : it->second;
 	}
+	struct set_less {
+		// with `using namespace std` before this header, `i.set <` reads
+		// as std::set<
+		bool operator()(const item& i, size_t s) const { return (i.set) < s; }
+		bool operator()(size_t s, const item& i) const { return s < i.set; }
+	};
+	/// The items of sorted_citem from `from` that end at `set`. The
+	/// preprocess walks the chart by set, so each entry is sorted by set.
+	static std::span<const item> citems_to(const cc_index_t& index,
+		size_t nt, size_t from, size_t set)
+	{
+		const auto& v = citems(index, nt, from);
+		auto [lo, hi] = std::equal_range(v.begin(), v.end(), set,
+			set_less{});
+		return { lo, hi };
+	}
 	/// A debug parse reports the index size after the preprocess and
 	/// again after the tree build, so a test sees a build that grows it.
 	void report_citem_sizes() {
@@ -2924,6 +2943,10 @@ private:
 	ankerl::unordered_dense::map<size_t, lr0_kept> lr0_automata_ = {};
 	size_t lr0_changes_ = 0;
 	lr0_automaton<C, T>& lr0_automaton_of(size_t start);
+	/// The error texts of each literal and each rule name for the grammar
+	/// changes error_texts_changes_, so failed parses format each one time.
+	std::map<lit<C, T>, std::string> lit_texts_ = {}, nt_texts_ = {};
+	size_t error_texts_changes_ = SIZE_MAX;
 	/// A span parse keeps all trees of its root, so the root of a helper
 	/// gives its children.
 	bool span_root_ = false;
@@ -3335,6 +3358,7 @@ struct std::hash<idni::pnode_type<C,T>> {
 // explicit template instantiations to avoid recompilation
 extern template struct idni::grammar<char, char>;
 extern template struct idni::grammar<char, char32_t>;
+extern template struct idni::grammar<char32_t, char32_t>;
 extern template class idni::parser<char, char>;
 extern template class idni::parser<char, char32_t>;
 extern template class idni::parser<char32_t, char32_t>;
@@ -3360,6 +3384,15 @@ extern template idni::char_class_fns<char32_t>
 	const std::vector<std::string>&,
 	const std::map<std::string, std::string>&,
 	idni::nonterminals<char, char32_t>&, idni::diagnostics::report*);
+extern template idni::char_class_fns<char32_t>
+	idni::predefined_char_classes<char32_t, char32_t>(
+	const std::vector<std::string>&, idni::nonterminals<char32_t, char32_t>&,
+	idni::diagnostics::report*);
+extern template idni::char_class_fns<char32_t>
+	idni::predefined_char_classes<char32_t, char32_t>(
+	const std::vector<std::string>&,
+	const std::map<std::string, std::string>&,
+	idni::nonterminals<char32_t, char32_t>&, idni::diagnostics::report*);
 #endif
 
 #endif // __IDNI__PARSER__PARSER_H__

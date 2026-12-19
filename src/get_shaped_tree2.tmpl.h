@@ -241,9 +241,9 @@ template <typename C, typename T>
 tref parser<C, T>::result::get_bintree() {
 	if (froot != 0)
 		return froot->get();
-	else if (f)
-		return get_bintree(f->root());
-	return nullptr;
+	if (!f) return nullptr;
+	if (forest_tree == 0) forest_tree = tree::geth(get_bintree(f->root()));
+	return forest_tree->get();
 }
 
 template <typename C, typename T>

@@ -1883,9 +1883,11 @@ TEST_SUITE("read_secret from a terminal") {
 			if (!refuse_call(__NR_rt_sigaction, 0, SIGTERM)) return 3;
 			return read_secret("secret: ").has_value() ? 1 : 0;
 		}, true);
+		// all output up to the exit, so no time limit decides the check
 		std::string screen;
-		CHECK_FALSE(wait_for_text(c.master, screen, "secret: "));
-		CHECK(wait_for(c) == 0);
+		const int status = wait_reading(c, screen);
+		CHECK(screen.find("secret: ") == std::string::npos);
+		CHECK(status == 0);
 	}
 
 	// Runs only in the job that the case below starts.
