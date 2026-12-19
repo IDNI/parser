@@ -12,9 +12,58 @@ if(DEFINED TAU_PARSER_UNICODE_VERSION
 endif()
 set(TAU_PARSER_UNICODE_VERSION "${_tau_parser_package_unicode_version}")
 unset(_tau_parser_package_unicode_version)
-if(TAU_PARSER_HAS_NET)
-	include(CMakeFindDependencyMacro)
+include(CMakeFindDependencyMacro)
+# Browser WebSocket needs no thread library.
+if((TAU_PARSER_HAS_NET AND NOT EMSCRIPTEN)
+		OR @TAU_PARSER_CONFIG_TLS_THREADS@)
 	find_dependency(Threads)
+endif()
+
+if(@TAU_PARSER_CONFIG_BUNDLED_TLS@)
+	# An outer TLS target replaces the bundled archives, and another TLS
+	# package has the same headers and links with no other sign.
+	foreach(_tauparser_tls IN ITEMS OpenSSL::SSL OpenSSL::Crypto)
+		if(NOT TARGET ${_tauparser_tls})
+			continue()
+		endif()
+		get_target_property(_tauparser_tls_dirs ${_tauparser_tls}
+			INTERFACE_INCLUDE_DIRECTORIES)
+		if(_tauparser_tls STREQUAL "OpenSSL::SSL" AND TARGET OpenSSL::Crypto)
+			get_target_property(_tauparser_crypto_dirs OpenSSL::Crypto
+				INTERFACE_INCLUDE_DIRECTORIES)
+			list(APPEND _tauparser_tls_dirs ${_tauparser_crypto_dirs})
+		endif()
+		set(_tauparser_tls_boringssl FALSE)
+		foreach(_tauparser_dir IN LISTS _tauparser_tls_dirs)
+			# A target of the same build, as add_subdirectory makes it.
+			if(_tauparser_dir MATCHES "^\\$<BUILD_INTERFACE:(.*)>$")
+				set(_tauparser_dir "${CMAKE_MATCH_1}")
+			endif()
+			if(EXISTS "${_tauparser_dir}/openssl/is_boringssl.h")
+				set(_tauparser_tls_boringssl TRUE)
+			endif()
+		endforeach()
+		if(NOT _tauparser_tls_boringssl)
+			set(@PROJECT_NAME@_FOUND FALSE)
+			set(@PROJECT_NAME@_NOT_FOUND_MESSAGE
+				"The target ${_tauparser_tls} holds no BoringSSL package. The parser links only BoringSSL. Define OpenSSL::SSL and OpenSSL::Crypto from a BoringSSL package, or do not define them.")
+			return()
+		endif()
+	endforeach()
+	if(NOT TARGET OpenSSL::Crypto)
+		add_library(OpenSSL::Crypto STATIC IMPORTED)
+		set_target_properties(OpenSSL::Crypto PROPERTIES
+			IMPORTED_LOCATION "@PACKAGE_CMAKE_INSTALL_LIBDIR@/@TAU_PARSER_CONFIG_CRYPTO_LIBRARY@"
+			INTERFACE_INCLUDE_DIRECTORIES "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@"
+			INTERFACE_LINK_LIBRARIES "@TAU_PARSER_CONFIG_CRYPTO_DEPS@")
+	endif()
+	if(@TAU_PARSER_CONFIG_TLS_HAS_SSL@ AND NOT TARGET OpenSSL::SSL)
+		add_library(OpenSSL::SSL STATIC IMPORTED)
+		set_target_properties(OpenSSL::SSL PROPERTIES
+			IMPORTED_LOCATION "@PACKAGE_CMAKE_INSTALL_LIBDIR@/@TAU_PARSER_CONFIG_SSL_LIBRARY@"
+			INTERFACE_INCLUDE_DIRECTORIES "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@"
+			INTERFACE_LINK_LIBRARIES OpenSSL::Crypto)
+	endif()
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/@PROJECT_NAME@Targets.cmake")
