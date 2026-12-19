@@ -18,7 +18,8 @@ enum class line_transport_kind {
 	/// A Unix domain socket, or a named pipe on Windows. The default,
 	/// because the server can check the peer user.
 	local_socket,
-	/// TCP, by default on 127.0.0.1. Only the token checks a client.
+	/// TCP, by default on 127.0.0.1. Only the proof in the first line
+	/// checks a client, see line_server_options::authenticate.
 	tcp,
 	/// WebSocket, by default on 127.0.0.1, for a browser. One request in
 	/// each text message.
