@@ -143,6 +143,16 @@ _dep_parser_producer() {
 	if ! dep_compiler_takes_msvc_options "$DEP_PARSER_CXX"; then
 		prefix_map="-ffile-prefix-map=${build}=parser-build -ffile-prefix-map=${work}=parser-src -ffile-prefix-map=${PARSER_SOURCE}=parser-src -ffile-prefix-map=${staging_prefix}=staging -ffile-prefix-map=${staging}=staging"
 	fi
+	# The staging folder name holds the id. Relative to it, the compile commands
+	# of each id are equal, so the compiler cache hits after a new commit. The
+	# SDK gets no base: it changes the __FILE__ strings of the Boost headers.
+	local ccache_base=""
+	if [ "$PARSER_PACKAGE" = "tgf" ]; then
+		ccache_base="$staging"
+		if command -v cygpath > /dev/null 2>&1; then
+			ccache_base="$(cygpath -m "$staging")"
+		fi
+	fi
 	rm -rf "$work"
 	mkdir -p "$work"
 	boost_args=()
@@ -164,7 +174,7 @@ _dep_parser_producer() {
 		component=""
 	fi
 	# A producer passes a shared set of variables, and a project reads only some.
-	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS \
+	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS CCACHE_BASEDIR="$ccache_base" \
 		"$DEP_PARSER_CMAKE" -S "$PARSER_SOURCE" -B "$build" \
 		"$(dep_cmake_no_unused_cli "$DEP_PARSER_CMAKE")" \
 		"${_DEP_PARSER_CONFIGURE_ARGS[@]}" \
@@ -179,7 +189,7 @@ _dep_parser_producer() {
 		${tls_args[@]+"${tls_args[@]}"} \
 		-DCMAKE_INSTALL_PREFIX="$staging_prefix" \
 		|| { rm -rf "$work"; return 1; }
-	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS \
+	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS CCACHE_BASEDIR="$ccache_base" \
 		"$DEP_PARSER_CMAKE" --build "$build" --target "${targets[@]}" -- -j "$DEP_PARSER_JOBS" \
 		|| { rm -rf "$work"; return 1; }
 	if [ -n "$component" ]; then

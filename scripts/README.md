@@ -608,6 +608,14 @@ the tree hash. The recipe does not read the Tau commit, the Tau tree or
 `CCACHE_LOGFILE` file when they are in the tree, because each compile
 changes them.
 
+The producer of the `tgf` package compiles with its staging folder as the
+ccache base folder (`CCACHE_BASEDIR`). The staging folder name holds the
+identity, so the base folder makes the compile commands of each identity
+equal. Then ccache reuses the objects of an earlier commit. The producer of
+the `parser-sdk` package compiles with no base folder. A base folder changes
+the `__FILE__` strings of the Boost headers in the net archive. Both values
+replace the `CCACHE_BASEDIR` of the caller only for the producer build.
+
 ## doctest
 
 - `dep-doctest` — produce the `doctest` package in the dependency store. The
