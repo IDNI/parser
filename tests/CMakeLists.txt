@@ -1195,15 +1195,10 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	# The two store builds run side by side and start early, so they share
 	# the cores with the main build. Only the Ninja generators use the pool.
 	set_property(GLOBAL APPEND PROPERTY JOB_POOLS tau_test_store=2)
-	set(_tau_test_compiler_launcher_args "")
-	if(CMAKE_C_COMPILER_LAUNCHER)
-		list(APPEND _tau_test_compiler_launcher_args
-			"-DC_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}")
-	endif()
-	if(CMAKE_CXX_COMPILER_LAUNCHER)
-		list(APPEND _tau_test_compiler_launcher_args
-			"-DCXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
-	endif()
+	# The store scripts require both values, so a call without them fails.
+	set(_tau_test_compiler_launcher_args
+		"-DC_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
+		"-DCXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
 	add_test(NAME tau_deps_parser_sdk_unicode16
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"

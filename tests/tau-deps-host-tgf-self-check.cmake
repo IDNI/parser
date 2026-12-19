@@ -16,6 +16,15 @@ if(NOT JOBS)
 	set(JOBS 1)
 endif()
 
+# Without the launcher of the outer build, the tgf producer compiles each
+# object again.
+foreach(_v C_COMPILER_LAUNCHER CXX_COMPILER_LAUNCHER)
+	if(NOT DEFINED ${_v})
+		message(FATAL_ERROR "tau-deps host-tgf: -D${_v}= is required, empty "
+			"for none")
+	endif()
+endforeach()
+
 file(REMOVE_RECURSE "${WORK}")
 
 # The store producer of tgf configures its own build and reads the launcher
