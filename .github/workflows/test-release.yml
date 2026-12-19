@@ -559,26 +559,19 @@ jobs:
       # windows-latest runners are 4-core
       TAU_BUILD_JOBS: 4
       PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-clang-cl' || 'release-msvc-cl-all' }}
-      TEST_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
       # The same launcher variables and size as the Linux image.
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/ccache
       CCACHE_MAXSIZE: 1G
       # each job has its own entry, so the jobs share no entry
-      CACHE_PREFIX: ccache-windows-x86_64-${{ matrix.compiler }}-${{ matrix.part }}-
-    # cl builds the tests in about 47 minutes, so each of its two jobs builds
-    # one part of them. The mark PART2 in tests/CMakeLists.txt gives the part.
+      CACHE_PREFIX: ccache-windows-x86_64-${{ matrix.compiler }}-
     strategy:
       fail-fast: false
       matrix:
         include:
           - compiler: cl
-            part: 1
-          - compiler: cl
-            part: 2
           - compiler: clang-cl
-            part: all
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -661,7 +654,7 @@ jobs:
       - name: Build and test
         run: |
           ./dev preset ${{ env.PRESET }} run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
-            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PART=${{ env.TEST_PART }}
+            -DTAU_PARSER_DEPS_FROM_STORE=ON
 
       # The slowest steps show what makes the build long, also after a failure.
       - name: Print the slowest build steps
@@ -763,26 +756,19 @@ jobs:
       # windows-11-arm runners are 4-core
       TAU_BUILD_JOBS: 4
       PRESET: ${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-clang-cl' || 'release-msvc-cl-all' }}
-      TEST_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
       # The same launcher variables and size as the Linux image.
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/ccache
       CCACHE_MAXSIZE: 1G
       # each job has its own entry, so the jobs share no entry
-      CACHE_PREFIX: ccache-windows-arm64-${{ matrix.compiler }}-${{ matrix.part }}-
-    # cl builds the tests in about 47 minutes, so each of its two jobs builds
-    # one part of them. The mark PART2 in tests/CMakeLists.txt gives the part.
+      CACHE_PREFIX: ccache-windows-arm64-${{ matrix.compiler }}-
     strategy:
       fail-fast: false
       matrix:
         include:
           - compiler: cl
-            part: 1
-          - compiler: cl
-            part: 2
           - compiler: clang-cl
-            part: all
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -866,7 +852,7 @@ jobs:
       - name: Build and test
         run: |
           ./dev preset ${{ env.PRESET }} run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
-            -DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_PART=${{ env.TEST_PART }}
+            -DTAU_PARSER_DEPS_FROM_STORE=ON
 
       # The slowest steps show what makes the build long, also after a failure.
       - name: Print the slowest build steps
