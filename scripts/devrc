@@ -908,6 +908,9 @@ _tau_dep_ensure_cleanup() {
 	if [ -n "${_tau_dep_ensure_block_file:-}" ]; then
 		set -- ${1+"$@"} "$_tau_dep_ensure_block_file"
 	fi
+	if [ -n "${_tau_dep_ensure_pulled:-}" ]; then
+		set -- ${1+"$@"} "$_tau_dep_ensure_pulled"
+	fi
 	if [ "$#" -gt 0 ]; then
 		rm -rf "$@"
 	fi
@@ -919,6 +922,7 @@ _tau_dep_ensure_cleanup() {
 	_tau_dep_ensure_own_text=""
 	_tau_dep_ensure_owner_tmp=""
 	_tau_dep_ensure_block_file=""
+	_tau_dep_ensure_pulled=""
 }
 
 # EXIT trap for the producer subshell. It fires for a callback that calls
@@ -1112,6 +1116,7 @@ _tau_dep_ensure_run() {
 	_tau_dep_ensure_owner_tmp=""
 	_tau_dep_ensure_staging=""
 	_tau_dep_ensure_block_file=""
+	_tau_dep_ensure_pulled=""
 	trap 'exit 130' INT TERM
 	trap '_tau_dep_ensure_exit_trap' EXIT
 	# The store target identifies the entry; the dependency name alone is not.
@@ -1232,12 +1237,24 @@ _tau_dep_ensure_run() {
 		printf '%s: remote pull, log: %s\n' "$_tau_dep_ensure_tag" \
 			"$_tau_dep_ensure_log" >&2
 		_tau_dep_ensure_group_open "${_tau_dep_ensure_tag} remote pull"
+		_tau_dep_ensure_pulled="${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.pulled-$$-${RANDOM}"
 		# stdout carries the prefix, so the copy of the log goes to stderr.
 		"${__devrc_dir}/store-remote.sh" pull "$_tau_dep_ensure_prefix" \
-			"${_tau_dep_ensure_dep}/${_tau_dep_ensure_id}" 2>&1 \
+			"${_tau_dep_ensure_dep}/${_tau_dep_ensure_id}" \
+			"$_tau_dep_ensure_pulled" 2>&1 \
 			| tee "$_tau_dep_ensure_log" >&2
 		_tau_dep_ensure_rc=${PIPESTATUS[0]}
 		_tau_dep_ensure_group_close
+		_tau_dep_ensure_prefix_out=""
+		if [ "$_tau_dep_ensure_rc" -eq 0 ] && [ -f "$_tau_dep_ensure_pulled" ]; then
+			IFS= read -r _tau_dep_ensure_prefix_out < "$_tau_dep_ensure_pulled"
+		fi
+		# The import verified each digest before its publish, so a second
+		# verify of a large package only costs time.
+		if [ -n "$_tau_dep_ensure_prefix_out" ]; then
+			_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "remote pull"
+			return 0
+		fi
 		if [ "$_tau_dep_ensure_rc" -eq 0 ]; then
 			if ! _tau_dep_ensure_lookup; then
 				_tau_dep_ensure_cleanup

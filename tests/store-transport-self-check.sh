@@ -76,6 +76,31 @@ dst="${ROOT}/dst"
 }
 [ -x "${dst}/store/demo/${id}/prefix/bin/tool" ] || fail "imported bin/tool is not executable"
 [ -f "${dst}/store/demo/${id}/prefix/lib/data" ] || fail "imported lib/data is missing"
+grep -qE '^store-transport: import seconds: check [0-9]+, extract [0-9]+, modes [0-9]+, publish [0-9]+$' \
+	"${ROOT}/import.log" || fail "import printed no seconds of its phases"
+
+# The prefix file gets the same prefix as a lookup, one line for each entry.
+"$TRANSPORT" import --prefix-out "${ROOT}/prefix-out.txt" "$tar" "${ROOT}/out-dst" "$entry" \
+	>"${ROOT}/import-out.log" 2>&1 || {
+	cat "${ROOT}/import-out.log" >&2
+	fail "import with --prefix-out failed"
+}
+lookup_out="$("$CMAKE" -P "$STORE_MODULE" lookup "${ROOT}/out-dst" demo "$id")" \
+	|| fail "lookup after the import failed"
+[ "$(cat "${ROOT}/prefix-out.txt")" = "$(printf '%s\n' "$lookup_out" | sed -n '2p')" ] \
+	|| fail "the prefix file differs from the lookup: $(cat "${ROOT}/prefix-out.txt")"
+
+# A caller reads the first line, so a line of a stale file must not stay.
+printf '%s\n' /stale/prefix > "${ROOT}/prefix-stale.txt"
+"$TRANSPORT" import --prefix-out "${ROOT}/prefix-stale.txt" "$tar" "${ROOT}/stale-dst" "$entry" \
+	>"${ROOT}/import-stale.log" 2>&1 || {
+	cat "${ROOT}/import-stale.log" >&2
+	fail "import with a stale prefix file failed"
+}
+stale_lookup="$("$CMAKE" -P "$STORE_MODULE" lookup "${ROOT}/stale-dst" demo "$id")" \
+	|| fail "lookup after the stale import failed"
+[ "$(cat "${ROOT}/prefix-stale.txt")" = "$(printf '%s\n' "$stale_lookup" | sed -n '2p')" ] \
+	|| fail "the prefix file keeps a stale line: $(cat "${ROOT}/prefix-stale.txt")"
 
 # a lost executable bit is rejected (the digest is unchanged)
 modefix="${ROOT}/modefix"; mkdir -p "$modefix"
