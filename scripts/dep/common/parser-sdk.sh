@@ -27,9 +27,16 @@ PARSER_CXX_STANDARD=17
 #                               dependency id
 #   cmake/tau-manifest.cmake    the manifest writer, provenance (runs after
 #   cmake/tau-store.cmake       install); the store writer likewise
+#   CCACHE_DIR, CCACHE_LOGFILE  inside the tree (CI keeps them in the checkout),
+#                               they change with each compile, so a later
+#                               resolve would get another id
 _dep_parser_tree_hash() {
-	local src="$1" value digest
+	local src="$1" value digest path
 	local exclude='^\./(scripts/devrc|scripts/dep-build|scripts/dep-.*\.sh|scripts/dep/.*|cmake/tau-manifest\.cmake|cmake/tau-store\.cmake)$'
+	local cache_prune=()
+	while IFS= read -r path; do
+		cache_prune+=(-o -path "$path")
+	done < <(_dep_parser_cache_paths "$src")
 	if command -v sha256sum > /dev/null 2>&1; then
 		digest="sha256sum"
 	elif command -v shasum > /dev/null 2>&1; then
@@ -43,7 +50,8 @@ _dep_parser_tree_hash() {
 	value="$(cd "$src" && find . \
 		\( -name .git -o -name .local -o -name .claude -o -name node_modules \
 			-o -name __pycache__ -o -name tau-lang -o -name build -o -name 'build-*' \
-			-o -name doctest.h -o -name version_license.h -o -name '.*_history' \) -prune -o \
+			-o -name doctest.h -o -name version_license.h -o -name '.*_history' \
+			${cache_prune[@]+"${cache_prune[@]}"} \) -prune -o \
 		-type f -print0 \
 		| tr '\0' '\n' | grep -vE "$exclude" | LC_ALL=C sort \
 		| tr '\n' '\0' | xargs -0 -n 100 $digest | dep_sha256_stdin)"
@@ -122,7 +130,8 @@ _dep_parser_producer() {
 	staging="$(dirname "$staging_prefix")"
 	work="${staging}/work"
 	build="${work}/build"
-	# The staging work tree is random per build, so it cannot enter the identity.
+	# The staging work tree depends on the store folder, so it cannot enter the
+	# identity.
 	# The real paths go into the compiler flags; the identity records the fixed
 	# placeholder each role maps to. cl and clang-cl have no flag-encoded path
 	# map, so they rely on the install-time rewrite below instead.

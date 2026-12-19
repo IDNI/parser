@@ -646,6 +646,26 @@ dep_common_fields() {
 		"provenance.store_writer_hash=${store_hash}"
 }
 
+# Print "./<path>" for each of CCACHE_DIR and CCACHE_LOGFILE that is inside
+# <src>. The log file can be absent. cd and pwd give the Git Bash form
+# of a Windows path.
+_dep_parser_cache_paths() {
+	local src path dir
+	src="$(cd "$1" && pwd)" || return 0
+	for path in "${CCACHE_DIR:-}" "${CCACHE_LOGFILE:-}"; do
+		[ -n "$path" ] || continue
+		if [ -d "$path" ]; then
+			dir="$(cd "$path" && pwd)" || continue
+		else
+			dir="$(cd "$(dirname "$path")" 2> /dev/null && pwd)" || continue
+			dir="${dir}/$(basename "$path")"
+		fi
+		case "$dir" in
+			"$src"/*) printf '%s\n' "./${dir#"$src"/}" ;;
+		esac
+	done
+}
+
 # Host identity lines for producers that record the build machine.
 dep_common_host_fields() {
 	printf '%s\n' \
@@ -856,24 +876,34 @@ _tau_dep_ensure_valid_name() {
 	esac
 }
 
+# Succeed while the claim owner file holds the own text of this run. After a
+# take, the same path holds the claim of another run.
+_tau_dep_ensure_claim_is_own() {
+	[ -n "${_tau_dep_ensure_claim:-}" ] && [ -n "${_tau_dep_ensure_own_text:-}" ] \
+		&& [ "$(cat "${_tau_dep_ensure_claim}/owner" 2>/dev/null)" \
+			= "$_tau_dep_ensure_own_text" ]
+}
+
 # Remove the claim, staging, and field block owned by the current invocation.
 _tau_dep_ensure_cleanup() {
+	local _tau_dep_ensure_owns_claim=""
 	# One rm for all paths: each process start costs much on Windows.
 	set --
-	if [ -n "${_tau_dep_ensure_staging:-}" ]; then
-		set -- ${1+"$@"} "$_tau_dep_ensure_staging"
-	fi
 	if [ -n "${_tau_dep_ensure_claim:-}" ]; then
 		if [ -n "${_tau_dep_ensure_owner_tmp:-}" ]; then
 			set -- ${1+"$@"} "$_tau_dep_ensure_owner_tmp"
 		fi
-		# After a take, the path can hold the claim of another run. Its owner
-		# file or temporary file makes the rmdir fail.
-		if [ -n "${_tau_dep_ensure_own_text:-}" ] \
-				&& [ "$(cat "${_tau_dep_ensure_claim}/owner" 2>/dev/null)" \
-					= "$_tau_dep_ensure_own_text" ]; then
+		# The owner file or the temporary file of another claim makes the
+		# rmdir fail.
+		if _tau_dep_ensure_claim_is_own; then
+			_tau_dep_ensure_owns_claim=1
 			set -- ${1+"$@"} "${_tau_dep_ensure_claim}/owner"
 		fi
+	fi
+	# The staging path is fixed for the id. After a take, the new owner of the
+	# claim builds in the same folder, so only the owner removes it.
+	if [ -n "${_tau_dep_ensure_staging:-}" ] && [ -n "$_tau_dep_ensure_owns_claim" ]; then
+		set -- ${1+"$@"} "$_tau_dep_ensure_staging"
 	fi
 	if [ -n "${_tau_dep_ensure_block_file:-}" ]; then
 		set -- ${1+"$@"} "$_tau_dep_ensure_block_file"
@@ -1355,8 +1385,12 @@ EOF
 		_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 		return 0
 	fi
-	if ! _tau_dep_ensure_staging="$(dep_build_staging \
-			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id")"; then
+	# The claim keeps each other producer of this id out, so the staging path
+	# can be fixed for the id. Then two builds of one id give equal compile
+	# commands, and the compiler cache hits.
+	if ! _tau_dep_ensure_staging="$(cmake -P "$_tau_dep_ensure_store_cmake" staging \
+			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id" \
+			claimed)"; then
 		echo "dep_ensure: cannot create a staging entry for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
 		_tau_dep_ensure_cleanup
 		return 1
@@ -1388,6 +1422,13 @@ EOF
 			"$_tau_dep_ensure_staging/manifest.json" "$_tau_dep_ensure_id" \
 			"$_tau_dep_ensure_block_file" "$_tau_dep_ensure_staging/prefix" >/dev/null; then
 		echo "dep_ensure: cannot write the manifest for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
+		_tau_dep_ensure_cleanup
+		return 1
+	fi
+	# After a take, the new owner fills the same staging folder, and the
+	# manifest check does not see a file that it adds later.
+	if ! _tau_dep_ensure_claim_is_own; then
+		echo "dep_ensure: another run took the producer claim ${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.claim during the build of ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}; nothing is published, and the staging folder stays for the new owner" >&2
 		_tau_dep_ensure_cleanup
 		return 1
 	fi

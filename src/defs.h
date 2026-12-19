@@ -49,6 +49,14 @@ using int_t = int32_t;
 #	define MC(x)
 #endif
 
+// A function of the library compiles one time in the library, but in each
+// unit of a header-only build.
+#ifdef TAU_PARSER_BUILD_HEADER_ONLY
+#	define TAU_PARSER_LIB_INLINE inline
+#else
+#	define TAU_PARSER_LIB_INLINE
+#endif
+
 #define DBGP(x) if (debug) { x }
 #define DEBUG_POS_FROM 0
 #define DEBUG_POS_TO   0

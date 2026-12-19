@@ -4,12 +4,18 @@ if(EMSCRIPTEN)
 	add_library(tauparser_net STATIC
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport_browser.cpp")
 else()
-	add_library(tauparser_net STATIC
+	# Only line_server.cpp reads the fault define of the Windows test copy in
+	# tests/net. That copy takes the SOURCES of this library, so it compiles
+	# only line_server.cpp again and shares the other objects.
+	add_library(tauparser_net_common OBJECT
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport.cpp"
-		"${CMAKE_CURRENT_SOURCE_DIR}/line_server.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_client.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_support.cpp"
-		"${CMAKE_CURRENT_SOURCE_DIR}/tls_trust.cpp")
+		"${CMAKE_CURRENT_SOURCE_DIR}/tls_trust.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/boost_src.cpp")
+	add_library(tauparser_net STATIC
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_server.cpp"
+		$<TARGET_OBJECTS:tauparser_net_common>)
 endif()
 
 # The test copy of the net library in tests/net must build with the same
@@ -30,6 +36,12 @@ function(tauparser_net_setup target)
 		# reads Boost.
 		target_include_directories(${target} SYSTEM PUBLIC
 			$<BUILD_INTERFACE:${TAU_BOOST_INCLUDE_DIR_RESOLVED}>)
+		# boost_src.cpp compiles Asio, Asio SSL and Beast one time. Each Asio
+		# user links this library, so each one gets the same definitions.
+		# No installed header includes Asio, so an SDK consumer gets none.
+		target_compile_definitions(${target} PUBLIC
+			$<BUILD_INTERFACE:BOOST_ASIO_SEPARATE_COMPILATION>
+			$<BUILD_INTERFACE:BOOST_BEAST_SEPARATE_COMPILATION>)
 		find_package(Threads REQUIRED)
 		target_link_libraries(${target} PUBLIC Threads::Threads)
 		tau_parser_use_boringssl(${target} PRIVATE)
@@ -42,8 +54,14 @@ function(tauparser_net_setup target)
 endfunction()
 
 tauparser_net_setup(tauparser_net)
+if(TARGET tauparser_net_common)
+	tauparser_net_setup(tauparser_net_common)
+endif()
 if(NOT WIN32)
 	target_compile_options(tauparser_net PRIVATE -fPIC)
+	if(TARGET tauparser_net_common)
+		target_compile_options(tauparser_net_common PRIVATE -fPIC)
+	endif()
 endif()
 if(EMSCRIPTEN)
 	# JSPI needs the wasm exceptions, so each consumer also takes them.

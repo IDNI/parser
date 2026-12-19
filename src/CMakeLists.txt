@@ -20,6 +20,7 @@ set(TAU_PARSER_HEADERS
 	parser_strings.tmpl.h
 	parser_term_color_macros.h
 	recoders.h
+	recoders.impl.h
 	format/tgf/tgf.h
 	format/tgf/tgf_parser.generated.h
 	format/json/json.h
@@ -85,6 +86,7 @@ set(TAU_PARSER_HEADERS
 	utility/options_types.tmpl.h
 	utility/options.h
 	utility/options.tmpl.h
+	utility/options.impl.h
 	utility/program_args.h
 	utility/program_args.tmpl.h
 	utility/program_codes.h
@@ -136,6 +138,7 @@ set(TAU_PARSER_HEADERS
 set(TAU_PARSER_SOURCES
 	parser.cpp
 	format/tgf/tgf.cpp
+	utility/options.cpp
 	format/tgf/tgf_parser.generated.cpp
 	format/json/json_parser.generated.cpp
 	format/iri/iri_parser.generated.cpp

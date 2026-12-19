@@ -328,6 +328,11 @@ function(_tau_manifest_file_modes prefix rels out_modes)
 				set(_failed TRUE)
 				break()
 			endif()
+			# The mode goes into the JSON text without escaping.
+			if(NOT _mode MATCHES "^[0-7]+$")
+				message(FATAL_ERROR "tau-manifest: stat gave the mode "
+					"'${_mode}' for '${_path}', which is not octal")
+			endif()
 			list(APPEND _modes "${_mode}")
 			math(EXPR _line_idx "${_line_idx} + 1")
 		endforeach()
