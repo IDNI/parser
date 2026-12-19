@@ -1231,6 +1231,16 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			COMMENT "Filling the store with the host tgf package"
 			JOB_POOL tau_test_store
 			VERBATIM)
+		# cl and clang-cl give the producer the compile commands of this build,
+		# so a compiler launcher reuses the objects when it starts after them.
+		# Each other build reuses nothing, so its producer starts early.
+		if(MSVC AND NOT "${CMAKE_CXX_COMPILER_LAUNCHER}" STREQUAL "")
+			foreach(_tau_test_host_tgf_dep IN ITEMS tauparser_static tgf)
+				if(TARGET ${_tau_test_host_tgf_dep})
+					add_dependencies(tau_test_host_tgf ${_tau_test_host_tgf_dep})
+				endif()
+			endforeach()
+		endif()
 	endif()
 	add_test(NAME tau_deps_host_tgf
 		COMMAND "${CMAKE_COMMAND}"
