@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__TGF__PARSER_GEN_H__
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -40,6 +41,63 @@ inline bool is_cpp_keyword(std::string_view s) {
 		"volatile", "wchar_t", "while", "xor", "xor_eq"
 	};
 	return std::binary_search(words.begin(), words.end(), s);
+}
+
+// A generated source is pure ASCII: a compiler reads a source with no
+// charset option in its own code page, so a byte from 0x80 up breaks it.
+
+/// The body of a C++ narrow string literal of @p bytes. Each byte from 0x80
+/// up is an octal escape, so the literal keeps the bytes in each code page.
+inline std::string cpp_string_body(std::string_view bytes) {
+	std::string out;
+	for (const char c : escapes::encode(bytes, escapes::c_like)) {
+		const auto b = static_cast<unsigned char>(c);
+		if (b < 0x80) { out += c; continue; }
+		char tmp[8];
+		std::snprintf(tmp, sizeof tmp, "\\%03o", b);
+		out += tmp;
+	}
+	return out;
+}
+
+/// The text of a C++ comment: each code point from U+0080 up is a tgf
+/// escape, and each byte that starts no code point is a `\xHH` escape.
+inline std::string ascii_comment(std::string_view text) {
+	std::string out;
+	char tmp[16];
+	for (size_t at = 0; at < text.size(); ) {
+		const auto b = static_cast<unsigned char>(text[at]);
+		if (b < 0x80) { out += text[at++]; continue; }
+		if (auto cp = escapes::next_code_point(text, at))
+			std::snprintf(tmp, sizeof tmp, *cp <= 0xFFFF
+				? "\\u%04X" : "\\U%08X", static_cast<unsigned>(*cp));
+		else std::snprintf(tmp, sizeof tmp, "\\x%02X", b), ++at;
+		out += tmp;
+	}
+	return out;
+}
+
+/// The C++ character constant of the terminal @p ch, with the prefix @p U.
+template <typename T>
+std::string cpp_char_constant(T ch, const std::string& U) {
+	const char32_t cp = detail::code_point_of(ch);
+	std::string body;
+	switch (cp) {
+	case 0:    body = "\\0";  break;
+	case '\r': body = "\\r";  break;
+	case '\n': body = "\\n";  break;
+	case '\t': body = "\\t";  break;
+	case '\\': body = "\\\\"; break;
+	case '\'': body = "\\'";  break;
+	default:
+		if (cp < 0x20 || cp >= 0x80) {
+			char tmp[16];
+			std::snprintf(tmp, sizeof tmp, "\\x%X",
+				static_cast<unsigned>(cp));
+			body = tmp;
+		} else body = static_cast<char>(cp);
+	}
+	return U + "'" + body + "'";
 }
 
 struct parser_gen_options {
@@ -131,14 +189,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		size_t n = 0;
 		for (const T ch : ts) {
 			if (++n == 10) n = 0, os << "\n\t";
-			os << U << "'" <<
-				( ch == (T)    0 ? "\\0"
-				: ch == (T) '\r' ? "\\r"
-				: ch == (T) '\n' ? "\\n"
-				: ch == (T) '\t' ? "\\t"
-				: ch == (T) '\\' ? "\\\\"
-				: ch == (T) '\'' ? "\\'"
-				: to_std_string(ch)) << "', ";
+			os << cpp_char_constant(ch, U) << ", ";
 		}
 		os << "\n";
 		return os.str();
@@ -189,7 +240,8 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		auto& x = gi.nts();
 		for (size_t n = 0; n != x.size(); ++n)
 			os << (n % 10 == 0 ? "\n\t" : "") <<
-				"\"" << to_std_string(x[n]) << "\", ";
+				"\"" << cpp_string_body(to_std_string(x[n]))
+				<< "\", ";
 		os << "\n";
 		return os.str();
 	};
@@ -207,10 +259,11 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 				|| gi.cc_fns().is_range(fn.first)) continue;
 			if (!x[fn.first].size()) continue;
 			auto it = renamed.find(fn.first);
-			if (it == renamed.end()) os << "\t\t\""
-				<< to_std_string(x[fn.first]) << "\",\n";
-			else renames << "\t\t{ \"" << it->second << "\", \""
-				<< to_std_string(x[fn.first]) << "\" },\n";
+			const std::string name =
+				cpp_string_body(to_std_string(x[fn.first]));
+			if (it == renamed.end()) os << "\t\t\"" << name << "\",\n";
+			else renames << "\t\t{ \"" << cpp_string_body(it->second)
+				<< "\", \"" << name << "\" },\n";
 		}
 		if (!renames.str().empty())
 			os << "\t}, {\n" << renames.str();
@@ -292,7 +345,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			size_t i = 0;
 			for (const auto& s : g.opt().enabled_guards) os << (i ? "," : "")
 				<< (i % 10 == 0 ? "\n\t\t" : " ")
-				<< "\"" << s << "\"", i++;
+				<< "\"" << cpp_string_body(s) << "\"", i++;
 			os << "\n\t}";
 		}
 		if (g.opt().dynamic.size()) {
@@ -300,8 +353,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			size_t i = 0;
 			for (const auto& [name, values] : g.opt().dynamic) {
 				os << (i++ ? "," : "") << "\n\t\t{ \""
-					<< escapes::encode(to_std_string(name),
-						escapes::c_like)
+					<< cpp_string_body(to_std_string(name))
 					<< "\", ";
 				if (values.empty()) os << "{}";
 				else {
@@ -310,9 +362,8 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 					for (const auto& v : values)
 						os << (j++ ? ", " : "")
 							<< "\""
-							<< escapes::encode(
-								to_std_string(v),
-								escapes::c_like)
+							<< cpp_string_body(
+								to_std_string(v))
 							<< "\"";
 					os << " }";
 				}
@@ -321,7 +372,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			os << "\n\t}";
 		}
 		auto quoted = [](const std::string& v) {
-			return "\"" + escapes::encode(v, escapes::c_like) + "\"";
+			return "\"" + cpp_string_body(v) + "\"";
 		};
 		// a specialized binary highlights with the types of its grammar
 		if (g.opt().highlights.size()) {
@@ -385,7 +436,9 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 				|| gi.prefix_rule_prod_ids().count(i))
 				continue;
 			const auto& p = gi.G()[i];
-			g.print_production(os << "//", i, true, { false }, true) << "\n";
+			std::stringstream comment;
+			g.print_production(comment, i, true, { false }, true);
+			os << "//" << ascii_comment(comment.str()) << "\n";
 			os << "\tp(NT(" << p.first.n() << "), ";
 			for (size_t k = 0; k != p.second.size(); ++k) {
 				const auto& c = g.source_conjunct(i, k);
@@ -409,13 +462,14 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			os << ");\n";
 			if (auto it = gi.grdm().find(i); it != gi.grdm().end())
 				os << "\tp.back().guard = \""
-					<< gi.guards()[it->second] << "\";\n";
+					<< cpp_string_body(gi.guards()[it->second])
+					<< "\";\n";
 		}
 		return os.str();
 	};
 	const auto ps = gen_prods();
 	os <<	"// This file is generated from a file " <<
-					tgf_filename_stripped << " by\n"
+					ascii_comment(tgf_filename_stripped) << " by\n"
 		"//       https://github.com/IDNI/parser/src/tgf\n"
 		"//\n"
 		"#ifndef __" << guard << "_H__\n"
@@ -628,7 +682,7 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	std::ofstream cs(source);
 	if (!cs) return file_error(messages::cannot_open_file, source);
 	cs <<	"// This file is generated from a file " <<
-					tgf_filename_stripped << " by\n"
+					ascii_comment(tgf_filename_stripped) << " by\n"
 		"//       https://github.com/IDNI/parser/src/tgf\n"
 		"//\n"
 		"// productions() lives here so the table is compiled once, "

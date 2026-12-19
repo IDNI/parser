@@ -722,13 +722,23 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			--name range_parser --output-dir "${_gen_dir}"
 		DEPENDS "${_range_tgf}" tgf
 		VERBATIM)
-	add_executable(${N} "${N}.cpp" "${_gen_h}" "${_range_h}")
+	set(_non_ascii_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/non_ascii.tgf")
+	set(_non_ascii_h "${_gen_dir}/non_ascii_parser.generated.h")
+	add_custom_command(
+		OUTPUT  "${_non_ascii_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_non_ascii_tgf}" gen --utf8
+			--name non_ascii_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_non_ascii_tgf}" tgf
+		VERBATIM)
+	add_executable(${N} "${N}.cpp" "${_gen_h}" "${_range_h}"
+		"${_non_ascii_h}")
 	tauparser_setup(${N} PRIVATE "")
 	target_link_libraries(${N} PRIVATE tauparser doctest)
 	target_include_directories(${N} PRIVATE
 		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
 	target_compile_definitions(${N} PRIVATE
-		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+		NON_ASCII_PARSER_H="${_non_ascii_h}")
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
@@ -1090,6 +1100,8 @@ add_test(NAME emsdk_node_command
 		"${CMAKE_CURRENT_BINARY_DIR}"
 		"${_emscripten_dir}")
 
+include(ctest-test-defaults)
+
 # An installed SDK builds a consumer of its net declarations, natively without
 # net and on wasm with the browser transport. Both are cmake scripts on the
 # host, so the wasm one registers in the wasm build too.
@@ -1117,6 +1129,36 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-parser-sdk-self-check.cmake")
 	# The producer builds nothing, so a run past two minutes is a hang.
 	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES TIMEOUT 120)
+	# The producer of the tgf package needs the parser commit. The build fills
+	# the store, so the test only resolves the package.
+	if(EXISTS "${PROJECT_SOURCE_DIR}/.git"
+			OR NOT "$ENV{TAU_PARSER_COMMIT}" STREQUAL "")
+		add_custom_target(tau_test_host_tgf ALL
+			COMMAND "${CMAKE_COMMAND}"
+				"-DSOURCE=${PROJECT_SOURCE_DIR}"
+				"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tau-test-host-tgf"
+				"-DGENERATOR=${CMAKE_GENERATOR}"
+				"-DCXX=${CMAKE_CXX_COMPILER}"
+				"-DCC=${CMAKE_C_COMPILER}"
+				"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+				-DFILL_ONLY=ON
+				-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake"
+			COMMENT "Filling the store with the host tgf package"
+			USES_TERMINAL
+			VERBATIM)
+	endif()
+	add_test(NAME tau_deps_host_tgf
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tau-deps-host-tgf"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DEMSCRIPTEN_DIR=${_emscripten_dir}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake")
+	set_tests_properties(tau_deps_host_tgf PROPERTIES
+		SKIP_REGULAR_EXPRESSION "tau-deps host-tgf: cross skipped")
 	add_test(NAME tau_deps_doctest_consumer
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1147,6 +1189,55 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/version-license-stale-self-check.cmake")
+	# The build installs the SDK with tgf one time. The test builds only its
+	# consumer.
+	set(_tau_test_sdk_dir "${CMAKE_CURRENT_BINARY_DIR}/tau-test-sdk")
+	add_custom_target(tau_test_sdk ALL
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${_tau_test_sdk_dir}"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			${_tau_test_compiler_launcher_args}
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-test-install.cmake"
+		COMMENT "Installing the SDK of the SDK consumer tests"
+		USES_TERMINAL
+		VERBATIM)
+	add_test(NAME sdk_generate_parser_consumer
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/sdk-generate-parser-consumer"
+			"-DSDK_DIR=${_tau_test_sdk_dir}"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			${_tau_test_compiler_launcher_args}
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-generate-parser-self-check.cmake")
+	set(_tau_test_tgf_arg "")
+	if(TARGET tgf)
+		set(_tau_test_tgf_arg "-DTGF=$<TARGET_FILE:tgf>")
+	endif()
+	add_test(NAME header_only_include_consumer
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/header-only-include-consumer"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			${_tau_test_tgf_arg}
+			${_tau_test_compiler_launcher_args}
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/header-only-include-self-check.cmake")
+	tau_set_subproject_tests(tau_deps_parser_sdk_unicode16 tau_deps_host_tgf
+		tau_deps_doctest_consumer sdk_consumer_no_net
+		sdk_generate_parser_consumer header_only_include_consumer
+		version_license_stale)
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 	add_test(NAME sdk_consumer_wasm_net
@@ -1163,6 +1254,7 @@ if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 	set_tests_properties(sdk_consumer_wasm_net PROPERTIES
 		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped")
+	tau_set_subproject_tests(sdk_consumer_wasm_net)
 endif()
 
 # dep_ensure shell bridge: hermetic, fake producer, build-local scratch prefix.
