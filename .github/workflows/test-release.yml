@@ -41,15 +41,18 @@ jobs:
         id: permission
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.triggering_actor }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
             echo "pull request: publishing is off"
             echo "allowed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          perm="$(gh api "repos/${{ github.repository }}/collaborators/${{ github.triggering_actor }}/permission" --jq '.permission')" \
-            || echo "::warning::cannot read the permission of ${{ github.triggering_actor }}"
-          echo "pusher ${{ github.triggering_actor }}: permission '${perm}'"
+          perm="$(gh api "repos/${REPOSITORY}/collaborators/${ACTOR}/permission" --jq '.permission')" \
+            || echo "::warning::cannot read the permission of ${ACTOR}"
+          echo "pusher ${ACTOR}: permission '${perm}'"
           case "$perm" in
             write|maintain|admin) echo "allowed=true" >> "$GITHUB_OUTPUT" ;;
             *) echo "allowed=false" >> "$GITHUB_OUTPUT" ;;
