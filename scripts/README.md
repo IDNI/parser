@@ -496,12 +496,23 @@ compiled in: no `.tgf` or `.generated.h` is needed at runtime. `load` and
 | Output name | `<basename>_grammar` | (not exposed in script) |
 | Build type | `Release` | first positional: `Debug`, `RelWithDebInfo`, … |
 | Build dir | `build/release` (preset layout) | follows the build type |
+| Library kind | static (`-DTAU_PARSER_BUILD_STATIC_LIBRARY=ON`) | give `-DTAU_PARSER_BUILD_HEADER_ONLY`, `_STATIC_LIBRARY` or `_SHARED_LIBRARY` |
 
 Mechanism: the script invokes the main CMake build with
 `-DTAU_PARSER_SPECIALIZE=<absolute-path>` and the `*_grammar` target;
 [`cmake/specialize.cmake`](../cmake/specialize.cmake) runs `tgf <file>.tgf gen`
 at build time and emits an executable from
 [`cmake/specialize/specialized_main.cpp.in`](../cmake/specialize/specialized_main.cpp.in).
+
+In a static or shared build the generator writes the grammar table into
+its own `.generated.cpp`. That file builds with the data options
+(`-O0 -fno-lto`), as the tables of the built-in grammars do. A header-only
+build compiles the table inline in `main.cpp` with the full optimization,
+which takes long for a big grammar.
+
+The configure writes `TAU_PARSER_SPECIALIZE` and the library kind into the
+cache of the build directory. A `./dev preset` run configures fresh and
+clears both. A build with `--keep-cache` keeps them.
 
 Editing the `.tgf` file triggers a CMake reconfigure on the next build (via
 `CMAKE_CONFIGURE_DEPENDS`), which keeps the embedded grammar text in sync with
