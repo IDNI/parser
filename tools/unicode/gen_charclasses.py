@@ -270,6 +270,8 @@ UP_CASED = 1 << 8
 UP_CASE_IGNORABLE = 1 << 9
 UP_LETTER = 1 << 10
 UP_NUMERIC_VALUE = 1 << 11
+UP_XID_START = 1 << 12
+UP_XID_CONTINUE = 1 << 13
 
 LETTER_CATEGORIES = frozenset(("Lu", "Ll", "Lt", "Lm", "Lo"))
 
@@ -285,6 +287,8 @@ def compute_unicode_properties(fields_of, proplist, derived, numeric_type):
 	space = proplist["White_Space"]
 	cased = derived["Cased"]
 	case_ignorable = derived["Case_Ignorable"]
+	xid_start = derived["XID_Start"]
+	xid_continue = derived["XID_Continue"]
 	words = [0] * MAX_CP
 	for cp in range(MAX_CP):
 		fields = fields_of.get(cp)
@@ -310,6 +314,10 @@ def compute_unicode_properties(fields_of, proplist, derived, numeric_type):
 			word |= UP_LETTER
 		if cp in numeric:
 			word |= UP_NUMERIC_VALUE
+		if cp in xid_start:
+			word |= UP_XID_START
+		if cp in xid_continue:
+			word |= UP_XID_CONTINUE
 		words[cp] = word
 	return words
 
@@ -482,6 +490,8 @@ enum property_bit : uint16_t {{
     UP_CASE_IGNORABLE = 1 << 9,  // DerivedCoreProperties: Case_Ignorable
     UP_LETTER      = 1 << 10, // General_Category Lu, Ll, Lt, Lm or Lo
     UP_NUMERIC_VALUE = 1 << 11, // Numeric_Type = Decimal, Digit or Numeric
+    UP_XID_START   = 1 << 12, // DerivedCoreProperties: XID_Start
+    UP_XID_CONTINUE = 1 << 13, // DerivedCoreProperties: XID_Continue
 }};
 
 // Stage 1: maps the high bits (cp >> 8) to a block index.
@@ -738,8 +748,16 @@ def properties_selftest(words, stage1, stage2, fields_of, proplist, derived,
 			errors.append(f"U+{cp:04X}: 0x{words[cp]:04X} fails the spot check")
 	if words[0x0903] & (UP_LETTER | UP_NUMERIC_VALUE):
 		errors.append("U+0903: a mark has the letter or the numeric bit")
+	# U+037A has ID_Start, but its NFKC form has no XID_Start.
+	for cp, must_set, must_clear in ((0x0041, UP_XID_START | UP_XID_CONTINUE,
+			0), (0x005F, UP_XID_CONTINUE, UP_XID_START), (0x00B7,
+			UP_XID_CONTINUE, UP_XID_START), (0x037A, 0, UP_XID_START
+			| UP_XID_CONTINUE)):
+		if words[cp] & must_set != must_set or words[cp] & must_clear:
+			errors.append(f"U+{cp:04X}: 0x{words[cp]:04X} fails the XID check")
 	for bit, name in ((UP_CASED, "Cased"), (UP_CASE_IGNORABLE,
-			"Case_Ignorable")):
+			"Case_Ignorable"), (UP_XID_START, "XID_Start"),
+			(UP_XID_CONTINUE, "XID_Continue")):
 		if {cp for cp in range(MAX_CP) if words[cp] & bit} != derived[name]:
 			errors.append(f"the {name} bit differs from the data files")
 	for cp, f in fields_of.items():

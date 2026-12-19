@@ -332,6 +332,13 @@ These plain classes answer as `<cctype>` in the C locale, also for `char32_t` te
 For Unicode classes, use the same names with the prefix `unicode_`: `unicode_alnum`, `unicode_alpha`, `unicode_blank`, `unicode_cntrl`, `unicode_digit`, `unicode_graph`, `unicode_lower`, `unicode_printable`, `unicode_punct`, `unicode_space`, `unicode_upper` or `unicode_xdigit`.
 For `char32_t` terminals they use the Unicode tables (see [charclasses](charclasses.md)).
 
+For identifiers, `unicode_xid_start` and `unicode_xid_continue` match the code points with the properties XID_Start and XID_Continue.
+They have no plain class. For `char` terminals they match only ASCII.
+```
+@use char class unicode_xid_start, unicode_xid_continue.
+identifier => unicode_xid_start unicode_xid_continue*.
+```
+
 Usage:
 ```
 @use char class space.
