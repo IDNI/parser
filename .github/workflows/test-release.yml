@@ -778,9 +778,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # The name holds no matrix value: GitHub appends "(cl, 1)", "(cl, 2)" or
-  # "(clang-cl, all)" to a run, and a skipped job shows no unexpanded
-  # expression.
+  # The name holds no matrix value: GitHub appends "(cl)" or "(clang-cl)" to a
+  # run, and a skipped job shows no unexpanded expression.
   windows-msvc:
     name: Windows x86_64 · tests
     needs: windows-msvc-store
@@ -1006,9 +1005,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # The name holds no matrix value: GitHub appends "(cl, 1)", "(cl, 2)" or
-  # "(clang-cl, all)" to a run, and a skipped job shows no unexpanded
-  # expression.
+  # The name holds no matrix value: GitHub appends "(cl)" or "(clang-cl)" to a
+  # run, and a skipped job shows no unexpanded expression.
   windows-arm64-msvc:
     name: Windows arm64 · tests
     needs: windows-arm64-msvc-store
