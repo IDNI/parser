@@ -1433,6 +1433,11 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
 			ccache-base)
+	# Tool layers in the actions cache push the ccache entries out of its space.
+	add_test(NAME test_workflow_tool_cache
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
+			tool-cache)
 	# A lower stack branch skips its tests only while a branch above tests its
 	# commit. A wrong skip leaves a pushed commit with no test.
 	add_test(NAME ci_stack_position

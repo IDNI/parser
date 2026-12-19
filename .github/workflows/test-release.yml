@@ -119,9 +119,9 @@ jobs:
             *) echo "allowed=false" >> "$GITHUB_OUTPUT" ;;
           esac
 
-  # The base and deps layers, and the linux-x86_64 store. Only the tool layers
-  # go to the layer cache: the store is in GHCR, and a reader resolves from it.
-  # Change a scope to force a rebuild.
+  # The base and deps layers, and the linux-x86_64 store. The tool layers go to
+  # the tool-cache image in GHCR, so they use no space of the actions cache.
+  # Change a tag to force a rebuild.
   linux-resolve:
     name: Linux x86_64 · environment
     needs: guard
@@ -135,31 +135,35 @@ jobs:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
       TAU_STORE_PUBLISH: ${{ needs.guard.outputs.allowed == 'true' && 'ON' || 'OFF' }}
-      # A trusted push on any branch refreshes the small tool layers, so a
-      # feature branch does not wait for master to fill an evicted scope.
+      # A trusted push on any branch writes the tool layers, so a feature
+      # branch does not wait for master to fill a missing or changed tag.
       BUILDKIT_TOOL_CACHE_TO: ${{ (needs.guard.outputs.allowed == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && 'on' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - uses: ./.github/actions/tool-cache-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
       - uses: docker/setup-buildx-action@v4
 
       # type=gha needs ACTIONS_RUNTIME_TOKEN/ACTIONS_CACHE_URL, which GitHub
-      # does not expose to run: steps
+      # does not expose to run: steps. No cache of this job is type=gha.
       - uses: crazy-max/ghaction-github-runtime@v4
 
       - name: Build base stage
         run: |
           ./dev docker base --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
-            --cache-from type=gha,scope=parser-base \
-            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-base,mode=min}
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-base \
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=registry,ref=${TOOL_CACHE}:parser-base,mode=min,oci-mediatypes=true,image-manifest=true,ignore-error=true}
 
       - name: Build deps stage
         run: |
           ./dev docker deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
-            --cache-from type=gha,scope=parser-base \
-            --cache-from type=gha,scope=parser-deps \
-            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-deps,mode=min}
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-base \
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-deps \
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=registry,ref=${TOOL_CACHE}:parser-deps,mode=min,oci-mediatypes=true,image-manifest=true,ignore-error=true}
 
       - name: Resolve and publish the store packages
         run: |
@@ -168,7 +172,7 @@ jobs:
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --build-arg TAU_STORE_PUBLISH=${{ env.TAU_STORE_PUBLISH }} \
             --secret id=gh_token,env=GH_TOKEN \
-            --cache-from type=gha,scope=parser-deps
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-deps
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -190,6 +194,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - uses: ./.github/actions/tool-cache-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/setup-buildx-action@v4
 
@@ -225,13 +233,13 @@ jobs:
             --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
-            --cache-from type=gha,scope=parser-deps \
-            --cache-from type=gha,scope=parser-base
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-deps \
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-base
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # The x86_64 environment on an arm runner, so the arm64 store packages are
-  # built natively. Its one scope holds the arm64 tool layers only: the x86
+  # built natively. Its one tag holds the arm64 tool layers only: the x86
   # layers never match an arm runner.
   linux-arm64-resolve:
     name: Linux arm64 · environment
@@ -252,6 +260,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - uses: ./.github/actions/tool-cache-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
       - uses: docker/setup-buildx-action@v4
 
       - uses: crazy-max/ghaction-github-runtime@v4
@@ -260,8 +272,8 @@ jobs:
       - name: Build deps stage
         run: |
           ./dev docker deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
-            --cache-from type=gha,scope=parser-linux-arm64-deps \
-            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-linux-arm64-deps,mode=min}
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-linux-arm64-deps \
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=registry,ref=${TOOL_CACHE}:parser-linux-arm64-deps,mode=min,oci-mediatypes=true,image-manifest=true,ignore-error=true}
 
       - name: Resolve and publish the store packages
         run: |
@@ -270,7 +282,7 @@ jobs:
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --build-arg TAU_STORE_PUBLISH=${{ env.TAU_STORE_PUBLISH }} \
             --secret id=gh_token,env=GH_TOKEN \
-            --cache-from type=gha,scope=parser-linux-arm64-deps
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-linux-arm64-deps
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -288,6 +300,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - uses: ./.github/actions/tool-cache-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
       - uses: docker/setup-buildx-action@v4
 
       - uses: crazy-max/ghaction-github-runtime@v4
@@ -298,7 +314,7 @@ jobs:
             --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
-            --cache-from type=gha,scope=parser-linux-arm64-deps
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-linux-arm64-deps
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -1148,13 +1164,17 @@ jobs:
 
   # emsdk and the browser test dependencies on the Linux x86_64 deps layers,
   # so the wasm test jobs import them instead of each one building them.
-  # Change the scope to force a rebuild.
+  # Change a tag to force a rebuild.
   wasm-deps:
     name: WebAssembly · environment
     needs: [guard, linux-resolve]
     if: needs.guard.outputs.lower != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # packages: write lets a trusted push write the tool layers to GHCR.
+    permissions:
+      contents: read
+      packages: write
     env:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
@@ -1163,6 +1183,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - uses: ./.github/actions/tool-cache-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/setup-buildx-action@v4
 
@@ -1173,15 +1197,15 @@ jobs:
       - name: Build wasm-deps stage
         run: |
           ./dev docker wasm-deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
-            --cache-from type=gha,scope=parser-wasm-deps \
-            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-deps,mode=min}
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-wasm-deps \
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=registry,ref=${TOOL_CACHE}:parser-wasm-deps,mode=min,oci-mediatypes=true,image-manifest=true,ignore-error=true}
 
       - name: Build wasm-browser-deps stage
         run: |
           ./dev docker wasm-browser-deps --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
-            --cache-from type=gha,scope=parser-wasm-deps \
-            --cache-from type=gha,scope=parser-wasm-browser-deps \
-            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-browser-deps,mode=min}
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-wasm-deps \
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-wasm-browser-deps \
+            ${BUILDKIT_TOOL_CACHE_TO:+--cache-to type=registry,ref=${TOOL_CACHE}:parser-wasm-browser-deps,mode=min,oci-mediatypes=true,image-manifest=true,ignore-error=true}
 
   # The wasm32-emscripten resolver: the wasm-publish stage it drives publishes
   # FTXUI, unordered_dense and doctest. parser-wasm is produced after that
@@ -1208,6 +1232,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - uses: ./.github/actions/tool-cache-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
       - uses: docker/setup-buildx-action@v4
 
       - uses: crazy-max/ghaction-github-runtime@v4
@@ -1219,7 +1247,7 @@ jobs:
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --build-arg TAU_STORE_PUBLISH=${{ env.TAU_STORE_PUBLISH }} \
             --secret id=gh_token,env=GH_TOKEN \
-            --cache-from type=gha,scope=parser-wasm-deps
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-wasm-deps
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -1229,7 +1257,7 @@ jobs:
             --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
-            --cache-from type=gha,scope=parser-wasm-deps \
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-wasm-deps \
             --cache-from type=gha,scope=parser-wasm-build \
             ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-build,mode=min}
         env:
@@ -1244,7 +1272,7 @@ jobs:
             --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
-            --cache-from type=gha,scope=parser-wasm-deps \
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-wasm-deps \
             --cache-from type=gha,scope=parser-wasm-build
           # tar keeps the modes and the links that an artifact drops.
           tar -C "${RUNNER_TEMP}/wasm-build-root" -cf "${RUNNER_TEMP}/wasm-build.tar" \
@@ -1275,6 +1303,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - uses: ./.github/actions/tool-cache-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/setup-buildx-action@v4
 
@@ -1308,7 +1340,7 @@ jobs:
             --build-arg BUILD_JOBS=${{ env.BUILD_JOBS }} \
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
-            --cache-from type=gha,scope=parser-wasm-browser-deps \
+            --cache-from type=registry,ref=${TOOL_CACHE}:parser-wasm-browser-deps \
             --build-context "wasm-build=${RUNNER_TEMP}/wasm-build"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
