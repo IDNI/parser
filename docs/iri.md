@@ -467,6 +467,73 @@ The rule: `resolve(base, to_string(base.relativize(t).value()))` gives `resolve(
 
 `normalize()` and `relativize()` use the shared IRI parser, so the thread rule of `is_iri` applies.
 
+## Punycode
+
+`src/format/iri/punycode.h` gives the punycode of RFC 3492 for one label, without the ACE prefix `xn--`.
+It uses the parameters of RFC 3492 section 5: base 36, tmin 1, tmax 26, skew 38, damp 700,
+initial bias 72 and initial n 128.
+
+```
+diagnostics::result<std::string>    format::iri::punycode::encode(std::u32string_view label);
+diagnostics::result<std::u32string> format::iri::punycode::decode(std::string_view text);
+```
+
+- `encode` copies the basic code points with their case. Then it writes a `-` when the label has a basic code point.
+  It writes each digit as a lower case letter or a decimal digit.
+- `decode` reads a digit of either case.
+- An empty label gives an empty text, and an empty text gives an empty label.
+- `abc-1` gives `abc-1-`, and `ihqwcrb4cv8a8dqg056pqjye` gives the 9 code points of RFC 3492 sample B.
+- The two functions do not use the IRI parser, so many threads can call them at the same time.
+
+The arithmetic uses 32 bits. A step that does not fit in 32 bits is an error, as RFC 3492 section 6.4 says.
+
+| error | code |
+|---|---|
+| a value of the label that is not a Unicode scalar value (`encode`) | `invalid_argument`, with the label `index` |
+| a non-ASCII byte before the last `-`, a byte that is no digit, a number without its last digit (`decode`) | `invalid_argument`, with the label `offset` |
+| a decoded value that is not a Unicode scalar value, for example `999999a` (`decode`) | `invalid_argument`, with the label `offset` |
+| a value that does not fit in 32 bits, for example `99999999` (`decode`) | `out_of_range` |
+
+## IDNA processing
+
+`src/format/iri/idna.h` gives the processing of a domain name of UTS #46 section 4.
+It uses the settings of the WHATWG URL standard:
+
+| setting | value |
+|---|---|
+| Transitional_Processing | off, so a deviation code point such as U+00DF stays |
+| CheckBidi | on |
+| CheckJoiners | on |
+| CheckHyphens | off |
+| UseSTD3ASCIIRules | off, so `_dmarc.example` is valid |
+| VerifyDnsLength | off, so an empty label is valid |
+| IgnoreInvalidPunycode | off |
+
+```
+diagnostics::result<std::string> format::iri::idna::to_unicode(std::string_view domain);
+diagnostics::result<std::string> format::iri::idna::to_ascii(std::string_view domain);
+```
+
+- Both functions take and give UTF-8. Invalid UTF-8 gives `invalid_utf8` with the label `offset`.
+- The steps are Map with `idna_mapping_of()`, NFC with `to_nfc()`, a break at U+002E, and the Convert/Validate step for each label.
+- A label that starts with `xn--` goes through `punycode::decode`.
+  Then `punycode::encode` must give the same text again.
+  A result that is empty or has only ASCII code points is an error.
+- CheckJoiners uses `joining_type_of()` and `combining_class()` for the rules of RFC 5892 appendix A.1 and A.2.
+- CheckBidi uses `bidi_class_of()` for the six rules of RFC 5893 section 2.
+  It applies only to a bidi domain name: a domain with a code point of the Bidi_Class R, AL or AN.
+- `to_ascii` writes `xn--` and the punycode for each label with a non-ASCII code point.
+  `Bücher.DE` gives `xn--bcher-kva.de`.
+- The functions do not use the IRI parser, so many threads can call them at the same time.
+
+Each failed check is one error with the code `invalid_argument`.
+The label `rule` has the code of the check in `IdnaTestV2.txt`, for example `P4`, `V6`, `C1` or `B2`.
+The label `index` has the number of the label, from 0.
+The label `component` has the label, and the label `value` has the Unicode form of the whole domain.
+
+The test `doctest_idna` runs each line of `IdnaTestV2.txt` of the selected Unicode version with these settings.
+It ignores the codes of the settings that are off: `V2`, `V3`, `U1`, `A4_1`, `A4_2` and `X4_2`.
+
 ## Names
 
 A TGF name cannot have a `-`, so the grammar uses the RFC names in snake case.
