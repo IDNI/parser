@@ -161,7 +161,9 @@ foreach(_arg IN LISTS unicode16_args)
 		set(_unicode "${CMAKE_MATCH_1}")
 	endif()
 endforeach()
-set(_sdk_args "")
+# The outer build gives the unordered_dense package or source, so a fetch is a
+# fault.
+set(_sdk_args -DFETCHCONTENT_FULLY_DISCONNECTED=ON)
 foreach(_lang IN ITEMS C CXX)
 	if(${_lang}_COMPILER_LAUNCHER)
 		list(APPEND _sdk_args

@@ -1264,6 +1264,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DC_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
 			"-DCXX_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 	set_tests_properties(sdk_consumer_no_net PROPERTIES COST 330)
@@ -1275,6 +1276,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCXX=${CMAKE_CXX_COMPILER}"
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/version-license-stale-self-check.cmake")
 	# The build installs the SDK with tgf one time. The test builds only its
 	# consumer.
@@ -1326,6 +1328,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 			${_tau_test_tgf_arg}
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/header-only-include-self-check.cmake")
@@ -1346,6 +1349,7 @@ if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 			"-DC_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
 			"-DCXX_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 	set_tests_properties(sdk_consumer_wasm_net PROPERTIES
 		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped"

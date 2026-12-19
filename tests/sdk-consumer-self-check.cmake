@@ -3,7 +3,8 @@
 # cmake -DSOURCE=<parser source> -DWORK=<scratch dir> -DGENERATOR=<gen>
 #   -DCXX=<compiler> [-DCC=<compiler>] [-DJOBS=<n>] [-DMODE=native|wasm]
 #   [-DC_LAUNCHER=<launcher>] [-DCXX_LAUNCHER=<launcher>]
-#   [-DUNORDERED_DENSE_SOURCE=<dir>] [-DEMSCRIPTEN_DIR=<dir>] -P <this file>
+#   [-DUNORDERED_DENSE_SOURCE=<dir>] [-DUNORDERED_DENSE_PREFIX=<dir>]
+#   [-DEMSCRIPTEN_DIR=<dir>] -P <this file>
 
 # native: the SDK has no net library. Its consumer includes
 # net/line_transport.h, net/line_address.h and net/request_budget.h, links
