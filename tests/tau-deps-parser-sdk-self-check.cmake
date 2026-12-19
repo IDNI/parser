@@ -63,6 +63,10 @@ set(ENV{CMAKE} "${PARSER_SOURCE}/tests/fake-cmake.sh")
 set(ENV{TAU_FAKE_CMAKE_REAL} "${CMAKE_COMMAND}")
 # The CI test jobs set a ccache base folder for the outer build.
 set(ENV{CCACHE_BASEDIR} "${OUT}/outer-base")
+foreach(_lang IN ITEMS C CXX)
+	file(WRITE "${OUT}/main-${_lang}-flags"
+		"${CMAKE_${_lang}_FLAGS} ${CMAKE_${_lang}_FLAGS_RELEASE}")
+endforeach()
 function(probe name lto lto_fat)
 	set(ENV{TAU_FAKE_CMAKE_LOG} "${OUT}/${name}.args")
 	tau_deps_resolve_parser_sdk(_sdk
@@ -152,6 +156,34 @@ expect("the ccache base folders of the tgf configure and build"
 file(STRINGS "${WORK}/resolve/unicode16.args.ccache" _bases)
 expect("the ccache base folders of the SDK configure and build"
 	"${_bases}" "configure ;build ")
+
+# C5: the producer compiles with the release flags of the outer build, each
+# one time, so that its objects can be the objects of the outer build. A
+# missing release value means the CMake default, which equals the outer one.
+foreach(_lang IN ITEMS C CXX)
+	file(READ "${WORK}/resolve/main-${_lang}-flags" _main)
+	separate_arguments(_main NATIVE_COMMAND "${_main}")
+	set(_flags "")
+	set(_release "")
+	set(_release_given FALSE)
+	foreach(_arg IN LISTS unicode16_args)
+		if(_arg MATCHES "^-DCMAKE_${_lang}_FLAGS=(.*)$")
+			set(_flags "${CMAKE_MATCH_1}")
+		elseif(_arg MATCHES "^-DCMAKE_${_lang}_FLAGS_RELEASE=(.*)$")
+			set(_release "${CMAKE_MATCH_1}")
+			set(_release_given TRUE)
+		endif()
+	endforeach()
+	if(NOT _release_given)
+		file(STRINGS "${_probe_build}/CMakeCache.txt" _release
+			REGEX "^CMAKE_${_lang}_FLAGS_RELEASE:")
+		string(REGEX REPLACE "^[^=]*=" "" _release "${_release}")
+	endif()
+	separate_arguments(_producer NATIVE_COMMAND "${_flags} ${_release}")
+	list(FILTER _producer EXCLUDE REGEX "^-ffile-prefix-map=")
+	expect("the ${_lang} flags in effect of the producer" "${_producer}"
+		"${_main}")
+endforeach()
 
 # C2: the parser configure with the Unicode version of the producer exports
 # the macro to a consumer of the SDK. It builds no target.

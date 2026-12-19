@@ -616,6 +616,11 @@ the `parser-sdk` package compiles with no base folder. A base folder changes
 the `__FILE__` strings of the Boost headers in the net archive. Both values
 replace the `CCACHE_BASEDIR` of the caller only for the producer build.
 
+The flags of a caller (`-DTAU_DEP_CFLAGS`, `-DTAU_DEP_CXXFLAGS`) hold its
+release flags. So the producer clears `CMAKE_<LANG>_FLAGS_RELEASE`, and each
+flag comes one time. With cl and clang-cl, the producer then gets the compile
+commands of the outer build. With no flags, the CMake release flags stay.
+
 ## doctest
 
 - `dep-doctest` — produce the `doctest` package in the dependency store. The
