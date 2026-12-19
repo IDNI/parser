@@ -365,11 +365,14 @@ struct name_scope {
 		trefs attrs;
 		tref info = nullptr;
 	};
-	// A base IRI, and its components when it is absolute, so a child
-	// resolves against it with no new parse.
+	// XML Base section 4.2 keeps a relative base with no absolute parent as
+	// text, and base_chain takes only an absolute first base.
 	struct base_entry {
-		std::string text;
-		std::optional<iri::base_components> components;
+		iri::base_chain chain;
+		std::string relative;
+		const std::string& text() const {
+			return chain.empty() ? relative : chain.text();
+		}
 	};
 	std::vector<frame> frames;
 	std::unordered_map<std::string, std::vector<size_t>, string_hash,
@@ -949,29 +952,18 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 			};
 			if (!iri::is_iri_reference(v)) return invalid();
 			detail::name_scope::base_entry b;
-			const auto* parent = f.base == detail::no_iri ? nullptr
-				: &scope.bases[f.base];
-			if (parent != nullptr && parent->components) {
-				auto r = iri::resolve(*parent->components, v);
-				if (!r.has_value()) return invalid(&r.report());
-				b.text = std::move(r.value().text);
-				b.components = std::move(r.value().components);
-			} else if (iri::is_iri(v)) {
-				auto c = iri::parse_base(v);
-				if (!c.has_value()) return invalid(&c.report());
-				// RFC 3986 section 5.2.2 removes the dot segments of an
-				// absolute reference too, so it resolves against itself.
-				auto r = iri::resolve(c.value(), v);
-				if (!r.has_value()) return invalid(&r.report());
-				b.text = std::move(r.value().text);
-				b.components = std::move(r.value().components);
+			if (f.base != detail::no_iri)
+				b.chain = scope.bases[f.base].chain;
+			if (!b.chain.empty() || iri::is_iri(v)) {
+				auto s = b.chain.set(v);
+				if (!s.has_value()) return invalid(&s.report());
 			} else {
 				const auto pa = source.pos(a.value_at);
 				R.report().warning(parser_strings::messages::xml_relative_base,
 					{ pa[0], pa[1], pa[2], { label::value, a.value } });
-				b.text = v;
+				b.relative = v;
 			}
-			scope.base_bytes += b.text.size();
+			scope.base_bytes += b.text().size();
 			if (scope.base_limit != 0 && scope.base_bytes > scope.base_limit) {
 				const auto pa = source.pos(a.value_at);
 				R.error(code::out_of_range,
@@ -993,7 +985,7 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 			ns == detail::no_iri ? std::string_view{}
 				: std::string_view(scope.iris[ns]),
 			f.base == detail::no_iri ? std::optional<std::string_view>{}
-				: std::optional<std::string_view>(scope.bases[f.base].text),
+				: std::optional<std::string_view>(scope.bases[f.base].text()),
 			f.language == detail::no_iri ? std::optional<std::string_view>{}
 				: std::optional<std::string_view>(scope.iris[f.language]));
 		scope.frames.push_back(std::move(f));
@@ -1001,16 +993,17 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 	};
 	xctx.open_element = open_element;
 	if (!o.base_iri.empty()) {
-		auto c = iri::parse_base(o.base_iri);
-		if (!c.has_value()) {
+		detail::name_scope::base_entry b;
+		auto s = b.chain.set(o.base_iri);
+		if (!s.has_value()) {
 			const auto pa = source.pos(0);
 			R.error(code::parse_error,
 				parser_strings::messages::xml_invalid_base,
 				{ pa[0], pa[1], pa[2], { label::value, o.base_iri } });
-			R.append(std::move(c).report());
+			R.append(std::move(s).report());
 			return R;
 		}
-		scope.bases.push_back({ o.base_iri, std::move(c.value()) });
+		scope.bases.push_back(std::move(b));
 		scope.document_base = 0;
 	}
 	auto enter = [&](tref p) {
