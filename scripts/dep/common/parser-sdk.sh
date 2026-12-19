@@ -231,6 +231,14 @@ _dep_parser_producer() {
 		rm -rf "$work"
 		return 1
 	fi
+	# The linker can copy a path of the source or of the caller build below it,
+	# and the store audit does not know a CI workspace such as D:\a\parser.
+	if [ "$PARSER_PACKAGE" = "tgf" ] && ! "$DEV_ROOT/scripts/audit-store-paths.sh" \
+			--root "$PARSER_SOURCE" "$staging_prefix" >&2; then
+		echo "dep-parser-sdk: the tgf package holds the parser source folder" >&2
+		rm -rf "$work"
+		return 1
+	fi
 	rm -rf "$work"
 	return 0
 }
