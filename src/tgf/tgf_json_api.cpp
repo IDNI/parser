@@ -460,43 +460,23 @@ int tgf_json_loop(tgf_repl_evaluator& re, std::istream& in,
 			diagnostics::code::invalid_argument,
 			parser_strings::messages::missing_field);
 	}
+	json_line_loop_options o;
+	o.max_line = limit;
+	o.state = [&re] { return state_value(re); };
+	htref hello_line;
 	{
 		bintree<format::json::node>::gc_pause pause;
-		format::json::write_line(hello(re, init_report), out);
+		hello_line = jt::geth(hello(re, init_report));
 	}
-	for (std::string line; ; ) {
-		bool too_long = false;
-		if (!json_read_line(in, line, limit, too_long)) break;
-		cmd_status st = cmd_status::ok;
-		{
-			bintree<format::json::node>::gc_pause pause;
-			if (too_long) {
-				// Parsing a huge line costs time and memory, so
-				// refuse it and go on with the next line.
-				diagnostics::report rep;
-				rep.error(diagnostics::code::out_of_range,
-					parser_strings::messages::line_too_long);
-				format::json::write_line(json_error_response(
-					jt::_null(), state_value(re), rep), out);
-			} else if (auto req = json_parse_line(line);
-					!req.has_value()) {
-				format::json::write_line(json_error_response(
-					jt::_null(), state_value(re), req.report()),
-					out);
-			} else if (req.value()) {
-				// A line of only whitespace gets no answer.
-				auto [resp, s] = handle_request(re, req.value());
-				format::json::write_line(resp, out);
-				st = s;
-			}
-		}
-		// The answer is written and no tref of it is left.
-		jt::gc_if_grown();
-		// The child of a server session stays alive after a quit: the
-		// parent owns the connection and closes it after this answer.
-		if (st == cmd_status::quit && re.session_id.empty()) break;
-	}
-	return 0;
+	return json_line_loop(in, out, hello_line,
+		[&re](tref request) {
+			auto [resp, st] = handle_request(re, request);
+			// The child of a server session stays alive after a
+			// quit: the parent owns the connection and closes it
+			// after this answer.
+			return json_line_answer{ resp,
+				st == cmd_status::quit && re.session_id.empty() };
+		}, o);
 }
 
 } // namespace idni
