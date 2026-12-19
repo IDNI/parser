@@ -627,16 +627,24 @@ TEST_SUITE("tgf serve: backpressure") {
 		serve_client c(f.bound_port());
 		c.send(R"({"cmd":"new"})");
 		REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
-		std::string digits(8000, '1');
-		// Queue large answers and a quit that waits behind them. The client
-		// never reads, so the server's write deadline, the one under test,
-		// closes the socket. The client deadline only bounds a slow host.
-		for (int i = 0; i != 8; ++i)
-			c.send("{\"id\":" + std::to_string(i + 1)
-				+ ",\"cmd\":\"parse\",\"input\":\""
-				+ digits + "\"}");
-		c.send(R"({"id":99,"cmd":"quit"})");
-		CHECK(c.drain_to_eof(30000));
+		// Cheap answers of about 9 KB each, many times more than the
+		// socket buffers hold, so the server write stalls also on a slow host.
+		std::string many;
+		for (int i = 0; i != 2000; ++i) many += "{\"cmd\":\"license\"}\n";
+		c.send_raw(many);
+		// A client read would let the write progress, so the client reads
+		// nothing until the server reports the close of the connection.
+		bool detached = false;
+		auto deadline = std::chrono::steady_clock::now()
+			+ std::chrono::seconds(60);
+		std::string line;
+		while (!detached && std::chrono::steady_clock::now() < deadline
+				&& f.proc.read_stdout_line(line, 60000))
+			if (auto e = member(parse_line(line), "event"); e
+					&& e->get_string() == "detach")
+				detached = true;
+		CHECK(detached);
+		CHECK(c.drain_to_eof(10000));
 	}
 
 	TEST_CASE("--debug-sessions copies the session log lines to stdout") {

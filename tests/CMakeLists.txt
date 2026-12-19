@@ -129,6 +129,12 @@ foreach(X IN LISTS TESTS)
 	endif()
 endforeach()
 
+# a wasm build with pthreads builds no test_parser
+if(TARGET test_parser)
+	target_compile_definitions(test_parser PRIVATE
+		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+endif()
+
 add_library(doctest INTERFACE)
 target_include_directories(doctest SYSTEM INTERFACE
 	"${TAU_PARSER_DOCTEST_PREFIX}/include")
@@ -147,7 +153,6 @@ endif()
 if(TAU_PARSER_IS_GNU_OR_CLANG)
 	target_compile_options(doctest INTERFACE -Wno-float-equal)
 endif()
-add_compile_definitions(DOCTEST_CONFIG_ASSERTION_PARAMETERS_BY_VALUE)
 
 # The doctest implementation and the main of quiet_doctest.h compile one time.
 # A static library gives them only to a program that has no own main.
@@ -308,6 +313,7 @@ foreach(X IN LISTS DOCTESTS)
 	if(${N} STREQUAL "doctest_term_colors")
 		target_sources(${N} PRIVATE "${N}_unit.cpp")
 	endif()
+	set(_test_core "")
 	if(EMSCRIPTEN)
 		tauparser_emcc_setup(${N})
 		# emcc catches no exception by default, and a throw ends the program
@@ -318,15 +324,17 @@ foreach(X IN LISTS DOCTESTS)
 			target_link_options(${N} PRIVATE -fexceptions)
 		endif()
 	elseif(X STREQUAL "tgf_connect_core")
-		tauparser_setup(${N} PRIVATE tgf_connect_core)
-	elseif(X STREQUAL "tgf_json_api")
-		tauparser_setup(${N} PRIVATE tgf_cli_core)
-	elseif(X STREQUAL "tgf_serve")
-		tauparser_setup(${N} PRIVATE tgf_cli_core)
-	elseif(X STREQUAL "tgf_connect")
-		tauparser_setup(${N} PRIVATE tgf_cli_core)
+		set(_test_core tgf_connect_core)
+		tauparser_setup(${N} PRIVATE ${_test_core})
+	elseif(X STREQUAL "tgf_json_api" OR X STREQUAL "tgf_serve"
+			OR X STREQUAL "tgf_connect")
+		set(_test_core tgf_cli_core)
+		tauparser_setup(${N} PRIVATE ${_test_core})
 	elseif(X STREQUAL "repl_evaluator_threads")
 		tauparser_setup(${N} PRIVATE tgf_cli_core)
+	elseif(X STREQUAL "tgf_cli" AND TARGET tgf_cli_core)
+		set(_test_core tgf_cli_core)
+		tauparser_setup(${N} PRIVATE "")
 	else()
 		tauparser_setup(${N} PRIVATE "")
 	endif()
@@ -350,20 +358,16 @@ foreach(X IN LISTS DOCTESTS)
 	if (TAU_PARSER_IS_GNU_OR_CLANG)
 		target_compile_options(${N} PUBLIC "-Wno-parentheses")
 	endif()
-	if (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
-		CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-		if(NOT EMSCRIPTEN)
-			target_link_libraries(${N} PRIVATE
-				tauparser
-				doctest
-				-static-libgcc
-				-static-libstdc++
-			)
+	if(NOT EMSCRIPTEN)
+		set(_test_links doctest)
+		if(NOT _test_core)
+			list(APPEND _test_links tauparser)
 		endif()
-	else()
-		if(NOT EMSCRIPTEN)
-			target_link_libraries(${N} PRIVATE tauparser doctest)
+		if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
+			CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+			list(APPEND _test_links -static-libgcc -static-libstdc++)
 		endif()
+		target_link_libraries(${N} PRIVATE ${_test_links})
 	endif()
 	target_include_directories(${N} PUBLIC
 		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../src>
@@ -470,9 +474,9 @@ foreach(X IN LISTS DOCTESTS)
 			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
 	endif()
 	if(${N} STREQUAL "doctest_tgf_cli" AND NOT EMSCRIPTEN)
-		if(TARGET tgf_cli_core)
+		if(_test_core)
 			# the core library owns the generated parsers
-			target_link_libraries(${N} PRIVATE tgf_cli_core)
+			target_link_libraries(${N} PRIVATE ${_test_core})
 			# tgf_run() is defined by the core library only
 			target_compile_definitions(${N} PRIVATE TAU_TEST_HAS_TGF_CLI)
 		elseif(NOT TAU_PARSER_BUILD_HEADER_ONLY)
@@ -497,6 +501,7 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	if(${N} STREQUAL "doctest_tgf_serve"
 			OR ${N} STREQUAL "doctest_tgf_connect")
+		add_dependencies(${N} tgf)
 		# The Windows fixture starts the real tgf; ctest passes its path
 		# through the environment so no backslash needs escaping.
 		set_tests_properties(${N} PROPERTIES
@@ -549,7 +554,7 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 	target_include_directories(repl_ftxui_async_fixture PRIVATE
 		"${PROJECT_SOURCE_DIR}/src")
 	target_link_libraries(repl_ftxui_async_fixture PRIVATE
-		ftxui::screen ftxui::dom ftxui::component Threads::Threads)
+		ftxui::component Threads::Threads)
 	# assert on, so the thread check of the REPL worker fails in each build
 	target_compile_options(repl_ftxui_async_fixture PRIVATE -UNDEBUG)
 	# A Windows host pipes through PowerShell, which writes the mark itself.
@@ -601,6 +606,7 @@ endif()
 # file and REPL commands. Requires the tgf tool and a configured release wasm
 # tree, whose tgf.js the dev run builds before ctest.
 if(TARGET tgf AND NOT WIN32)
+	include("${PROJECT_SOURCE_DIR}/cmake/wasm-host-test.cmake")
 	include("${PROJECT_SOURCE_DIR}/cmake/emsdk-node.cmake")
 	tau_parser_wasm_tree_node(_wasm_node
 		"${PROJECT_SOURCE_DIR}/build/release-wasm")
@@ -613,24 +619,32 @@ if(TARGET tgf AND NOT WIN32)
 	endif()
 	if(_wasm_node)
 		message(STATUS "native wasm tests run under ${_wasm_node}")
+		set(_tgf_wasm_js "${PROJECT_SOURCE_DIR}/build/release-wasm/tgf.js")
+		tau_wasm_host_skip_prefix(_wasm_skip_prefix "${_tgf_wasm_js}")
 		add_test(NAME tgf_wasm_parity
-			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_parity.sh"
+			COMMAND ${_wasm_skip_prefix}
+				sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_parity.sh"
 				$<TARGET_FILE:tgf>
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf"
 				${_wasm_node} --
 				"grammar" "p x = 0 || y = 1" "p x = 2" "quit")
+		tau_wasm_host_skip_properties(tgf_wasm_parity)
 		add_test(NAME tgf_wasm_reload
-			COMMAND ${_wasm_node}
+			COMMAND ${_wasm_skip_prefix}
+				${_wasm_node}
 				"${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_reload.js"
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny.tgf"
 				"${PROJECT_SOURCE_DIR}/src/format/json/json.tgf")
+		tau_wasm_host_skip_properties(tgf_wasm_reload)
 		# The real tgf.js program (not require()), run from host paths
 		# under /tmp; the grammar mount and the cwd both cover /tmp.
 		add_test(NAME tgf_wasm_cli_paths
-			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_cli_paths.sh"
+			COMMAND ${_wasm_skip_prefix}
+				sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_wasm_cli_paths.sh"
 				"${PROJECT_SOURCE_DIR}/build/release-wasm/tgf.js"
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny.tgf"
 				${_wasm_node})
+		tau_wasm_host_skip_properties(tgf_wasm_cli_paths)
 	elseif(EXISTS "${PROJECT_SOURCE_DIR}/build/release-wasm/CMakeCache.txt")
 		message(STATUS "native wasm tests skipped: no node command was found")
 	else()
