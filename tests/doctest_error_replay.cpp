@@ -79,30 +79,42 @@ struct tally {
 };
 
 // The text with no first sets and no regular scan comes from a parse with no
-// replay, so the text of each other parse must equal it.
+// replay, so the text of each other parse must equal it. With gc_modes, each
+// parse runs with the GC on and off, and the exact parse with the GC off wins.
 void check_text(cparser& p, const std::string& in, cparser::parse_options base,
-	tally& t)
+	tally& t, bool gc_modes = false)
 {
 	auto exact = base;
 	exact.first_sets = exact.regular_scan = exact.lr0_states = false;
+	if (gc_modes) exact.enable_gc = false;
 	const std::string want = error_text(p.parse(in.data(), in.size(), exact));
 	if (want == "found") return;
 	++t.failed;
 	INFO(in);
-	for (bool lr0 : { true, false }) for (bool stop : { true, false }) {
-		auto po = base;
-		po.lr0_states = lr0, po.stop_at_dead = stop;
-		INFO(lr0);
-		INFO(stop);
-		CHECK(error_text(p.parse(in.data(), in.size(), po)) == want);
-	}
-	for (bool lr0 : { true, false }) {
-		unseekable_buffer buffer(in);
-		std::istream is(&buffer);
-		auto po = base;
-		po.lr0_states = lr0;
-		INFO(lr0);
-		CHECK_MESSAGE(error_text(p.parse(is, po)) == want, "stream");
+	std::vector<bool> gcs{ base.enable_gc };
+	if (gc_modes) gcs = { false, true };
+	for (bool gc : gcs) {
+		INFO(gc);
+		base.enable_gc = gc;
+		if (gc_modes) {
+			exact.enable_gc = gc;
+			CHECK(error_text(p.parse(in.data(), in.size(), exact)) == want);
+		}
+		for (bool lr0 : { true, false }) for (bool stop : { true, false }) {
+			auto po = base;
+			po.lr0_states = lr0, po.stop_at_dead = stop;
+			INFO(lr0);
+			INFO(stop);
+			CHECK(error_text(p.parse(in.data(), in.size(), po)) == want);
+		}
+		for (bool lr0 : { true, false }) {
+			unseekable_buffer buffer(in);
+			std::istream is(&buffer);
+			auto po = base;
+			po.lr0_states = lr0;
+			INFO(lr0);
+			CHECK_MESSAGE(error_text(p.parse(is, po)) == want, "stream");
+		}
 	}
 }
 
@@ -294,6 +306,37 @@ TEST_CASE("a span parse on the recognizer path replays only the token at the err
 		CHECK(replay * 20 < span.size());
 	}
 }
+
+// The error is not a negation tail, so the replay with the GC off reads the
+// full chart only in the window. The brackets keep start from being regular.
+TEST_CASE("a negation grammar with the GC replays only the window") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "@use char class alpha.\nstart => stmt+.\n"
+		"stmt => id ';' | '(' stmt+ ')'.\nid => alpha alpha* & ~kw.\n"
+		"kw => \"if\".\n");
+	cparser p(g, default_parser_options<char, char32_t>());
+	std::string in;
+	for (size_t k = 0; k != 1000; ++k) in += "ab;";
+	in += "a#";
+	const std::string want = error_text(p.parse(in.data(), in.size(),
+		exact_options({})));
+	CHECK(want.find("Unexpected '#'") != std::string::npos);
+	for (bool lr0 : { true, false }) {
+		std::vector<size_t> replay;
+		for (bool gc : { false, true }) {
+			INFO(lr0);
+			INFO(gc);
+			auto r = p.parse(in.data(), in.size(), {
+				.measure_counters = true, .enable_gc = gc,
+				.lr0_states = lr0 });
+			CHECK(error_text(r) == want);
+			replay.push_back(counter(r, "error replay items"));
+			CHECK(replay.back() > 0);
+			CHECK(replay.back() * 20 < in.size());
+		}
+		CHECK(replay[0] == replay[1]);
+	}
+}
 #endif
 #endif
 
@@ -372,9 +415,59 @@ TEST_CASE("a negation names the text only where it rejects the text") {
 		{ use + "@use char class digit.\nstart => id ' ' id.\n"
 			"id => (alpha+ digit) & ~kw.\nkw => \"if\".\n", "if b",
 			"Unexpected ' ' at 1:3 (3)" },
-		// A fails at b, so only the negation reaches the error set
+		// A fails at b, so only the negation reaches the sets after it
 		{ "start => (A 'c' 'd') & ~(B 'c').\nA => 'a' | 'c'.\n"
-			"B => 'b' | 'c'.\n", "bcx", "Unexpected \"bc\" at 1:1 (1)" }
+			"B => 'b' | 'c'.\n", "bcx", "Unexpected 'b' at 1:1 (1)" },
+		{ "start => (A 'c') & ~(B 'c').\nA => 'a' | 'c'.\n"
+			"B => 'b' | 'c'.\n", "bc", "Unexpected 'b' at 1:1 (1)" },
+		{ "start => (A 'c') & ~(B 'c').\nA => 'a' | 'c'.\n"
+			"B => 'b' | 'c'.\n", "b", "Unexpected 'b' at 1:1 (1)" },
+		// A and B both read c, so the negation rejects "cc"
+		{ "start => (A 'c') & ~(B 'c').\nA => 'a' | 'c'.\n"
+			"B => 'b' | 'c'.\n", "cc", "Unexpected \"cc\" at 1:1 (1)" },
+		// The positive conjunct of id has more than one literal, so it
+		// ends in its group only, where the negation drops it.
+		{ use + "@use char class digit.\nstart => id ' ' id.\n"
+			"id => alpha (alpha | digit | '_')* & ~kw.\nkw => \"if\".\n",
+			"if b", "Unexpected \"if\" at 1:1 (1)" },
+		{ use + "start => id ' ' id.\nid => alpha alpha* & ~kw.\n"
+			"kw => \"if\".\n", "if b", "Unexpected \"if\" at 1:1 (1)" },
+		{ use + "@use char class digit.\nstart => id ' ' id.\n"
+			"id => alpha (alpha | digit | '_')* & ~kw.\n"
+			"kw => \"if\" | \"do\".\n", "if b",
+			"Unexpected \"if\" at 1:1 (1)" },
+		{ use + "@use char class digit.\nstart => id ' ' id.\n"
+			"id => alpha (alpha | digit | '_')* & ~kw.\n"
+			"kw => \"if\" | \"do\".\n", "do b",
+			"Unexpected \"do\" at 1:1 (1)" },
+		{ use + "start => stmt+.\nstmt => id ';' '\\n'?.\n"
+			"id => alpha alpha* & ~kw.\nkw => \"if\" | \"do\".\n",
+			"a;\nif;", "Unexpected \"if\" at 2:1 (4)" },
+		{ use + "start => id ' ' id.\nid => (alpha alpha*) & ~kw.\n"
+			"kw => \"if\".\n", "if b", "Unexpected \"if\" at 1:1 (1)" },
+		// the keyword is longer than the window of the fast replay
+		{ use + "start => id ' ' id.\nid => alpha alpha* & ~kw.\n"
+			"kw => \"while\".\n", "while b",
+			"Unexpected \"while\" at 1:1 (1)" },
+		// the negation reads past the window of the fast replay
+		{ "start => (A 'c') & ~(B 'c'+).\nA => 'a' | 'c'.\n"
+			"B => 'b' | 'c'.\n", "bcccccccccccc",
+			"Unexpected 'b' at 1:1 (1)" },
+		// B has a positive use too, but here only the negation reads it
+		{ "start => (A 'c') & ~(B 'c') | 'z' B.\nA => 'a' | 'c'.\n"
+			"B => 'b' | 'c'.\n", "bc", "Unexpected 'b' at 1:1 (1)" },
+		// alpha has a positive use too, but only kw reads the second one
+		{ "@use char class alpha.\nstart => id.\n"
+			"id => (alpha 'q' 'r') & ~kw.\nkw => alpha alpha.\n", "ab!",
+			"Unexpected 'b' at 1:2 (2)" },
+		// a long chain of the shared rule B, in its positive use and in
+		// the negation only
+		{ "start => (A 'c') & ~(B 'c') | 'z' B 'd'.\nA => 'a' | 'c'.\n"
+			"B => 'b' B | 'c'.\n", "zbbbbbbbbbbbbx",
+			"Unexpected 'x' at 1:14 (14)" },
+		{ "start => (A 'c') & ~(B 'c') | 'z' B 'd'.\nA => 'a' | 'c'.\n"
+			"B => 'b' B | 'c'.\n", "bbbbbbbbbbbbcc",
+			"Unexpected 'b' at 1:1 (1)" }
 	};
 	// With derived classes off, the __N_ items of the chart give the report.
 	for (bool derive : { true, false })
@@ -386,12 +479,36 @@ TEST_CASE("a negation names the text only where it rejects the text") {
 		g.derive_char_classes(derive);
 		cparser p(g, default_parser_options<char, char32_t>());
 		tally t;
-		check_text(p, in, {}, t);
+		check_text(p, in, {}, t, true);
 		CHECK(t.failed == 1);
 		const auto r = p.parse(in.data(), in.size(), exact_options({}));
 		const std::string basic
 			= r.parse_error.to_str(cparser::error::INFO_BASIC);
 		CHECK_MESSAGE(basic.find(want) != std::string::npos, basic);
+	}
+}
+
+// A grow hook keeps the first chart for the report, so with the GC on the
+// report reads the chart that the GC left.
+TEST_CASE("a grow hook and the GC keep the basic text when the positive "
+	"conjunct reaches the last set") {
+	nonterminals<char, char32_t> nts;
+	auto g = from_text(nts, "@use char class alpha.\nstart => id.\n"
+		"id => (alpha 'q' 'r') & ~kw.\nkw => alpha alpha.\n");
+	auto o = default_parser_options<char, char32_t>();
+	o.dynamic_grow_nts = { { g.nt("start").n(), g.nt("id").n() } };
+	o.on_dynamic_grow = [](cparser::input&, size_t, size_t, size_t) {};
+	cparser p(g, o);
+	const std::string in = "ab!";
+	for (bool gc : { false, true }) {
+		INFO(gc);
+		// the GC erases the waiter of the dead conjunct, so the root-cause
+		// text can lose its chain
+		const auto r = p.parse(in.data(), in.size(), { .enable_gc = gc });
+		const std::string basic
+			= r.parse_error.to_str(cparser::error::INFO_BASIC);
+		CHECK_MESSAGE(basic.find("Unexpected 'b' at 1:2 (2)")
+			!= std::string::npos, basic);
 	}
 }
 

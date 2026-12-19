@@ -568,6 +568,10 @@ A list option can be additionally updated by `add` and `del` commands.
   regular-longest-end       give only the longest end of a scan that the grammar proves                   flag
 ```
 
+With `gc` on, a parser with a dynamic grow hook reports a syntax error from the chart that the garbage collection left.
+In a grammar with a negated conjunct, the error can name the end of a negated conjunct and not the place where the positive conjunct failed.
+The root-cause text can also lose the chain of a failed conjunct.
+
 ### repl options
 
 ```
