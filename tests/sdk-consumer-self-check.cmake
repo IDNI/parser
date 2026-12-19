@@ -70,6 +70,14 @@ if(MODE STREQUAL "native")
 	if(CC)
 		list(APPEND _compilers "-DCMAKE_C_COMPILER=${CC}")
 	endif()
+	if(DEFINED C_COMPILER_LAUNCHER AND NOT C_COMPILER_LAUNCHER STREQUAL "")
+		list(APPEND _compilers
+			"-DCMAKE_C_COMPILER_LAUNCHER=${C_COMPILER_LAUNCHER}")
+	endif()
+	if(DEFINED CXX_COMPILER_LAUNCHER AND NOT CXX_COMPILER_LAUNCHER STREQUAL "")
+		list(APPEND _compilers
+			"-DCMAKE_CXX_COMPILER_LAUNCHER=${CXX_COMPILER_LAUNCHER}")
+	endif()
 	set(_sdk_args -DTAU_PARSER_BUILD_NET=OFF)
 	set(_targets tauparser_static)
 	set(_consumer_args ${_compilers})
@@ -101,6 +109,41 @@ run("the SDK configure" "${CMAKE_COMMAND}" -S "${SOURCE}" -B "${_build}"
 run("the SDK build" "${CMAKE_COMMAND}" --build "${_build}"
 	--target ${_targets} --parallel "${JOBS}")
 run("the SDK install" "${CMAKE_COMMAND}" --install "${_build}")
+# unordered_dense is MIT, so the SDK that compiles it in ships its notice.
+if(NOT EXISTS "${_sdk}/share/licenses/unordered_dense/LICENSE")
+	message(FATAL_ERROR "sdk-consumer: the SDK has no unordered_dense license")
+endif()
+if(NOT EXISTS "${_sdk}/share/licenses/unicode_tables/LICENSE")
+	message(FATAL_ERROR "sdk-consumer: the SDK has no unicode_tables license")
+endif()
+foreach(_name IN ITEMS unordered_dense unicode_tables)
+	if(NOT EXISTS "${_sdk}/share/doc/tauparser/${_name}/LICENSE")
+		message(FATAL_ERROR "sdk-consumer: the SDK doc folder has no ${_name} license")
+	endif()
+endforeach()
+file(STRINGS "${_sdk}/cmake/tauparserConfig.cmake" _unicode_line
+	REGEX "^set\\(_tau_parser_package_unicode_version \"[^\"]+\"\\)$")
+if(NOT _unicode_line)
+	file(STRINGS "${_sdk}/cmake/tauparserConfig.cmake" _unicode_line
+		REGEX "^set\\(TAU_PARSER_UNICODE_VERSION \"[^\"]+\"\\)$")
+	if(NOT _unicode_line)
+		message(FATAL_ERROR "sdk-consumer: tauparserConfig.cmake has no "
+			"Unicode version setting")
+	endif()
+endif()
+string(REGEX REPLACE
+	"^set\\((_tau_parser_package_unicode_version|TAU_PARSER_UNICODE_VERSION) \"([^\"]+)\"\\)$"
+	"\\2" _sdk_unicode_version "${_unicode_line}")
+if(_sdk_unicode_version STREQUAL "17.0.0")
+	set(_other_unicode_version "16.0.0")
+	set(_sdk_unicode_version_number 170000)
+elseif(_sdk_unicode_version STREQUAL "16.0.0")
+	set(_other_unicode_version "17.0.0")
+	set(_sdk_unicode_version_number 160000)
+else()
+	message(FATAL_ERROR "sdk-consumer: unsupported Unicode version "
+		"'${_sdk_unicode_version}' in the SDK package")
+endif()
 
 set(_include "${_sdk}/include/tauparser/net")
 if(NOT EXISTS "${_include}/line_transport.h")
@@ -181,6 +224,71 @@ else()
 		endif()
 	endforeach()
 	message(STATUS "sdk-consumer: the consumer link: ${_link}")
+endif()
+
+set(_unicode_macro_consumer "${WORK}/consumer-unicode-macro")
+file(MAKE_DIRECTORY "${_unicode_macro_consumer}/src")
+file(WRITE "${_unicode_macro_consumer}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.22)
+project(sdk_consumer_unicode_macro CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(tauparser CONFIG REQUIRED PATHS "${SDK}/cmake" NO_DEFAULT_PATH
+	NO_CMAKE_FIND_ROOT_PATH)
+add_executable(consumer_unicode_macro src/main.cpp)
+target_link_libraries(consumer_unicode_macro PRIVATE idni::tauparser_static)
+target_compile_definitions(consumer_unicode_macro PRIVATE
+	EXPECTED_UNICODE_VERSION=${EXPECTED_UNICODE_VERSION})
+]=])
+file(WRITE "${_unicode_macro_consumer}/src/main.cpp" [=[
+#ifndef TAU_PARSER_UNICODE_VERSION
+#error "TAU_PARSER_UNICODE_VERSION is not exported by the SDK target"
+#endif
+static_assert(TAU_PARSER_UNICODE_VERSION == EXPECTED_UNICODE_VERSION,
+	"TAU_PARSER_UNICODE_VERSION mismatch");
+int main() { return 0; }
+]=])
+run("the consumer unicode macro configure" "${CMAKE_COMMAND}"
+	-S "${_unicode_macro_consumer}" -B "${_unicode_macro_consumer}/build"
+	-G "${GENERATOR}" ${_consumer_args}
+	-DCMAKE_BUILD_TYPE=Release "-DSDK=${_sdk}"
+	"-DEXPECTED_UNICODE_VERSION=${_sdk_unicode_version_number}")
+run("the consumer unicode macro build" "${CMAKE_COMMAND}" --build
+	"${_unicode_macro_consumer}/build")
+
+set(_unicode_consumer "${WORK}/consumer-unicode")
+file(MAKE_DIRECTORY "${_unicode_consumer}/src")
+file(WRITE "${_unicode_consumer}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.22)
+project(sdk_consumer_unicode CXX)
+set(TAU_PARSER_UNICODE_VERSION "${REQ_UNICODE}")
+find_package(tauparser CONFIG REQUIRED PATHS "${SDK}/cmake" NO_DEFAULT_PATH
+	NO_CMAKE_FIND_ROOT_PATH)
+add_executable(consumer_unicode src/main.cpp)
+target_link_libraries(consumer_unicode PRIVATE idni::tauparser_static)
+]=])
+file(WRITE "${_unicode_consumer}/src/main.cpp"
+	"int main() { return 0; }\n")
+run("the unicode-matching consumer configure" "${CMAKE_COMMAND}"
+	-S "${_unicode_consumer}" -B "${_unicode_consumer}/build-same"
+	-G "${GENERATOR}" ${_consumer_args}
+	-DCMAKE_BUILD_TYPE=Release "-DSDK=${_sdk}"
+	"-DREQ_UNICODE=${_sdk_unicode_version}")
+execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_unicode_consumer}"
+	-B "${_unicode_consumer}/build-mismatch" -G "${GENERATOR}"
+	${_consumer_args} -DCMAKE_BUILD_TYPE=Release "-DSDK=${_sdk}"
+	"-DREQ_UNICODE=${_other_unicode_version}"
+	RESULT_VARIABLE _unicode_mismatch_rc
+	OUTPUT_VARIABLE _unicode_mismatch_out
+	ERROR_VARIABLE _unicode_mismatch_out)
+if(_unicode_mismatch_rc EQUAL 0)
+	message(FATAL_ERROR
+		"sdk-consumer: mismatching TAU_PARSER_UNICODE_VERSION did not fail")
+endif()
+if(NOT _unicode_mismatch_out MATCHES
+		"tauparser package Unicode version mismatch")
+	message(FATAL_ERROR "sdk-consumer: mismatch configure failed without "
+		"the Unicode version mismatch error:\n${_unicode_mismatch_out}")
 endif()
 
 file(REMOVE_RECURSE "${WORK}")

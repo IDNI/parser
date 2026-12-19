@@ -158,6 +158,16 @@ _dep_parser_wasm_producer() {
 		mkdir -p "$(dirname "$staging_prefix/$rel")" || return 1
 		cp "$build_dir/$rel" "$staging_prefix/$rel" || return 1
 	done
+	# The build writes the license file of each library in the files above.
+	if [ ! -d "$build_dir/licenses" ]; then
+		echo "dep-parser-wasm: package is missing licenses/ in '$build_dir'" >&2
+		return 1
+	fi
+	cp -R "$build_dir/licenses" "$staging_prefix/licenses" || return 1
+	# A store consumer reads share/licenses, as in every other package.
+	# licenses/ stays for the npm layout.
+	mkdir -p "$staging_prefix/share" || return 1
+	cp -R "$build_dir/licenses" "$staging_prefix/share/licenses" || return 1
 	return 0
 }
 
