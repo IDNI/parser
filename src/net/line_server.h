@@ -88,6 +88,8 @@ struct peer_info {
 	/// tcp and websocket: the address is in 127.0.0.0/8 or is ::1, also
 	/// an IPv4 loopback mapped into IPv6.
 	bool loopback = false;
+	/// The session uses TLS.
+	bool secure = false;
 };
 
 /// One connection on the server.
@@ -194,13 +196,21 @@ struct line_server_options {
 	/// refuses a new connection of that kind, as at max_sessions.
 	/// max_sessions stays the limit of all kinds together.
 	kind_values max_sessions_by_kind{};
-	/// At this count of connections with no accepted first line, and of
-	/// websocket upgrades in flight, the server refuses a new connection
-	/// with busy_message.
+	/// At this count of connections with no accepted first line,
+	/// websocket upgrades and TLS handshakes in flight, the server refuses
+	/// a new connection with busy_message.
 	size_t max_pending = 16;
 	/// Close a connection that sends no first line in this time. 0 turns
-	/// the timeout off.
+	/// the timeout off. On a secure address the time starts after the TLS
+	/// handshake.
 	size_t first_line_timeout_seconds = 30;
+	/// The PEM certificate chain of every secure address.
+	std::string tls_cert_file{};
+	/// The PEM private key of tls_cert_file.
+	std::string tls_key_file{};
+	/// Close a client that does not end the TLS handshake in this time.
+	/// 0 turns the bound off.
+	size_t tls_handshake_timeout_seconds = 30;
 	/// websocket: close a client that sends no complete upgrade request in
 	/// this time. The same time bounds the websocket close handshake when
 	/// close_timeout_seconds has no value.

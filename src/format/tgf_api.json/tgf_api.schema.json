@@ -1201,6 +1201,10 @@
 							"type": "integer",
 							"minimum": 0,
 							"maximum": 65535
+						},
+						"secure": {
+							"const": true,
+							"description": "The port serves TLS, only with serve --tls."
 						}
 					},
 					"required": [
@@ -1237,7 +1241,9 @@
 						"idle-timeout",
 						"line-too-long",
 						"dropped-buffer-lines",
-						"first-line-timeout"
+						"first-line-timeout",
+						"tls-handshake-failed",
+						"tls-handshake-timeout"
 					]
 				},
 				"session": {
@@ -1249,7 +1255,7 @@
 						"tcp",
 						"websocket"
 					],
-					"description": "Transport of the connection, only on first-line-timeout."
+					"description": "Transport of the connection, only on first-line-timeout and the TLS handshake events."
 				},
 				"exit": {
 					"type": "integer",
@@ -1264,9 +1270,25 @@
 			"required": [
 				"t",
 				"dir",
-				"event",
-				"session"
+				"event"
 			],
+			"if": {
+				"properties": {
+					"event": {
+						"not": {
+							"enum": [
+								"tls-handshake-failed",
+								"tls-handshake-timeout"
+							]
+						}
+					}
+				}
+			},
+			"then": {
+				"required": [
+					"session"
+				]
+			},
 			"additionalProperties": false
 		},
 		"debug_line": {

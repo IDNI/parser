@@ -25,3 +25,14 @@ A refused client gets its answer, and then the server ends the connection. A ref
 - At most 64 refused connections and upgrades end in this way at a time. Above that bound, the server closes a new refused connection at once.
 - The write of an HTTP answer and the message and close of a refused origin also end after 1 second at most, also when the client reads nothing.
 - A WebSocket session ends with its close handshake.
+
+## TLS
+
+- `max_pending` also counts the TLS handshakes in flight. Over the limit, the server refuses a new connection with `busy_message`. A secure connection over the limit, tcp or websocket, closes at once before its handshake, with no answer and no drain.
+- In a login wait, a secure connection also closes at once before its handshake, with no answer and no drain. The server logs `login-wait`. So a client in a login wait cannot make the server do a private key step.
+- After its last answer, a secure tcp connection sends the `close_notify`. Then the server ends its TCP output and drops the input below TLS, as in the section Refusals. The 1 second of the drain also bounds the write of the `close_notify`. Examples are a refusal, the close of a handler and the end of the input with `eof_ends_line`.
+- An HTTP answer to a secure WebSocket upgrade also sends the `close_notify`, then ends the TCP output and drains in the same way.
+- Other closes send no `close_notify`: the write timeout, the first line timeout, the idle close, a read error, a stop, and a close above the 64 places of the drain.
+- A secure WebSocket session and a refused origin over TLS end with the close handshake. Then Beast sends the `close_notify`, within the time of the close handshake. A close while output waits, or at a stop, sends no `close_notify`.
+- `tls_handshake_timeout_seconds` bounds only the TLS handshake, not the close.
+- On a secure address, `first_line_timeout_seconds` and `upgrade_timeout_seconds` start after the TLS handshake.

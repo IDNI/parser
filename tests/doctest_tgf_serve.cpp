@@ -8,6 +8,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "serve/tgf_serve_test_fixture.h"
+#include "tgf_run_capture.h"
 #include "../src/tgf/tgf_cli.h"
 #include "../src/tgf/tgf_serve.h"
 #include "format/json/json.h"
@@ -910,6 +911,76 @@ TEST_SUITE("tgf serve: options") {
 			if (e.is_string() && e.get_string() == "guard1")
 				found = true;
 		CHECK(found);
+	}
+}
+
+// A file of the TLS test fixtures.
+static std::string tls_fixture(const std::string& name) {
+	return std::string(PROJECT_SOURCE_DIR) + "/tests/net/tls/" + name;
+}
+
+TEST_SUITE("tgf serve: tls") {
+	TEST_CASE("serve --tls and connect tgfs:// --ca-file: a request and its reply") {
+		serve_fixture f(16, 16777216, "", true, "", { "--tls",
+			"--tls-cert", tls_fixture("server.pem"),
+			"--tls-key", tls_fixture("server-key.pem") });
+		child_process proc;
+		REQUIRE(proc.start(tgf_binary_path(), { "connect", "--json",
+			"tgfs://127.0.0.1:" + std::to_string(f.bound_port()),
+			"--ca-file", tls_fixture("ca.pem") }));
+		std::string line;
+		REQUIRE(proc.read_stdout_line(line, 20000));
+		CHECK(member(parse_line(line), "hello") != nullptr);
+		REQUIRE(proc.write_stdin(R"({"id":1,"cmd":"version"})"));
+		REQUIRE(proc.read_stdout_line(line, 20000));
+		const auto v = parse_line(line);
+		REQUIRE(member(v, "id") != nullptr);
+		CHECK(member(v, "id")->get_number() == 1);
+		CHECK(member(v, "status")->get_string() == "ok");
+		REQUIRE(proc.write_stdin(R"({"id":2,"cmd":"quit"})"));
+		REQUIRE(proc.read_stdout_line(line, 20000));
+		CHECK(line.find("\"quit\"") != std::string::npos);
+	}
+
+	TEST_CASE("connect tgfs:// without the CA file does not trust the server") {
+		serve_fixture f(16, 16777216, "", true, "", { "--tls",
+			"--tls-cert", tls_fixture("server.pem"),
+			"--tls-key", tls_fixture("server-key.pem") });
+		child_process proc;
+		REQUIRE(proc.start(tgf_binary_path(), { "connect", "--json",
+			"tgfs://127.0.0.1:" + std::to_string(f.bound_port()) }));
+		std::string all, line;
+		while (proc.read_stdout_line(line, 20000)) all += line + "\n";
+		while (proc.read_stderr_line(line, 5000)) all += line + "\n";
+		CHECK(all.find("The server certificate is not trusted")
+			!= std::string::npos);
+	}
+
+	TEST_CASE("--tls without a key or a certificate is an error with exit 1") {
+		auto key = capture_tgf_run({ "tgf", "serve", "--port", "0",
+			"--no-log", "--tls", "--tls-cert", tls_fixture("server.pem") });
+		CHECK(key.code == 1);
+		CHECK(key.out.find("--tls needs --tls-key") != std::string::npos);
+		auto cert = capture_tgf_run({ "tgf", "serve", "--port", "0",
+			"--no-log", "--tls", "--tls-key", tls_fixture("server-key.pem") });
+		CHECK(cert.code == 1);
+		CHECK(cert.out.find("--tls needs --tls-cert") != std::string::npos);
+		auto no_tls = capture_tgf_run({ "tgf", "serve", "--port", "0",
+			"--no-log", "--tls-cert", tls_fixture("server.pem") });
+		CHECK(no_tls.code == 1);
+		CHECK(no_tls.out.find("--tls-cert and --tls-key need --tls")
+			!= std::string::npos);
+	}
+
+	TEST_CASE("a bad certificate file stops the start with its name") {
+		const std::string bad = tls_fixture("README.md");
+		auto r = capture_tgf_run({ "tgf", "serve", "--port", "0",
+			"--no-log", "--tls", "--tls-cert", bad,
+			"--tls-key", tls_fixture("server-key.pem") });
+		CHECK(r.code == 1);
+		CHECK(r.out.find("The certificate file holds no usable certificate")
+			!= std::string::npos);
+		CHECK(r.out.find(bad) != std::string::npos);
 	}
 }
 
