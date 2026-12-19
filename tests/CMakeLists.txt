@@ -1513,6 +1513,11 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
 			ccache-base)
+	# Tool layers in the actions cache push the ccache entries out of its space.
+	add_test(NAME test_workflow_tool_cache
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
+			tool-cache)
 	# A wrong trigger leaves a branch with no test, and a wrong nightly gate
 	# packages a commit that did not pass.
 	add_test(NAME test_workflow_ci_runs
