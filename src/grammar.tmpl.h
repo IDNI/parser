@@ -136,7 +136,9 @@ template <typename C, typename T>
 auto lit<C, T>::operator<=>(const lit<C, T>& l) const {
 	if (nt() != l.nt()) return nt() <=> l.nt();
 	if (nt()) return n() == l.n() ? nts <=> l.nts : n() <=> l.n();
-	return t() <=> l.t();
+	// null holds T(0), so it sorts next to the terminal 0 and stays apart
+	if (t() != l.t()) return t() <=> l.t();
+	return l.is_null() <=> is_null();
 }
 template <typename C, typename T>
 bool lit<C, T>::operator==(const lit<C, T>& l) const {
@@ -181,8 +183,7 @@ template <typename C, typename T>
 conjs<C, T> simplify(const conjs<C, T>& c) {
 	for (lits<C, T> na : c) {
 		na.neg = !na.neg;
-		for (const lits<C, T>& a : c) if (a.neg == na.neg && a == na)
-			return {};
+		if (c.contains(na)) return {};
 	}
 	return c;
 }
@@ -199,6 +200,19 @@ conjs<C, T> operator&(const conjs<C, T>& x, const conjs<C, T>& y) {
 	const size_t base = conjs_end(x);
 	for (lits<C, T> b : y) b.ord += base, r.insert(std::move(b));
 	return simplify<C, T>(r);
+}
+// x must have no contradiction, as each result of simplify(), because only
+// the conjuncts of y are checked: a join then copies no set and checks no pair
+template <typename C, typename T>
+conjs<C, T>& operator&=(conjs<C, T>& x, const conjs<C, T>& y) {
+	if (&x == &y) return x = x & y;
+	const size_t base = conjs_end(x);
+	for (lits<C, T> b : y) b.ord += base, x.insert(std::move(b));
+	for (lits<C, T> nb : y) {
+		nb.neg = !nb.neg;
+		if (x.contains(nb)) return x.clear(), x;
+	}
+	return x;
 }
 template <typename C, typename T>
 conjs<C, T> operator+(const conjs<C, T>& x, const conjs<C, T>& y) {
@@ -247,6 +261,16 @@ disjs<C, T> operator&(const disjs<C, T>& x, const disjs<C, T>& y) {
 	for (const conjs<C, T>& c : x)
 		for (const conjs<C, T>& d : y) r.insert(c & d);
 	return simplify<C, T>(r);
+}
+// a join of single conjunctions changes the one conjunction of x in place,
+// so that conjunction has the precondition of conjs &=
+template <typename C, typename T>
+disjs<C, T>& operator&=(disjs<C, T>& x, const disjs<C, T>& y) {
+	if (&x == &y || x.size() != 1 || y.size() != 1) return x = x & y;
+	auto c = x.extract(x.begin());
+	c.value() &= *y.begin();
+	if (!c.value().empty()) x.insert(std::move(c));
+	return x;
 }
 template <typename C, typename T>
 disjs<C, T> operator+(const disjs<C, T>& x, const conjs<C, T>& y) {
@@ -346,6 +370,17 @@ prods<C, T> operator&(const prods<C, T>& x, const prods<C, T>& y) {
 	for (size_t n = 0; n != x.size() - 1; ++n) r.push_back(x[n]);
 	for (size_t n = 0; n != y.size() - 1; ++n) r.push_back(y[n]);
 	return r.emplace_back(lit<C, T>{}, top<C, T>(x) & top<C, T>(y)), r;
+}
+template <typename C, typename T>
+prods<C, T>& operator&=(prods<C, T>& x, const prods<C, T>& y) {
+	if (&x == &y) return x = x & y;
+	if (x.empty()) return x = y;
+	if (y.empty()) return x;
+	disjs<C, T> d = std::move(top<C, T>(x));
+	x.pop_back();
+	for (size_t n = 0; n != y.size() - 1; ++n) x.push_back(y[n]);
+	d &= top<C, T>(y);
+	return x.emplace_back(lit<C, T>{}, std::move(d)), x;
 }
 
 template <typename C, typename T>
@@ -832,6 +867,13 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 				idni::parser_strings::messages::dynamic_empty_value,
 				{{ idni::parser_strings::label::name,
 					to_std_string(name) }});
+	for (auto& [name, values] : opt_.dynamic)
+		if (std::erase_if(values, [](const auto& v) {
+				return !dynamic_terminals(v); }) && diag)
+			diag->error(idni::diagnostics::code::invalid_argument,
+				idni::parser_strings::messages::dynamic_invalid_utf8,
+				{{ idni::parser_strings::label::name,
+					to_std_string(name) }});
 	for (const auto& [name, values] : opt_.dynamic)
 		host_dynamic_values(nt(name), values);
 	runtime_base_ = G.size();
@@ -1016,7 +1058,8 @@ idni::diagnostics::result<void> grammar<C, T>::bind_to(
 		detail::highlights_codec{}));
 	r.merge(repo.bind("highlight-variant", opt_.highlight_variant,
 		detail::highlight_variant_codec{}));
-	r.merge(repo.bind("dynamic", opt_.dynamic, detail::dynamic_codec<C>{},
+	r.merge(repo.bind("dynamic", opt_.dynamic, detail::dynamic_codec<C>{
+			std::is_same_v<C, char> && std::is_same_v<T, char32_t> },
 		[this] { apply_dynamic_values(); }));
 	// variants binds first, so the codec of variant sees the profiles
 	r.merge(repo.bind("variants", opt_.variants,
@@ -1252,6 +1295,11 @@ idni::diagnostics::result<void> grammar<C, T>::add_dynamic(
 			idni::parser_strings::messages::dynamic_empty_value,
 			{{ idni::parser_strings::label::name,
 				to_std_string(nt_name) }});
+	for (const auto& v : values) if (!dynamic_terminals(v))
+		return r.with_error(idni::diagnostics::code::invalid_argument,
+			idni::parser_strings::messages::dynamic_invalid_utf8,
+			{{ idni::parser_strings::label::name,
+				to_std_string(nt_name) }});
 	auto l = nt(nt_name);
 	auto& idx_for_l = dynamic_idx_[l];
 	auto& kept = opt_.dynamic[nt_name];
@@ -1319,15 +1367,13 @@ void grammar<C, T>::host_dynamic_values(const lit<C, T>& l,
 			continue;
 		}
 		DBG(assert(!v.empty() && "a dynamic value is never empty");)
-		lits<C, T> a;
-		for (const C& c : v) a.emplace_back(c);
+		auto body = dynamic_terminals(v);
+		if (!body) continue;
+		auto& [a, terminals] = *body;
 		G.emplace_back(l, std::vector<lits<C, T>>{ a });
 		size_t idx = G.size() - 1;
-		terminal_string<T> terminals;
-		terminals.reserve(v.size());
-		for (const C& c : v) terminals.push_back(static_cast<T>(c));
 		dynamic_[idx] = dynamic_entry{ dynamic_entry::state::host, l, v,
-			terminals, {}, false };
+			std::move(terminals), {}, false };
 		idx_for_l[v] = idx;
 		link(idx);
 	}
@@ -1619,12 +1665,48 @@ bool grammar<C, T>::cc_lit_accepts(const lit<C, T>& l, T ch) const {
 	return false;
 }
 template <typename C, typename T>
+std::optional<std::pair<lits<C, T>, terminal_string<T>>>
+	grammar<C, T>::dynamic_terminals(const std::basic_string<C>& value)
+{
+	std::pair<lits<C, T>, terminal_string<T>> r;
+	auto& [a, terminals] = r;
+	terminals.reserve(value.size());
+	if constexpr (std::is_same_v<C, char> && std::is_same_v<T, char32_t>) {
+		const auto* s = reinterpret_cast<const utf8char*>(value.data());
+		for (size_t i = 0, n; i < value.size(); i += n) {
+			char32_t ch;
+			n = peek_codepoint(s + i, value.size() - i, ch);
+			if (n == 0 || n == static_cast<size_t>(-1))
+				return std::nullopt;
+			terminals.push_back(ch);
+		}
+		for (char32_t ch : terminals) a.emplace_back(ch);
+	} else for (const C& c : value)
+		a.emplace_back(c), terminals.push_back(static_cast<T>(c));
+	return r;
+}
+template <typename C, typename T>
 std::optional<size_t> grammar<C, T>::add_dynamic_production_from(
+	const lit<C, T>& l, const std::basic_string<C>& value,
+	idni::diagnostics::report* diag)
+{
+	auto r = try_add_dynamic_production_from(l, value);
+	if (!r.has_value()) {
+		if (diag) diag->append(std::move(r).report());
+		return std::nullopt;
+	}
+	return r->prod;
+}
+template <typename C, typename T>
+idni::diagnostics::result<typename grammar<C, T>::dynamic_add>
+	grammar<C, T>::try_add_dynamic_production_from(
 	const lit<C, T>& l, const std::basic_string<C>& value)
 {
+	using reason = typename dynamic_add::reason;
+	idni::diagnostics::result<dynamic_add> r;
 	// an empty value would make l nullable, which needs the full
 	// compute_nullables() this method skips; use add_dynamic for that.
-	if (value.empty()) return std::nullopt;
+	if (value.empty()) return r.with_value(dynamic_add{ reason::empty, {} });
 	std::pair<size_t, size_t> pc =
 		active_grow_.second != static_cast<size_t>(-1)
 			? active_grow_
@@ -1635,40 +1717,41 @@ std::optional<size_t> grammar<C, T>::add_dynamic_production_from(
 		auto& e = dynamic_[idx];
 		if (e.st == dynamic_entry::state::host ||
 			e.st == dynamic_entry::state::committed)
-			return std::nullopt; // already live and permanent enough
+			return r.with_value(dynamic_add{ reason::live, {} });
 		if (e.st == dynamic_entry::state::pending) {
 			// already pending, maybe from another parent: tag this pair
 			// too, so whichever registered parent completes first still
 			// confirms it
 			e.grown_by.insert(pc);
-			return idx;
+			return r.with_value(dynamic_add{ reason::added, idx });
 		}
 		// retired: re-link its old index instead of appending a new one
 		e.st = dynamic_entry::state::pending;
 		e.grown_by = { pc }, e.confirmed = false;
 		link(idx);
 		pending_.push_back(idx);
-		return idx;
+		return r.with_value(dynamic_add{ reason::added, idx });
 	}
-	lits<C, T> a;
-	for (const C& c : value) a.emplace_back(c);
+	auto body = dynamic_terminals(value);
+	if (!body)
+		return r.with_error(idni::diagnostics::code::invalid_argument,
+			idni::parser_strings::messages::dynamic_invalid_utf8,
+			{{ idni::parser_strings::label::name,
+				to_std_string(nts.get(l.n())) }});
+	auto& [a, terminals] = *body;
 	G.push_back(production{ l, { a } });
 	size_t idx = G.size() - 1;
-	// same conversion the production body above uses per character; kept
-	// alongside value so confirm_dynamic can match against what
-	// input::get_terminals resolves a span to, in the terminal alphabet
-	terminal_string<T> terminals;
-	terminals.reserve(value.size());
-	for (const C& c : value) terminals.push_back(static_cast<T>(c));
+	// terminals are kept alongside value so confirm_dynamic can match
+	// against what input::get_terminals resolves a span to
 	dynamic_[idx] = dynamic_entry{ dynamic_entry::state::pending, l, value,
-		terminals, { pc }, false };
+		std::move(terminals), { pc }, false };
 	idx_for_l[value] = idx;
 	link(idx);
 	pending_.push_back(idx);
 	// compute_nullables() is skipped: the new production holds a
 	// non-null terminal, so all_nulls() rejects it and l's nullability
 	// is unchanged.
-	return idx;
+	return r.with_value(dynamic_add{ reason::added, idx });
 }
 template <typename C, typename T>
 bool grammar<C, T>::commit_dynamic(dynamic_context<C>& ctx) {
@@ -1695,7 +1778,10 @@ void grammar<C, T>::rollback_dynamic() {
 	pending_.clear();
 }
 template <typename C, typename T>
-void grammar<C, T>::sync_dynamic_context(const dynamic_context<C>& ctx) {
+idni::diagnostics::result<void> grammar<C, T>::sync_dynamic_context(
+	const dynamic_context<C>& ctx)
+{
+	idni::diagnostics::result<void> r;
 	// every nonterminal dynamic_idx_ or ctx currently has an opinion about
 	std::set<size_t> nids;
 	for (const auto& [l, m] : dynamic_idx_) nids.insert(l.n());
@@ -1728,27 +1814,31 @@ void grammar<C, T>::sync_dynamic_context(const dynamic_context<C>& ctx) {
 				link(it->second);
 				continue;
 			}
-			add_committed_dynamic(l, value);
+			if (!add_committed_dynamic(l, value)) r.report().error(
+				idni::diagnostics::code::invalid_argument,
+				idni::parser_strings::messages::dynamic_invalid_utf8,
+				{{ idni::parser_strings::label::name,
+					to_std_string(nts.get(nid)) }});
 		}
 	}
+	return r;
 }
 template <typename C, typename T>
-void grammar<C, T>::add_committed_dynamic(const lit<C, T>& l,
+bool grammar<C, T>::add_committed_dynamic(const lit<C, T>& l,
 	const std::basic_string<C>& value)
 {
 	auto& idx_for_l = dynamic_idx_[l];
-	if (idx_for_l.contains(value)) return;
-	lits<C, T> a;
-	for (const C& c : value) a.emplace_back(c);
+	if (idx_for_l.contains(value)) return true;
+	auto body = dynamic_terminals(value);
+	if (!body) return false;
+	auto& [a, terminals] = *body;
 	G.emplace_back(l, std::vector<lits<C, T>>{ a });
 	size_t idx = G.size() - 1;
-	terminal_string<T> terminals;
-	terminals.reserve(value.size());
-	for (const C& c : value) terminals.push_back(static_cast<T>(c));
 	dynamic_[idx] = dynamic_entry{ dynamic_entry::state::committed,
-		l, value, terminals, {}, false };
+		l, value, std::move(terminals), {}, false };
 	idx_for_l[value] = idx;
 	link(idx);
+	return true;
 }
 template <typename C, typename T>
 typename grammar<C, T>::kept_dynamic grammar<C, T>::clear_runtime() {

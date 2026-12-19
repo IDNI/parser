@@ -1557,7 +1557,7 @@ private:
 			bool negations_only = true;
 			for (auto& c : (t || tgf_parser::concatenation)()) {
 				negations_only = negations_only && lone_negation(c);
-				r = r & concatenation(sym, c);
+				r &= concatenation(sym, c);
 			}
 			// the positive conjunct gives the span the negations check, and
 			// the start is known only at the end of the load
