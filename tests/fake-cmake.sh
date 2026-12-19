@@ -6,6 +6,9 @@
 set -u
 case "${1:-}" in
 	-S)
+		# A configure and a build log the ccache base folder of their caller.
+		printf 'configure %s\n' "${CCACHE_BASEDIR-<unset>}" \
+			>> "${TAU_FAKE_CMAKE_LOG}.ccache"
 		build="" prefix="" next=""
 		for arg in "$@"; do
 			printf '%s\n' "$arg" >> "$TAU_FAKE_CMAKE_LOG"
@@ -17,7 +20,10 @@ case "${1:-}" in
 		done
 		mkdir -p "$build" && printf '%s' "$prefix" > "$build/install-prefix"
 		;;
-	--build) ;;
+	--build)
+		printf 'build %s\n' "${CCACHE_BASEDIR-<unset>}" \
+			>> "${TAU_FAKE_CMAKE_LOG}.ccache"
+		;;
 	--install)
 		prefix="$(cat "$2/install-prefix")" || exit 1
 		mkdir -p "$prefix/cmake" && printf 'fake\n' > "$prefix/cmake/fake.txt"

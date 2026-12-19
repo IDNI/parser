@@ -61,6 +61,8 @@ unset(ENV{TAU_STORE_REMOTE})
 set(ENV{TAU_PARSER_COMMIT} 0123456789abcdef0123456789abcdef01234567)
 set(ENV{CMAKE} "${PARSER_SOURCE}/tests/fake-cmake.sh")
 set(ENV{TAU_FAKE_CMAKE_REAL} "${CMAKE_COMMAND}")
+# The CI test jobs set a ccache base folder for the outer build.
+set(ENV{CCACHE_BASEDIR} "${OUT}/outer-base")
 function(probe name lto lto_fat)
 	set(ENV{TAU_FAKE_CMAKE_LOG} "${OUT}/${name}.args")
 	tau_deps_resolve_parser_sdk(_sdk
@@ -71,9 +73,15 @@ function(probe name lto lto_fat)
 	get_filename_component(_entry "${_sdk}" DIRECTORY)
 	file(READ "${_entry}/manifest.json" _manifest)
 	file(WRITE "${OUT}/${name}" "${_manifest}")
+	file(WRITE "${OUT}/${name}.entry" "${_entry}")
 endfunction()
 probe(unicode16 OFF ON)
 probe(lto_thin ON OFF)
+set(ENV{TAU_FAKE_CMAKE_LOG} "${OUT}/tgf.args")
+tau_deps_producer_script(_script "${PARSER_STUB_ROOT}" parser-sdk)
+tau_deps_ensure_prefix(tgf "${_script}" _tgf -DTAU_PARSER_PACKAGE=tgf)
+get_filename_component(_entry "${_tgf}" DIRECTORY)
+file(WRITE "${OUT}/tgf.entry" "${_entry}")
 ]=])
 
 # One configure runs both resolves, so the compiler detection runs once.
@@ -132,6 +140,18 @@ if(lto_thin_args MATCHES "-ffat-lto-objects")
 	message(FATAL_ERROR "tau-deps parser-sdk: the producer configure got "
 		"-ffat-lto-objects, expected no fat LTO flag")
 endif()
+
+# C4: the tgf producer compiles with its staging folder as the ccache base
+# folder. The SDK producer gets no base folder, because it changes the package.
+# The base folder of the outer build reaches none of them.
+file(READ "${WORK}/resolve/tgf.entry" _entry)
+file(STRINGS "${WORK}/resolve/tgf.args.ccache" _bases)
+expect("the ccache base folders of the tgf configure and build"
+	"${_bases}"
+	"configure ${_entry}.staging-claimed;build ${_entry}.staging-claimed")
+file(STRINGS "${WORK}/resolve/unicode16.args.ccache" _bases)
+expect("the ccache base folders of the SDK configure and build"
+	"${_bases}" "configure ;build ")
 
 # C2: the parser configure with the Unicode version of the producer exports
 # the macro to a consumer of the SDK. It builds no target.
