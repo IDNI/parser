@@ -29,14 +29,14 @@ for s:type in keys(s:groups)
 endfor
 unlet s:type
 
-" The state of each buffer: the newest change, its timer, its job, and
-" whether a message was shown.
+" The state of each buffer: the newest change, its timer, its job, whether a
+" message was shown, and the last warning about the text.
 let s:state = {}
 
 function! s:get(buf) abort
 	if !has_key(s:state, a:buf)
 		let s:state[a:buf] = {'gen': 0, 'timer': -1, 'job': v:null,
-			\ 'warned': 0}
+			\ 'warned': 0, 'text_warning': ''}
 	endif
 	return s:state[a:buf]
 endfunction
@@ -50,6 +50,19 @@ function! s:warn_once(buf, msg) abort
 	echohl WarningMsg
 	echomsg 'tgf_highlight: ' .. a:msg
 	echohl None
+endfunction
+
+" Shows the first line of stderr only when it changes, so a run per key does
+" not repeat it.
+function! s:warn_text(buf, err) abort
+	let st = s:get(a:buf)
+	let line = get(filter(copy(a:err), 'v:val =~ ''\S'''), 0, '')
+	if !empty(line) && line !=# st.text_warning
+		echohl WarningMsg
+		echomsg 'tgf_highlight: ' .. line
+		echohl None
+	endif
+	let st.text_warning = line
 endfunction
 
 " The command of the map entry for the extension of @buf, or []. The words
@@ -130,7 +143,7 @@ function! s:run(buf, gen) abort
 		call job_stop(st.job)
 	endif
 	" the job reads the lines of the buffer, also when it is not saved
-	let run = {'buf': a:buf, 'gen': a:gen, 'out': [], 'err': [],
+	let run = {'buf': a:buf, 'gen': a:gen, 'st': st, 'out': [], 'err': [],
 		\ 'exit': v:null, 'closed': 0}
 	let st.job = job_start(cmd + ['-i', '-'], {
 		\ 'in_io': 'buffer', 'in_buf': a:buf,
@@ -162,7 +175,8 @@ function! s:finish(run) abort
 		return
 	endif
 	let buf = a:run.buf
-	if !has_key(s:state, buf) || s:state[buf].gen != a:run.gen
+	" an unload drops the state, and a reload starts a new one at gen 1
+	if get(s:state, buf, v:null) isnot a:run.st || a:run.st.gen != a:run.gen
 		return
 	endif
 	if a:run.exit != 0
@@ -171,6 +185,7 @@ function! s:finish(run) abort
 			\ .. (empty(why) ? '' : ': ' .. why))
 		return
 	endif
+	call s:warn_text(buf, a:run.err)
 	call s:paint(buf, a:run.out)
 endfunction
 

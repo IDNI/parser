@@ -158,6 +158,151 @@ if (compiled['tgf-test']) {
 
 for (const { hl } of Object.values(compiled)) hl.delete();
 
+// The type of each token of src, as "text:type" words.
+function tokenWords(hl, src) {
+	const types = [];
+	const legend = HL.get_token_types();
+	for (let i = 0; i < legend.size(); i++) types.push(legend.get(i));
+	const raw = hl.get_tokens(src);
+	const out = [];
+	let line = 0, col = 0;
+	const lines = src.split('\n');
+	for (let i = 0; i < raw.size(); i += 5) {
+		const dl = raw.get(i), dc = raw.get(i + 1);
+		if (dl === 0) col += dc; else { line += dl; col = dc; }
+		out.push(lines[line].substr(col, raw.get(i + 2)) + ':'
+			+ types[raw.get(i + 3)]);
+	}
+	raw.delete();
+	return out.join(' ');
+}
+
+// --- test: set_option gives the grammar options of the tgf tool ---
+console.log('\n--- set_option ---');
+{
+	const hl = new HL.syntax_highlighting(
+		'@dynamic tn defaults v.\n@highlight keyword : tn; comment : word.\n'
+		+ 'start => tn.\nother => word.\nword => "b".\n');
+	check('the grammar compiles', hl.good());
+	check('w is no keyword before --dynamic', tokenWords(hl, 'w') !== 'w:keyword');
+	check('set_option dynamic gives ""', hl.set_option('dynamic', 'tn=v,tn=w') === '');
+	check('w is a keyword after --dynamic', tokenWords(hl, 'w') === 'w:keyword');
+	check('set_option start gives ""', hl.set_option('start', 'other') === '');
+	check('b is a comment after -s other', tokenWords(hl, 'b') === 'b:comment');
+	const why = hl.set_option('no-such-option', 'x');
+	check('an unknown option gives its report: ' + why.trim(), why !== '');
+	hl.delete();
+}
+
+// --- test: the head of a text selects the variant of the tokens ---
+console.log('\n--- highlight variant ---');
+{
+	const hl = new HL.syntax_highlighting(
+		'@use char class alpha, alnum, space, any.\n'
+		+ '@variants v1: g1; v2: g2.\n@variant v1.\n'
+		+ '@highlight keyword: word_a; string: word_b.\n'
+		+ '@highlight variant: head, directive > (key > "variant") % (value).\n'
+		+ 'start => _ [ directive _ ] item (_ item)* _.\n'
+		+ "head => _ [ directive ] [ rest ].\nrest => any+ & ~('@' any*).\n"
+		+ "directive => '@' key ' ' value '.'.\n"
+		+ 'key => "variant" | "other".\nvalue => alnum+.\n'
+		+ 'item[g1] => word_a.\nitem[g2] => word_b.\n'
+		+ 'word_a => alpha+.\nword_b => alpha+.\n_ => space*.\n');
+	check('the grammar compiles', hl.good());
+	check('abc is a keyword with no head', tokenWords(hl, 'abc') === 'abc:keyword');
+	check('no text diagnostics with no head', hl.text_diagnostics() === '');
+	check('@variant v2 makes abc a string',
+		tokenWords(hl, '@variant v2.\nabc').endsWith('abc:string'));
+	check('@variant v9 keeps abc a keyword',
+		tokenWords(hl, '@variant v9.\nabc').endsWith('abc:keyword'));
+	const why = hl.text_diagnostics();
+	check('@variant v9 gives a text diagnostic: ' + why.trim(),
+		why.includes('v9'));
+	check('the next text clears the text diagnostics',
+		tokenWords(hl, 'abc') === 'abc:keyword' && hl.text_diagnostics() === '');
+	check('the grammar diagnostics stay', !hl.diagnostics().includes('v9'));
+	hl.delete();
+}
+
+// --- test: the setting tgf.extraGrammars ---
+console.log('\n--- tgf.extraGrammars ---');
+const EXTRA_JS = EXT_ROOT + '/out/extra_grammars.js';
+if (existsSync(EXTRA_JS)) {
+	const { parseExtraGrammars, entryForFile, compileExtraGrammar }
+		= require(EXTRA_JS);
+	const r = parseExtraGrammars([
+		{ language: 'tau', extensions: ['.tau'], grammar: 'parser/tau.tgf',
+			start: 'spec_multiline',
+			dynamic: ['type_name=tau', 'type_name=bv'],
+			options: { 'highlight-auto': 'true' } },
+		{ language: 'x', extensions: ['tau'], grammar: '/g.tgf' },
+		{ language: 'y', extensions: ['.y'] },
+	], '/ws');
+	check('one entry is complete', r.entries.length === 1);
+	check('two entries give a message each', r.errors.length === 2);
+	const e = r.entries[0];
+	check('a relative grammar starts at the workspace folder',
+		e && e.grammar === '/ws/parser/tau.tgf');
+	check('the options keep the order start, dynamic, options',
+		e && JSON.stringify(e.options) === JSON.stringify([
+			['start', 'spec_multiline'],
+			['dynamic', 'type_name=tau,type_name=bv'],
+			['highlight-auto', 'true']]));
+	check('${workspaceFolder} is the workspace folder',
+		parseExtraGrammars([{ language: 'a', extensions: ['.a'],
+			grammar: '${workspaceFolder}/a.tgf' }], '/ws')
+			.entries[0].grammar === '/ws/a.tgf');
+	check('a relative grammar with no folder gives a message',
+		parseExtraGrammars([{ language: 'a', extensions: ['.a'],
+			grammar: 'a.tgf' }], undefined).errors.length === 1);
+	const pick = entryForFile([{ id: 1, extensions: ['.test'] },
+		{ id: 2, extensions: ['.tgf.test'] }], '/x/a.tgf.test');
+	check('the longest extension wins', pick && pick.id === 2);
+	check('a file of no extension has no entry',
+		entryForFile([{ extensions: ['.tau'] }], '/x/a.txt') === undefined);
+
+	// Use the reload path so the test also checks option setup.
+	const files = {
+		'/g/dyn.tgf': '@dynamic tn defaults v.\n@highlight keyword : tn.\n'
+			+ 'start => tn.\n',
+		'/g/bad.tgf': 'start => .',
+	};
+	const read = (f) => {
+		if (!(f in files)) throw new Error('ENOENT ' + f);
+		return files[f];
+	};
+	const entry = (grammar, options) =>
+		({ language: 'd', extensions: ['.d'], grammar, options });
+	const ok = compileExtraGrammar(HL,
+		entry('/g/dyn.tgf', [['dynamic', 'tn=w']]), read);
+	check('a grammar with its options compiles', 'hl' in ok);
+	if ('hl' in ok) {
+		check('the option applies: w is a keyword',
+			tokenWords(ok.hl, 'w') === 'w:keyword');
+		ok.hl.delete();
+	}
+	files['/g/dyn.tgf'] = '@dynamic tn defaults v.\n@highlight comment : tn.\n'
+		+ 'start => tn.\n';
+	const again = compileExtraGrammar(HL,
+		entry('/g/dyn.tgf', [['dynamic', 'tn=w']]), read);
+	check('a changed file gives the new types: w is a comment',
+		'hl' in again && tokenWords(again.hl, 'w') === 'w:comment');
+	if ('hl' in again) again.hl.delete();
+	const missing = compileExtraGrammar(HL, entry('/g/no.tgf', []), read);
+	check('a missing file gives "cannot read": ' + missing.error,
+		(missing.error ?? '').startsWith('cannot read the grammar'));
+	const bad = compileExtraGrammar(HL, entry('/g/bad.tgf', []), read);
+	check('a bad grammar gives "FAILED to compile"',
+		(bad.error ?? '').startsWith('FAILED to compile'));
+	const opt = compileExtraGrammar(HL,
+		entry('/g/dyn.tgf', [['start', 'nosuch']]), read);
+	check('a bad option gives its name: ' + (opt.error ?? '').trim(),
+		(opt.error ?? '').startsWith('option start nosuch'));
+} else {
+	console.log(`  FAIL: ${EXTRA_JS} is missing, compile the extension`);
+	failed++;
+}
+
 // --- result ---
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

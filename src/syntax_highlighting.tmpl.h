@@ -523,12 +523,13 @@ inline basic_syntax_highlighting<T>::basic_syntax_highlighting(
 	if (!gr.has_value()) return;
 	own_g_ = std::make_unique<grammar<char, T>>(std::move(gr).value());
 	own_g_->negation_cycles().print(ss);
-	diagnostics_ = ss.str();
+	diagnostics_ = grammar_diagnostics_ = ss.str();
 	own_p_ = std::make_unique<parser_type>(*own_g_,
 		default_parser_options<char, T>());
 	p_ = own_p_.get();
 	nts_ = own_nts_.get();
 	setup(heuristics);
+	read_head();
 }
 
 template <typename T>
@@ -537,12 +538,111 @@ inline basic_syntax_highlighting<T>::basic_syntax_highlighting(
 	: p_(&p), nts_(&p.get_grammar().get_nts())
 {
 	setup(heuristics);
+	read_head();
+}
+
+template <typename T>
+inline diagnostics::result<void> basic_syntax_highlighting<T>::set_option(
+	std::string_view name, std::string_view text)
+{
+	diagnostics::result<void> r;
+	if (!own_g_) return r.with_error(diagnostics::code::unsupported_operation,
+		parser_strings::messages::highlight_option_needs_own_grammar);
+	// the options bind the values of the grammar, not of the last text
+	use_variant(default_variant_);
+	if (!own_opts_) {
+		auto opts = std::make_unique<options_repository>();
+		{
+			options_scope scope(*opts);
+			if (!r.merge_ok(own_g_->bind_options())) return r;
+		}
+		own_opts_ = std::move(opts);
+	}
+	if (!r.merge_ok(own_opts_->set_text(name, text))) return r;
+	own_p_ = std::make_unique<parser_type>(*own_g_,
+		default_parser_options<char, T>());
+	p_ = own_p_.get();
+	classifier_ = classifier_type{};
+	diagnostics_ = grammar_diagnostics_;
+	setup(heuristics_arg_);
+	read_head();
+	return r;
+}
+
+template <typename T>
+inline void basic_syntax_highlighting<T>::read_head() {
+	namespace ps = parser_strings;
+	const grammar<char, T>& g = p_->get_grammar();
+	default_variant_ = g.opt().variant;
+	head_start_ = SIZE_MAX;
+	head_matcher_.reset();
+	const auto& [rule, pattern] = g.opt().highlight_variant;
+	if (rule.empty()) return;
+	diagnostics::report rep;
+	// a name in the table can be only a reference, with no production
+	const std::optional<size_t> id = nts_->find(rule);
+	bool defined = false;
+	for (size_t i = 0; id && !defined && i != g.size(); ++i)
+		defined = g(i).nt() && g(i).n() == *id;
+	if (!defined) rep.warning(ps::messages::unknown_highlight_variant_rule,
+		{ { ps::label::name, rule } });
+	else if (auto m = treemr::matcher_for<char, T>(*nts_, pattern);
+		!m.has_value())
+			rep.append(std::move(m.report()));
+	else {
+		head_start_ = *id;
+		head_matcher_.emplace(std::move(m).value());
+	}
+	std::ostringstream ss;
+	rep.print(ss);
+	diagnostics_ += ss.str();
+}
+
+template <typename T>
+inline std::optional<std::string> basic_syntax_highlighting<T>::head_variant(
+	const std::string& src, const std::optional<utf8_offsets>& offsets)
+{
+	using tree = typename parser_type::tree;
+	if (!head_matcher_) return std::nullopt;
+	typename parser_type::parse_options po;
+	po.start = head_start_;
+	po.report_syntax_error = false;
+	auto r = p_->parse(src.c_str(), src.size(), po);
+	if (!r.found) return std::nullopt;
+	tref head = r.get_shaped_tree2(highlight_shaping_);
+	treemr::match_result m;
+	if (!head || !head_matcher_->search(head, m) || m.captures.empty())
+		return std::nullopt;
+	const trefs nodes = m.template capture_nodes<pnode_type<char, T>>(
+		m.captures.size());
+	if (nodes.empty()) return std::nullopt;
+	const size_t s = byte_of(offsets, src,
+		tree::get(nodes.front()).value.second[0]);
+	const size_t e = byte_of(offsets, src,
+		tree::get(nodes.back()).value.second[1]);
+	if (s >= e) return std::nullopt;
+	return src.substr(s, e - s);
+}
+
+template <typename T>
+inline void basic_syntax_highlighting<T>::use_variant(const std::string& name)
+{
+	grammar<char, T>& g = p_->get_grammar();
+	if (name.empty()) return;
+	const size_t before = g.changes();
+	if (g.set_variant(name).has_error() || g.changes() == before) return;
+	// the classifier reads the enabled productions, and its diagnostics
+	// are the ones of the build of the highlighter
+	std::string kept = std::move(diagnostics_);
+	setup(heuristics_arg_);
+	diagnostics_ = std::move(kept);
 }
 
 template <typename T>
 inline void basic_syntax_highlighting<T>::setup(
 	std::optional<bool> heuristics)
 {
+	heuristics_arg_ = heuristics;
 	const grammar<char, T>& g = p_->get_grammar();
 	heuristics_ = heuristics.has_value()
 		? *heuristics : g.opt().highlight_heuristics;
@@ -884,11 +984,27 @@ inline void basic_syntax_highlighting<T>::fallback_runs(
 
 template <typename T>
 inline std::vector<highlight_token> basic_syntax_highlighting<T>::collect(
-	const std::string& src)
+	const std::string& src, diagnostics::report* rep)
 {
+	namespace ps = parser_strings;
 	std::vector<run> runs;
 	std::optional<utf8_offsets> offsets;
 	if constexpr (!std::is_same_v<T, char>) offsets.emplace(src);
+	std::optional<std::string> head = head_variant(src, offsets);
+	if (head && !p_->get_grammar().opt().variants.contains(*head)) {
+		diagnostics::report warnings;
+		warnings.warning(ps::messages::unknown_variant,
+			{ { ps::label::name, *head } });
+		// a print marks its nodes, so the copy goes to rep before it
+		if (rep) rep->append(warnings);
+		std::ostringstream ss;
+		// an editor panel shows no terminal colors
+		warnings.print(ss, term::colors(false));
+		text_diagnostics_ = ss.str();
+		head.reset();
+	}
+	// a grammar with no head rule keeps the variant that its host selects
+	if (head_matcher_) use_variant(head ? *head : default_variant_);
 	auto tree_runs = [&](typename parser_type::result& r) {
 		tref tree = r.get_shaped_tree2(highlight_shaping_);
 		std::unordered_map<tref, uint32_t> overrides;
@@ -923,17 +1039,20 @@ inline diagnostics::result<std::vector<highlight_token>>
 	basic_syntax_highlighting<T>::byte_tokens(const std::string& src)
 {
 	diagnostics::result<std::vector<highlight_token>> r;
+	text_diagnostics_.clear();
 	if (!good_) return r.with_error(diagnostics::code::no_grammar);
 	if (src.empty()) return r.with_value(std::vector<highlight_token>{});
-	return r.with_value(collect(src));
+	auto tokens = collect(src, &r.report());
+	return r.with_value(std::move(tokens));
 }
 
 template <typename T>
 inline std::vector<uint32_t> basic_syntax_highlighting<T>::get_tokens(
 	const std::string& src)
 {
+	text_diagnostics_.clear();
 	if (!good_ || src.empty()) return {};
-	const std::vector<highlight_token> tokens = collect(src);
+	const std::vector<highlight_token> tokens = collect(src, nullptr);
 
 	// Delta-encode into the VS Code wire format, with UTF-16 columns.
 	const std::vector<size_t> line_offsets = line_starts(
