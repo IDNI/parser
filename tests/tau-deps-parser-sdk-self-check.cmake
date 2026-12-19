@@ -67,6 +67,13 @@ foreach(_lang IN ITEMS C CXX)
 	file(WRITE "${OUT}/main-${_lang}-flags"
 		"${CMAKE_${_lang}_FLAGS} ${CMAKE_${_lang}_FLAGS_RELEASE}")
 endforeach()
+if(PROBE_LEAK)
+	set(ENV{TAU_FAKE_CMAKE_LOG} "${OUT}/leak.args")
+	set(ENV{TAU_FAKE_CMAKE_LEAK_SOURCE} 1)
+	tau_deps_producer_script(_script "${PARSER_STUB_ROOT}" parser-sdk)
+	tau_deps_ensure_prefix(tgf "${_script}" _tgf -DTAU_PARSER_PACKAGE=tgf)
+	return()
+endif()
 function(probe name lto lto_fat)
 	set(ENV{TAU_FAKE_CMAKE_LOG} "${OUT}/${name}.args")
 	tau_deps_resolve_parser_sdk(_sdk
@@ -156,6 +163,26 @@ expect("the ccache base folders of the tgf configure and build"
 file(STRINGS "${WORK}/resolve/unicode16.args.ccache" _bases)
 expect("the ccache base folders of the SDK configure and build"
 	"${_bases}" "configure ;build ")
+
+# C7: the tgf producer refuses a package that holds the parser source folder.
+# The leak probe uses its own store, so its producer runs.
+execute_process(
+	COMMAND "${CMAKE_COMMAND}" -S "${WORK}/probe" -B "${WORK}/leak-build"
+	-G "${GENERATOR}" ${_compilers}
+	"-DTAU_SHARED_PREFIX=${WORK}/tau leak"
+	"-DTAU_BUILD_JOBS=${JOBS}"
+	"-DPARSER_SOURCE=${SOURCE}"
+	"-DPARSER_STUB_ROOT=${_stub}"
+	"-DOUT=${WORK}/resolve"
+	-DPROBE_LEAK=ON
+	RESULT_VARIABLE _rc
+	OUTPUT_VARIABLE _out
+	ERROR_VARIABLE _out)
+if(_rc EQUAL 0 OR NOT _out MATCHES
+		"the tgf package holds the parser source folder")
+	message(FATAL_ERROR "tau-deps parser-sdk: the tgf producer took a package "
+		"with the parser source folder (${_rc}):\n${_out}")
+endif()
 
 # C6: the store path has a space, and each path map of the producer stays one
 # argument. cl and clang-cl get no path map.
