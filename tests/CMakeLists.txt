@@ -1149,6 +1149,7 @@ add_test(NAME tau_store_local
 		"${CMAKE_CURRENT_SOURCE_DIR}/tau-store-self-check.cmake"
 		"${PROJECT_SOURCE_DIR}/cmake/tau-store.cmake"
 		"${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(tau_store_local PROPERTIES COST 65)
 
 # Who decides TAU_PARSER_BUILD_SERVE over a series of configures of a fixture
 # project: the rules, or a value the user gave.
@@ -1401,6 +1402,7 @@ if(TAU_TEST_BASH)
 	add_test(NAME tau_store_remote
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/store-remote-self-check.sh")
+	set_tests_properties(tau_store_remote PROPERTIES COST 49)
 	# A header-only package keeps its store id over tool versions, and a
 	# compiled package does not.
 	add_test(NAME tau_store_identity

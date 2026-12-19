@@ -89,6 +89,9 @@ endif()
 target_compile_definitions(doctest_line_tls PRIVATE
 	LINE_TLS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tls")
 set_tests_properties(doctest_line_tls PROPERTIES TIMEOUT 120)
+# COST: the seconds on the slowest CI runner, as in tests/CMakeLists.txt.
+set_tests_properties(doctest_line_tls PROPERTIES COST 51)
+set_tests_properties(doctest_line_server PROPERTIES COST 56)
 
 add_executable(line_tls_peer line_tls_peer.cpp)
 tauparser_setup(line_tls_peer PRIVATE tauparser_net)
