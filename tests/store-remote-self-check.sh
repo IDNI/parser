@@ -206,6 +206,14 @@ case "$remote_out" in
 	*) fail "the remote prefix is not store-based: $remote_out (shared prefix: $TAU_SHARED_PREFIX)" ;;
 esac
 grep -q "^pull " "$ORAS_LOG" || fail_remote "a remote hit never called oras pull"
+# The hit takes the prefix that the import verified, in the form of a lookup.
+remote_lookup="$(cmake -P "$PARSER_ROOT/cmake/tau-store.cmake" lookup \
+	"$TAU_SHARED_PREFIX" demo "$ID" | sed -n '2p')"
+[ "$remote_out" = "$remote_lookup" ] \
+	|| fail "the remote prefix '$remote_out' differs from the lookup '$remote_lookup'"
+for f in "$TAU_SHARED_PREFIX"/store/demo/*.pulled-*; do
+	if [ -e "$f" ]; then fail "a remote hit left its prefix file: $f"; fi
+done
 
 # ── 3. a remote miss builds: the producer is called ─────────────────────
 unset FAKE_ORAS_PULL_SRC
