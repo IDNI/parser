@@ -141,7 +141,8 @@ _dep_parser_producer() {
 	# map, so they rely on the install-time rewrite below instead.
 	prefix_map=""
 	if ! dep_compiler_takes_msvc_options "$DEP_PARSER_CXX"; then
-		prefix_map="-ffile-prefix-map=${build}=parser-build -ffile-prefix-map=${work}=parser-src -ffile-prefix-map=${PARSER_SOURCE}=parser-src -ffile-prefix-map=${staging_prefix}=staging -ffile-prefix-map=${staging}=staging"
+		# CMAKE_CXX_FLAGS is a command line: a path with a space needs quotes.
+		prefix_map="\"-ffile-prefix-map=${build}=parser-build\" \"-ffile-prefix-map=${work}=parser-src\" \"-ffile-prefix-map=${PARSER_SOURCE}=parser-src\" \"-ffile-prefix-map=${staging_prefix}=staging\" \"-ffile-prefix-map=${staging}=staging\""
 	fi
 	# The staging folder name holds the id. Relative to it, the compile commands
 	# of each id are equal, so the compiler cache hits after a new commit. The

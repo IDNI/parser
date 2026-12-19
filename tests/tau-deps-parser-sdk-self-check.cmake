@@ -94,7 +94,7 @@ file(MAKE_DIRECTORY "${WORK}/resolve")
 run("the resolve probe"
 	"${CMAKE_COMMAND}" -S "${WORK}/probe" -B "${_probe_build}"
 	-G "${GENERATOR}" ${_compilers}
-	"-DTAU_SHARED_PREFIX=${WORK}/tau-store"
+	"-DTAU_SHARED_PREFIX=${WORK}/tau store"
 	"-DTAU_BUILD_JOBS=${JOBS}"
 	"-DPARSER_SOURCE=${SOURCE}"
 	"-DPARSER_STUB_ROOT=${_stub}"
@@ -156,6 +156,24 @@ expect("the ccache base folders of the tgf configure and build"
 file(STRINGS "${WORK}/resolve/unicode16.args.ccache" _bases)
 expect("the ccache base folders of the SDK configure and build"
 	"${_bases}" "configure ;build ")
+
+# C6: the store path has a space, and each path map of the producer stays one
+# argument. cl and clang-cl get no path map.
+set(_flags "")
+foreach(_arg IN LISTS unicode16_args)
+	if(_arg MATCHES "^-DCMAKE_CXX_FLAGS=(.*)$")
+		set(_flags "${CMAKE_MATCH_1}")
+	endif()
+endforeach()
+separate_arguments(_flags NATIVE_COMMAND "${_flags}")
+foreach(_flag IN LISTS _flags)
+	if(NOT _flag MATCHES "^[-/]"
+			OR (_flag MATCHES "^-ffile-prefix-map="
+			AND NOT _flag MATCHES "=(parser-build|parser-src|staging)$"))
+		message(FATAL_ERROR "tau-deps parser-sdk: the producer flag "
+			"'${_flag}' is a part of a path map; all flags: '${_flags}'")
+	endif()
+endforeach()
 
 # C5: the producer compiles with the release flags of the outer build, each
 # one time, so that its objects can be the objects of the outer build. A
