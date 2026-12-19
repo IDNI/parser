@@ -14,20 +14,19 @@
 
 namespace idni::format::ast_json {
 
-/// The AST JSON object of one parser tree node. A nonterminal carries its
-/// number as id. A terminal leaf carries "" as its symbol and its
-/// characters as text. Null children are skipped. The walk uses no
-/// recursion, so a deep parse tree converts. @p tree_t is the parser's
-/// tree type.
+/// The JSON objects of the parser subtrees that node_to_tree converted.
 template <typename tree_t>
-tref node_to_tree(tref n) {
+using node_tree_map = subtree_unordered_map<
+	std::remove_cvref_t<decltype(tree_t::get(tref{}).value)>, tref>;
+
+/// node_to_tree with the JSON objects of @p m. A subtree that @p m holds
+/// is not visited again, so many calls with one map visit a node once.
+template <typename tree_t>
+tref node_to_tree(tref n, node_tree_map<tree_t>& m) {
 	using jt = json::tree;
-	using pnode_t = std::remove_cvref_t<decltype(tree_t::get(n).value)>;
-	// equal parser subtrees are visited once and share one JSON object
-	subtree_unordered_map<pnode_t, tref> m;
-	auto is_kept = [](tref c, tref parent = nullptr) {
-		return parent == nullptr
-			|| !tree_t::get(c).value.first.is_null();
+	auto is_kept = [&m](tref c, tref parent = nullptr) {
+		return !m.contains(c) && (parent == nullptr
+			|| !tree_t::get(c).value.first.is_null());
 	};
 	auto build = [&m](tref p) {
 		const auto& t = tree_t::get(p);
@@ -52,8 +51,19 @@ tref node_to_tree(tref n) {
 		}
 		m.emplace(p, jt::build_object(f));
 	};
+	using pnode_t = std::remove_cvref_t<decltype(tree_t::get(n).value)>;
 	post_order<pnode_t>(n).search_unique(build, is_kept);
 	return m.find(n)->second;
+}
+
+/// The AST JSON object of a parser tree node: a nonterminal with its id, a
+/// terminal leaf with "" as symbol and its text. Null children are skipped.
+/// The walk uses no recursion, so a deep parse tree converts.
+template <typename tree_t>
+tref node_to_tree(tref n) {
+	// equal parser subtrees are visited once and share one JSON object
+	node_tree_map<tree_t> m;
+	return node_to_tree<tree_t>(n, m);
 }
 
 /// The AST JSON document of a parser tree. @p start is the start symbol

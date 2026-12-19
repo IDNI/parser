@@ -367,15 +367,22 @@ typename forest<NodeT>::graph forest<NodeT>::extract_first_graph(
 {
 	graph gs;
 	std::unordered_set<edge> de;
-	de.reserve(this->g.size()); // reserve some space for edges
 	gs.root = root;
+	// A node gets its id and one id for each of its packs when the walk
+	// reaches it, so a call reads only the subgraph of the root.
 	std::unordered_map<node, size_t, node> ndmap;
-	ndmap.reserve(this->g.size());
-	size_t id = 0;
-	for (auto& it : this->g) {
-		ndmap[it.first] = id++;
-		id += it.second.size(); // ambig node ids;
-	}
+	size_t next_id = 0;
+	MC(last_first_graph_steps = 0;)
+	auto id_of = [&](const node& n) {
+		auto [it, added] = ndmap.try_emplace(n, next_id);
+		if (added) {
+			MC(++last_first_graph_steps;)
+			auto git = this->g.find(n);
+			next_id += 1 + (git == this->g.end()
+				? 0 : git->second.size());
+		}
+		return it->second;
+	};
 	nodes todo;
 	todo.push_back(root);
 	while (todo.size()) {
@@ -384,7 +391,7 @@ typename forest<NodeT>::graph forest<NodeT>::extract_first_graph(
 		auto cit = this->g.find(crt);
 		if(cit == this->g.end() || !cit->second.size()) continue;
 		auto &packs = cit->second;
-		size_t rid = ndmap[crt], ambpid = SIZE_MAX; // first ++ambpid gives 0
+		size_t rid = id_of(crt), ambpid = SIZE_MAX; // first ++ambpid gives 0
 		for(auto& nextp : packs) {
 			ambpid++;
 			if( de.insert({rid, rid + ambpid + 1}).second) {
@@ -394,7 +401,7 @@ typename forest<NodeT>::graph forest<NodeT>::extract_first_graph(
 				else gs[crt].insert(nextp);
 				for (auto& nd: nextp) {
 					if(nd->first.nt() && de.insert({rid + ambpid + 1,
-						ndmap[nd]}).second)
+						id_of(nd)}).second)
 							todo.push_back(nd);
 				}
 				break;  // first graph needed only, so break out

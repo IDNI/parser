@@ -273,6 +273,13 @@ tref parser<C, T>::result::get_bintree(const pnode& n) {
 		return hit;
 	}
 	if (!f) return nullptr;
+	return get_forest_bintree(n, grammar_transformation_nts());
+}
+
+template <typename C, typename T>
+tref parser<C, T>::result::get_forest_bintree(const pnode& n,
+	const std::set<size_t>& inline_nts)
+{
 	htref t;
 	auto _rb = diag_report
 			.open_if(measure_scopes, label::reconstruct_bintree);
@@ -281,7 +288,7 @@ tref parser<C, T>::result::get_bintree(const pnode& n) {
 		return f->extract_first_graph(n);
 	});
 	diag_report.step(measure_scopes, label::inline_grammar, [&] {
-		inline_grammar_transformations(fg);
+		inline_nodes(fg, inline_nts);
 	});
 	t = diag_report.step(measure_scopes, label::extract_tree2, [&] {
 		return fg.extract_tree2();
@@ -297,6 +304,47 @@ tref parser<C, T>::result::get_tree2() {
 template <typename C, typename T>
 tref parser<C, T>::result::get_tree2(const pnode& n) {
 	return get_bintree(n);
+}
+
+// The first hit of each node in the pre order of get_bintree(n), so each
+// tree is the one that get_bintree(n) gives.
+template <typename C, typename T>
+std::unordered_map<typename parser<C, T>::pnode, tref>
+	parser<C, T>::result::get_trees2(const std::unordered_set<pnode>& ns)
+{
+	std::unordered_map<pnode, tref> r;
+	if (froot == 0) {
+		if (!f) return r;
+		const auto inline_nts = grammar_transformation_nts();
+		[[maybe_unused]] size_t visited = 0;
+		for (const auto& n : ns) {
+			if (tref t = get_forest_bintree(n, inline_nts); t)
+				r.emplace(n, t);
+			MC(visited += f->last_first_graph_steps
+				+ inline_scan_steps;)
+		}
+		MC(if (measure_counters) diag_report.count(
+			label::trees2_visits, visited);)
+		return r;
+	}
+	tref root = froot->get();
+	if (!root || ns.empty()) return r;
+	[[maybe_unused]] size_t visited = 0;
+	auto hit = [&](const pnode& v, tref ref) {
+		if (ns.contains(v)) r.try_emplace(v, ref);
+	};
+	auto search = [&](tref ref) {
+		MC(++visited;)
+		const auto& t = tree::get(ref);
+		if (amb_node.nt() && t.value.first == amb_node)
+			for (tref c : t.children()) hit(tree::get(c).value, ref);
+		else hit(t.value, ref);
+		return r.size() < ns.size();
+	};
+	pre_order<pnode>(root).search_unique(search);
+	MC(if (measure_counters) diag_report.count(label::trees2_visits,
+		visited);)
+	return r;
 }
 
 template <typename C, typename T>
