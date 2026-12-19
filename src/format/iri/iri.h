@@ -279,6 +279,8 @@ inline constexpr std::string_view part_invalid =
 	"an IRI part does not match its rule";
 inline constexpr std::string_view part_needs_authority =
 	"an IRI part needs an authority";
+inline constexpr std::string_view host_forbidden =
+	"a host has a forbidden domain code point after IDNA";
 
 // One component of RFC 3987 section 4.2, with the name of its rule.
 struct bidi_component {
