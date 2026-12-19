@@ -340,6 +340,12 @@ $ echo $?
 1
 ```
 
+## tgf connect
+
+See [tgf serve and connect](tgf_serve.md). The `--host` and `--port` options
+name a plain TCP server for `connect` and accept a loopback host only. A
+remote server needs a `tgfs://` or `wss://` address argument.
+
 ## REPL commands
 
 When running `tgf` tool without any command or with command `repl` it will run REPL UI.

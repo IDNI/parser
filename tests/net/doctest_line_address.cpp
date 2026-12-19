@@ -235,3 +235,142 @@ TEST_SUITE("line address: websocket") {
 		refused("ws://user@localhost/");
 	}
 }
+
+TEST_SUITE("line address: loopback") {
+	TEST_CASE("the loopback hosts") {
+		for (const char* host : { "localhost", "LocalHost", "LOCALHOST",
+			"127.0.0.1", "127.255.255.254", "::1", "0:0:0:0:0:0:0:1",
+			"0::1", "0000::0001", "::ffff:127.0.0.1", "::ffff:7f00:1" })
+		{
+			CAPTURE(host);
+			CHECK(is_loopback_host(host));
+		}
+	}
+	TEST_CASE("the hosts that are no loopback") {
+		for (const char* host : { "", "localhost.", "localhost.example",
+			"::1%lo", "128.0.0.1", "126.255.255.255", "::2", "::",
+			"127.1", "0177.0.0.1", "host", "::ffff:128.0.0.1",
+			"127.0.0.1:80", "[::1]" })
+		{
+			CAPTURE(host);
+			CHECK_FALSE(is_loopback_host(host));
+		}
+	}
+	TEST_CASE("a host over the length of an address is no loopback") {
+		CHECK_FALSE(is_loopback_host(std::string(200, '1')));
+		CHECK_FALSE(is_loopback_host("0000:0000:0000:0000:0000:0000:0000:"
+			"0000:0001"));
+		CHECK_FALSE(is_loopback_host(std::string(1 << 20, '1')));
+	}
+	TEST_CASE("the longest IPv6 text is a loopback") {
+		const std::string longest = "0000:0000:0000:0000:0000:ffff:"
+			"127.255.255.254";
+		REQUIRE(longest.size() == 45);
+		CHECK(is_loopback_host(longest));
+	}
+	TEST_CASE("an embedded NUL, trailing text and a zone id are no loopback") {
+		CHECK_FALSE(is_loopback_host(std::string_view("127.0.0.1\0x", 11)));
+		CHECK_FALSE(is_loopback_host(std::string_view("::1\0x", 5)));
+		CHECK_FALSE(is_loopback_host("127.0.0.1 "));
+		CHECK_FALSE(is_loopback_host(" ::1"));
+		CHECK_FALSE(is_loopback_host("::1%lo"));
+		CHECK_FALSE(is_loopback_host("127.0.0.1."));
+		CHECK(is_loopback_host(std::string_view("127.0.0.1\0x", 9)));
+	}
+	TEST_CASE("is_loopback of a connect target") {
+		auto loopback = [](const std::string& text) {
+			auto r = parse_connect_address(text, { "tgf",
+				"/run/tgf.sock", "localhost", 4000 });
+			REQUIRE(r.has_value());
+			return is_loopback(r.value());
+		};
+		CHECK(loopback("tgf://127.0.0.1:4000"));
+		CHECK(loopback("ws://localhost:8080/"));
+		CHECK_FALSE(loopback("tgfs://example.org:4443"));
+		CHECK(loopback("/run/other.sock"));
+		CHECK(loopback(""));
+		CHECK(is_loopback({ .kind = line_transport_kind::local_socket }));
+	}
+}
+
+namespace {
+
+// True when @p r failed with invalid_argument, @p message and @p host.
+bool needs_tls(const diagnostics::result<void>& r, std::string_view message,
+	std::string_view host)
+{
+	if (r.has_value() || r.report().first_error_code()
+		!= diagnostics::code::invalid_argument) return false;
+	if (r.report().first_error_message() != message) return false;
+	std::ostringstream os;
+	r.report().print(os);
+	return os.str().find("value=" + std::string(host)) != std::string::npos;
+}
+
+connect_target tcp_target(std::string host, bool secure) {
+	return { .kind = line_transport_kind::tcp, .host = std::move(host),
+		.port = 4000, .secure = secure };
+}
+
+} // namespace
+
+TEST_SUITE("line address: require_tls_for_remote") {
+	const std::string_view standard =
+		parser_strings::messages::net_remote_needs_tls;
+
+	TEST_CASE("the text of the default message") {
+		CHECK(standard == "A remote address needs TLS");
+	}
+	TEST_CASE("a local_socket target always passes") {
+		CHECK(require_tls_for_remote(connect_target{ .kind =
+			line_transport_kind::local_socket, .path = "/run/x.sock",
+			.host = "example.org" }).has_value());
+	}
+	TEST_CASE("a plain loopback target passes") {
+		for (const char* host : { "127.0.0.1", "::1", "localhost" }) {
+			CAPTURE(host);
+			CHECK(require_tls_for_remote(tcp_target(host, false))
+				.has_value());
+			auto ws = tcp_target(host, false);
+			ws.kind = line_transport_kind::websocket;
+			CHECK(require_tls_for_remote(ws).has_value());
+		}
+	}
+	TEST_CASE("a plain remote target fails and a secure one passes") {
+		for (const char* host : { "example.org", "10.0.0.1", "::2" }) {
+			CAPTURE(host);
+			CHECK(needs_tls(require_tls_for_remote(tcp_target(host, false)),
+				standard, host));
+			CHECK(require_tls_for_remote(tcp_target(host, true))
+				.has_value());
+		}
+	}
+	TEST_CASE("a target error takes the message of the caller") {
+		constexpr std::string_view node = "A remote node address needs TLS.";
+		CHECK(needs_tls(require_tls_for_remote(
+			tcp_target("example.org", false), node), node, "example.org"));
+	}
+	TEST_CASE("the host form with secure false and true") {
+		for (const char* host : { "127.0.0.1", "::1", "localhost" }) {
+			CAPTURE(host);
+			CHECK(require_tls_for_remote(host, false).has_value());
+			CHECK(require_tls_for_remote(host, true).has_value());
+		}
+		for (const char* host : { "example.org", "0.0.0.0", "::" }) {
+			CAPTURE(host);
+			CHECK(needs_tls(require_tls_for_remote(host, false), standard,
+				host));
+			CHECK(require_tls_for_remote(host, true).has_value());
+		}
+		constexpr std::string_view listener =
+			parser_strings::messages::net_remote_listener_needs_tls;
+		CHECK(needs_tls(require_tls_for_remote("0.0.0.0", false, listener),
+			listener, "0.0.0.0"));
+	}
+	TEST_CASE("the checks do not throw") {
+		const connect_target t{};
+		const std::string_view host = "h";
+		static_assert(noexcept(require_tls_for_remote(t)));
+		static_assert(noexcept(require_tls_for_remote(host, false)));
+	}
+}
