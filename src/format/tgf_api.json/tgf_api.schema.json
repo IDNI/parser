@@ -124,6 +124,8 @@
 				"regular",
 				"regular-except",
 				"regular-scan",
+				"negation-prefix",
+				"conjunct-prefix",
 				"highlight-auto",
 				"highlight",
 				"highlight-variant",
@@ -169,6 +171,8 @@
 				"inline-char-classes",
 				"derive-char-classes",
 				"regular-scan",
+				"negation-prefix",
+				"conjunct-prefix",
 				"highlight-auto",
 				"gc",
 				"measure",
@@ -287,6 +291,12 @@
 				"regular-scan": {
 					"type": "boolean"
 				},
+				"negation-prefix": {
+					"type": "boolean"
+				},
+				"conjunct-prefix": {
+					"type": "boolean"
+				},
 				"highlight-auto": {
 					"type": "boolean"
 				},
@@ -400,6 +410,8 @@
 				"regular",
 				"regular-except",
 				"regular-scan",
+				"negation-prefix",
+				"conjunct-prefix",
 				"highlight-auto",
 				"highlight",
 				"highlight-variant",
@@ -461,6 +473,9 @@
 				},
 				"conjunctive": {
 					"type": "boolean"
+				},
+				"prefix_test": {
+					"type": "boolean"
 				}
 			},
 			"required": [
@@ -468,7 +483,8 @@
 				"head",
 				"body",
 				"guard",
-				"conjunctive"
+				"conjunctive",
+				"prefix_test"
 			],
 			"additionalProperties": false
 		},

@@ -1374,6 +1374,30 @@ TEST_SUITE("parser generator") {
 			!= string::npos);
 		CHECK(s.find("\t}();\n\treturn p;\n") != string::npos);
 	}
+
+	TEST_CASE("a generated parser gets the source form of a prefix test") {
+		namespace fs = std::filesystem;
+		parser_gen_options gopt;
+		gopt.output_dir = fs::temp_directory_path().string() + "/";
+		gopt.output = "prefix_gen_test.generated.h";
+		gopt.name = "prefix_gen_test_parser";
+		REQUIRE(generate_parser_cpp_from_string<char>("prefix_gen_test.tgf",
+			string("@use char classes any.\n"
+				"start => any_run & ~(p any_run).\np => 'a'.\n"
+				"any_run => null | any_run any.\n"), gopt).has_value());
+		const fs::path out = fs::path(gopt.output_dir) / gopt.output;
+		ifstream in(out);
+		REQUIRE(in.is_open());
+		ostringstream text;
+		text << in.rdbuf();
+		in.close();
+		fs::remove(out);
+		const string s = text.str();
+		CHECK(regex_search(s, regex(R"(__N_\d+\(\d+\) +=> __E_start_\d+\(\d+\)\.)")));
+		// the name table keeps each nonterminal, the rules name no prefix rule
+		CHECK_FALSE(regex_search(s, regex(R"(//G\d+:[^\n]*__P_)")));
+		CHECK(s.find("# prefix test") == string::npos);
+	}
 }
 
 // ---------------------------------------------------------------------------
