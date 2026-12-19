@@ -20,10 +20,10 @@ namespace idni::format::iri {
 
 /// The URI of @p v by RFC 3987 section 3.1. A reg-name host with a non-ASCII
 /// character goes through idna::to_ascii, and each other non-ASCII character
-/// becomes the triplets of its UTF-8 octets. The thread rule of is_iri applies.
+/// becomes the triplets of its UTF-8 octets.
 diagnostics::result<value> to_uri(const value& v);
 
-/// The IRI of @p v by RFC 3987 section 3.2, with the thread rule of is_iri.
+/// The IRI of @p v by RFC 3987 section 3.2.
 /// A host with an xn-- label goes through idna::to_unicode. Another host with a
 /// decoded non-ASCII character must pass idna::to_ascii, or keeps its triplets.
 diagnostics::result<value> to_iri(const value& v);
