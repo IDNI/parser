@@ -685,20 +685,18 @@ size_t parser<C, T>::n_literals(const item& i) const {
 	return g[i.prod][i.con].size();
 }
 template <typename C, typename T>
-std::pair<typename parser<C, T>::item, bool> parser<C, T>::get_conj(size_t set,
-	size_t prod, size_t con, size_t from) const
+std::map<std::tuple<size_t, size_t, size_t>, typename parser<C, T>::item>
+	parser<C, T>::conj_items(size_t set) const
 {
-	// A completed item decides, then the order of item, so the order of
-	// the set decides nothing.
-	const item* best = nullptr;
+	// The largest dot decides: a completed item has it, and else the line
+	// names the point where the conjunct stopped.
+	std::map<std::tuple<size_t, size_t, size_t>, item> best;
 	for (const item& x : S[set]) {
-		if (x.prod != prod || x.con != con || x.from != from) continue;
-		if (!best || (completed(x) && !completed(*best))
-			|| (completed(x) == completed(*best) && x < *best))
-			best = &x;
+		if (!g.conjunctive(x.prod)) continue;
+		auto [it, added] = best.try_emplace({ x.prod, x.con, x.from }, x);
+		if (!added && it->second < x) it->second = x;
 	}
-	if (best) return { *best, true };
-	return { item(0, 0, 0, 0, 0), false };
+	return best;
 }
 template <typename C, typename T>
 bool parser<C, T>::completed(const item& i) const {
@@ -803,6 +801,7 @@ bool parser<C, T>::divert(const item& x) {
 	// negation open since an early position costs no solver run here
 	if (grp.value == conj_value::unknown && negative(x)) {
 		MC(count(cnt.conjunction_failures);)
+		MC(count_head(cnt.head_conjunction_failures, x.prod);)
 		grp.value = conj_value::no;
 		for (const item& y : grp.items) gc_uncount(y);
 		grp.items.clear();
@@ -999,6 +998,7 @@ void parser<C, T>::decide_spans(Possible&& possible_at, Accept&& accept,
 		for (auto& [key, grp] : groups_) {
 			if (key.second != from || grp.value != conj_value::unknown)
 				continue;
+			MC(count_head(cnt.head_conjunction_attempts, key.first);)
 			conj_value v = group_value(key.first, from, &grp);
 			if (v == conj_value::unknown) continue;
 			grp.value = v, changed = true;
@@ -1007,6 +1007,7 @@ void parser<C, T>::decide_spans(Possible&& possible_at, Accept&& accept,
 				accepted = true;
 			} else {
 				MC(count(cnt.conjunction_failures);)
+				MC(count_head(cnt.head_conjunction_failures, key.first);)
 				for (const item& x : grp.items) reject(x);
 			}
 			grp.items.clear();
@@ -1017,6 +1018,27 @@ void parser<C, T>::decide_spans(Possible&& possible_at, Accept&& accept,
 		return;
 	}
 }
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+template <typename C, typename T>
+void parser<C, T>::flush_head_counters(idni::diagnostics::report::key name,
+	const std::vector<size_t>& by_head)
+{
+	std::vector<size_t> heads;
+	for (size_t h = 0; h != by_head.size(); ++h)
+		if (by_head[h]) heads.push_back(h);
+	if (heads.empty()) return;
+	const auto top = heads.begin() + static_cast<std::ptrdiff_t>(
+		std::min(heads.size(), measure_counters_heads));
+	std::partial_sort(heads.begin(), top, heads.end(),
+		[&by_head](size_t a, size_t b) {
+			return by_head[a] != by_head[b] ? by_head[a] > by_head[b]
+				: a < b;
+		});
+	auto _ = report_.open(name, idni::diagnostics::code::info_scope);
+	for (auto it = heads.begin(); it != top; ++it)
+		report_.count(g.nt(*it).to_std_string(), by_head[*it]);
+}
+#endif
 template <typename C, typename T>
 std::string parser<C, T>::cycle_members(size_t from) const {
 	// a step from a head to a literal that can match the whole span
@@ -2380,6 +2402,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 			if (r.d) count(cnt.regular_scan_states, r.d->states());
 		count(cnt.regular_class_tests, g.class_tests_ - kept_class_tests);
 		flush_counters(report_, cnt);
+		flush_head_counters(label::conjunction_attempts_by_head,
+			cnt.head_conjunction_attempts);
+		flush_head_counters(label::conjunction_failures_by_head,
+			cnt.head_conjunction_failures);
+		flush_head_counters(label::lr0_items_by_head, cnt.head_lr0_items);
 		report_.kb(label::rss_after,
 			measures::current_rss_kb());
 		report_.kb(label::peak_rss_after,
@@ -3369,14 +3396,77 @@ bool parser<C, T>::conjunct_ended(size_t p, size_t c, size_t f, size_t i) {
 	return false;
 }
 // The report reads the sets of a negated span, and the sets before the
-// window hold no incomplete item.
+// window hold no incomplete item. negation_only() also reads the sets where
+// a negated rule starts.
 template <typename C, typename T>
 bool parser<C, T>::negation_before_window() {
 	const size_t last = error_window_ ? last_set() : SIZE_MAX;
 	if (last == SIZE_MAX) return false;
+	bool any_negation = false;
 	for (const item& x : S[last])
-		if (negation_item(x) && x.from < error_window_) return true;
+		if (negation_item(x)) {
+			if (x.from < error_window_) return true;
+			any_negation = true;
+		}
+	// negation_only() runs only for a last set with a negation item
+	if (!any_negation) return false;
+	std::optional<std::set<size_t>> negated;
+	for (const item& x : S[last]) {
+		if (x.from >= error_window_) continue;
+		if (!negated) {
+			negated.emplace();
+			for (size_t p = 0; p < g.size(); ++p)
+				for (const lits<C, T>& cj : g[p])
+					if (cj.neg && cj.size() == 1 && cj[0].nt())
+						reach_rules(cj[0].n(), *negated);
+		}
+		if (negated->contains(get_nt(x).n())) return true;
+	}
 	return false;
+}
+template <typename C, typename T>
+void parser<C, T>::reach_rules(size_t h, std::set<size_t>& seen) {
+	std::vector<size_t> todo;
+	if (seen.insert(h).second) todo.push_back(h);
+	while (!todo.empty()) {
+		const size_t n = todo.back();
+		todo.pop_back();
+		for (size_t p : g.prod_ids_of_literal(g.nt(n)))
+			for (const lits<C, T>& cj : g[p])
+				for (const lit<C, T>& l : cj)
+					if (l.nt() && seen.insert(l.n()).second)
+						todo.push_back(l.n());
+	}
+}
+// A failed copy of a negated rule can start before the span that the
+// negation rejects, and its items read no text for a positive reading.
+template <typename C, typename T>
+bool parser<C, T>::negation_only(const item& x) {
+	auto negated = [this](const item& y) {
+		const lits<C, T>& cj = g[y.prod][y.con];
+		return cj.neg && cj.la == lookahead::none;
+	};
+	if (negated(x)) return true;
+	// a rule and the set where it starts
+	using start = std::pair<size_t, size_t>;
+	std::set<start> seen{ { get_nt(x).n(), x.from } };
+	std::vector<start> todo{ { get_nt(x).n(), x.from } };
+	while (!todo.empty()) {
+		const auto [r, o] = todo.back();
+		todo.pop_back();
+		// a set before the error window keeps no prediction
+		bool predicted = false;
+		for (const item& y : S[o]) {
+			if (completed(y) || !get_lit(y).nt() || get_lit(y).n() != r)
+				continue;
+			predicted = true;
+			if (negated(y)) continue;
+			const start up{ get_nt(y).n(), y.from };
+			if (seen.insert(up).second) todo.push_back(up);
+		}
+		if (!predicted) return false;
+	}
+	return true;
 }
 template <typename C, typename T>
 bool parser<C, T>::negation_tail() {
@@ -3428,20 +3518,6 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		size_t from = 0;
 		bool unexp_neg = false;
 		auto is_neg = [this](const item& t) { return negation_item(t); };
-		// the rules that a rule reaches, the rule too
-		auto reach = [this](size_t h, std::set<size_t>& seen) {
-			std::vector<size_t> todo;
-			if (seen.insert(h).second) todo.push_back(h);
-			while (!todo.empty()) {
-				const size_t n = todo.back();
-				todo.pop_back();
-				for (size_t p : g.prod_ids_of_literal(g.nt(n)))
-					for (const lits<C, T>& cj : g[p])
-						for (const lit<C, T>& l : cj)
-							if (l.nt() && seen.insert(l.n()).second)
-								todo.push_back(l.n());
-			}
-		};
 		// A positive conjunct of p from f that waits at i and did not end
 		// at i needs more text, so the negation did not stop the parse.
 		auto in_progress = [&](size_t p, size_t f) {
@@ -3449,7 +3525,8 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 				const lits<C, T>& cj = g[p][c];
 				if (cj.neg) continue;
 				std::set<size_t> rules;
-				for (const lit<C, T>& l : cj) if (l.nt()) reach(l.n(), rules);
+				for (const lit<C, T>& l : cj)
+					if (l.nt()) reach_rules(l.n(), rules);
 				bool waits = false;
 				for (const item& x : S[i]) {
 					if (completed(x) || x.from == x.set || x.from < f)
@@ -3476,8 +3553,9 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		// against `bf & ~bf_sub`), so the rejection did not fail.
 		auto read_elsewhere = [&](size_t f, const std::set<size_t>& own) {
 			for (const item& x : S[i])
-				if (!is_neg(x) && x.from != x.set && (x.from < f
-					|| !own.contains(get_nt(x).n())))
+				if (!is_neg(x) && x.from != x.set
+					&& (!own.contains(get_nt(x).n())
+						|| (x.from < f && !negation_only(x))))
 					return true;
 			return false;
 		};
@@ -3490,12 +3568,12 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 			const size_t n = get_nt(t).n();
 			std::set<size_t> own;
 			bool open = false, matched = false;
-			reach(n, own);
+			reach_rules(n, own);
 			for (size_t p = 0; p < g.size(); ++p)
 				for (const lits<C, T>& cj : g[p])
 					if (cj.neg && cj.size() == 1 && cj[0].nt()
 						&& cj[0].n() == n)
-						reach(g(p).n(), own),
+						reach_rules(g(p).n(), own),
 						open = open || in_progress(p, t.from),
 						matched = matched || rejected(p, t.from);
 			if (!open && matched && !read_elsewhere(t.from, own)) neg = &t;
@@ -3508,16 +3586,29 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		}
 		// the item of each line of err.expv
 		std::vector<item> keys;
+		const auto conjs = conj_items(i);
+		// The items of a conjunctive rule from one origin give the same
+		// lines, so each rule and origin gives them one time.
+		std::set<std::pair<size_t, size_t>> conj_done;
 		// smallest length item that may be used as delimiter
 		for (const item& t : S[i]) {
 			//DBG(print(std::cout << "t0 = ", t) << "\n";)
 			if (t.from > from && t.from != t.set)
 				from = t.from;
+			// the error names the rejected text, not the rule that rejects it
+			if (unexp_neg && negation_only(t)) continue;
 			//DBG(print(std::cout << "t1 = ", t) << "\n";)
 			item x(t);
 			if (g.conjunctive(t.prod)) {
+				if (!conj_done.emplace(t.prod, t.from).second) continue;
+				// the back track reads only the rule and the origin of t
+				std::optional<std::vector<typename error::exp_prod_t>>
+					bktrk;
 				for (size_t c = 0; c != g.n_conjs(t.prod); ++c){
-					auto[cit,ok] = get_conj(t.set,t.prod,c,t.from);
+					const auto cj = conjs.find({ t.prod, c, t.from });
+					const bool ok = cj != conjs.end();
+					const item cit = ok ? cj->second
+						: item(0, 0, 0, 0, 0);
 					//DBGP(std::cout << "c: " << c << " ok: " << ok;)
 					//DBGP(if (ok) print(std::cout<< " cit: ", cit);)
 					//DBGP(std::cout << std::endl;)
@@ -3528,11 +3619,13 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 						err.expv.emplace_back(
 							item2_ept(x));
 						keys.push_back(x);
-						auto bv = back_track(t);
-						for (const item& b : bv)
-							err.expv.back()
-							.bktrk.emplace_back(
-								item2_ept(b));
+						if (!bktrk) {
+							bktrk.emplace();
+							for (const item& b : back_track(t))
+								bktrk->emplace_back(
+									item2_ept(b));
+						}
+						err.expv.back().bktrk = *bktrk;
 					}
 				}
 			} else {

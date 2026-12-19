@@ -8,6 +8,10 @@
 
 #include "defs.h"
 
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+#	include <vector>
+#endif
+
 namespace idni::diagnostics { struct report; }
 
 namespace idni::parser_strings {
@@ -109,6 +113,9 @@ using id_t = idni::int_t;
 	X(time_point,         "time point") \
 	X(width,              "width") \
 	PARSER_DIAG_COUNTERS(X) \
+	X(conjunction_attempts_by_head, "conjunction attempts by head") \
+	X(conjunction_failures_by_head, "conjunction failures by head") \
+	X(lr0_items_by_head,  "lr0 fallback items by head") \
 	X(rss_before,         "rss before") \
 	X(rss_after,          "rss after") \
 	X(peak_rss_before,    "peak rss before") \
@@ -576,6 +583,11 @@ struct counters {
 #define PARSER_DIAG_COUNTER_FIELD(id, str) size_t id = 0;
 	PARSER_DIAG_COUNTERS(PARSER_DIAG_COUNTER_FIELD)
 #undef PARSER_DIAG_COUNTER_FIELD
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+	// indexed by the nonterminal of the head
+	std::vector<size_t> head_conjunction_attempts, head_conjunction_failures,
+		head_lr0_items;
+#endif
 };
 
 void flush_counters(idni::diagnostics::report& r, const counters& c);

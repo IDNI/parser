@@ -23,6 +23,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <tuple>
 #include <unordered_map>
 
 #include "ankerl/unordered_dense.h"
@@ -2296,8 +2297,13 @@ private:
 	bool negation_item(const item& t) const;
 	/// Whether conjunct c of p ends over the span from f to i.
 	bool conjunct_ended(size_t p, size_t c, size_t f, size_t i);
-	/// A negated span of the last set starts before the error window.
+	/// A negated span of the last set starts before the error window, or the
+	/// last set has a negated span and an item of a negated rule starts there.
 	bool negation_before_window();
+	/// Adds rule h and each rule that it reaches to seen.
+	void reach_rules(size_t h, std::set<size_t>& seen);
+	/// Each prediction that leads to x comes from a negated conjunct.
+	bool negation_only(const item& x);
 	/// A dense set allocates in its noexcept move, so the chart grows by
 	/// copy and never moves a row.
 	void ensure_chart_rows(size_t rows);
@@ -2559,6 +2565,15 @@ private:
 		if (po.measure_counters)
 			peak = std::max(peak, v);
 	}
+	void count_head(std::vector<size_t>& by_head, size_t prod) {
+		if (!po.measure_counters) return;
+		const size_t h = g.G[prod].first.n();
+		if (h >= by_head.size()) by_head.resize(h + 1);
+		++by_head[h];
+	}
+	static constexpr size_t measure_counters_heads = 20;
+	void flush_head_counters(idni::diagnostics::report::key name,
+		const std::vector<size_t>& by_head);
 #endif
 	lit<C, T> get_lit(const item& i) const;
 	lit<C, T> get_nt(const item& i) const;
@@ -2844,9 +2859,10 @@ private:
 		const item& i) const;
 	/// returns number of literals for a given item
 	size_t n_literals(const item& i) const;
-	/// The item of the conjunct con of prod from the origin from in a set.
-	std::pair<item, bool> get_conj(size_t set, size_t prod, size_t con,
-		size_t from) const;
+	/// The item with the largest dot of each conjunct of a conjunctive rule
+	/// in a set, by its rule, its conjunct and its origin.
+	std::map<std::tuple<size_t, size_t, size_t>, item> conj_items(
+		size_t set) const;
 	void pre_process(const item& i);
 	// Init/build forest:
 	//   bintree path:  build_bintree returns a tref
