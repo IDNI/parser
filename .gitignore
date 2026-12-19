@@ -27,5 +27,6 @@ __pycache__/
 editors/vscode/out/
 editors/vscode/wasm/
 editors/vscode/grammars/
+editors/vscode/LICENSE.md
 
 .testdata/

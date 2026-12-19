@@ -604,6 +604,13 @@ tau_deps_ensure_prefix(doctest "${DOCTEST_SCRIPT}" DOCTEST_PREFIX)
 target_include_directories(<target> SYSTEM PRIVATE "${DOCTEST_PREFIX}/include")
 ```
 
+## Editor extension
+
+- `vscode-syntax-highlighting` builds the extension in `editors/vscode`.
+- `vscode-package` builds the TGF extension and writes `build/packages/tgf-<version>.vsix`.
+
+See the [extension install instructions](../editors/vscode/README.md).
+
 ## Emscripten
 
 - `dep-emsdk` — download and install emsdk into `<TAU_SHARED_PREFIX>/emsdk`,

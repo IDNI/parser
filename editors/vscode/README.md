@@ -5,20 +5,63 @@ It compiles each grammar with the wasm module `syntax_highlighting`, so it needs
 The tokens are the same as the tokens of `tgf <grammar> highlight`. See the section "highlight" in
 [docs/tgf_tool.md](../../docs/tgf_tool.md).
 
+## Install the extension
+
+Download the `.vsix` file from a parser release. Install it with your editor CLI:
+
+```sh
+code --install-extension tgf-0.1.0.vsix
+# Or use Cursor:
+cursor --install-extension tgf-0.1.0.vsix
+```
+
+You can also select **Extensions: Install from VSIX...** in the editor command palette.
+The extension supports VS Code 1.80 and later, or a compatible editor.
+
 ## Build and install
 
-`scripts/vscode-syntax-highlighting.sh` builds the wasm module in `build/release-wasm`, copies the grammars of
-`grammars.json` into `grammars/`, compiles the TypeScript and runs the js test:
+Install Emscripten with `./dev dep-emsdk`. The build also needs Node.js 22 or later, npm, CMake, and a C++ build tool.
 
-```
-./dev vscode-syntax-highlighting
+From the repository root, build the package:
+
+```sh
+./dev vscode-package -DTAU_BUILD_JOBS=4
 ```
 
-Then link this folder into the extension folder of the editor and reload the window:
+This command builds the wasm module in `build/release-wasm`, copies the grammars, compiles TypeScript, and runs the syntax test.
+It writes `build/packages/tgf-<version>.vsix`. The release workflow attaches this file to each release.
+It does not publish to an extension store.
 
+For development, build the extension without a package:
+
+```sh
+./dev vscode-syntax-highlighting -DTAU_BUILD_JOBS=4
 ```
+
+Link the extension into the folder for your editor, then reload its window:
+
+```sh
+mkdir -p ~/.vscode/extensions
 ln -s "$PWD/editors/vscode" ~/.vscode/extensions/tgf
+# Cursor desktop:
+mkdir -p ~/.cursor/extensions
+ln -s "$PWD/editors/vscode" ~/.cursor/extensions/tgf
+# Cursor server:
+mkdir -p ~/.cursor-server/extensions
+ln -s "$PWD/editors/vscode" ~/.cursor-server/extensions/tgf
 ```
+
+Use one install method for each editor. Remove an older TGF package or link before you change the method.
+
+Run the package check from the repository root:
+
+```sh
+bash tests/syntax_highlighting/test_vscode_package.sh -DTAU_BUILD_JOBS=4
+```
+
+The check tests the extracted package. It also installs into a clean folder when `code` or `cursor` exists.
+Otherwise, it lists the archive files.
+
 
 ## Languages of the extension
 
