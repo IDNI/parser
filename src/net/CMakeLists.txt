@@ -1,11 +1,16 @@
-# The line server and client. Only this library includes Boost.Asio and
-# Boost.Beast, so the parser core stays free of Boost.
-add_library(tauparser_net STATIC
-	"${CMAKE_CURRENT_SOURCE_DIR}/line_transport.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/line_server.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/line_client.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/line_support.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/tls_trust.cpp")
+# Keep Boost in this library so the parser core needs no Boost headers.
+# The browser client uses the browser WebSocket API.
+if(EMSCRIPTEN)
+	add_library(tauparser_net STATIC
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport_browser.cpp")
+else()
+	add_library(tauparser_net STATIC
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_server.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_client.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_support.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/tls_trust.cpp")
+endif()
 tauparser_setup(tauparser_net PUBLIC tauparser)
 if(NOT WIN32)
 	target_compile_options(tauparser_net PRIVATE -fPIC)
@@ -15,7 +20,13 @@ target_include_directories(tauparser_net PUBLIC
 	$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>
 	$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}>
 )
-if(NOT EMSCRIPTEN)
+if(EMSCRIPTEN)
+	# JSPI needs the wasm exceptions, so each consumer also takes them.
+	target_compile_options(tauparser_net PUBLIC
+		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
+	target_link_options(tauparser_net INTERFACE
+		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sJSPI -Wno-experimental)
+else()
 	# Only the private line_server_asio.h includes Boost, and a program
 	# outside this repository uses line_server_post, so only this build
 	# reads Boost.

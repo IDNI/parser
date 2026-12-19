@@ -242,6 +242,8 @@ target. A change to a target script changes the id of that target only.
 The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
 `dep-boringssl`, `dep-parser-sdk` (the parser SDK and tgf) and
 `dep-parser-wasm`.
+On wasm32-emscripten, the net library of the SDK is the browser WebSocket
+client. A local socket target or a TCP target gives `unsupported_operation`.
 
 ## Boost
 
