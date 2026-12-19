@@ -55,6 +55,8 @@ struct line_limits {
 /// One line connection on any transport. A line is UTF-8 text. On a
 /// socket or TCP the transport adds the line end. On WebSocket a line is
 /// one text message.
+/// peer_closed() reads with no wait and keeps each byte for the next read.
+/// Unread bytes give false. A close that is still on the way gives false.
 struct line_transport {
 	virtual ~line_transport() = default;
 	/// Send @p line, which holds no line end. A CR, an LF or a NUL gives
@@ -69,6 +71,8 @@ struct line_transport {
 	/// Read one line without its line end. A trailing carriage return is dropped.
 	/// ok gives a line. Each other value names the one cause.
 	virtual read_status read_line(std::string& line) = 0;
+	/// True when a read with no wait shows that the peer ended the connection.
+	virtual bool peer_closed() = 0;
 	virtual void close() = 0;
 	/// Take new limits for the next reads and writes. A buffered part of
 	/// the next line stays. Receive queue limits also apply to messages

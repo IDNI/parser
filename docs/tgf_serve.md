@@ -45,7 +45,7 @@ grammar and a `load` command installs one.
 | `--max-sessions N` | 16 | Refuse a new session at this count. |
 | `--idle-timeout N` | 30 | End a session after N minutes with no traffic. 0 disables the timeout. |
 | `--session-memory N` | 0 | Address space limit of a session in MB. 0 means no limit. POSIX only. |
-| `--max-line N` | 16 MiB | Largest request line or WebSocket message in bytes. A longer TCP line is an error and its tail is dropped up to the next newline. A longer WebSocket message closes the connection. The session child reads with the same limit. |
+| `--max-line N` | 16 MiB | Largest request line or WebSocket message in bytes. A longer TCP line is an error and its tail is dropped up to the next newline. One CR right before the newline does not count toward the limit. A longer WebSocket message closes the connection. The session child reads with the same limit. |
 | `--write-timeout N` | 30 | Close a connection that makes no write progress on its queued output for N seconds. The deadline restarts on every completed write. 0 disables the deadline. |
 | `--first-line-timeout N` | 30 | Close a connection that sends no first line within N seconds. 0 disables the deadline. |
 | `--max-pending N` | 16 | Refuse a new connection while N connections have sent no first line. |
@@ -221,6 +221,16 @@ stops at the end of stdin or after a `quit` answer.
 The client parses each REPL line itself. `load "f"` and `parse file "f"`
 read the file on the client and send its text; the server never reads a
 path a client gives. `quit` ends the client and leaves the session alive.
+
+The client refuses some lines itself and sends nothing: a JSON line longer
+than the line limit, a line with a CR, an LF or a NUL inside, and a `load`
+or `parse_file` request whose file it cannot read. With `--json` the
+client writes one error line with the `id` of the request, or `null` when
+it cannot read the id. Then it reads the next line. In the REPL, the
+statement fails and the next statement runs. The link stays open.
+
+`tgf connect` uses the shared client evaluator. See
+[repl_client_evaluator_base](repl_client_evaluator.md).
 
 An attach prints the answers the session buffered while no client was
 attached before the first prompt, under one `earlier answers:` header,

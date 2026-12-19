@@ -92,6 +92,8 @@ set(TAU_PARSER_HEADERS
 	utility/program_codes.h
 	utility/program_codes.tmpl.h
 	utility/repl.h
+	utility/repl_client_evaluator_base.h
+	utility/repl_client_evaluator_base.tmpl.h
 	utility/repl_evaluator_base.h
 	utility/repl_evaluator_base.tmpl.h
 	utility/repl_ftxui.h
