@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -78,14 +79,6 @@ struct node {
 	bool null;               // nullable, valid when it holds no lookaround
 };
 
-struct node_hash {
-	std::uint64_t operator()(const node& n) const;
-};
-
-struct node_eq {
-	bool operator()(const node& a, const node& b) const;
-};
-
 template <typename C> class dfa;
 
 /// The codes of the characters C: 0 to max, a signed C as unsigned.
@@ -147,9 +140,11 @@ public:
 	bool nullable(expr r, symbol prev, symbol next);
 	/// the derivative by the character c that follows prev
 	expr deriv(expr r, symbol prev, code c);
-	/// the ids of all char sets of r, and of its lookbehind sets
+	/// the ids of all char sets of r, of its lookbehind sets and of its
+	/// lookahead sets
 	void sets_of(expr r, std::vector<std::uint32_t>& all,
-		std::vector<std::uint32_t>& behind) const;
+		std::vector<std::uint32_t>& behind,
+		std::vector<std::uint32_t>* ahead = nullptr) const;
 	/// the lazy DFA of r, kept for the life of the store
 	dfa<C>& automaton(expr r);
 	/// the number of distinct nodes of r
@@ -158,12 +153,42 @@ public:
 	std::string show(expr r, std::size_t max = SIZE_MAX) const;
 
 private:
-	expr make(kind k, std::uint32_t set, std::vector<expr> args);
+	bool nullable_memo(expr r, symbol prev, symbol next);
+	expr make(kind k, std::uint32_t set, std::span<const expr> args);
 	std::uint32_t intern_set(char_set s);
 	expr nary(kind k, std::vector<expr> xs);
 
+	// An entry of ids_ holds only the hash and the id of a node, so the store
+	// keeps one copy of each node, and a lookup by a probe copies no operands.
+	struct slot {
+		std::uint64_t hash;
+		expr id;
+	};
+	struct probe {
+		std::uint64_t hash;
+		kind k;
+		std::uint32_t set;
+		std::span<const expr> args;
+		const std::vector<node>& nodes;
+	};
+	struct slot_hash {
+		using is_transparent = void;
+		std::uint64_t operator()(const slot& x) const noexcept { return x.hash; }
+		std::uint64_t operator()(const probe& p) const noexcept { return p.hash; }
+	};
+	struct slot_equal {
+		using is_transparent = void;
+		bool operator()(const slot& a, const slot& b) const noexcept {
+			return a.id == b.id;
+		}
+		bool operator()(const probe& p, const slot& x) const noexcept;
+		bool operator()(const slot& x, const probe& p) const noexcept {
+			return (*this)(p, x);
+		}
+	};
+
 	std::vector<node> nodes_;
-	ankerl::unordered_dense::map<node, expr, node_hash, node_eq> ids_;
+	ankerl::unordered_dense::set<slot, slot_hash, slot_equal> ids_;
 	std::vector<char_set> sets_;
 	ankerl::unordered_dense::map<char_set, std::uint32_t, char_set_hash>
 		set_ids_;
@@ -254,6 +279,8 @@ private:
 	std::vector<std::uint32_t> bound_class_;
 	std::array<std::uint32_t, 128> ascii_{};
 	std::vector<std::uint32_t> prev_sig_;  // for each class and the edge
+	// the classes and the edge grouped by the lookahead sets, as lists
+	std::vector<std::uint32_t> look_group_, group_first_, group_classes_;
 	std::vector<state> states_;
 	std::vector<state_id> next_;   // nclass_ entries for each state
 	std::vector<std::uint8_t> acc_; // nclass_ + 1 entries for each state
