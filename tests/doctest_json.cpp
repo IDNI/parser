@@ -9,6 +9,7 @@
 #include "utility/measure.h"
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -207,6 +208,42 @@ TEST_SUITE("json: malformed input reports an error") {
 		auto r = jt::get("{\"\\uD800\":1}");
 		CHECK_FALSE(r.has_value());
 		CHECK(r.has_error());
+	}
+}
+
+TEST_SUITE("json: get from a start symbol") {
+	TEST_CASE("wire_line takes a blank line, start does not") {
+		const read_options wire{ .start = json_parser::wire_line };
+		auto blank = jt::get("  ", wire);
+		REQUIRE(blank.has_value());
+		CHECK(blank.value() == nullptr);
+		CHECK_FALSE(jt::get("  ", read_options{}).has_value());
+		auto v = jt::get("{\"a\":1}\r", wire);
+		REQUIRE(v.has_value());
+		CHECK(jt::get(v.value()).is_object());
+	}
+	TEST_CASE("nonfinite reads NaN from each start symbol") {
+		for (size_t start : { size_t(json_parser::start),
+			size_t(json_parser::wire_line) })
+		{
+			CAPTURE(start);
+			read_options o;
+			o.nonfinite = true;
+			o.start = start;
+			auto r = jt::get("{\"x\":NaN}", o);
+			REQUIRE(r.has_value());
+			CHECK(std::isnan(jt::get(jt::get(r.value()).find("x"))
+				.get_number()));
+			CHECK_FALSE(jt::get("{\"x\":NaN}",
+				read_options{ .start = start }).has_value());
+		}
+	}
+	TEST_CASE("get(text, o) reads from start") {
+		read_options o;
+		o.max_depth = 1;
+		CHECK(jt::get("[1]", o).has_value());
+		CHECK_FALSE(jt::get("[[1]]", o).has_value());
+		CHECK_FALSE(jt::get("  ", read_options{}).has_value());
 	}
 }
 
