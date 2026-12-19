@@ -21,6 +21,8 @@
 #include <utility>
 
 #ifndef _WIN32
+#include <cerrno>
+#include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -35,6 +37,10 @@
 #include <boost/asio.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/websocket.hpp>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 using namespace idni;
 
@@ -457,6 +463,200 @@ TEST_SUITE("line transport: local socket") {
 		t.report().print(os, term::colors(false));
 		CHECK(os.str().find("over the system limit") != std::string::npos);
 		CHECK(os.str().find(path) != std::string::npos);
+	}
+	// Every byte of the next connection on @p listener until it closes. The
+	// Asio accept on macOS refuses a connection whose client closed already
+	// (EINVAL from SO_NOSIGPIPE), so this accept is a plain accept(2).
+	static std::string accept_read_all(int listener) {
+		const int fd = ::accept(listener, nullptr, nullptr);
+		if (fd < 0) return "<accept error " + std::to_string(errno) + ">";
+		std::string bytes;
+		char buf[256];
+		ssize_t n = 0;
+		while ((n = ::read(fd, buf, sizeof buf)) > 0)
+			bytes.append(buf, static_cast<size_t>(n));
+		::close(fd);
+		return bytes;
+	}
+	static connect_target expecting(const std::string& path,
+		std::string user)
+	{
+		connect_target t = local_target(path);
+		t.server_user = std::move(user);
+		return t;
+	}
+	TEST_CASE("a server of the expected user passes") {
+		const std::string path = socket_path();
+		std::filesystem::remove(path);
+		std::string got;
+		{
+			one_peer<local::acceptor> p{ local::endpoint(path) };
+			p.start([&got](local::socket& s) {
+				ba::streambuf buf;
+				got = peer_read(s, buf);
+			});
+			auto t = line_connect(expecting(path,
+				std::to_string(::geteuid())));
+			REQUIRE(t.has_value());
+			CHECK(t.value()->send_line("hello").has_value());
+			CHECK(p.wait_accepted());
+			t.value()->close();
+		}
+		std::filesystem::remove(path);
+		CHECK(got == "hello");
+	}
+	TEST_CASE("a server of another user is refused, the client sends nothing") {
+		const std::string path = socket_path();
+		std::filesystem::remove(path);
+		const std::string other = std::to_string(
+			static_cast<uint64_t>(::geteuid()) + 1);
+		std::string bytes = "<none>";
+		diagnostics::result<std::unique_ptr<line_transport>> t;
+		{
+			one_peer<local::acceptor> p{ local::endpoint(path) };
+			p.thread = std::thread([&bytes, &p] {
+				bytes = accept_read_all(p.acceptor.native_handle());
+			});
+			t = line_connect(expecting(path, other));
+		}
+		std::filesystem::remove(path);
+		REQUIRE_FALSE(t.has_value());
+		INFO(bytes);
+		CHECK(bytes.empty());
+		std::ostringstream os;
+		t.report().print(os, term::colors(false));
+		CHECK(os.str().find(parser_strings::messages::net_server_user_refused)
+			!= std::string::npos);
+		CHECK(os.str().find(path) != std::string::npos);
+		CHECK(os.str().find(other) != std::string::npos);
+	}
+	TEST_CASE("an expected user that is no decimal user id is invalid") {
+		for (const char* user : { "root", "-1", "1x", " 1", "4294967295",
+				"18446744073709551616" }) {
+			auto t = line_connect(expecting(socket_path(), user));
+			REQUIRE_FALSE(t.has_value());
+			std::ostringstream os;
+			t.report().print(os, term::colors(false));
+			CHECK(os.str().find(parser_strings::messages::net_bad_server_user)
+				!= std::string::npos);
+		}
+	}
+}
+#endif
+
+TEST_SUITE("line transport: pipe name") {
+	TEST_CASE("is_local_pipe_name: the form \\\\.\\pipe\\<name>") {
+		CHECK(is_local_pipe_name("\\\\.\\pipe\\x"));
+		CHECK(is_local_pipe_name("\\\\.\\PIPE\\tgf_1"));
+		CHECK(is_local_pipe_name("\\\\.\\pipe\\a.b_c-D9"));
+		CHECK(is_local_pipe_name("\\\\.\\pipe\\a.b"));
+		CHECK_FALSE(is_local_pipe_name(""));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\"));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\a\\b"));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\a/b"));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\x/../../C:/x"));
+		CHECK_FALSE(is_local_pipe_name("//./pipe/x"));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\a:b"));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\caf\xc3\xa9"));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\."));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\.."));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\x."));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\x.."));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipe\\..."));
+		CHECK_FALSE(is_local_pipe_name(
+			std::string_view("\\\\.\\pipe\\a\0b", 12)));
+		CHECK_FALSE(is_local_pipe_name("\\\\host\\pipe\\x"));
+		CHECK_FALSE(is_local_pipe_name("\\\\.\\pipes\\x"));
+		CHECK_FALSE(is_local_pipe_name("C:\\pipe\\x"));
+		CHECK_FALSE(is_local_pipe_name("/tmp/x.sock"));
+	}
+}
+
+#ifdef _WIN32
+TEST_SUITE("line transport: named pipe") {
+	static std::string pipe_name(const char* tag) {
+		return std::string("\\\\.\\pipe\\line_transport_") + tag + "_"
+			+ std::to_string(::GetCurrentProcessId());
+	}
+
+	// One pipe instance of this process. A client can open it at once.
+	struct pipe_server {
+		HANDLE h;
+		explicit pipe_server(const std::string& name)
+			: h(::CreateNamedPipeA(name.c_str(), PIPE_ACCESS_DUPLEX,
+				PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, nullptr)) {}
+		~pipe_server() { if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h); }
+		pipe_server(const pipe_server&) = delete;
+		pipe_server& operator=(const pipe_server&) = delete;
+		// The bytes that wait in the pipe, with no wait for more.
+		DWORD waiting() const {
+			DWORD avail = 0;
+			if (!::PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr))
+				return 0;
+			return avail;
+		}
+	};
+
+	static std::string report_text(
+		const diagnostics::result<std::unique_ptr<line_transport>>& t)
+	{
+		std::ostringstream os;
+		t.report().print(os, term::colors(false));
+		return os.str();
+	}
+
+	TEST_CASE("a path that is no pipe name names the form") {
+		auto t = line_connect({ .kind = line_transport_kind::local_socket,
+			.path = "C:\\temp\\line_transport" });
+		REQUIRE_FALSE(t.has_value());
+		const std::string text = report_text(t);
+		CHECK(text.find(parser_strings::messages::net_pipe_name_form)
+			!= std::string::npos);
+		CHECK(text.find("C:\\temp\\line_transport") != std::string::npos);
+	}
+	TEST_CASE("a server of the same user passes") {
+		const std::string name = pipe_name("same");
+		pipe_server s(name);
+		REQUIRE(s.h != INVALID_HANDLE_VALUE);
+		auto t = line_connect({ .kind = line_transport_kind::local_socket,
+			.path = name });
+		REQUIRE(t.has_value());
+		CHECK(t.value()->send_line("hello").has_value());
+		char buf[16] = {};
+		DWORD n = 0;
+		CHECK(::ReadFile(s.h, buf, 6, &n, nullptr));
+		CHECK(std::string(buf, n) == "hello\n");
+		t.value()->close();
+	}
+	TEST_CASE("a server of another user is refused, the server gets no byte") {
+		const std::string name = pipe_name("other");
+		pipe_server s(name);
+		REQUIRE(s.h != INVALID_HANDLE_VALUE);
+		connect_target target{ .kind = line_transport_kind::local_socket,
+			.path = name };
+		target.server_user = "S-1-5-18";
+		auto t = line_connect(target);
+		REQUIRE_FALSE(t.has_value());
+		CHECK(s.waiting() == 0);
+		const std::string text = report_text(t);
+		CHECK(text.find(parser_strings::messages::net_server_user_refused)
+			!= std::string::npos);
+		CHECK(text.find(name) != std::string::npos);
+		CHECK(text.find("S-1-5-18") != std::string::npos);
+	}
+	TEST_CASE("an expected user that is no SID text is invalid") {
+		const std::string name = pipe_name("bad");
+		for (const std::string& user : { std::string("root"),
+				std::string("1000"), std::string("S-1-5-18\0x", 10) }) {
+			connect_target target{ .kind = line_transport_kind::local_socket,
+				.path = name };
+			target.server_user = user;
+			auto t = line_connect(target);
+			REQUIRE_FALSE(t.has_value());
+			CHECK(report_text(t).find(
+					parser_strings::messages::net_bad_server_user)
+				!= std::string::npos);
+		}
 	}
 }
 #endif

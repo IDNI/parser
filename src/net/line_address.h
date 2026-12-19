@@ -62,6 +62,10 @@ struct connect_target {
 	/// tcp and websocket: require Transport Layer Security (TLS).
 	/// A plain connection cannot meet this requirement.
 	bool secure = false;
+	/// local_socket: the user that the server process must run as. Empty is
+	/// the user of this process. The text is a decimal user id on Unix and
+	/// a SID text on Windows. No value of this field turns the check off.
+	std::string server_user{};
 };
 
 /// The address rules of one program.
