@@ -3102,6 +3102,25 @@ extern template class idni::parser<char32_t, char32_t>;
 extern template struct idni::lr0_recognizer<char, char>;
 extern template struct idni::lr0_recognizer<char, char32_t>;
 extern template struct idni::lr0_recognizer<char32_t, char32_t>;
+extern template struct idni::prods<char, char>;
+extern template struct idni::prods<char, char32_t>;
+extern template struct idni::prods<char32_t, char32_t>;
+extern template idni::char_class_fns<char> idni::predefined_char_classes<char,
+	char>(const std::vector<std::string>&, idni::nonterminals<char, char>&,
+	idni::diagnostics::report*);
+extern template idni::char_class_fns<char> idni::predefined_char_classes<char,
+	char>(const std::vector<std::string>&,
+	const std::map<std::string, std::string>&,
+	idni::nonterminals<char, char>&, idni::diagnostics::report*);
+extern template idni::char_class_fns<char32_t>
+	idni::predefined_char_classes<char, char32_t>(
+	const std::vector<std::string>&, idni::nonterminals<char, char32_t>&,
+	idni::diagnostics::report*);
+extern template idni::char_class_fns<char32_t>
+	idni::predefined_char_classes<char, char32_t>(
+	const std::vector<std::string>&,
+	const std::map<std::string, std::string>&,
+	idni::nonterminals<char, char32_t>&, idni::diagnostics::report*);
 #endif
 
 #endif // __IDNI__PARSER__PARSER_H__
