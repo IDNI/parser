@@ -42,7 +42,9 @@ if(DEFINED CXX_COMPILER_LAUNCHER AND NOT CXX_COMPILER_LAUNCHER STREQUAL "")
 		"-DCMAKE_CXX_COMPILER_LAUNCHER=${CXX_COMPILER_LAUNCHER}")
 endif()
 
-set(_sdk_args -DTAU_PARSER_BUILD_NET=OFF)
+# The outer build gives the unordered_dense source or prefix, so a fetch is a
+# fault.
+set(_sdk_args -DTAU_PARSER_BUILD_NET=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON)
 if(DEFINED SDK_EXTRA_ARGS)
 	list(APPEND _sdk_args ${SDK_EXTRA_ARGS})
 endif()

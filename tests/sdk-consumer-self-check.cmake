@@ -5,8 +5,8 @@
 #   [<option>...] -P <this file>
 
 # -DC_LAUNCHER=<launcher> and -DCXX_LAUNCHER=<launcher> give the SDK build the
-# launchers of the outer build. -DUNORDERED_DENSE_SOURCE=<dir> gives it the
-# source of unordered_dense.
+# launchers of the outer build. -DUNORDERED_DENSE_PREFIX=<dir> gives it a store
+# package of unordered_dense, else -DUNORDERED_DENSE_SOURCE=<dir> its source.
 
 # native: the SDK has no net library. Its consumer includes
 # net/line_transport.h, net/line_address.h and net/request_budget.h, links

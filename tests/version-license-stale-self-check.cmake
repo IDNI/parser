@@ -65,11 +65,17 @@ file(WRITE "${_consumer}/main.cpp" [=[
 int main() { std::puts(idni::tauparser::version); }
 ]=])
 
-set(_args "")
+# The outer build gives the unordered_dense source or prefix, so a fetch is a
+# fault.
+set(_args -DFETCHCONTENT_FULLY_DISCONNECTED=ON)
 if(CC)
 	list(APPEND _args "-DCMAKE_C_COMPILER=${CC}")
 endif()
-if(UNORDERED_DENSE_SOURCE AND EXISTS "${UNORDERED_DENSE_SOURCE}")
+# In store mode the source is empty, and only the prefix keeps the network out.
+if(UNORDERED_DENSE_PREFIX AND EXISTS "${UNORDERED_DENSE_PREFIX}")
+	list(APPEND _args
+		"-DTAU_PARSER_UNORDERED_DENSE_PREFIX=${UNORDERED_DENSE_PREFIX}")
+elseif(UNORDERED_DENSE_SOURCE AND EXISTS "${UNORDERED_DENSE_SOURCE}")
 	list(APPEND _args
 		"-DFETCHCONTENT_SOURCE_DIR_UNORDERED_DENSE=${UNORDERED_DENSE_SOURCE}")
 endif()
