@@ -44,15 +44,15 @@ set(NET_DOCTESTS
 	tls_trust
 )
 
-# The shipped net library must not hold the fault point of the pipe listener,
-# so only this test copy of the library defines it.
+# The shipped net library must not hold the fault points of the pipe
+# listener. This test copy shares its objects and links the fault unit in
+# place of line_server_seam.cpp.
 if(WIN32)
 	set(NET_TEST_FAULTS tauparser_net_test_faults)
-	get_target_property(_net_sources tauparser_net SOURCES)
-	add_library(${NET_TEST_FAULTS} STATIC ${_net_sources})
+	add_library(${NET_TEST_FAULTS} STATIC
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_server_faults.cpp"
+		$<TARGET_OBJECTS:tauparser_net_common>)
 	tauparser_net_setup(${NET_TEST_FAULTS})
-	target_compile_definitions(${NET_TEST_FAULTS} PRIVATE
-		TAU_LINE_SERVER_TEST_FAULTS)
 endif()
 
 foreach(X IN LISTS NET_DOCTESTS)

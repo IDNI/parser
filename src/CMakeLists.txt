@@ -236,6 +236,7 @@ if(TAU_PARSER_INSTALL)
 		FILES_MATCHING
 			PATTERN "*.h"
 			PATTERN "line_server_asio.h" EXCLUDE
+			PATTERN "line_server_seam.h" EXCLUDE
 			PATTERN "tls_trust.h" EXCLUDE
 			PATTERN "tgf" EXCLUDE
 			PATTERN "doctest*.h" EXCLUDE

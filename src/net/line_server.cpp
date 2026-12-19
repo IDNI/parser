@@ -73,6 +73,9 @@
 #include <openssl/x509.h>
 
 #include "line_server_asio.h"
+#ifdef _WIN32
+#include "line_server_seam.h"
+#endif
 #include "parser_strings.h"
 
 namespace idni {
@@ -103,10 +106,6 @@ constexpr size_t answer_write_step = 64 * 1024;
 // A lingering connection or upgrade counts toward no other limit, so this
 // bound keeps a flood of silent refused clients from holding a socket each.
 constexpr size_t max_lingering = 64;
-#if defined(_WIN32) && defined(TAU_LINE_SERVER_TEST_FAULTS)
-// Only the test build defines this fault point. Zero keeps linger_time.
-std::atomic<size_t> test_linger_ms{ 0 };
-#endif
 
 #ifdef _WIN32
 using conn_socket = std::variant<tcp::socket, ba::windows::stream_handle,
@@ -451,10 +450,6 @@ struct line_server {
 	std::vector<tcp_listener> tcp_listeners;
 #ifdef _WIN32
 	std::vector<std::unique_ptr<pipe_listener>> pipes;
-#ifdef TAU_LINE_SERVER_TEST_FAULTS
-	// Only the test build defines this fault point.
-	std::atomic<size_t> test_failed_pipe_creates{ 0 };
-#endif
 #else
 	std::vector<std::unique_ptr<local::acceptor>> local_acceptors;
 	std::vector<std::string> socket_files;
@@ -951,10 +946,10 @@ void server_connection::close() {
 void server_connection::start_linger() {
 	auto self = shared_from_this();
 	srv->lingering.insert(self);
-	std::chrono::milliseconds wait = linger_time;
-#if defined(_WIN32) && defined(TAU_LINE_SERVER_TEST_FAULTS)
-	if (const size_t ms = test_linger_ms.load(); ms != 0)
-		wait = std::chrono::milliseconds(ms);
+#ifdef _WIN32
+	const auto wait = line_server_linger_wait(linger_time);
+#else
+	const std::chrono::milliseconds wait = linger_time;
 #endif
 	write_timer.expires_after(wait);
 	write_timer.async_wait([self](error_code ec) {
@@ -1387,12 +1382,7 @@ bool line_server::listen_local(const listen_address& a) {
 
 bool pipe_listener::accept_next() {
 	refusal_message = {};
-#ifdef TAU_LINE_SERVER_TEST_FAULTS
-	if (const size_t n = srv->test_failed_pipe_creates.load(); n != 0) {
-		srv->test_failed_pipe_creates.store(n - 1);
-		return false;
-	}
-#endif
+	if (line_server_pipe_create_fails()) return false;
 	SECURITY_ATTRIBUTES sa{ sizeof(SECURITY_ATTRIBUTES),
 		security.descriptor(), FALSE };
 	// The first instance refuses a name that another process holds.
@@ -2283,16 +2273,6 @@ bool line_server_post(std::function<void()> fn) {
 	});
 	return true;
 }
-
-#if defined(_WIN32) && defined(TAU_LINE_SERVER_TEST_FAULTS)
-// Only the test build defines this fault point.
-void line_server_test_fail_pipe_creates(size_t n) {
-	std::lock_guard lock(running_mutex);
-	if (line_server* s = running.load()) s->test_failed_pipe_creates = n;
-}
-
-void line_server_test_linger_ms(size_t ms) { test_linger_ms = ms; }
-#endif
 
 void line_server_stop() {
 	std::lock_guard lock(running_mutex);

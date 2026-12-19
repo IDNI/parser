@@ -146,6 +146,9 @@ endif()
 if(EXISTS "${_include}/line_server_asio.h")
 	message(FATAL_ERROR "sdk-consumer: net/line_server_asio.h is installed")
 endif()
+if(EXISTS "${_include}/line_server_seam.h")
+	message(FATAL_ERROR "sdk-consumer: net/line_server_seam.h is installed")
+endif()
 
 if(MODE STREQUAL "native")
 	file(WRITE "${_consumer}/CMakeLists.txt" [=[

@@ -4,18 +4,24 @@ if(EMSCRIPTEN)
 	add_library(tauparser_net STATIC
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport_browser.cpp")
 else()
-	# Only line_server.cpp reads the fault define of the Windows test copy in
-	# tests/net. That copy takes the SOURCES of this library, so it compiles
-	# only line_server.cpp again and shares the other objects.
+	# The Windows test copy in tests/net shares these objects. It links its
+	# own fault unit in place of line_server_seam.cpp, so the shipped library
+	# holds no fault point.
 	add_library(tauparser_net_common OBJECT
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_server.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_client.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_support.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/tls_trust.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/boost_src.cpp")
-	add_library(tauparser_net STATIC
-		"${CMAKE_CURRENT_SOURCE_DIR}/line_server.cpp"
-		$<TARGET_OBJECTS:tauparser_net_common>)
+	if(WIN32)
+		add_library(tauparser_net STATIC
+			"${CMAKE_CURRENT_SOURCE_DIR}/line_server_seam.cpp"
+			$<TARGET_OBJECTS:tauparser_net_common>)
+	else()
+		add_library(tauparser_net STATIC
+			$<TARGET_OBJECTS:tauparser_net_common>)
+	endif()
 endif()
 
 # The test copy of the net library in tests/net must build with the same
