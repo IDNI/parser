@@ -33,6 +33,24 @@ struct grammar_inspector {
 	/// A test uses it to reach a walk with no DFA match.
 	static void set_long_lookahead_argument(grammar<C, T>& g, size_t n,
 		size_t r) { g.long_lookaheads_[n] = r; }
+	/// The set of the class @p nt in the regular scan. With @p walk, the
+	/// set of a test of each code point, the reference of a test.
+	regular::char_set class_chars(size_t nt, bool walk,
+		size_t* tests = nullptr) const
+	{
+		std::map<size_t, regular::char_set> sets;
+		size_t n = 0;
+		regular::char_set s = g.class_chars(nt, sets, n, walk);
+		if (tests) *tests = n;
+		return s;
+	}
+	/// The predicate trees of the lookahead and derived classes.
+	const std::map<size_t, cc_expr<T>>& class_exprs() const
+		{ return g.class_exprs_; }
+	/// Gives the class @p nt the predicate tree @p e, so a test can fold
+	/// a tree of its own.
+	static void set_class_expr(grammar<C, T>& g, size_t nt, cc_expr<T> e)
+		{ g.class_exprs_[nt] = std::move(e); }
 };
 
 } // namespace idni

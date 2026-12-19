@@ -1267,3 +1267,164 @@ TEST_SUITE("regular scan: the DFA match") {
 		CHECK(t.get_tree2() != nullptr);
 	}
 }
+
+namespace {
+
+// Lookaheads over a rule of classes, as the keywords of a SPARQL grammar.
+const string word_grammar =
+	"@use char classes alpha, alnum, digit, space, any, ascii.\n"
+	"start => _ (item _)*.\n"
+	"item => kw | name | num.\n"
+	"kw => \"select\" !>word_char | \"where\" !>word_char.\n"
+	"name => alpha word_char*.\n"
+	"num => digit+ !>(digit | 'e').\n"
+	"word_char => alpha | '_' | '-' | ':' | high.\n"
+	"high => any & ~ascii.\n"
+	"_ => space*.\n";
+
+template <typename T>
+struct class_grammar {
+	unique_ptr<nonterminals<char, T>> nts =
+		make_unique<nonterminals<char, T>>();
+	optional<grammar<char, T>> g;
+};
+
+template <typename T>
+class_grammar<T> load_classes(const string& src) {
+	class_grammar<T> L;
+	auto r = tgf<char, T>::from_string(*L.nts, src);
+	if (r.has_value()) L.g.emplace(std::move(r).value());
+	return L;
+}
+
+} // namespace
+
+TEST_SUITE("regular scan: the class sets") {
+
+	TEST_CASE("the first parse tests few code points") {
+		auto L = load_classes<char32_t>(word_grammar);
+		REQUIRE(L.g.has_value());
+		parser<char, char32_t> p(*L.g);
+		const string in = "select x where 12";
+		auto r = p.parse(in.data(), in.size());
+		CHECK(r.found);
+		CHECK(L.g->regular().class_tests < 1114112);
+	}
+
+	TEST_CASE("the class sets equal a test of each code point") {
+		// a source with a range above U+007F loads only with char32_t
+		vector<pair<string, bool>> sources = { { word_grammar, true },
+			{ "@use char classes eof.\n"
+			"start => a | b | e.\n"
+			"a => 'x'+ !>'y'.\n"
+			"b => <!'x' 'y'.\n"
+			"e => 'x' eof.\n", true },
+			{ "start => la | lb.\n"
+			"la => 'a'+ !>'b'.\n"
+			"lb => <!'a' 'b' 'c'*.\n", true } };
+#ifdef PROJECT_SOURCE_DIR
+		sources.push_back({ read_file("src/format/json/json.tgf"), true });
+		sources.push_back({ read_file("tests/fixtures/lookahead.tgf"),
+			false });
+		sources.push_back({ read_file("tests/fixtures/conj.tgf"), true });
+		sources.push_back({ read_file("tests/fixtures/tau.tgf"), true });
+#endif
+		auto check = [](const auto& L) {
+			REQUIRE(L.g.has_value());
+			const auto in = grammar_inspector(*L.g);
+			for (const auto& [n, fn] : in.cc_fns().fns) {
+				if (in.cc_fns().is_eof_fn(n)) continue;
+				CAPTURE(L.nts->get(n));
+				CHECK(in.class_chars(n, false) == in.class_chars(n, true));
+			}
+		};
+		for (const auto& [src, with_char] : sources) {
+			const string head = src.substr(0, 60);
+			CAPTURE(head);
+			check(load_classes<char32_t>(src));
+			if (with_char) check(load_classes<char>(src));
+		}
+		auto L = load_classes<char32_t>(word_grammar);
+		REQUIRE(L.g.has_value());
+		CHECK(grammar_inspector(*L.g).class_exprs().size() >= 3);
+	}
+
+	TEST_CASE("the fold of a predicate tree equals a test of each code point") {
+		using E = cc_expr<char32_t>;
+		using K = E::kind;
+		auto L = load_classes<char32_t>(
+			"@use char classes alpha, alnum, digit, any, ascii.\n"
+			"start => alpha | alnum | digit | any | ascii.\n");
+		REQUIRE(L.g.has_value());
+		const auto& cc = grammar_inspector(*L.g).cc_fns();
+		auto eq = [](char32_t c) { E e; e.k = K::eq, e.ch = c; return e; };
+		auto fn = [&](const string& name, bool keep_nt) {
+			const size_t nt = L.nts->get(name);
+			E e;
+			e.k = K::fn, e.fn = cc.fns.at(nt);
+			if (keep_nt) e.nt = nt;
+			return e;
+		};
+		auto node = [](K k, vector<E> sub) {
+			E e;
+			e.k = k, e.sub = std::move(sub);
+			return e;
+		};
+		const E high = node(K::all_of, { fn("any", true),
+			node(K::neg, { fn("ascii", true) }) });
+		const vector<E> trees = {
+			eq('a'),
+			eq(0x110000),
+			fn("alpha", true),
+			fn("digit", false),
+			node(K::neg, { fn("ascii", true) }),
+			node(K::any_of, { eq('_'), eq('-'), fn("alpha", true), high }),
+			node(K::all_of, {}),
+			node(K::any_of, {}),
+			node(K::all_of, { fn("alnum", true),
+				node(K::neg, { fn("digit", false) }) }),
+			node(K::neg, { node(K::any_of, { eq('x'), eq(0x110000) }) }),
+		};
+		const size_t probe = L.nts->get("probe");
+		for (size_t i = 0; i != trees.size(); ++i) {
+			CAPTURE(i);
+			regular::char_set want;
+			for (char32_t c = 0; ; ++c) {
+				if (trees[i](c)) {
+					if (!want.ranges.empty()
+						&& want.ranges.back().second + 1 == c)
+							want.ranges.back().second = c;
+					else want.ranges.push_back({ c, c });
+				}
+				if (c == 0x10FFFF) break;
+			}
+			grammar_inspector<char, char32_t>::set_class_expr(*L.g, probe,
+				trees[i]);
+			CHECK(grammar_inspector(*L.g).class_chars(probe, false) == want);
+		}
+	}
+
+	TEST_CASE("a second parse counts no code point tests of the first") {
+		using P32 = parser<char, char32_t>;
+		using ps32 = prods<char, char32_t>;
+		nonterminals<char, char32_t> nts;
+		auto cc = predefined_char_classes<char, char32_t>({}, nts);
+		// a class with only a predicate has no range form and no tree
+		cc(nts.get("vowel"), [](char32_t c) { return c == 'a' || c == 'e'; });
+		ps32 start(nts("start")), w(nts("w")), vowel(nts("vowel")), ps;
+		ps(start, w);
+		ps(w, (vowel + w) | vowel);
+		grammar<char, char32_t> g(nts, ps, start, cc);
+		P32 p(g, default_parser_options<char, char32_t>());
+		P32::parse_options po{};
+		po.measure_counters = true;
+		const string in = "aea";
+		const string name = "regular class code point tests";
+		auto first = p.parse(in.data(), in.size(), po);
+		REQUIRE(first.found);
+		CHECK(counter(first.report(), name) > 0);
+		auto second = p.parse(in.data(), in.size(), po);
+		REQUIRE(second.found);
+		CHECK(counter(second.report(), name) == 0);
+	}
+}

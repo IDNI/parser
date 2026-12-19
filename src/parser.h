@@ -341,6 +341,7 @@ struct cc_expr {
 	kind k = kind::any_of;
 	T ch = {};                    // eq
 	char_class_fn<T> fn = {};     // fn: a copy of an existing class
+	size_t nt = SIZE_MAX;         // fn: the nonterminal of that class
 	std::vector<cc_expr> sub = {};
 	/// True when the predicate accepts c.
 	bool operator()(T c) const;
@@ -387,6 +388,10 @@ struct char_class_fns {
 	/// Bounds of each range class. The codec and the parser generator
 	/// rebuild the predicate from them.
 	std::map<size_t, std::pair<T, T>> ranges = {};
+	/// The range form of each predefined class: it gives the code points
+	/// from 0 to a top code point that the class accepts. A pointer and not
+	/// the ranges, so only a regular scan pays for the ranges.
+	std::map<size_t, charclasses::code_ranges (*)(char32_t)> range_forms = {};
 	/// Adds new char class function.
 	void operator()(size_t nt, const char_class_fn<T>& fn);
 	/// Adds the class of the terminals from \p lo to \p hi, both included,
@@ -556,6 +561,9 @@ struct regular_info {
 	/// The regular nonterminals whose shorter ends no complete parse uses,
 	/// so a scan gives only the longest end
 	std::set<size_t> longest = {};
+	/// The code point tests that made the class sets. Only a class with no
+	/// range form and no predicate tree tests each code point.
+	size_t class_tests = 0;
 	/// The first reason of each other regular nonterminal
 	std::map<size_t, std::string> all_ends = {};
 	/// The rules that the walk of their DFA decides on first use: the
@@ -1071,6 +1079,9 @@ private:
 	/// Per-production predicate of every accepted derived and inner rule,
 	/// keyed by production index for the current guard state.
 	std::map<size_t, cc_expr<T>> cc_prod_exprs_ = {};
+	/// The predicate tree of each lookahead and derived class for the
+	/// current guard state, so the regular scan folds it into a set.
+	std::map<size_t, cc_expr<T>> class_exprs_ = {};
 	/// Rules the analysis accepts but only accepted rules use.
 	std::set<size_t> cc_inner_nts_ = {};
 	/// Rules the analysis must reject. The parser sets the children of
@@ -1172,6 +1183,9 @@ private:
 	/// The results of regular() by the start nonterminal, SIZE_MAX for a
 	/// start that is not a nonterminal. A node of the map does not move.
 	mutable std::map<size_t, regular_info<T>> regular_ = {};
+	/// The code point tests of all class sets. A grammar change clears
+	/// regular_, so a parse counts its own tests from this sum.
+	mutable size_t class_tests_ = 0;
 	/// The results of start_has_negation_only() and of
 	/// negation_only_errors() for the count changes_ in
 	/// negation_only_changes_, by the start.
@@ -1186,6 +1200,15 @@ private:
 	const negation_only_check& negation_only_of(const lit<C, T>& start)
 		const;
 	void compute_regular(regular_info<T>& ri, const lit<C, T>& from) const;
+	/// The characters of the class \p nt from 0 to the top code point of the
+	/// regular scan. \p walk tests each code point of a class that is not a
+	/// range class, as the reference of a test.
+	regular::char_set class_chars(size_t nt,
+		std::map<size_t, regular::char_set>& sets, size_t& tests,
+		bool walk) const;
+	/// The characters of a class with no predicate tree.
+	regular::char_set leaf_class_chars(size_t nt, const char_class_fn<T>& fn,
+		size_t& tests, bool walk) const;
 	/// Proves the regular nonterminals whose scan can give the longest end
 	/// only, with the lookaround sets and the class sets of compute_regular.
 	template <typename L, typename S>
