@@ -213,9 +213,10 @@ ENV TAU_PARSER_GIT_DESCRIBED=${TAU_PARSER_GIT_DESCRIBED} \
 	TAU_PARSER_COMMIT=${TAU_PARSER_COMMIT}
 
 # ccache keeps compiled objects in a cache mount, so a source change only
-# recompiles what it touches. CI carries the mount across runs.
+# recompiles what it touches. CI carries the mount across runs. The base
+# folder lets the store sub-builds below build reuse the main objects.
 ENV CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache \
-	CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=1G
+	CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=1G CCACHE_BASEDIR=/parser/build
 
 # Argument BUILD_PRESET=release/debug picks the CMake preset family
 ARG BUILD_PRESET=release

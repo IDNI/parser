@@ -381,6 +381,8 @@ jobs:
       CCACHE_MAXSIZE: 1G
       # each job has its own entry, so the jobs share no entry
       CACHE_PREFIX: ccache-macos-x86_64-
+      # The same base folder as the Windows jobs.
+      CCACHE_BASEDIR: ${{ github.workspace }}/build
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -575,6 +577,8 @@ jobs:
       CCACHE_MAXSIZE: 1G
       # each job has its own entry, so the jobs share no entry
       CACHE_PREFIX: ccache-macos-arm64-
+      # The same base folder as the Windows jobs.
+      CCACHE_BASEDIR: ${{ github.workspace }}/build
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -786,6 +790,9 @@ jobs:
       # each job has its own entry, so the jobs share no entry
       CACHE_PREFIX: ccache-windows-x86_64-${{ matrix.compiler }}-
       CCACHE_LOGFILE: ${{ github.workspace }}/ccache.log
+      # The store sub-builds compile in other folders below build. The sources
+      # stay absolute, so the sub-builds reuse the objects of the main build.
+      CCACHE_BASEDIR: ${{ github.workspace }}/build
     strategy:
       fail-fast: false
       matrix:
@@ -1007,6 +1014,8 @@ jobs:
       # each job has its own entry, so the jobs share no entry
       CACHE_PREFIX: ccache-windows-arm64-${{ matrix.compiler }}-
       CCACHE_LOGFILE: ${{ github.workspace }}/ccache.log
+      # The same base folder as the Windows x86_64 jobs.
+      CCACHE_BASEDIR: ${{ github.workspace }}/build
     strategy:
       fail-fast: false
       matrix:
