@@ -16,8 +16,19 @@ permissions:
 env:
   TAU_STORE_REMOTE: ghcr.io/${{ github.repository }}
 
+# One push can start two pull_request runs of one PR that the guard skips.
+# Such a run gets its own group, so it cancels no run and no run cancels it.
+# The condition in the group is the guard condition negated: keep both equal.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ !(github.event_name != 'pull_request'
+    || github.event.pull_request.head.repo.full_name != github.repository
+    || !(startsWith(github.head_ref, 'feature/')
+    || startsWith(github.head_ref, 'issue/')
+    || (startsWith(github.head_ref, 'devel-')
+    && !contains(github.head_ref, '/'))
+    || github.head_ref == 'devel' || github.head_ref == 'master'))
+    && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -26,7 +37,8 @@ jobs:
   # A pull request never publishes, even when its author has write access.
   guard:
     name: Setup · pusher permission
-    # This condition and the push branch list must stay equal.
+    # This condition, the push branch list and the concurrency group must
+    # stay equal.
     if: >-
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name != github.repository
@@ -40,22 +52,64 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      # The stack lookup lists the workflow runs of other branches.
+      actions: read
+      # It also lists the closed pull requests of the pushed branch.
+      pull-requests: read
     outputs:
       allowed: ${{ steps.permission.outputs.allowed }}
+      # The jobs that need the guard read it. The other jobs skip with them.
+      lower: ${{ steps.stack.outputs.lower }}
     steps:
-      - name: Read the pusher's permission
-        id: permission
+      # A branch that ran its tests before skips them when a branch above
+      # contains the pushed commit and has a run. The rule: scripts/README.md.
+      - name: Checkout the stack lookup
+        if: >-
+          github.event_name == 'push'
+          && (startsWith(github.ref, 'refs/heads/feature/')
+          || startsWith(github.ref, 'refs/heads/issue/'))
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: scripts/ci-stack-position.sh
+          sparse-checkout-cone-mode: false
+
+      # A fault or a timeout leaves the output empty, so the tests run.
+      - name: Look for a branch above the pushed commit
+        id: stack
+        if: >-
+          github.event_name == 'push'
+          && (startsWith(github.ref, 'refs/heads/feature/')
+          || startsWith(github.ref, 'refs/heads/issue/'))
+        continue-on-error: true
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_STACK_WORKFLOW: test-release.yml
+          CI_STACK_CREATED: ${{ github.event.created }}
+        run: bash scripts/ci-stack-position.sh
+
+      # A lower branch publishes nothing, so it does not use a GitHub call here.
+      - name: Read the pusher's permission
+        id: permission
+        if: steps.stack.outputs.lower != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.triggering_actor }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
             echo "pull request: publishing is off"
             echo "allowed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          perm="$(gh api "repos/${{ github.repository }}/collaborators/${{ github.triggering_actor }}/permission" --jq '.permission')" \
-            || echo "::warning::cannot read the permission of ${{ github.triggering_actor }}"
-          echo "pusher ${{ github.triggering_actor }}: permission '${perm}'"
+          perm="$(gh api "repos/${REPOSITORY}/collaborators/${ACTOR}/permission" --jq '.permission')" \
+            || echo "::warning::cannot read the permission of ${ACTOR}"
+          echo "pusher ${ACTOR}: permission '${perm}'"
           case "$perm" in
             write|maintain|admin) echo "allowed=true" >> "$GITHUB_OUTPUT" ;;
             *) echo "allowed=false" >> "$GITHUB_OUTPUT" ;;
@@ -67,6 +121,7 @@ jobs:
   linux-resolve:
     name: Linux x86_64 · environment
     needs: guard
+    if: needs.guard.outputs.lower != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -174,6 +229,7 @@ jobs:
   linux-arm64-resolve:
     name: Linux arm64 · environment
     needs: guard
+    if: needs.guard.outputs.lower != 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:
@@ -243,6 +299,7 @@ jobs:
   macos-x86_64-store:
     name: macOS x86_64 · environment
     needs: guard
+    if: needs.guard.outputs.lower != 'true'
     runs-on: macos-15-intel
     timeout-minutes: 240
     permissions:
@@ -339,6 +396,7 @@ jobs:
   macos-arm64-store:
     name: macOS arm64 · environment
     needs: guard
+    if: needs.guard.outputs.lower != 'true'
     runs-on: macos-15
     timeout-minutes: 240
     permissions:
@@ -435,6 +493,7 @@ jobs:
   windows-msvc-store:
     name: Windows x86_64 · environment
     needs: guard
+    if: needs.guard.outputs.lower != 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -567,6 +626,7 @@ jobs:
   windows-arm64-msvc-store:
     name: Windows arm64 · environment
     needs: guard
+    if: needs.guard.outputs.lower != 'true'
     runs-on: windows-11-arm
     timeout-minutes: 60
     permissions:
@@ -737,6 +797,7 @@ jobs:
   wasm-node:
     name: WebAssembly · tests (node)
     needs: [guard, wasm-deps]
+    if: needs.guard.outputs.lower != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

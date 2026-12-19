@@ -317,6 +317,145 @@ Re-running `./dev specialize bar.tgf` replaces the active CMake target;
 previously built `*_grammar` executables remain in the build tree until
 `./dev clean`.
 
+## Stacked branches in CI
+
+A stack is a chain of `feature/**` or `issue/**` branches. Each branch
+contains the branch below it. The push that creates a branch always runs the
+tests of `.github/workflows/test-release.yml`, at each place in the stack. The
+later pushes run them too, until one run of the branch ended a test job with a
+result. After that, only the top branch of the stack runs them. A lower branch
+shows skipped jobs, and GitHub counts a skipped job as a success.
+
+The guard job runs `ci-stack-position.sh` after a push to `feature/**` or
+`issue/**`. The guard sets `lower` to `true` only when all of these are true:
+
+- The push did not create the branch. The field `created` of the push event
+  tells it. A missing value lets the tests run.
+- Another branch of the push list contains the pushed commit.
+- The tip of that branch is another commit. Two names of the same commit
+  both run the tests.
+- `test-release.yml` has a push run for that tip, and the run waits, runs or
+  ended with a result. A cancelled run does not count.
+- The own branch has an earlier push run or run by hand of `test-release.yml`
+  that ran tests: the run ended with success or failure, and a test job in it
+  did too. A test job has a name with ` tests` at its end or before ` (`. A
+  cancelled run, a run that failed before its tests, a run that skipped them
+  and a run of the pushed commit do not count.
+- GitHub made that earlier run after the last creation of the own branch, and
+  after the last close of a pull request of the own branch. A merged pull
+  request is closed too. A run in the same second does not count. So the
+  second use of a branch name starts with no earlier run.
+
+Each question uses the GitHub API. The token of a workflow has an hourly limit
+of 1,000 calls for the whole repository, and one push can start the lookup for
+each branch of a long stack at once. So one lookup makes 8 calls at most:
+
+- One call lists the newest 100 runs of the own branch. When no run in it can
+  count, the tests start with no wait.
+- One call in each round of the wait asks for the run of one branch above. The
+  first round asks for the top of the stack. Each later round asks for the
+  next branch below it, and after the last branch for the top again.
+- When a run above exists, one call reads the jobs of an earlier run, for 2
+  runs at most. The longest run comes first, because a run that skipped its
+  tests is short. A run past this limit does not count, so the tests run.
+- After the first earlier run with tests, one call lists the creations of the
+  branch, and one call lists its closed pull requests.
+
+The guard reads the permission of the pusher after the lookup. This is one
+more call, and a lower branch does not make it. At the hourly limit, GitHub
+refuses each call. That is a fault, so the tests run. The guard then cannot
+read the permission, so that run publishes no store package.
+
+The run above can start later than the lookup, so the lookup asks again after
+40 seconds and after 2 minutes. Then the tests run. No new question starts
+after 3 minutes. A call that hangs can last until the timeout of the step,
+which is 5 minutes. A failed fetch, a failed, empty or unknown answer of
+GitHub and the timeout of the step also let the tests run.
+
+The push event names no pull request, so the rule looks at the branch. A pull
+request that opens with no new push starts no tests. It shows the last push
+run of its branch, also when that run skipped the tests.
+
+The stack lookup runs only for a push. A push to `master`, `devel` or `devel-*` never
+starts it. A run by hand never skips. A pull request run of a branch of
+this repository in the push list skips all its jobs, because a push run tests
+the commit. One push can move the head and the base of a pull request, and
+GitHub then starts two such runs at once. So such a run gets its own
+concurrency group with its run id, and one run does not cancel the other.
+Each other run uses the group of its ref, and a newer run cancels it. The
+jobs that need the guard have the
+condition `lower != 'true'`. The other jobs need one of them, so they skip
+too.
+
+`.github/workflows/closed-pr-base-tests.yml` runs when a pull request of a
+stack closes with no merge. When the newest run of its base branch skipped
+the tests, it starts the tests of that branch. It reads the newest run only,
+and does nothing for a fork. The event is `pull_request`, so GitHub reads this
+workflow from the pull request, and it works before it is on the default
+branch. The script comes from the base branch. The workflow file comes from
+the pull request. When the base branch has no `ci-stack-position.sh`, the job
+starts the tests of the base branch. When the base branch is gone, the job
+ends with a notice and with success, because no commit of it remains to test.
+The job looks for the base branch with `gh api` and the token of the job, so
+the lookup also works in a private repository. Only an answer that lists no
+branch of that exact name counts as gone. Each fault of the lookup, also an
+HTTP 404, lets the job go on. Then the checkout of the base works or fails.
+
+In these cases a lower commit stays with no test, and a person starts the
+tests by hand:
+
+- The pull request above has a merge conflict when it closes. GitHub starts
+  no `pull_request` run for such a pull request, so the closed PR workflow
+  does not run.
+- A new push to the branch above drops the lower commit.
+- A person cancels the run above.
+- The run above failed before its tests, for example in the guard or in an
+  environment job. It still counts, so the lower branch skips. The pull
+  request of the branch above shows the failure. The lower commit gets a test
+  only with the next push above or with a run by hand.
+- The run above skipped too, and the run of the branch above it stops as in
+  the cases above.
+
+To start the tests of a branch, open Actions, select Test Release, click
+Run workflow and select the branch. Or run
+`gh workflow run test-release.yml --ref <branch>`. The run is a run by hand,
+so it never skips. Its checks belong to the tip commit of the branch, so the
+pull request of the branch shows them. Do not use "Re-run all jobs" on a
+lower run: the rerun is a push run again, so it skips again.
+
+The nightly packages a commit only when the newest completed Test Release run
+of that commit that ran its tests passed. Only a push run and a run by hand
+count. A pull request run can test another tree, so it does not count. A run
+that skipped its tests does not count. A cancelled run stops the nightly. The
+nightly stops when no such run exists, and on each fault.
+
+- `ci-stack-position.sh` — the lookup of the guard. It reads
+  `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_SHA`, `GITHUB_REPOSITORY` and
+  `GITHUB_OUTPUT`. `CI_STACK_WORKFLOW` (default `test-release.yml`),
+  `CI_STACK_REMOTE` (default `origin`), `CI_STACK_WAIT` (default 120 s) and
+  `CI_STACK_PAUSE` (default 40 s) set the workflow, the remote, the wait and
+  its first pause. Each later pause is two times the one before, up to the end
+  of the wait.
+  `CI_STACK_CREATED` holds the field `created` of the push event, and only
+  `false` allows a skip. `CI_STACK_LIMIT` (default 180 s) ends the questions,
+  and `CI_STACK_JOB_CALLS` (default 2) limits the job lists of earlier runs.
+- `ci-stack-position.sh closed` — the mode of the closed pull request. It
+  reads the base branch from `CI_STACK_BASE`.
+- `ci-stack-position.sh tested` — the test gate of
+  `.github/workflows/nightly-packages.yml`. It reads the commit from
+  `CI_STACK_SHA` and exits 0 only when that commit has a passed run that ran
+  its tests.
+
+`tests/ci-stack-position-self-check.sh` checks the rule with local
+repositories and a fake `gh`. The fake `gh` holds answers in the form of the
+API and applies the real `--jq` text with `jq`. With `jq`, the self-check runs
+again with a `jq` that writes CRLF, as a native `jq` under Git Bash does.
+Without `jq`, it prints fixed lines, and the self-check says so. It also
+checks that each job of `test-release.yml` skips on a lower branch, the
+closed PR workflow, and the test gate of the nightly. It compares the name of
+each job with its step `Build and test`, so a new kind of job name fails it.
+It also counts the calls of one lookup, so a change that adds a call fails it.
+
 ## Testing
 
 - `test-with-tau` — clone `tau-lang`, build against current parser, run its tests

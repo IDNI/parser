@@ -599,6 +599,11 @@ if(TAU_TEST_BASH)
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh")
+	# A lower stack branch skips its tests only while a branch above tests its
+	# commit. A wrong skip leaves a pushed commit with no test.
+	add_test(NAME ci_stack_position
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/ci-stack-position-self-check.sh")
 endif()
 
 if(TAU_PARSER_BUILD_NET AND NOT EMSCRIPTEN)

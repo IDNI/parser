@@ -1,0 +1,80 @@
+name: Closed PR base tests
+
+# The tests of a lower stack branch skip while a branch above has a run. When
+# the PR above closes with no merge, this starts the tests of its base branch.
+# GitHub starts no pull_request run for a PR with a merge conflict.
+on:
+  pull_request:
+    types: [ closed ]
+
+permissions: {}
+
+jobs:
+  base-tests:
+    name: Start the tests of the base branch
+    # A fork gets nothing. The base list must stay equal to the push list of
+    # test-release.yml that the stack lookup reads.
+    if: >-
+      github.event.pull_request.merged == false
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (startsWith(github.event.pull_request.base.ref, 'feature/')
+      || startsWith(github.event.pull_request.base.ref, 'issue/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # It starts test-release.yml with workflow_dispatch.
+      actions: write
+    steps:
+      # Only a branch list without the base ends the job with success. After a
+      # fault of the lookup, also a 404, the job goes on, and the checkout fails
+      # or works. The token also reads a private repository.
+      - name: Look for the base branch
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_STACK_BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          # The answer lists each branch whose name starts with the base name.
+          # The server decodes "%". A "#" only cuts the name to a shorter start.
+          name="${CI_STACK_BASE//%/%25}"
+          rc=0
+          refs="$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/heads/${name}" \
+            --jq 'if type == "array" then .[].ref else error("no list") end')" || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo "::warning::cannot look for ${CI_STACK_BASE}: gh api ended with ${rc}"
+            exit 0
+          fi
+          while IFS= read -r ref; do
+            [ "$ref" != "refs/heads/${CI_STACK_BASE}" ] || exit 0
+          done <<< "$refs"
+          echo "::notice::${CI_STACK_BASE} is gone, so no commit of it remains to test"
+          echo "gone=true" >> "$GITHUB_OUTPUT"
+
+      # The script comes from the base branch. The workflow file comes from the
+      # pull request.
+      - name: Checkout the base branch
+        if: steps.base.outputs.gone != 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: refs/heads/${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci-stack-position.sh
+          sparse-checkout-cone-mode: false
+
+      # A base with no script cannot read its newest run, and a start never
+      # leaves a commit with no test.
+      - name: Start the tests when the newest run of the base skipped them
+        if: steps.base.outputs.gone != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_STACK_BASE: ${{ github.event.pull_request.base.ref }}
+          CI_STACK_WORKFLOW: test-release.yml
+        run: |
+          if [ ! -f scripts/ci-stack-position.sh ]; then
+            echo "::warning::${CI_STACK_BASE} has no scripts/ci-stack-position.sh: start ${CI_STACK_WORKFLOW}"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/${CI_STACK_WORKFLOW}/dispatches" \
+              -f "ref=${CI_STACK_BASE}" >/dev/null
+            exit
+          fi
+          bash scripts/ci-stack-position.sh closed
