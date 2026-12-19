@@ -746,7 +746,12 @@ bool grammar<C, T>::regular_longest(const lit<C, T>& from, size_t nt) const {
 	auto [follow, both] = std::move(it->second);
 	ri.undecided.erase(it);
 	std::size_t steps = 1 << 16;
-	if (auto cont = ri.store.automaton(ri.exprs.at(nt)).continuations(steps))
+	// only the lowest character of both shows in the result, so the walk can
+	// stop when it continues a match
+	std::optional<regular::code> lowest;
+	if (!both.ranges.empty()) lowest = both.ranges[0].first;
+	if (auto cont = ri.store.automaton(ri.exprs.at(nt)).continuations(steps,
+			lowest))
 		both = cont->intersect(follow);
 	if (both.none()) return ri.longest.insert(nt), true;
 	std::ostringstream os;
