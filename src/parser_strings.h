@@ -487,7 +487,8 @@ struct messages {
 	static constexpr sv net_bad_address        =
 		"Invalid server address, use <scheme>://<host>[:<port>], "
 		"<host>[:<port>], [<ipv6>][:<port>], <scheme>+unix://<path>, "
-		"a socket path or ws://<host>[:<port>][/<path>]";
+		"a socket path, ws://<host>[:<port>][/<path>] or "
+		"wss://<host>[:<port>][/<path>]";
 	static constexpr sv net_path_too_long      =
 		"The socket path is over the system limit";
 	static constexpr sv net_bind_failed        =
@@ -509,6 +510,16 @@ struct messages {
 		"The connection is gone";
 	static constexpr sv net_read_timeout       =
 		"No line arrived before the read timeout";
+	static constexpr sv net_no_trusted_ca =
+		"No trusted CA certificates are available";
+	static constexpr sv net_bad_ca_file =
+		"The CA file holds no usable certificate";
+	static constexpr sv net_tls_untrusted =
+		"The server certificate is not trusted";
+	static constexpr sv net_tls_host_mismatch =
+		"The server certificate does not match the host";
+	static constexpr sv net_tls_handshake_failed =
+		"The TLS handshake failed";
 	static constexpr sv core_dumps_stay_on     =
 		"Could not turn off core dumps";
 	static constexpr sv memory_reads_stay_open =

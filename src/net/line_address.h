@@ -24,6 +24,9 @@ enum class line_transport_kind {
 	websocket,
 };
 
+/// The name of @p k: "local_socket", "tcp" or "websocket".
+std::string_view kind_name(line_transport_kind k);
+
 /// One address that the server listens on.
 struct listen_address {
 	line_transport_kind kind = line_transport_kind::local_socket;
@@ -51,6 +54,9 @@ struct connect_target {
 	uint16_t port = 0;
 	/// websocket: the HTTP path.
 	std::string ws_path = "/";
+	/// websocket: require Transport Layer Security (TLS).
+	/// A plain connection cannot meet this requirement.
+	bool secure = false;
 };
 
 /// The address rules of one program.
@@ -63,12 +69,8 @@ struct connect_address_rules {
 	uint16_t default_port;
 };
 
-/// Parse a connect argument:
-///   "<scheme>+unix://<path>" or a path that starts with "/" or "~",
-///   and on Windows a pipe name that starts with two backslashes
-///   "<scheme>://<host>[:<port>][/]", "<host>[:<port>]", "[<ipv6>][:<port>]"
-///   "ws://<host>[:<port>][/<path>]"
-/// An empty text gives the default socket. Other forms are an error.
+/// Parse a connect argument. docs/line_address.md gives the forms. An empty
+/// text gives the default socket. Other forms are an error.
 diagnostics::result<connect_target> parse_connect_address(
 	std::string_view text, const connect_address_rules& rules);
 

@@ -229,6 +229,16 @@ function(tau_parser_tls_archives crypto_out ssl_out msvc)
 	set(${ssl_out} "${_ssl}" PARENT_SCOPE)
 endfunction()
 
+# tau_parser_use_boringssl(<target> <access>): links OpenSSL::SSL with
+# <access>. The BoringSSL headers come as the first -I folder, because a host
+# OpenSSL in CPATH or in a host include folder can win over an -isystem folder.
+function(tau_parser_use_boringssl target access)
+	target_link_libraries(${target} ${access} OpenSSL::SSL)
+	set_property(TARGET ${target} PROPERTY NO_SYSTEM_FROM_IMPORTED ON)
+	target_include_directories(${target} BEFORE PRIVATE
+		$<TARGET_PROPERTY:OpenSSL::SSL,INTERFACE_INCLUDE_DIRECTORIES>)
+endfunction()
+
 # Use the same archives for every native TLS consumer.
 if(TAU_PARSER_BORINGSSL_PREFIX AND NOT EMSCRIPTEN)
 	_parser_deps_target(_tls_target)
