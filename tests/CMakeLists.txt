@@ -1288,6 +1288,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-test-install.cmake"
 		COMMENT "Installing the SDK of the SDK consumer tests"
