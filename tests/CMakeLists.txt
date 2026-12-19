@@ -246,6 +246,7 @@ set(DOCTESTS
 	text_position
 	first_sets
 	error_replay
+	quote_input
 	chart
 	bintree_build
 	parser
