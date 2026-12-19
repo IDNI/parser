@@ -44,9 +44,9 @@ set_property(TEST tgf_wasm_reload_emcc
 # host paths under /tmp; pins the host /tmp mount and the /tmp cwd.
 add_test(NAME tgf_wasm_cli_paths_emcc
 	COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/parity/tgf_wasm_cli_paths.sh"
-		"${NODE_EXECUTABLE}"
 		"${WASM_NODE_DIR}/tgf.js"
-		"${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiny.tgf")
+		"${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiny.tgf"
+		"${NODE_EXECUTABLE}")
 set_property(TEST tgf_wasm_cli_paths_emcc
 	PROPERTY WORKING_DIRECTORY "${WASM_NODE_DIR}")
 

@@ -98,6 +98,202 @@ bridge_id() {
 
 BLOCK="$(printf 'dep=demo\nsource=abc')"
 BLOCK_OTHER="$(printf 'dep=demo\nsource=xyz')"
+
+# dep_common_fields prints each hash key once.
+DEP_RECIPE="$PARSER_ROOT/scripts/dep/linux-x86_64/ftxui.sh"
+DEP_RECIPE_COMMON="$PARSER_ROOT/scripts/dep/common/ftxui.sh"
+_common="$(dep_common_fields)" || fail "dep_common_fields failed"
+for _key in recipe_hash recipe_common_hash helper_build_hash \
+		provenance.publish_helper_hash provenance.manifest_writer_hash \
+		provenance.store_writer_hash; do
+	_n="$(printf '%s\n' "$_common" | grep -c "^${_key}=" || true)"
+	[ "$_n" -eq 1 ] || fail "dep_common_fields printed ${_key} ${_n} times"
+done
+
+DEP_BUILD_ORIG="$PARSER_ROOT/scripts/dep-build"
+DEP_BUILD_BASE="$SCRATCH/dep-build.base"
+DEP_BUILD_COPY="$SCRATCH/dep-build"
+cp "$DEP_BUILD_ORIG" "$DEP_BUILD_BASE" \
+	|| fail "cannot create the dep-build baseline"
+cp "$DEP_BUILD_ORIG" "$DEP_BUILD_COPY" \
+	|| fail "cannot create the dep-build scratch copy"
+export TAU_DEP_BUILD_HELPER="$DEP_BUILD_COPY"
+
+rewrite_dep_build_copy() {
+	python3 - "$DEP_BUILD_COPY" "$1" "$2" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+old = sys.argv[2]
+new = sys.argv[3]
+text = path.read_text()
+if old not in text:
+	sys.exit(1)
+path.write_text(text.replace(old, new, 1))
+PY
+}
+
+reload_dep_build_copy() {
+	# shellcheck source=/dev/null
+	source "$DEP_BUILD_COPY" || return 1
+	__devrc_dir="$PARSER_ROOT/scripts"
+	return 0
+}
+reload_dep_build_copy || fail "cannot load dep-build scratch copy"
+
+helper_build_hash_for() {
+	DEP_RECIPE="$1"
+	DEP_RECIPE_COMMON="$2"
+	dep_common_fields | sed -n 's/^helper_build_hash=//p'
+}
+
+collect_parser_helper_hashes() {
+	local dep recipe common hash
+	for dep in boost-headers ftxui unordered-dense parser-sdk parser-wasm; do
+		case "$dep" in
+			parser-wasm)
+				recipe="$PARSER_ROOT/scripts/dep/wasm32-emscripten/${dep}.sh"
+				;;
+			*)
+				recipe="$PARSER_ROOT/scripts/dep/linux-x86_64/${dep}.sh"
+				;;
+		esac
+		common="$PARSER_ROOT/scripts/dep/common/${dep}.sh"
+		hash="$(helper_build_hash_for "$recipe" "$common")" || return 1
+		printf '%s=%s\n' "$dep" "$hash"
+	done
+}
+
+base_helper_hash="$(helper_build_hash_for "$DEP_RECIPE" "$DEP_RECIPE_COMMON")" \
+	|| fail "cannot read the base helper_build_hash"
+
+# A function that only dep_ensure calls changes the key.
+cp "$DEP_BUILD_BASE" "$DEP_BUILD_COPY" || fail "cannot reset dep-build scratch copy"
+rewrite_dep_build_copy \
+	'	"$producer" "${staging}/prefix" "$@"' \
+	'	: "$producer"
+	"$producer" "${staging}/prefix" "$@"' \
+	|| fail "cannot edit dep_build_producer"
+reload_dep_build_copy || fail "cannot reload dep-build after the producer change"
+producer_helper_hash="$(helper_build_hash_for "$DEP_RECIPE" "$DEP_RECIPE_COMMON")" \
+	|| fail "cannot read helper_build_hash after the producer change"
+[ "$producer_helper_hash" != "$base_helper_hash" ] \
+	|| fail "a change of dep_build_producer did not change helper_build_hash"
+
+# A line outside each function changes the key.
+cp "$DEP_BUILD_BASE" "$DEP_BUILD_COPY" || fail "cannot reset dep-build scratch copy"
+rewrite_dep_build_copy 'DEP_VAR_KEYS=""' 'DEP_VAR_KEYS=""
+:' \
+	|| fail "cannot edit a line outside each function"
+reload_dep_build_copy || fail "cannot reload dep-build after the top-level change"
+top_helper_hash="$(helper_build_hash_for "$DEP_RECIPE" "$DEP_RECIPE_COMMON")" \
+	|| fail "cannot read helper_build_hash after the top-level change"
+[ "$top_helper_hash" != "$base_helper_hash" ] \
+	|| fail "a line outside each function did not change helper_build_hash"
+
+# A missing or empty dep-build gives no helper_build_hash.
+: > "$SCRATCH/dep-build.empty"
+TAU_DEP_BUILD_HELPER="$SCRATCH/dep-build.empty" dep_build_helper_hash 2> /dev/null \
+	&& fail "an empty dep-build gave a helper_build_hash"
+TAU_DEP_BUILD_HELPER="$SCRATCH/dep-build.missing" dep_build_helper_hash 2> /dev/null \
+	&& fail "a missing dep-build gave a helper_build_hash"
+
+# A used dep-build function changes the key.
+cp "$DEP_BUILD_BASE" "$DEP_BUILD_COPY" || fail "cannot reset dep-build scratch copy"
+rewrite_dep_build_copy \
+	'		echo "-Wno-unused-cli"' \
+	'		echo "-Wno-unused-cli "' \
+	|| fail "cannot edit a used dep-build function"
+reload_dep_build_copy || fail "cannot reload dep-build after the used change"
+used_helper_hash="$(helper_build_hash_for "$DEP_RECIPE" "$DEP_RECIPE_COMMON")" \
+	|| fail "cannot read helper_build_hash after the used change"
+[ "$used_helper_hash" != "$base_helper_hash" ] \
+	|| fail "a used dep-build function did not change helper_build_hash"
+
+# A function called by a used function changes the key.
+cp "$DEP_BUILD_BASE" "$DEP_BUILD_COPY" || fail "cannot reset dep-build scratch copy"
+rewrite_dep_build_copy \
+	'	target_arch="$(dep_target_arch "$1")"' \
+	'	target_arch="$(dep_target_arch "$1")"; : "$target_arch"' \
+	|| fail "cannot edit a transitive dep-build function"
+reload_dep_build_copy || fail "cannot reload dep-build after the transitive change"
+transitive_helper_hash="$(helper_build_hash_for "$DEP_RECIPE" "$DEP_RECIPE_COMMON")" \
+	|| fail "cannot read helper_build_hash after the transitive change"
+[ "$transitive_helper_hash" != "$base_helper_hash" ] \
+	|| fail "a transitive dep-build function did not change helper_build_hash"
+
+# A new dep-build function changes every parser producer key.
+cp "$DEP_BUILD_BASE" "$DEP_BUILD_COPY" || fail "cannot reset dep-build scratch copy"
+reload_dep_build_copy || fail "cannot reload dep-build before key collection"
+all_keys_before="$(collect_parser_helper_hashes)" \
+	|| fail "cannot read parser producer helper hashes before adding a function"
+printf '\n%s\n' \
+	'dep_new_function() {
+	:
+}' >> "$DEP_BUILD_COPY" \
+	|| fail "cannot append a new dep-build function"
+reload_dep_build_copy || fail "cannot reload dep-build after adding a function"
+all_keys_after="$(collect_parser_helper_hashes)" \
+	|| fail "cannot read parser producer helper hashes after adding a function"
+while IFS= read -r _key; do
+	printf '%s\n' "$all_keys_after" | grep -qxF "$_key" \
+		&& fail "a new dep-build function kept the key ${_key%%=*}"
+done <<< "$all_keys_before"
+
+# shellcheck source=/dev/null
+source "$DEP_BUILD_ORIG" || fail "cannot restore dep-build from the baseline"
+__devrc_dir="$PARSER_ROOT/scripts"
+
+# dep_require_commit takes only a full lowercase commit id.
+_commit=0123456789abcdef0123456789abcdef01234567
+dep_require_commit dep-x X_COMMIT "$_commit" \
+	|| fail "dep_require_commit refused a full commit id"
+for _bad in "" "${_commit%?}" "${_commit}0" "${_commit%?}g" \
+		"0123456789ABCDEF0123456789ABCDEF01234567"; do
+	dep_require_commit dep-x X_COMMIT "$_bad" 2> /dev/null \
+		&& fail "dep_require_commit took '${_bad}'"
+done
+
+# dep_fetch_commit exports a local commit, and refuses a missing one.
+_src="$SCRATCH/fetch-src"
+git init -q "$_src" || fail "cannot make the fetch source"
+printf 'tree\n' > "$_src/a.txt"
+git -C "$_src" add a.txt || fail "cannot add to the fetch source"
+git -C "$_src" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
+	commit -q -m x || fail "cannot commit to the fetch source"
+_head="$(git -C "$_src" rev-parse HEAD)"
+dep_fetch_commit dep-x "$SCRATCH/fetch-out" unused "$_head" "$_src" \
+	|| fail "dep_fetch_commit failed on a local commit"
+cmp -s "$_src/a.txt" "$SCRATCH/fetch-out/a.txt" \
+	|| fail "dep_fetch_commit did not export the tree"
+[ ! -e "$SCRATCH/fetch-out/.git" ] || fail "dep_fetch_commit copied the git folder"
+dep_fetch_commit dep-x "$SCRATCH/fetch-none" unused "$_commit" "$_src" 2> /dev/null \
+	&& fail "dep_fetch_commit took a commit that the checkout does not have"
+
+# The tree keeps the committed bytes under the line-end config of Git for
+# Windows, also for a file with the text attribute.
+printf 'lf\n' > "$_src/b.txt"
+printf 'crlf\r\n' > "$_src/c.bin"
+printf 'b.txt text\nc.bin -text\n' > "$_src/.gitattributes"
+git -C "$_src" add b.txt c.bin .gitattributes || fail "cannot add the line-end files"
+git -C "$_src" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
+	commit -q -m y || fail "cannot commit the line-end files"
+_head="$(git -C "$_src" rev-parse HEAD)"
+printf '[core]\n\tautocrlf = true\n\teol = crlf\n' > "$SCRATCH/crlf.gitconfig"
+for _mode in local fetch; do
+	_out="$SCRATCH/fetch-crlf-${_mode}"
+	if [ "$_mode" = local ]; then
+		GIT_CONFIG_SYSTEM="$SCRATCH/crlf.gitconfig" \
+			dep_fetch_commit dep-x "$_out" unused "$_head" "$_src" 2> /dev/null
+	else
+		GIT_CONFIG_SYSTEM="$SCRATCH/crlf.gitconfig" \
+			dep_fetch_commit dep-x "$_out" "$_src" "$_head" 2> /dev/null
+	fi || fail "dep_fetch_commit (${_mode}) failed under core.autocrlf=true"
+	for _f in a.txt b.txt c.bin; do
+		cmp -s "$_src/${_f}" "${_out}/${_f}" \
+			|| fail "dep_fetch_commit (${_mode}) changed the bytes of ${_f}"
+	done
+done
+
 BLOCK_SEMI="$(printf 'dep=demo\nnote=a;b')"
 FAIL_BLOCK="$(printf 'dep=faildep\nsource=abc')"
 EXIT_BLOCK="$(printf 'dep=exitdep\nsource=abc')"

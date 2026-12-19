@@ -32,77 +32,52 @@ _dep_ftxui_compiler_id() {
 }
 
 _dep_ftxui_field_block() {
-	local build_helper publish_helper manifest store
-	local recipe_hash recipe_common_hash build_hash publish_hash manifest_hash store_hash
 	local signal_patch_hash
-	build_helper="${__devrc_dir}/dep-build"
-	publish_helper="${__devrc_dir}/devrc"
-	manifest="${__devrc_dir}/../cmake/tau-manifest.cmake"
-	store="${__devrc_dir}/../cmake/tau-store.cmake"
-	recipe_hash="$(dep_sha256 "$DEP_RECIPE")" || return 1
-	recipe_common_hash="$(dep_sha256 "$DEP_RECIPE_COMMON")" || return 1
-	build_hash="$(dep_sha256 "$build_helper")" || return 1
-	publish_hash="$(dep_sha256 "$publish_helper")" || return 1
-	manifest_hash="$(dep_sha256 "$manifest")" || return 1
-	store_hash="$(dep_sha256 "$store")" || return 1
 	signal_patch_hash="$(dep_sha256 "$FTXUI_SIGNAL_PATCH")" || return 1
-	printf '%s\n' \
-		"dep=ftxui" \
-		"target=${DEP_FTXUI_TARGET:-$(dep_host_target)}" \
-		"repo=${FTXUI_REPO}" \
-		"commit=${FTXUI_COMMIT}" \
-		"recipe_hash=${recipe_hash}" \
-		"recipe_common_hash=${recipe_common_hash}" \
-		"helper_build_hash=${build_hash}" \
-		"provenance.publish_helper_hash=${publish_hash}" \
-		"provenance.manifest_writer_hash=${manifest_hash}" \
-		"provenance.store_writer_hash=${store_hash}" \
-		"configure_args=${_DEP_FTXUI_CONFIGURE_ARGS[*]}" \
-		"cxx_standard=${FTXUI_CXX_STANDARD}" \
-		"cflags=${DEP_FTXUI_CFLAGS}" \
-		"cxxflags=${DEP_FTXUI_CXXFLAGS}" \
-		"cmake_path=${DEP_FTXUI_CMAKE}" \
-		"cmake_version=$("$DEP_FTXUI_CMAKE" --version | head -n 1)" \
-		"generator=Ninja" \
-		"ninja_path=${DEP_FTXUI_NINJA}" \
-		"ninja_version=$("$DEP_FTXUI_NINJA" --version)" \
-		"compiler_id=$(_dep_ftxui_compiler_id)" \
-		"compiler_version=$(dep_compiler_version "$DEP_FTXUI_CXX")" \
-		"target_triple=$(dep_compiler_triple "$DEP_FTXUI_CXX" "${DEP_FTXUI_TARGET:-$(dep_host_target)}")" \
-		"os=$(uname -s)" \
-		"arch=$(uname -m)" \
-		"os_release_hash=$(dep_os_release_hash)" \
-		"libc_version=$(dep_libc_version)" \
-		"build_type=Release" \
-		"pic=ON" \
-		"lto=OFF" \
-		"sanitizer=OFF" \
-		"deps=none" \
-		"signal_exit_patch_hash=${signal_patch_hash}"
-	_dep_ftxui_target_fields
+	{
+		printf '%s\n' \
+			"dep=ftxui" \
+			"target=${DEP_FTXUI_TARGET:-$(dep_host_target)}" \
+			"repo=${FTXUI_REPO}" \
+			"commit=${FTXUI_COMMIT}"
+		dep_common_fields || return 1
+		printf '%s\n' \
+			"configure_args=${_DEP_FTXUI_CONFIGURE_ARGS[*]}" \
+			"cxx_standard=${FTXUI_CXX_STANDARD}" \
+			"cflags=${DEP_FTXUI_CFLAGS}" \
+			"cxxflags=${DEP_FTXUI_CXXFLAGS}" \
+			"cmake_path=${DEP_FTXUI_CMAKE}" \
+			"cmake_version=$("$DEP_FTXUI_CMAKE" --version | head -n 1)" \
+			"generator=Ninja" \
+			"ninja_path=${DEP_FTXUI_NINJA}" \
+			"ninja_version=$("$DEP_FTXUI_NINJA" --version)" \
+			"compiler_id=$(_dep_ftxui_compiler_id)" \
+			"compiler_version=$(dep_compiler_version "$DEP_FTXUI_CXX")" \
+			"target_triple=$(dep_compiler_triple "$DEP_FTXUI_CXX" "${DEP_FTXUI_TARGET:-$(dep_host_target)}")"
+		dep_common_host_fields
+		printf '%s\n' \
+			"build_type=Release" \
+			"pic=ON" \
+			"lto=OFF" \
+			"sanitizer=OFF" \
+			"deps=none" \
+			"signal_exit_patch_hash=${signal_patch_hash}"
+		_dep_ftxui_target_fields
+	}
 }
 
 # Producer callback. $1 is the staging prefix. The source tree and build tree
 # live beside it, outside the package prefix, and are removed before success.
 _dep_ftxui_producer() {
 	local staging_prefix="$1"
-	local staging work build head
+	local staging work build
 	staging="$(dirname "$staging_prefix")"
 	work="${staging}/work"
 	build="${work}/build"
 	rm -rf "$work"
 	mkdir -p "$work" "$staging_prefix"
-	git init -q "$work" || { rm -rf "$work"; return 1; }
-	git -C "$work" remote add origin "$FTXUI_REPO" || { rm -rf "$work"; return 1; }
-	git -C "$work" fetch -q --depth 1 origin "$FTXUI_COMMIT" \
+	dep_fetch_commit dep-ftxui "$work" "$FTXUI_REPO" "$FTXUI_COMMIT" \
 		|| { rm -rf "$work"; return 1; }
-	git -C "$work" checkout -q FETCH_HEAD || { rm -rf "$work"; return 1; }
-	head="$(git -C "$work" rev-parse HEAD)"
-	if [ "$head" != "$FTXUI_COMMIT" ]; then
-		echo "dep-ftxui: checkout is ${head}, expected ${FTXUI_COMMIT}" >&2
-		rm -rf "$work"
-		return 1
-	fi
 	if ! (cd "$work" && "$DEP_FTXUI_CMAKE" -DPATCH="$FTXUI_SIGNAL_PATCH" \
 			-P "${__devrc_dir}/../cmake/ftxui-apply-patch.cmake"); then
 		echo "dep-ftxui: cannot apply ${FTXUI_SIGNAL_PATCH}" >&2
@@ -155,18 +130,8 @@ _dep_ftxui_producer() {
 	local archive
 	for archive in "$staging_prefix"/lib/*.lib "$staging_prefix"/lib/*.a; do
 		[ -f "$archive" ] || continue
-		if ! "$DEP_PYTHON" - "$archive" "$build" "$work" "$staging" \
-				"$staging_prefix" <<'PY'
-import sys
-path, *olds = sys.argv[1:]
-data = open(path, 'rb').read()
-for old in sorted({p for p in olds if p}, key=len, reverse=True):
-	for b in {old.encode(), old.replace('/', '\\').encode()}:
-		if b in data:
-			data = data.replace(b, b'@' * len(b))
-open(path, 'wb').write(data)
-PY
-		then
+		if ! dep_scrub_baked_paths "$archive" -- "$build" "$work" "$staging" \
+				"$staging_prefix"; then
 			echo "dep-ftxui: cannot rewrite the baked paths in ${archive}" >&2
 			rm -rf "$work"
 			return 1
@@ -192,16 +157,7 @@ esac
 
 FTXUI_REPO="$(dep_var FTXUI_REPO "$FTXUI_DEFAULT_REPO")"
 FTXUI_COMMIT="$(dep_var FTXUI_COMMIT "$FTXUI_DEFAULT_COMMIT")"
-case "$FTXUI_COMMIT" in
-	*[!0-9a-f]*|"")
-		echo "dep-ftxui: FTXUI_COMMIT must be 40 lowercase hex characters, got '${FTXUI_COMMIT}'" >&2
-		exit 2
-		;;
-esac
-if [ "${#FTXUI_COMMIT}" -ne 40 ]; then
-	echo "dep-ftxui: FTXUI_COMMIT must be 40 lowercase hex characters, got '${FTXUI_COMMIT}'" >&2
-	exit 2
-fi
+dep_require_commit dep-ftxui FTXUI_COMMIT "$FTXUI_COMMIT" || exit 2
 FTXUI_JOBS="$(dep_jobs)"
 
 DEP_FTXUI_CMAKE="$(command -v "${CMAKE:-cmake}")" \
