@@ -793,6 +793,10 @@ jobs:
       # The store sub-builds compile in other folders below build. The sources
       # stay absolute, so the sub-builds reuse the objects of the main build.
       CCACHE_BASEDIR: ${{ github.workspace }}/build
+      # ccache hashes the working folder of cl and clang-cl unless this is set.
+      # An object holds its path: the linker drops it from a program, and an
+      # archive of such objects stays in this job, which publishes no package.
+      CCACHE_NOHASHDIR: 1
     strategy:
       fail-fast: false
       matrix:
@@ -1014,8 +1018,9 @@ jobs:
       # each job has its own entry, so the jobs share no entry
       CACHE_PREFIX: ccache-windows-arm64-${{ matrix.compiler }}-
       CCACHE_LOGFILE: ${{ github.workspace }}/ccache.log
-      # The same base folder as the Windows x86_64 jobs.
+      # The same base folder and folder hash as the Windows x86_64 jobs.
       CCACHE_BASEDIR: ${{ github.workspace }}/build
+      CCACHE_NOHASHDIR: 1
     strategy:
       fail-fast: false
       matrix:

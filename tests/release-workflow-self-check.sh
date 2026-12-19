@@ -32,6 +32,22 @@ jobs_without_base() {
 	' "$TEST_WORKFLOW"
 }
 
+# Prints the name of each Windows job of the test workflow that runs a preset
+# and has no CCACHE_NOHASHDIR. cl and clang-cl else hash the working folder.
+windows_jobs_without_nohashdir() {
+	PRESET_RUN="$PRESET_RUN" awk '
+		BEGIN { run = ENVIRON["PRESET_RUN"] }
+		/^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+			if (job ~ /^windows-/ && tests && !nohash) print job
+			job = $1; sub(/:$/, "", job); tests = 0; nohash = 0
+			next
+		}
+		$0 ~ run { tests = 1 }
+		/^      CCACHE_NOHASHDIR: 1[[:space:]]*$/ { nohash = 1 }
+		END { if (job ~ /^windows-/ && tests && !nohash) print job }
+	' "$TEST_WORKFLOW"
+}
+
 check_ccache_base() {
 	[ -f "$TEST_WORKFLOW" ] || fail "missing $TEST_WORKFLOW"
 	[ -f "$DOCKERFILE" ] || fail "missing $DOCKERFILE"
@@ -39,6 +55,11 @@ check_ccache_base() {
 	missing="$(jobs_without_base)"
 	[ -z "$missing" ] || fail "these test jobs set no CCACHE_BASEDIR of" \
 		"\${{ github.workspace }}/build: $(echo $missing)"
+	missing="$(windows_jobs_without_nohashdir)"
+	[ -z "$missing" ] || fail "these Windows test jobs set no" \
+		"CCACHE_NOHASHDIR: 1: $(echo $missing)"
+	count="$(grep -cE "^      CCACHE_NOHASHDIR: 1[[:space:]]*$" "$TEST_WORKFLOW")"
+	[ "$count" -ge 2 ] || fail "found $count CCACHE_NOHASHDIR lines, expected 2 or more"
 	count="$(grep -cE "$PRESET_RUN" "$TEST_WORKFLOW")"
 	[ "$count" -ge 4 ] || fail "found $count tests preset runs, expected 4 or more"
 	# The Linux test jobs build the stage linux of the Dockerfile in /parser.
