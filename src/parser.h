@@ -754,6 +754,39 @@ public:
 	/// True when a conjunct of p is a prefix test, or when p is the source
 	/// production of a live split.
 	bool has_negation_prefix(size_t p) const;
+	/// True when a conjunct of p is a suffix test.
+	bool has_suffix_test(size_t p) const;
+	/// (R P), where R accepts each string, holds on [i, j] when probe matches
+	/// some [k, j], k >= i. ([R c] P) holds when probe matches [i, j], or when
+	/// qualified, which starts only after a c, matches some [k, j], k > i.
+	struct suffix_test {
+		/// the production and the conjunct of the test
+		std::pair<size_t, size_t> at;
+		size_t probe;
+		size_t qualified = SIZE_MAX;
+		/// c, and the terminals and fixed classes that c reads
+		lit<C, T> boundary = {};
+		std::vector<lit<C, T>> boundary_set = {};
+		bool optional() const { return qualified != SIZE_MAX; }
+	};
+	/// The suffix test of the conjunct c of p, or null.
+	const suffix_test* suffix_of(size_t p, size_t c) const;
+	/// True when n is a rule whose largest start the parser keeps.
+	bool is_suffix_probe(size_t n) const {
+		return conjunct_applied_ && !suffix_sources_
+			&& n < suffix_nt_.size() && suffix_nt_[n];
+	}
+	/// The applied suffix tests, which the parser seeds at each position.
+	const std::vector<suffix_test>& suffix_tests() const;
+	/// Gives each applied suffix test its old body, or the probe again. The
+	/// error replay reads the old body, as a parse with the option off.
+	void use_suffix_sources(bool on);
+	/// True when the terminal ch matches the boundary class of t.
+	bool suffix_boundary(const suffix_test& t, T ch) const {
+		for (const lit<C, T>& l : t.boundary_set)
+			if (l.nt() ? !char_class_check(l, ch) : l.t() == ch) return true;
+		return false;
+	}
 	/// The conjunct c of p in its source form, also when a prefix test
 	/// replaces its body.
 	const lits<C, T>& source_conjunct(size_t p, size_t c) const;
@@ -1141,10 +1174,41 @@ private:
 	size_t choice_id(size_t p) const;
 	std::vector<prefix_edit> prefix_edits_ = {};
 	std::set<std::pair<size_t, size_t>> negation_prefixes_ = {};
+	/// production and conjunct of each suffix test -> its index in
+	/// suffix_list_
+	std::map<std::pair<size_t, size_t>, size_t> suffix_index_ = {};
+	std::vector<bool> suffix_nt_ = {};
+	std::vector<suffix_test> suffix_list_ = {};
+	/// P of a body R P or [R c] P, and the class c of the optional form
+	struct free_head {
+		lits<C, T> rest;
+		std::optional<lit<C, T>> boundary;
+		std::vector<lit<C, T>> boundary_set;
+	};
+	std::optional<free_head> strip_free_head(const lits<C, T>& b) const;
+	std::optional<free_head> optional_head(size_t o) const;
+	std::optional<std::vector<lit<C, T>>> one_terminal(const lit<C, T>& l)
+		const;
+	/// head -> its productions
+	using head_prods = std::vector<std::vector<size_t>>;
+	/// Each source production of each head, also a guarded production that
+	/// is off.
+	head_prods source_heads() const;
+	/// source_heads() of a terminal type with an invalid value, which
+	/// find_negation_prefixes() makes before its proofs.
+	head_prods source_heads_ = {};
+	/// True when a literal of ls, or a rule that it reaches through the
+	/// productions of heads, can read the invalid terminal.
+	bool reads_invalid_terminal(const std::vector<lit<C, T>>& ls,
+		const head_prods& heads) const;
+	bool add_suffix_test(size_t p, size_t c, const free_head& h,
+		const lits<C, T>& body, std::set<size_t> uses, size_t& made);
 	std::vector<bool> prefix_prods_ = {};
 	std::set<size_t> prefix_rule_prods_ = {};
 	bool prefixes_found_ = false, prefixes_applied_ = false,
 		conjunct_applied_ = false;
+	/// true while use_suffix_sources() gives the suffix tests their old body
+	bool suffix_sources_ = false;
 	bool prefix_applied(bool positive) const
 		{ return positive ? conjunct_applied_ : prefixes_applied_; }
 	void apply_prefixes(bool negation, bool conjunct);
@@ -1153,6 +1217,9 @@ private:
 	bool accepts_each_string(size_t n) const;
 	regular::expr free_tail(regular::store<T>& rs) const;
 	void drop_negation_prefixes_of(size_t n);
+	/// Adds n to the uses of each suffix test whose body reaches n under
+	/// each guard set.
+	void note_suffix_reach(size_t n);
 	/// The productions of the rules `__N_<k>` that the constructor adds for
 	/// the negative conjuncts. They are no rules of the source text.
 	std::set<size_t> negation_prods_ = {};
@@ -2431,6 +2498,33 @@ private:
 		groups_;
 	/// head and start of each nonterminal completed at the current position
 	ankerl::unordered_dense::set<std::pair<size_t, size_t>> done_nts_;
+	/// probe rule of a suffix test -> the largest start of its match that
+	/// ends at the current position
+	ankerl::unordered_dense::map<size_t, size_t> suffix_max_;
+	/// True when the suffix test w holds on [from, pos_]. False also when
+	/// the probe of w at from is still open.
+	bool suffix_hit(size_t w, size_t from) const {
+		auto it = suffix_max_.find(w);
+		return it != suffix_max_.end() && it->second >= from;
+	}
+	/// The value of the suffix test t of the conjunct of p on [from, pos_].
+	conj_value suffix_value(const typename grammar<C, T>::suffix_test& t,
+		size_t from) const;
+	/// For each suffix test of g, true after a parent conjunct of it gets
+	/// into the chart. The old body reads its free head from that start to
+	/// the end of the input, so the probes start there.
+	std::vector<bool> suffix_open_;
+	bool suffix_any_open_ = false;
+	/// The position after the last invalid terminal, which R does not cross
+	size_t suffix_floor_ = 0;
+	void open_suffix(const item& x);
+	void reset_suffixes();
+	/// Calls seed with each probe rule that starts at n. The reach moves
+	/// past n when next is true and a test is open.
+	template <typename Seed>
+	void seed_suffixes(size_t n, bool next, size_t& reach, Seed&& seed);
+	/// Records the completion of nt over [from, pos_].
+	void note_done(size_t nt, size_t from);
 	/// production, conjunct and start of each prefix test whose body
 	/// matched a prefix of the span, at this or an earlier position
 	ankerl::unordered_dense::set<std::pair<std::uint64_t, std::uint64_t>>

@@ -204,7 +204,9 @@ byte, on every platform.
                        {"children":[<ast node>,...]}]}]}}
 
 `trees` is the number of parse trees, the count the text prints as
-`# n trees:`. `symbol`, `id` and `range` name the ambiguous nonterminal.
+`# n trees:`. It is an exact integer. A count of 2^64 - 1 or more shows
+as 18446744073709551615, the largest `size_t` value. `symbol`, `id` and
+`range` name the ambiguous nonterminal.
 Each alternative holds its child AST nodes, in the text's order.
 The nodes, the alternatives and the children of each `__AMB__` node in
 a child AST node follow the order of `pnode::content_less`. So each
@@ -217,7 +219,7 @@ entry per string, in the same order. The strings stay as they are; the
 ids carry what the text shows as `sym(5)` and `G0`:
 
     {"index":0,"head":2,"body":[[3]],"guard":null,
-     "conjunctive":false,"prefix_test":false}
+     "conjunctive":false,"prefix_test":false,"suffix_test":false}
 
 - `index`: the production index, the `G0` of the text.
 - `head`: the nonterminal id of the head.
@@ -230,6 +232,9 @@ ids carry what the text shows as `sym(5)` and `G0`:
 - `prefix_test`: true when a conjunct of the production is a prefix
   test, or when the load split a conjunct of the production into a
   prefix test. The text shows it as `# prefix test`.
+- `suffix_test`: true when a conjunct of the production is a suffix
+  test, a positive conjunct with a free head. The text shows it as
+  `# suffix test`.
 
 The arrays appear on `igrammar`, `unreachable`,
 `grammar --json` and the `internal_grammar` of

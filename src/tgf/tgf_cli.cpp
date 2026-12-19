@@ -405,8 +405,9 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 					jt::build_array(alts_arr)) }));
 		}
 		v.push_back(jt::build_pair(tp::ambiguous, jt::build_object({
-			jt::build_pair(tp::trees, jt::build_number(
-				static_cast<double>(res.count_trees()))),
+			// the decimal of a size_t is canonical, so no error
+			jt::build_pair(tp::trees, jt::build_integer(
+				std::to_string(res.count_trees())).value()),
 			jt::build_pair(tp::nodes, jt::build_array(nodes)) })));
 	}
 	if (opt.print_terminals) v.push_back(jt::build_pair(tp::terminals,
@@ -502,6 +503,7 @@ std::string tgf_repl_evaluator::production_string(size_t p) const {
 	}
 	s += ".";
 	if (g().has_negation_prefix(p)) s += "\t# prefix test";
+	if (g().has_suffix_test(p)) s += "\t# suffix test";
 	return s;
 }
 
@@ -527,7 +529,9 @@ tref tgf_repl_evaluator::production_id_entry(size_t p) const {
 		jt::build_pair(tp::conjunctive,
 			jt::build_bool(g().conjunctive(p))),
 		jt::build_pair(tp::prefix_test,
-			jt::build_bool(g().has_negation_prefix(p))) });
+			jt::build_bool(g().has_negation_prefix(p))),
+		jt::build_pair(tp::suffix_test,
+			jt::build_bool(g().has_suffix_test(p))) });
 }
 
 tref tgf_repl_evaluator::productions_value(const char* key,
