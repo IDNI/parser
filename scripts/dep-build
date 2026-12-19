@@ -212,22 +212,28 @@ dep_target_needs_toolchain() {
 # ── portable identity helpers ────────────────────────────────────────────
 
 dep_sha256() {
-	local digest
+	local line digest
 	if command -v sha256sum > /dev/null 2>&1; then
-		read -r digest _ < <(sha256sum "$1") || return 1
+		line="$(sha256sum "$1")" || return 1
 	else
-		read -r digest _ < <(shasum -a 256 "$1") || return 1
+		line="$(shasum -a 256 "$1")" || return 1
 	fi
+	digest="${line%%[[:space:]]*}"
+	digest="${digest#\\}"
+	[[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
 	printf '%s\n' "$digest"
 }
 
 dep_sha256_stdin() {
-	local digest
+	local line digest
 	if command -v sha256sum > /dev/null 2>&1; then
-		read -r digest _ < <(sha256sum) || return 1
+		line="$(sha256sum)" || return 1
 	else
-		read -r digest _ < <(shasum -a 256) || return 1
+		line="$(shasum -a 256)" || return 1
 	fi
+	digest="${line%%[[:space:]]*}"
+	digest="${digest#\\}"
+	[[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
 	printf '%s\n' "$digest"
 }
 
