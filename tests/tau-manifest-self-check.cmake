@@ -561,6 +561,26 @@ if(UNIX)
 	tau_expect_fatal("${_root}" "a changed byte at scale"
 		"${CMAKE_COMMAND}" -P "${_verify_child}" "${_scale_manifest}"
 		"${_scale_pkg}" "${_scale_id}")
+
+	# chunked JSON build: more than 256 files must match the pre-change manifest
+	set(_chunk_n 300)
+	set(_chunk_pkg "${_root}/chunk-pkg")
+	file(MAKE_DIRECTORY "${_chunk_pkg}")
+	foreach(_i RANGE 1 ${_chunk_n})
+		file(WRITE "${_chunk_pkg}/f${_i}.txt" "content-${_i}")
+	endforeach()
+	tau_input_id(_chunk_id "dep=chunk-test\nfiles=300")
+	set(_chunk_manifest "${_root}/chunk-manifest.json")
+	tau_output_map(_chunk_map "${_chunk_pkg}")
+	tau_manifest_write("${_chunk_manifest}" "${_chunk_id}"
+		"dep=chunk-test\nfiles=300" "${_chunk_map}")
+	tau_manifest_verify("${_chunk_manifest}" "${_chunk_pkg}" "${_chunk_id}")
+	file(SHA256 "${_chunk_manifest}" _chunk_digest)
+	if(NOT _chunk_digest STREQUAL
+			"9f08f6e764889fe1428a01a51b3c26b2115d422a8d7692ea6f530ef235b4bad1")
+		tau_fail("chunk manifest digest is ${_chunk_digest}, expected the "
+			"pre-change digest")
+	endif()
 endif()
 
 # --- script mode prints only one id ------------------------------------------
