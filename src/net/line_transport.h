@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "net/line_address.h"
 #include "utility/diagnostics.h"
@@ -36,7 +37,7 @@ struct line_limits {
 struct line_transport {
 	virtual ~line_transport() = default;
 	/// Send @p line. False when the connection is gone.
-	virtual bool send_line(const std::string& line) = 0;
+	virtual bool send_line(std::string_view line) = 0;
 	/// Read one line without its line end. A trailing carriage return is dropped.
 	/// ok gives a line. Each other value names the one cause.
 	virtual read_status read_line(std::string& line) = 0;
