@@ -112,13 +112,7 @@ DEP_BORINGSSL_TARGET="${DEP_TARGET:-$(dep_host_target)}"
 dep_require_target_host dep-boringssl "$DEP_BORINGSSL_TARGET"
 
 mode="$(dep_var TAU_DEP_MODE producer)"
-case "$mode" in
-	producer|consumer) ;;
-	*)
-		echo "dep-boringssl: -DTAU_DEP_MODE must be producer or consumer, got '${mode}'" >&2
-		exit 2
-		;;
-esac
+dep_require_mode dep-boringssl "$mode" || exit 2
 
 BORINGSSL_REPO="$(dep_var BORINGSSL_REPO "$BORINGSSL_DEFAULT_REPO")"
 BORINGSSL_COMMIT="$(dep_var BORINGSSL_COMMIT "$BORINGSSL_DEFAULT_COMMIT")"

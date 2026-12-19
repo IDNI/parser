@@ -46,6 +46,9 @@ function(tau_parser_thread_test target)
 endfunction()
 
 tau_parser_test_marks(TESTS)
+# The pinned doctest header comes from the dependency store, where its
+# producer checks the SHA-256 of the release file.
+_parser_deps_cache_prefix(doctest doctest TAU_PARSER_DOCTEST_PREFIX)
 
 set(TEST_LIBS tauparser)
 if(EMSCRIPTEN)
@@ -67,6 +70,8 @@ if(EMSCRIPTEN)
 			${PROJECT_SOURCE_DIR}/src
 			${PROJECT_SOURCE_DIR}/src/tgf
 			${TAU_PARSER_GENERATED_INCLUDE_DIR})
+		target_include_directories(${target} SYSTEM PRIVATE
+			"${TAU_PARSER_DOCTEST_PREFIX}/include")
 		if(TARGET unordered_dense)
 			target_link_libraries(${target} PRIVATE unordered_dense)
 		endif()
@@ -124,30 +129,9 @@ foreach(X IN LISTS TESTS)
 	endif()
 endforeach()
 
-set(DOCTEST_HEADER "${TAU_PARSER_GENERATED_INCLUDE_DIR}/doctest.h"
-	CACHE PATH "Doctest header")
-if (NOT EXISTS "${DOCTEST_HEADER}")
-	set(DOCTEST_VERSION "2.4.11")
-	set(DOCTEST_URL
-		"https://raw.githubusercontent.com/doctest/doctest/v${DOCTEST_VERSION}/doctest/doctest.h")
-	message(STATUS "Downloading doctest ${DOCTEST_VERSION} to '${DOCTEST_HEADER}'")
-	file(DOWNLOAD
-		"${DOCTEST_URL}"
-		"${DOCTEST_HEADER}"
-		STATUS DOCTEST_DOWNLOAD_STATUS
-		TLS_VERIFY ON)
-	list(GET DOCTEST_DOWNLOAD_STATUS 0 DOCTEST_DOWNLOAD_CODE)
-	list(GET DOCTEST_DOWNLOAD_STATUS 1 DOCTEST_DOWNLOAD_MESSAGE)
-	if (NOT DOCTEST_DOWNLOAD_CODE EQUAL 0)
-		message(FATAL_ERROR
-			"Failed to download doctest from '${DOCTEST_URL}': "
-			"${DOCTEST_DOWNLOAD_MESSAGE}")
-	endif()
-endif ()
-
 add_library(doctest INTERFACE)
-get_filename_component(_doctest_dir "${DOCTEST_HEADER}" DIRECTORY)
-target_include_directories(doctest INTERFACE "${_doctest_dir}")
+target_include_directories(doctest SYSTEM INTERFACE
+	"${TAU_PARSER_DOCTEST_PREFIX}/include")
 target_compile_definitions(doctest INTERFACE TAU_USE_DOCTEST)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 	# clang accepts an unknown -Wno-* silently, so probe the positive form
@@ -175,6 +159,8 @@ if(NOT EMSCRIPTEN)
 		target_compile_options(doctest_main PRIVATE ${_doctest_options})
 	endif()
 	target_compile_definitions(doctest_main PRIVATE TAU_USE_DOCTEST)
+	target_include_directories(doctest_main SYSTEM PRIVATE
+		"${TAU_PARSER_DOCTEST_PREFIX}/include")
 	tauparser_setup(doctest_main PRIVATE "")
 	target_link_libraries(doctest_main PRIVATE tauparser)
 	target_link_libraries(doctest INTERFACE doctest_main)
@@ -1131,6 +1117,14 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-parser-sdk-self-check.cmake")
 	# The producer builds nothing, so a run past two minutes is a hang.
 	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES TIMEOUT 120)
+	add_test(NAME tau_deps_doctest_consumer
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tau-deps-doctest-consumer"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/doctest-consumer-self-check.cmake")
 	add_test(NAME sdk_consumer_no_net
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1178,6 +1172,14 @@ if(TAU_TEST_BASH)
 	add_test(NAME tau_dep_ensure
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/tau-dep-ensure-self-check.sh")
+	# A cached store prefix follows the store id of its recipe, with a stub
+	# recipe and a build-local store.
+	add_test(NAME store_prefix_identity
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/store-prefix-identity"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/store-prefix-identity-self-check.cmake")
 	# Transport round-trip and its failure paths: export, import, verify, a
 	# forced mode loss, a truncated archive, a content corruption, and a missing
 	# expected entry.
@@ -1217,6 +1219,12 @@ if(TAU_TEST_BASH)
 	add_test(NAME dep_scrub_baked_paths
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/dep-scrub-baked-paths-self-check.sh")
+	# It builds two fixture libraries into a scratch store.
+	add_test(NAME dep_cmake_package
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/dep-cmake-package-self-check.sh")
+	set_tests_properties(dep_cmake_package PROPERTIES
+		SKIP_REGULAR_EXPRESSION "dep-cmake-package self-check: skipped")
 endif()
 
 if(TAU_PARSER_BUILD_NET)

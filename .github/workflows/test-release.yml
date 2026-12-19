@@ -1060,7 +1060,7 @@ jobs:
             ${BUILDKIT_CACHE_TO:+--cache-to type=gha,scope=parser-wasm-browser-deps,mode=min}
 
   # The wasm32-emscripten resolver: the wasm-publish stage it drives publishes
-  # the FTXUI and unordered_dense packages. parser-wasm is produced after that
+  # FTXUI, unordered_dense and doctest. parser-wasm is produced after that
   # publish, so it never reaches GHCR. The publish is its own stage, so the
   # node build imports the same resolve layers the browser job reads.
   wasm-node:

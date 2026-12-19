@@ -271,10 +271,102 @@ The header-only packages `unordered_dense` and `boost_headers` record no
 compiler, cmake or ninja version. So a new tool version keeps their id.
 
 The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
-`dep-boringssl`, `dep-parser-sdk` (the parser SDK and tgf) and
+`dep-boringssl`, `dep-doctest`, `dep-parser-sdk` (the parser SDK and tgf) and
 `dep-parser-wasm`.
 On wasm32-emscripten, the net library of the SDK is the browser WebSocket
 client. A local socket target or a TCP target gives `unsupported_operation`.
+
+### The modes of a producer
+
+`-DTAU_DEP_MODE=<mode>` selects the mode of a producer script:
+
+| Mode | What it does |
+|---|---|
+| `producer` | The default. It takes the package from the local store, else from the remote store of `TAU_STORE_REMOTE`, else it builds the package. |
+| `consumer` | It takes the package from the local store only. A miss is an error. |
+| `id` | It prints `<dep> [<target>]: store id: <id>` and the prefix of the entry that the id names. It does no lookup and no build, needs no network and writes nothing to the store. |
+
+Another mode stops the recipe with exit code 2 and
+`<tag>: -DTAU_DEP_MODE must be producer, consumer or id, got '<mode>'`.
+`dep_require_mode` in `devrc` makes this check for each recipe.
+
+A recipe calls
+`dep_ensure <out-var> <mode> <dep> <field-block> <producer> [args...]` of
+`devrc`. `<field-block>` holds one `key=value` field on each line, and the id
+is a hash of these fields, except each field that starts with `provenance.`.
+`dep_ensure` calls the shell function `<producer>` as
+`<producer> <staging-prefix> [args...]`, and the function fills the staging
+prefix.
+
+- A hit checks each file of the entry against its manifest, and it never calls
+  the producer.
+- In the mode `producer`, a miss builds into a new staging entry beside the
+  entry. Then `dep_ensure` writes the manifest of the full tree and publishes
+  the entry in one step.
+- A partial or corrupt entry, or a file with a wrong digest, is an error.
+  `dep_ensure` never builds such an entry again.
+
+A configure keeps the prefix of each store package in its cache, for example
+`TAU_PARSER_BOOST_HEADERS_PREFIX`, and records that the store gave it. At each
+configure, the mode `id` computes the store id of the recipe again. When the
+id is not the id of the cached prefix, or the prefix folder is gone, the
+configure resolves the package again and prints both ids. So a configure with
+`--keep-cache` takes the package of a changed recipe, for example a recipe with
+a new patch. A prefix that you give with `-D` stays, and the configure does not
+run its recipe. A path into the store with no record is checked as a store
+prefix, also when its entry is gone.
+
+### A CMake library package: `dep_cmake_package`
+
+`dep_cmake_package` in `dep-build` builds a static CMake library package from
+one pinned commit. The shared recipe sets the variables below. Its last line
+is `dep_cmake_package "$@"`.
+
+| Variable | Required | Value |
+|---|---|---|
+| `DEP_CMAKE_DEP` | yes | The script name, for example `c-ares`. The messages start with `dep-<name>`. |
+| `DEP_CMAKE_STORE_NAME` | no | The store name. The default is `DEP_CMAKE_DEP` with `_` for each `-`. |
+| `DEP_CMAKE_OPTION` | yes | The prefix of the options `-D<prefix>_REPO`, `-D<prefix>_COMMIT` and `-D<prefix>_SOURCE`. |
+| `DEP_CMAKE_REPO` | yes | The default repository. |
+| `DEP_CMAKE_COMMIT` | yes | The default commit, 40 lowercase hex characters. |
+| `DEP_CMAKE_LANGS` | yes | `c`, `cxx` or `c cxx`. Each language needs its compiler, `-DTAU_DEP_CC` or `-DTAU_DEP_CXX`. |
+| `DEP_CMAKE_ARGS` | no | An array of the CMake arguments of the project. |
+| `DEP_CMAKE_LICENSES` | yes | An array of license files, relative to the source tree. |
+| `DEP_CMAKE_CHECK` | yes | An array of files that the install must make, relative to the prefix. |
+| `DEP_CMAKE_FIELDS` | no | An array of more `key=value` identity fields, for example the hash of a patch file. |
+| `DEP_CMAKE_DEPS` | no | An array of the producer scripts of dependency packages. |
+| `DEP_CMAKE_PATCH_HOOK` | no | A function that changes the source tree before the configure. |
+| `DEP_CMAKE_POST_INSTALL_HOOK` | no | A function that does one more step after the install. |
+
+The function does these steps:
+
+1. It gets the commit with `dep_fetch_commit`, from `-D<prefix>_SOURCE` when it
+   is given, else from the repository.
+2. It calls `<patch hook> <source>`.
+3. It configures with `-G Ninja`, `Release`, PIC on, IPO off, `BUILD_SHARED_LIBS`
+   off, and the folders `lib` and `include`. It builds with `dep_jobs` and
+   installs.
+4. It calls `<post-install hook> <prefix> <source> <build>`.
+5. It checks the files of `DEP_CMAKE_CHECK`.
+6. It removes `lib/pkgconfig`, `share/doc` and `share/man`.
+7. It copies each license file to `share/licenses/<dep>/`.
+8. For cl and clang-cl, it masks the build paths in `lib/` with
+   `dep_scrub_baked_paths`.
+
+A hook that returns an error stops the build, and the store gets no entry.
+The function sets `DEP_CMAKE_CMAKE` (the path of cmake) and `DEP_CMAKE_TARGET`
+(the store target). A hook can read them. A recipe must not set them.
+The recipe hash covers the hook code. Put the hash of a patch file outside the
+recipe into `DEP_CMAKE_FIELDS`.
+
+`dep_resolve_package` runs each script of `DEP_CMAKE_DEPS` with the same
+compilers, flags, target, toolchain file and jobs. Each prefix goes into
+`CMAKE_PREFIX_PATH`. The identity records `<store name>_package_id` of each
+dependency and their names in `deps`. On a target that needs a toolchain file,
+`DEP_CMAKE_DEPS` stops the recipe with exit code 2 before any fetch or build.
+
+The identity records the default repository in `repo`. The given repository or
+source goes into `provenance.source`, so a mirror does not change the id.
 
 ### Producer claim of `dep_ensure`
 
@@ -462,12 +554,41 @@ commit and a content hash of the tree. Changes that are not committed go into
 the tree hash. The recipe does not read the Tau commit, the Tau tree or
 `TAU_BAS`.
 
+## doctest
+
+- `dep-doctest` — produce the `doctest` package in the dependency store. The
+  producer downloads `doctest/doctest.h` and `LICENSE.txt` of the doctest
+  release tag v2.4.11 and checks the SHA-256 of each. A wrong SHA-256 stops
+  the producer with an error that gives the expected and the actual value.
+  The package holds `<prefix>/include/doctest/doctest.h` and
+  `<prefix>/share/licenses/doctest/LICENSE.txt`. Every target produces the
+  same bytes, so no compiler enters the package identity.
+- The manifest `manifest.json` beside the prefix has the fields
+  `version=2.4.11`, `sha256` (the SHA-256 of the header) and `license_sha256`.
+- The parser tests resolve the package at each configure, with or without
+  `TAU_PARSER_DEPS_FROM_STORE`. The cache variable `TAU_PARSER_DOCTEST_PREFIX`
+  holds the resolved prefix. The test sources include
+  `<doctest/doctest.h>` through `tests/quiet_doctest.h`.
+- A CMake consumer resolves the package through the parser driver:
+
+```cmake
+include("<parser>/cmake/tau-deps.cmake")
+tau_deps_producer_script(DOCTEST_SCRIPT "<parser>" doctest)
+tau_deps_ensure_prefix(doctest "${DOCTEST_SCRIPT}" DOCTEST_PREFIX)
+target_include_directories(<target> SYSTEM PRIVATE "${DOCTEST_PREFIX}/include")
+```
+
 ## Emscripten
 
 - `dep-emsdk` — download and install emsdk into `<TAU_SHARED_PREFIX>/emsdk`,
   i.e. `~/.tau/emsdk` by default; relocate with `-DTAU_SHARED_PREFIX=<prefix>`
-  or the `TAU_SHARED_PREFIX` environment variable. Requires `unzip`. Skips the
-  download when `<dir>/upstream/emscripten/emcc` already exists.
+  or the `TAU_SHARED_PREFIX` environment variable. Requires `unzip`.
+  It installs one pinned Emscripten version, `EMSDK_VERSION` in
+  `scripts/dep-emsdk.sh`. It skips the download when that version is
+  installed. When another version is installed, it shows the two versions.
+  On a terminal, it asks before it installs the pinned version. With no
+  terminal, it stops with an error.
+  To update Emscripten, change `EMSDK_VERSION` to a tag of emsdk.
 - `dep-chrome` — install Chrome for Testing into `<TAU_SHARED_PREFIX>/chrome`
   through `@puppeteer/browsers`. The browser tests need it. Skips the install
   when the pinned `CHROME_TAG` build already exists.
