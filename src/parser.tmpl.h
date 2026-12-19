@@ -1583,7 +1583,7 @@ bool parser<C, T>::span_direct_ok(size_t root) {
 		|| direct_nodisambig_ != go.nodisambig_list)
 	{
 		direct_ok_.clear(), direct_rules_.clear(), direct_list_.clear();
-		direct_classes_.clear();
+		direct_classes_.clear(), direct_cc_.clear();
 		direct_changes_ = g.changes(), direct_start_ = regular_start_;
 		direct_longest_ = po.regular_longest_end;
 		direct_nodisambig_ = go.nodisambig_list;
@@ -1708,7 +1708,7 @@ bool parser<C, T>::span_direct_ok(size_t root) {
 		detail::grow_by_copy(direct_classes_, nt + 1);
 		// a field by field write, because a move of child allocates
 		direct_class& dc = direct_classes_[nt];
-		dc.sources = g.enabled_source_prods(nt);
+		dc.derived = true, dc.sources = g.enabled_source_prods(nt);
 		dc.child.clear();
 	}
 	// an item of one end at each start makes the walk of a list unique
@@ -1817,8 +1817,7 @@ void parser<C, T>::direct_child_ends(const lit<C, T>& l, size_t s,
 	}
 	// the scan of the item engine takes a class by the same production
 	if (kind & g.cc_kind) {
-		if (s < b && g.get_char_class_production(l, in_->tat(s))
-			!= static_cast<size_t>(-1)) put(s + 1);
+		if (s < b && direct_class_matches(l, in_->tat(s))) put(s + 1);
 		return;
 	}
 	if (nt >= direct_rules_.size() || !direct_rules_[nt].d) {
@@ -1839,6 +1838,23 @@ void parser<C, T>::direct_child_ends(const lit<C, T>& l, size_t s,
 	std::erase_if(direct_scan_, [&](size_t k) { return s + k > b; });
 	keep_longest_end(nt, r, direct_scan_);
 	for (size_t k : direct_scan_) put(s + k);
+}
+
+// The class sets of the grammar are maps, so a direct build keeps the test
+// of each ASCII character.
+template <typename C, typename T>
+bool parser<C, T>::direct_class_matches(const lit<C, T>& l, T ch) {
+	const size_t nt = l.n();
+	// a negative char converts to a large value, so it takes the class sets
+	std::uint64_t u = 128;
+	if constexpr (std::is_integral_v<T>) u = static_cast<std::uint64_t>(ch);
+	if (u >= 128) return g.get_char_class_production(l, ch)
+		!= static_cast<size_t>(-1);
+	if (direct_cc_.size() <= nt) direct_cc_.resize(nt + 1, {});
+	std::uint8_t& known = direct_cc_[nt][static_cast<size_t>(u)];
+	if (!known) known = g.get_char_class_production(l, ch)
+		!= static_cast<size_t>(-1) ? 1 : 2;
+	return known == 1;
 }
 
 template <typename C, typename T>
@@ -1889,7 +1905,11 @@ void parser<C, T>::direct_packs(const pnode& n, std::vector<pnode>& out) {
 	const std::uint8_t kind = g.nt_kinds(nt);
 	// a lookahead matches with zero width and has no children
 	if (kind & g.lookahead_kind) return;
-	if (b == a + 1 && g.uses_derived_recipe(nt)) {
+	// span_direct_ok keeps each class below the root, so a node of one
+	// character needs no search of the class sets of the grammar
+	if (b == a + 1 && nt < direct_classes_.size()
+		&& direct_classes_[nt].derived)
+	{
 		direct_pool_insert pool{ out };
 		derived_class_packs(nt, a, true, pool);
 		return;
@@ -1905,7 +1925,7 @@ void parser<C, T>::direct_packs(const pnode& n, std::vector<pnode>& out) {
 		const lit<C, T>& elem = g[d.rec][0][1];
 		auto [it, fresh] = direct_walks_.try_emplace(
 			std::uint64_t(nt) << 32 | a);
-		std::vector<size_t>& ends = it->second;
+		std::vector<size_t>& ends = it->second.ends;
 		// the nested helper nodes of the list read one walk
 		if (fresh) {
 			ends.push_back(a);
@@ -1920,12 +1940,17 @@ void parser<C, T>::direct_packs(const pnode& n, std::vector<pnode>& out) {
 				if (++direct_steps_ > direct_budget_) direct_failed_ = true;
 			}
 		}
-		const auto e = std::lower_bound(ends.begin(), ends.end(), b);
-		if (direct_failed_ || e == ends.end() || *e != b) {
-			direct_failed_ = true;
-			return;
+		if (direct_failed_) return;
+		size_t& i = it->second.last;
+		if (i && ends[i - 1] == b) --i;
+		else if (i >= ends.size() || ends[i] != b) {
+			const auto e = std::lower_bound(ends.begin(), ends.end(), b);
+			if (e == ends.end() || *e != b) {
+				direct_failed_ = true;
+				return;
+			}
+			i = static_cast<size_t>(e - ends.begin());
 		}
-		const size_t i = static_cast<size_t>(e - ends.begin());
 		const bool base = d.null_base ? i == 0 : i == 1;
 		const bool rec = i >= (d.null_base ? size_t{1} : size_t{2});
 		if (!base && !rec) {
@@ -3626,13 +3651,22 @@ void parser<C, T>::pre_process(const item& i) {
 }
 
 template <typename C, typename T>
+typename parser<C, T>::shaper_tables& parser<C, T>::tables_for(bool shape,
+	const shaping_options* s) const
+{
+	static const shaping_options no_shaping{};
+	const shaping_options& opts = shape ? *s : no_shaping;
+	if (!shaper_tables_ || !shaper_tables_->fits(g.changes(), shape, opts))
+		shaper_tables_ = std::make_unique<shaper_tables>(g.changes(), shape,
+			opts);
+	return *shaper_tables_;
+}
+
+template <typename C, typename T>
 parser<C, T>::node_shaper::node_shaper(const parser& p,
 	const shaping_options* s) : p(p), shaping(s),
-	shape(s && !s->has_inline_path()),
-	to_inline([&]() -> const shaping_options& {
-		static const shaping_options no_shaping{};
-		return shape ? *s : no_shaping;
-	}()),
+	shape(s && !s->has_inline_path()), tables(p.tables_for(shape, s)),
+	to_inline(tables.to_inline),
 	amb_id(p.g.ambiguity_nt().n()), offset(p.span_offset_) {}
 
 template <typename C, typename T>
@@ -3656,7 +3690,7 @@ bool parser<C, T>::node_shaper::is_ebnf(const pnode& n) {
 	constexpr size_t base = grammar<C, T>::runtime_nt_base;
 	const bool runtime = n.first.n() >= base;
 	const size_t id = runtime ? n.first.n() - base : n.first.n();
-	auto& table = runtime ? ebnf_known_runtime : ebnf_known;
+	auto& table = runtime ? tables.ebnf_known_runtime : tables.ebnf_known;
 	if (id >= table.size()) table.resize(id + 1, -1);
 	if (table[id] < 0) table[id] = p.is_ebnf_helper(n) ? 1 : 0;
 	return table[id] == 1;

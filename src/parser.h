@@ -2752,7 +2752,13 @@ private:
 	static constexpr size_t direct_steps_min = 4096;
 	/// The ends of the items of each list helper walk, by the helper and
 	/// its start.
-	ankerl::unordered_dense::map<std::uint64_t, std::vector<size_t>>
+	struct direct_walk {
+		std::vector<size_t> ends;
+		/// The index of the end of the last node, so the nested helper
+		/// node reads the end before it with no search.
+		size_t last = 0;
+	};
+	ankerl::unordered_dense::map<std::uint64_t, direct_walk>
 		direct_walks_ = {};
 	/// The buffers of direct_split and direct_child_ends.
 	struct direct_choice { size_t first, count, next; };
@@ -2762,11 +2768,16 @@ private:
 	/// A direct build tests the source productions of a class one time for
 	/// each character, not one time for each node.
 	struct direct_class {
+		bool derived = false;
 		std::vector<size_t> sources;
 		mutable ankerl::unordered_dense::map<T, std::pair<size_t, size_t>>
 			child = {};
 	};
 	std::vector<direct_class> direct_classes_ = {};
+	/// The class test of a direct build for each class and character below
+	/// 128: 0 not tested, 1 the class matches, 2 it does not match.
+	std::vector<std::array<std::uint8_t, 128>> direct_cc_ = {};
+	bool direct_class_matches(const lit<C, T>& l, T ch);
 	/// Appends the ends of the child l from s that fit in [s, b]. The last
 	/// child of a split ends at b only.
 	void direct_child_ends(const lit<C, T>& l, size_t s, size_t b,
@@ -2862,6 +2873,29 @@ private:
 	}
 	/// True for the node of an EBNF helper, which has no node of its own.
 	bool is_ebnf_helper(const pnode& n) const;
+	/// The decisions of node_shaper for each nonterminal id. A span parser
+	/// builds many trees, so the tables stay over its builds while the
+	/// grammar and the shaping options that they read stay the same.
+	struct shaper_tables {
+		shaper_tables(size_t changes, bool shape, const shaping_options& s)
+			: changes(changes), shape(shape), opts(s), to_inline(opts) {}
+		// the key holds the options that node_to_inline reads
+		bool fits(size_t c, bool sh, const shaping_options& s) const {
+			return c == changes && sh == shape
+				&& s.inline_char_classes == opts.inline_char_classes
+				&& s.to_inline == opts.to_inline;
+		}
+		const size_t changes;
+		const bool shape;
+		const shaping_options opts;
+		inline_table<C, T> to_inline;
+		// a second table, because the ids that a parse adds start at
+		// runtime_nt_base
+		std::vector<int8_t> ebnf_known = {}, ebnf_known_runtime = {};
+	};
+	// to_inline reads opts of its own object, so the object never moves
+	mutable std::unique_ptr<shaper_tables> shaper_tables_ = {};
+	shaper_tables& tables_for(bool shape, const shaping_options* s) const;
 	/// Each loop that builds the nodes of a build calls the same shaping
 	/// rules, so the rules have one copy.
 	struct node_shaper {
@@ -2870,7 +2904,8 @@ private:
 		const shaping_options* shaping;
 		// a tree path in to_inline is not local to one node
 		const bool shape;
-		inline_table<C, T> to_inline;
+		shaper_tables& tables;
+		inline_table<C, T>& to_inline;
 		const size_t amb_id;
 		// a span parse stores each node at its position in the parent
 		// input, and its chart keeps the positions in the span
@@ -2879,9 +2914,6 @@ private:
 		trefs made = {};
 		bool check_allowed(const pnode& n) const;
 		bool listed(const pnode& n) const;
-		// a second table, because the ids that a parse adds start at
-		// runtime_nt_base
-		std::vector<int8_t> ebnf_known = {}, ebnf_known_runtime = {};
 		bool is_ebnf(const pnode& n);
 		bool childless(const pnode& n) const;
 		bool inlines(const pnode& n);
