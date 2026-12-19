@@ -238,6 +238,7 @@ TEST_SUITE("tgf json api: hello") {
 		CHECK(member(opts, "trim") != nullptr);
 		CHECK(member(opts, "inline") != nullptr);
 		CHECK(member(opts, "derive-char-classes") != nullptr);
+		CHECK(member(opts, "unproductive-error") != nullptr);
 		CHECK(member(opts, "error-verbosity") != nullptr);
 		CHECK(member(h, "report") != nullptr);
 		const jt* s = member(p, "state");
@@ -624,6 +625,16 @@ TEST_SUITE("tgf json api: gc") {
 }
 
 TEST_SUITE("tgf json api: options") {
+	TEST_CASE("get all holds the load rules") {
+		auto r = run_repl({ R"({"id":1,"cmd":"get"})" });
+		REQUIRE(r.responses.size() == 1);
+		auto opts = member(result_of(r.responses[0]), "options");
+		REQUIRE(opts != nullptr);
+		CHECK(member(opts, "unproductive-error") != nullptr);
+		CHECK(member(opts, "derive-char-classes") != nullptr);
+		CHECK(member(opts, "trim") != nullptr);
+	}
+
 	TEST_CASE("set and get a list option") {
 		auto r = run_repl({
 			R"({"id":1,"cmd":"set","option":"trim","value":["num","start"]})",
@@ -773,6 +784,86 @@ TEST_SUITE("tgf json api: parse data") {
 			R"({"id":2,"cmd":"parse","input":"123"})"});
 		REQUIRE(r.responses.size() == 2);
 		CHECK(r.raw.find('\x1b') == std::string::npos);
+	}
+}
+
+// The texts of the leaves of a parse tree, in order.
+static std::string leaf_text(const jt& tree) {
+	std::string text;
+	std::vector<const jt*> stack{ &tree };
+	while (!stack.empty()) {
+		const jt& n = *stack.back();
+		stack.pop_back();
+		if (const jt* t = member(n, "text")) {
+			text += t->get_string();
+			continue;
+		}
+		const jt* kids = member(n, "children");
+		if (!kids) continue;
+		for (size_t i = kids->children_size(); i-- > 0; )
+			stack.push_back(&(*kids)[i]);
+	}
+	return text;
+}
+
+TEST_SUITE("tgf json api: a request text is data") {
+	// The tree of this grammar holds the whole input.
+	const std::string any_grammar = "@use char class any.\nstart => any+.";
+
+	TEST_CASE("an input with #, a quote, a backslash or a line end parses whole") {
+		for (const std::string input : { "x = 0 # c", "a \"q\" b",
+				"a \\ b", "a\nb", "#", "\"" }) {
+			CAPTURE(input);
+			auto r = run_repl_no_grammar({
+				load_source_request(1, "any", any_grammar),
+				request_text(2, { { "cmd", "parse" }, { "input", input } }) });
+			REQUIRE(r.responses.size() == 2);
+			REQUIRE(member(r.responses[1], "status") != nullptr);
+			CHECK(member(r.responses[1], "status")->get_string() == "ok");
+			const jt* res = result_of(r.responses[1]);
+			REQUIRE(res != nullptr);
+			const jt* tree = member(res, "tree");
+			REQUIRE(tree != nullptr);
+			CHECK(leaf_text(*tree) == input);
+		}
+	}
+
+	TEST_CASE("the eval form keeps a quoted # and drops a comment") {
+		const std::pair<const char*, const char*> cases[] = {
+			{ "parse \"x = 0 # c\"", "x = 0 # c" },
+			{ "parse \"a # b\" # c", "a # b" },
+			{ "parse x = 0", "x = 0" } };
+		for (const auto& [src, text] : cases) {
+			CAPTURE(src);
+			auto r = run_repl_no_grammar({
+				load_source_request(1, "any", any_grammar),
+				eval_request(2, src) });
+			REQUIRE(r.responses.size() == 2);
+			REQUIRE(member(r.responses[1], "status") != nullptr);
+			CHECK(member(r.responses[1], "status")->get_string() == "ok");
+			const jt* res = response_data(r.responses[1]);
+			REQUIRE(res != nullptr);
+			const jt* tree = member(res, "tree");
+			REQUIRE(tree != nullptr);
+			CHECK(leaf_text(*tree) == text);
+		}
+	}
+
+	TEST_CASE("a path with # reaches load and parse file") {
+		scratch_file g("tgf_json_api_hash#any.tgf", any_grammar);
+		scratch_file in("tgf_json_api_hash#in.txt", "x # y");
+		auto r = run_repl_no_grammar({ file_request(1, "load", g.path),
+			file_request(2, "parse_file", in.path) });
+		REQUIRE(r.responses.size() == 2);
+		for (const auto& resp : r.responses) {
+			REQUIRE(member(resp, "status") != nullptr);
+			CHECK(member(resp, "status")->get_string() == "ok");
+		}
+		const jt* res = result_of(r.responses[1]);
+		REQUIRE(res != nullptr);
+		const jt* tree = member(res, "tree");
+		REQUIRE(tree != nullptr);
+		CHECK(leaf_text(*tree) == "x # y");
 	}
 }
 
@@ -2330,6 +2421,27 @@ TEST_SUITE("tgf json api: a line of only whitespace") {
 			CHECK(got->get_number() == id);
 		}
 		CHECK(!std::getline(ls, line));   // no more output
+	}
+
+	TEST_CASE("an init unproductive-error acts on the first load") {
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(repl_options());
+		std::istringstream in(R"({"init":{"grammar":{"name":"g.tgf",)"
+			R"("source":"start => 'a' missing.\n"},)"
+			R"("options":{"unproductive-error":true}}})" "\n");
+		std::ostringstream out;
+		tgf_json_loop(re, in, out, tgf_json_max_line, true);
+		std::istringstream ls(out.str());
+		std::string line;
+		REQUIRE(static_cast<bool>(std::getline(ls, line)));   // hello
+		auto p = parse_line(line);
+		auto h = member(p, "hello");
+		REQUIRE(h != nullptr);
+		CHECK(report_contains_key(*h, "Unproductive nonterminal"));
+		REQUIRE(member(h, "grammar") != nullptr);
+		CHECK(member(h, "grammar")->is_null());
+		CHECK(idni::options().get<bool>("unproductive-error"));
 	}
 
 	TEST_CASE("an init line of only whitespace is a missing field") {

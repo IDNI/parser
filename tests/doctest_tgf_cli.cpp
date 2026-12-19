@@ -315,6 +315,141 @@ TEST_SUITE("tgf cli: a load writes the command line again") {
 	}
 }
 
+TEST_SUITE("tgf cli: a load keeps the load rules") {
+
+	static string grammar_file(const string& name, const string& text) {
+		const auto path = std::filesystem::temp_directory_path() / name;
+		ofstream f(path);
+		f << text;
+		return path.string();
+	}
+
+	static string first_error(diagnostics::report report) {
+		auto index = report.first_error_index();
+		return index ? report.format_message(*index) : string();
+	}
+
+	static string repl_text(tgf_repl_evaluator& re, const string& command) {
+		std::ostringstream out;
+		std::streambuf* old = cout.rdbuf(out.rdbuf());
+		re.eval(command);
+		cout.rdbuf(old);
+		return out.str();
+	}
+
+	static void repl(tgf_repl_evaluator& re, const string& command) {
+		repl_text(re, command);
+	}
+
+	TEST_CASE("a REPL unproductive-error holds over a good load") {
+		const string good = grammar_file("tgf_cli_load_good.tgf",
+			"start => 'a'.\n");
+		const string bad = grammar_file("tgf_cli_load_unproductive.tgf",
+			"start => 'a' missing.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set unproductive-error true");
+		REQUIRE(re.load_file(good));
+		re.take_report();
+		CHECK_FALSE(re.load_file(bad));
+		CHECK(first_error(re.take_report()).find(
+			parser_strings::messages::unproductive_nonterminal)
+				!= string::npos);
+		std::filesystem::remove(good);
+		std::filesystem::remove(bad);
+	}
+
+	TEST_CASE("a reload keeps the REPL unproductive-error") {
+		const string path = grammar_file("tgf_cli_reload_rule.tgf",
+			"start => 'a'.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set unproductive-error true");
+		REQUIRE(re.load_file(path));
+		REQUIRE(re.reload(path));
+		re.take_report();
+		grammar_file("tgf_cli_reload_rule.tgf",
+			"start => 'a' missing.\n");
+		CHECK_FALSE(re.reload(path));
+		CHECK(first_error(re.take_report()).find(
+			parser_strings::messages::unproductive_nonterminal)
+				!= string::npos);
+		CHECK(idni::options().get<bool>("unproductive-error"));
+		std::filesystem::remove(path);
+	}
+
+	TEST_CASE("a failed load prints a load text") {
+		const string bad = grammar_file("tgf_cli_load_fail_text.tgf",
+			"start => 'a' missing.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set unproductive-error true");
+		// The REPL reads a backslash in a quoted argument as an escape.
+		const string arg = std::filesystem::path(bad).generic_string();
+		const string out = repl_text(re, "load \"" + arg + "\"");
+		CHECK(out.rfind("load failed: " + arg, 0) == 0);
+		CHECK(out.find("reload failed:") == string::npos);
+		std::filesystem::remove(bad);
+	}
+
+	TEST_CASE("a failed reload prints a reload text") {
+		const string path = grammar_file("tgf_cli_reload_fail_text.tgf",
+			"start => 'a'.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set unproductive-error true");
+		REQUIRE(re.load_file(path));
+		re.take_report();
+		grammar_file("tgf_cli_reload_fail_text.tgf",
+			"start => 'a' missing.\n");
+		const string out = repl_text(re, "reload");
+		CHECK(out.find("reload failed: " + path) != string::npos);
+		std::filesystem::remove(path);
+	}
+
+	TEST_CASE("a directive option takes the value of the new grammar") {
+		const string path = grammar_file("tgf_cli_load_trim.tgf",
+			"@trim x.\nstart => 'a' x.\nx => 'b'.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		repl(re, "set trim start");
+		REQUIRE(re.load_file(path));
+		CHECK(idni::options().get<option_list>("trim")
+			== option_list{ "x" });
+		std::filesystem::remove(path);
+	}
+
+	TEST_CASE("a REPL derive-char-classes holds over a reload") {
+		const string path = grammar_file("tgf_cli_reload_derive.tgf",
+			"start => 'a'.\n");
+		options_repository mine;
+		options_scope scope(mine);
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		REQUIRE(re.load_file(path));
+		repl(re, "set derive-char-classes false");
+		REQUIRE(re.reload(path));
+		CHECK_FALSE(idni::options().get<bool>("derive-char-classes"));
+		CHECK_FALSE(re.g().opt().derive_char_classes);
+		std::filesystem::remove(path);
+	}
+
+	TEST_CASE("a new evaluator starts with the default load rules") {
+		options_repository mine;
+		options_scope scope(mine);
+		{
+			tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+			repl(re, "set unproductive-error true");
+		}
+		tgf_repl_evaluator re(tgf_repl_evaluator::options{});
+		CHECK_FALSE(idni::options().get<bool>("unproductive-error"));
+	}
+}
+
 TEST_SUITE("tgf cli: reload data") {
 	TEST_CASE("reload data restores a source-backed grammar") {
 		options_repository mine;
@@ -616,6 +751,11 @@ TEST_SUITE("tgf cli: negation cycles") {
 		"e => null.\n";
 	const string no_cycle = "start => a | 'q'.\na => d & ~b.\n"
 		"b => 'y'.\nd => \"x\".\n";
+	// only the variant `on` enables the cycle of `a` and `b`
+	const string guarded = "@variants on: g1; off: g2.\n"
+		"@variant off.\nstart => a | 'q'.\na => d & ~b.\n"
+		"b[g1] => d & ~a.\nb[g2] => d.\nd => \"x\".\n";
+	const string unproductive = "start => missing_rule | 'a'.\n";
 
 	static size_t count_of(const string& text, string_view part) {
 		size_t n = 0;
@@ -682,9 +822,6 @@ TEST_SUITE("tgf cli: negation cycles") {
 	}
 
 	TEST_CASE("the cycle report follows the variant of the command") {
-		const string guarded = "@variants on: g1; off: g2.\n"
-			"@variant off.\nstart => a | 'q'.\na => d & ~b.\n"
-			"b[g1] => d & ~a.\nb[g2] => d.\nd => \"x\".\n";
 		auto on = run_on(guarded, "grammar", { "--variant", "on" });
 		CHECK_MESSAGE(count_of(on.out, parser_strings::messages
 			::negation_cycle_possible) == 1, on.out);
@@ -724,6 +861,51 @@ TEST_SUITE("tgf cli: negation cycles") {
 			e.out);
 		CHECK_MESSAGE(count_of(e.out, parser_strings::messages
 			::negation_cycle_empty) == 1, e.out);
+	}
+
+	// The option goes to the current repository, so it must not reach the
+	// next test.
+	TEST_CASE("unproductive-error stops the tool and names the nonterminal") {
+		options_repository repo;
+		options_scope scope(repo);
+		auto warning = run_on(unproductive, "grammar");
+		CHECK_MESSAGE(warning.code == 0, warning.out);
+		auto error = run_on(unproductive, "grammar",
+			{ "--unproductive-error" });
+		CHECK_MESSAGE(error.code != 0, error.out);
+		CHECK_MESSAGE(count_of(error.out, parser_strings::messages
+			::unproductive_nonterminal) == 1, error.out);
+		CHECK_MESSAGE(count_of(error.out, "name=missing_rule") == 1,
+			error.out);
+	}
+
+	TEST_CASE("unproductive-error keeps the variant of the command") {
+		options_repository repo;
+		options_scope scope(repo);
+		auto on = run_on(guarded, "grammar",
+			{ "--unproductive-error", "--variant", "on" });
+		CHECK_MESSAGE(on.code == 0, on.out);
+		CHECK_MESSAGE(count_of(on.out, parser_strings::messages
+			::negation_cycle_possible) == 1, on.out);
+		auto off = run_on(guarded, "grammar",
+			{ "--unproductive-error", "--variant", "off" });
+		CHECK_MESSAGE(off.code == 0, off.out);
+		CHECK_MESSAGE(off.out.find("Negations") == string::npos, off.out);
+	}
+
+	TEST_CASE("unproductive-error prints the cycle report once") {
+		for (const string cmd : { "grammar", "parse", "test" }) {
+			options_repository repo;
+			options_scope scope(repo);
+			auto w = run_on(warn_cycle, cmd, { "--unproductive-error" });
+			CHECK_MESSAGE(w.code == 0, (cmd + "\n" + w.out));
+			CHECK_MESSAGE(count_of(w.out, parser_strings::messages
+				::negation_cycle_possible) == 1, (cmd + "\n" + w.out));
+			auto e = run_on(empty_cycle, cmd, { "--unproductive-error" });
+			CHECK_MESSAGE(e.code == 1, (cmd + "\n" + e.out));
+			CHECK_MESSAGE(count_of(e.out, parser_strings::messages
+				::negation_cycle_empty) == 1, (cmd + "\n" + e.out));
+		}
 	}
 }
 
@@ -1396,6 +1578,135 @@ TEST_SUITE("tgf cli: the build shaping of a parse") {
 	TEST_CASE("a user value true keeps the build shaping") {
 		CHECK(shapes_in_build("@ambiguous b.\n" + plain,
 			"set build-shaping true"));
+	}
+}
+
+TEST_SUITE("tgf cli: a quoted REPL input keeps its #") {
+
+	// The texts of the leaves of a parse tree in JSON, in order.
+	static string leaf_text(tref tree) {
+		using jt = format::json::tree;
+		string text;
+		vector<tref> stack{ tree };
+		while (!stack.empty()) {
+			const jt& n = jt::get(stack.back());
+			stack.pop_back();
+			if (tref t = n.find("text")) {
+				text += jt::get(t).get_string();
+				continue;
+			}
+			tref kids = n.find("children");
+			if (!kids) continue;
+			vector<tref> next;
+			for (const jt& k : jt::get(kids).children_trees())
+				next.push_back(k.get());
+			stack.insert(stack.end(), next.rbegin(), next.rend());
+		}
+		return text;
+	}
+
+	// The text of the tree of the one parse in the REPL text @p src, on a
+	// grammar that takes any text.
+	static string parsed_text(const string& src) {
+		options_repository mine;
+		options_scope scope(mine);
+		bintree<format::json::node>::gc_pause pause;
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(opt);
+		REQUIRE(re.load_source("any", "@use char class any.\nstart => any+."));
+		eval_result er = re.run(src);
+		REQUIRE(er.results.size() == 1);
+		CHECK(er.results[0].status == cmd_status::ok);
+		tref tree = format::json::tree::get(er.results[0].data->get())
+			.find("tree");
+		REQUIRE(tree != nullptr);
+		return leaf_text(tree);
+	}
+
+	TEST_CASE("a quoted input keeps its #") {
+		CHECK(parsed_text("parse \"x = 0 # c\"") == "x = 0 # c");
+	}
+
+	TEST_CASE("a # after the quotes starts a comment") {
+		CHECK(parsed_text("parse \"a # b\" # c") == "a # b");
+	}
+
+	TEST_CASE("an input with no quote parses unquoted") {
+		CHECK(parsed_text("parse x = 0") == "x = 0");
+	}
+}
+
+TEST_SUITE("tgf cli: the text print of a parse tree") {
+
+	using json_store = bintree<format::json::node>;
+	const char* const items = "start => item+.\nitem => 'a' | 'b' | 'c'.\n";
+
+	// The text of a parse of @p input, and in @p json_nodes the JSON nodes
+	// that the parse and its print add to the store.
+	static string printed(bool as_text, const string& input,
+		size_t& json_nodes)
+	{
+		options_repository mine;
+		options_scope scope(mine);
+		json_store::gc_pause pause;
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(opt);
+		REQUIRE(re.load_source("memory", items));
+		re.print_tree_as_text(as_text);
+		const size_t before = json_store::store_stats().entries;
+		cmd_result r;
+		r.cmd = tgf_repl_evaluator::name_of(tgf_repl_parser::parse_cmd);
+		r.data = format::json::tree::geth(
+			re.parse(input.c_str(), input.size()));
+		std::ostringstream os;
+		re.render_text(r, os);
+		json_nodes = json_store::store_stats().entries - before;
+		return os.str();
+	}
+
+	// The text print runs first. A text print that builds the JSON tree
+	// adds all its nodes, and the JSON print then finds them.
+	TEST_CASE("a text print builds no JSON tree of the parse tree") {
+		const string input = "abcacbbacabcbcaacbabcabbca";
+		size_t text_nodes = 0, json_nodes = 0;
+		const string text = printed(true, input, text_nodes);
+		const string json = printed(false, input, json_nodes);
+		CHECK(text.find("parsed graph:\n\tstart(") != string::npos);
+		CHECK(text == json);
+		CAPTURE(text_nodes);
+		CAPTURE(json_nodes);
+		CHECK(text_nodes < json_nodes);
+	}
+
+	// eval() prints through run_statement, and run() keeps the JSON tree
+	// in its data. eval() runs first, as in the case above.
+	TEST_CASE("a REPL parse prints with no JSON tree of the parse tree") {
+		const string input = "cbacbbcabacabcacbbaccab";
+		options_repository mine;
+		options_scope scope(mine);
+		json_store::gc_pause pause;
+		tgf_repl_evaluator::options opt;
+		opt.colors = false;
+		tgf_repl_evaluator re(opt);
+		REQUIRE(re.load_source("memory", items));
+		std::ostringstream out;
+		std::streambuf* old = cout.rdbuf(out.rdbuf());
+		size_t before = json_store::store_stats().entries;
+		re.eval("parse " + input);
+		const size_t text_nodes = json_store::store_stats().entries - before;
+		cout.rdbuf(old);
+		before = json_store::store_stats().entries;
+		eval_result er = re.run("parse " + input);
+		const size_t json_nodes = json_store::store_stats().entries - before;
+		REQUIRE(er.results.size() == 1);
+		CHECK(out.str().find("parsed graph:\n\tstart(") != string::npos);
+		CHECK(format::json::tree::get(er.results[0].data->get())
+			.find("tree") != nullptr);
+		CAPTURE(text_nodes);
+		CAPTURE(json_nodes);
+		CHECK(text_nodes < json_nodes);
 	}
 }
 

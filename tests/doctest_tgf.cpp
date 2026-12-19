@@ -23,6 +23,63 @@
 using namespace std;
 using namespace idni;
 
+TEST_SUITE("tgf: unproductive nonterminals") {
+	TEST_CASE("unproductive-error controls grammar load errors") {
+		for (bool strict : { false, true })
+		for (bool presplit : { false, true }) {
+			CAPTURE(strict);
+			CAPTURE(presplit);
+			options_repository repo;
+			options_scope scope(repo);
+			REQUIRE(repo.declare(grammar_option_set()).has_value());
+			REQUIRE(repo.find("unproductive-error"));
+			CHECK_FALSE(repo.get<bool>("unproductive-error"));
+			repo.set("unproductive-error", strict);
+			CHECK(repo.get<bool>("unproductive-error") == strict);
+			nonterminals<char> nts;
+			const string src = "@highlight keyword : missing_kw.\n"
+				"start => missing_rule | 'a'.\n";
+			auto gr = presplit
+				? tgf<char>::from_string_presplit(nts, src)
+				: tgf<char>::from_string(nts, src);
+			CHECK(gr.has_value() == !strict);
+			CHECK(gr.has_error() == strict);
+			ostringstream printed;
+			gr.report().print(printed);
+			for (const string name : { "missing_rule", "missing_kw" }) {
+				CHECK(printed.str().find("name=" + name) != string::npos);
+			}
+		}
+	}
+
+	TEST_CASE("unproductive-error keeps the class and dynamic skips") {
+		for (bool strict : { false, true })
+		for (bool presplit : { false, true })
+		for (const string src : {
+			"@dynamic dyn.\n@highlight keyword : dyn.\nstart => dyn | 'a'.\n",
+			"@use char class nosuchclass.\nstart => nosuchclass | 'a'.\n" }) {
+			CAPTURE(strict);
+			CAPTURE(presplit);
+			CAPTURE(src);
+			options_repository repo;
+			options_scope scope(repo);
+			REQUIRE(repo.declare(grammar_option_set()).has_value());
+			REQUIRE(repo.find("unproductive-error"));
+			repo.set("unproductive-error", strict);
+			CHECK(repo.get<bool>("unproductive-error") == strict);
+			nonterminals<char> nts;
+			auto gr = presplit
+				? tgf<char>::from_string_presplit(nts, src)
+				: tgf<char>::from_string(nts, src);
+			CHECK(gr.has_value() == (src.find("@dynamic") == 0));
+			ostringstream printed;
+			gr.report().print(printed);
+			CHECK(printed.str().find(parser_strings::messages
+				::unproductive_nonterminal) == string::npos);
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // helpers - assert parse outcomes against a TGF grammar string
 // ---------------------------------------------------------------------------

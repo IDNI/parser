@@ -253,6 +253,11 @@ itself, with no `state`:
 
     {"id":9,"cmd":"quit","status":"quit"}
 
+The server relays each child answer that comes before it reads `end-session`,
+in the order of the requests. It drops each child answer that comes after
+`end-session`. So the client gets the answer of an earlier request before the
+`quit` answer, or does not get it. No answer comes after the `quit` answer.
+
 The server removes the session when the child exits. A child that does not
 exit within `--end-timeout` seconds is stopped with `SIGKILL` on POSIX; on
 Windows the server calls `TerminateProcess`. An idle timeout or a lost pipe

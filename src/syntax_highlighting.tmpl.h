@@ -494,7 +494,9 @@ inline void basic_token_classifier<T>::apply_patterns(tref root,
 {
 	if (!root) return;
 	for (auto& pm : patterns_) {
-		auto matches = pm.first.search_all(root);
+		// every node the capture can bind gets the type, so each '.'
+		// of a repetition does, not only the first
+		auto matches = pm.first.search_each(root);
 		for (auto& m : matches) {
 			if (m.captures.empty()) {
 				overrides[m.root] = pm.second;

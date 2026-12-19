@@ -81,6 +81,8 @@ tgf <tgf file> [ repl ] [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
@@ -129,6 +131,8 @@ tgf <tgf file> gen [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --utf8             -U      shorthand: --char-type char --terminal-type char32_t with utf8 recoders (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
@@ -196,6 +200,8 @@ tgf <tgf file> parse [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
@@ -314,6 +320,8 @@ tgf <tgf file> grammar [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
@@ -351,6 +359,8 @@ tgf <tgf file> test [ <options> ]
         --trim-children-terminals
                                    nonterminals whose children and terminals are trimmed
         --trim-terminals           trim all terminals (default: false)
+        --unproductive-error
+                                   make an unproductive nonterminal a grammar load error (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
@@ -497,6 +507,12 @@ start expr  # sets expr as a starting symbol
 
 Runs parser with the "source" as an input.
 
+An input that starts with `"` is a quoted string, so a `#` in the quotes is part
+of the input. A `#` after the closing quote starts a comment. A quoted input
+needs an escape for each `"` and `\` in it, and no text can follow the closing
+quote. An input with no quote at its start ends before a `#`, because the `#`
+starts a comment.
+
 Usage:
 ```
 parse 1+1          # runs parser with input string: 1+1
@@ -544,6 +560,10 @@ set trim white_space, comment
 set inline chars, expr > block > expr
 set error-verbosity = detailed
 ```
+
+A load or a reload gives the other grammar options the directives of the new grammar and the command line values.
+The options `unproductive-error` and `derive-char-classes` have no grammar directive.
+A `set` of one of them holds for each later load and reload.
 
 ### add
 
@@ -601,6 +621,7 @@ A list option can be additionally updated by `add` and `del` commands.
 ### grammar options
 
 ```
+  unproductive-error        make an unproductive nonterminal a grammar load error                         flag
   auto-disambiguate         enables auto-disambiguation                                                   flag
   nodisambig-list           nonterminals whose ambiguity is kept                                          list
   trim-terminals            trim all terminals                                                            flag

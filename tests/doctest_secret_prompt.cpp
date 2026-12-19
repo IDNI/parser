@@ -489,7 +489,10 @@ void start_job_on_pty(pty_child& c, F body, G stopped) {
 		if (job == 0) {
 			job_setup.close_read();
 			setup.close_write();
-			if (::setpgid(0, 0) != 0) job_setup.fail(11);
+			// The shell sets the group too. On macOS a call can fail when
+			// the group is already set, so only a wrong group is a fault.
+			if (::setpgid(0, 0) != 0 && ::getpgrp() != ::getpid())
+				job_setup.fail(11);
 			if (::tcsetpgrp(STDIN_FILENO, ::getpid()) != 0)
 				job_setup.fail(12);
 			std::signal(SIGTTOU, SIG_DFL);
@@ -501,8 +504,11 @@ void start_job_on_pty(pty_child& c, F body, G stopped) {
 		owned_job.pid = job;
 		job_setup.close_write();
 		if (::setpgid(job, job) != 0) {
-			(void)setup.send(13, errno);
-			return 60;
+			const int err = errno;
+			if (::getpgid(job) != job) {
+				(void)setup.send(13, err);
+				return 60;
+			}
 		}
 		if (!job_setup.receive()) {
 			(void)setup.send(job_setup.step, job_setup.error);
@@ -1277,7 +1283,10 @@ TEST_SUITE("read_secret from a terminal") {
 			if (job == 0) {
 				job_setup.close_read();
 				setup.close_write();
-				if (::setpgid(0, 0) != 0) job_setup.fail(11);
+				// The shell sets the group too. On macOS a call can fail when
+				// the group is already set, so only a wrong group is a fault.
+				if (::setpgid(0, 0) != 0 && ::getpgrp() != ::getpid())
+					job_setup.fail(11);
 				if (::tcsetpgrp(STDIN_FILENO, ::getpid()) != 0)
 					job_setup.fail(12);
 				std::signal(SIGTTOU, SIG_DFL);
@@ -1289,8 +1298,11 @@ TEST_SUITE("read_secret from a terminal") {
 			owned_job.pid = job;
 			job_setup.close_write();
 			if (::setpgid(job, job) != 0) {
-				(void)setup.send(13, errno);
-				return 60;
+				const int err = errno;
+				if (::getpgid(job) != job) {
+					(void)setup.send(13, err);
+					return 60;
+				}
 			}
 			if (!job_setup.receive()) {
 				(void)setup.send(job_setup.step, job_setup.error);
