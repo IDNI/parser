@@ -1,6 +1,6 @@
 # tgf serve and tgf connect
 
-`tgf serve` keeps grammar sessions for clients on TCP. A session is one
+`tgf serve` keeps grammar sessions for clients on TCP and an optional WebSocket port. A session is one
 child process that runs the JSON API, so a session lives longer than one
 connection: a client can detach and attach again until the session ends.
 `tgf connect` is a text REPL that runs its commands in a session.
@@ -24,7 +24,7 @@ Emscripten.
 
 ## tgf serve
 
-    tgf [<grammar>] serve [--port N] [--json] [--debug-sessions] [--max-sessions N]
+    tgf [<grammar>] serve [--port N] [--ws-port N] [--allowed-origin ORIGIN] [--json] [--debug-sessions] [--max-sessions N]
         [--idle-timeout N] [--session-memory N] [--max-line N]
         [--write-timeout N] [--first-line-timeout N] [--max-pending N]
         [--max-open-requests N] [--max-answer N] [--max-stderr-line N]
@@ -38,29 +38,31 @@ grammar and a `load` command installs one.
 | Option | Default | Meaning |
 |---|---|---|
 | `--port N`, `-p N` | 4000 | TCP port. 0 lets the system pick a free port. |
+| `--ws-port N` | none | Add a WebSocket listener. 0 lets the system pick a free port. TCP stays enabled. |
+| `--allowed-origin ORIGIN` | none | Accept this exact browser Origin. Repeat for more origins. The empty list refuses every browser origin because any web page can reach the local port. |
 | `--json`, `-J` | off | Write JSON lines on stdout instead of text lines. |
 | `--debug-sessions`, `-d` | off | Also print each session log line (`in`, `out`, `stderr`) on stdout. It works with `--no-log` too. |
 | `--max-sessions N` | 16 | Refuse a new session at this count. |
 | `--idle-timeout N` | 30 | End a session after N minutes with no traffic. 0 disables the timeout. |
 | `--session-memory N` | 0 | Address space limit of a session in MB. 0 means no limit. POSIX only. |
-| `--max-line N` | 16 MiB | Largest request line in bytes. A longer line is an error and its tail is dropped up to the next newline. The session child reads with the same limit, so the option holds end to end. |
+| `--max-line N` | 16 MiB | Largest request line or WebSocket message in bytes. A longer TCP line is an error and its tail is dropped up to the next newline. A longer WebSocket message closes the connection. The session child reads with the same limit. |
 | `--write-timeout N` | 30 | Close a connection that makes no write progress on its queued output for N seconds. The deadline restarts on every completed write. 0 disables the deadline. |
 | `--first-line-timeout N` | 30 | Close a connection that sends no first line within N seconds. 0 disables the deadline. |
 | `--max-pending N` | 16 | Refuse a new connection while N connections have sent no first line. |
 | `--max-open-requests N` | 64 | Stop the read of a client while N of its requests wait for an answer of the child. The read also stops while `--max-line` bytes wait for the child. |
 | `--max-answer N` | 16 MiB | Largest answer line of a child in bytes. A longer line ends the session. `connect` refuses a longer answer. |
-| `--max-stderr-line N` | 1 MiB | Largest stderr line of a child in bytes. The tail of a longer line is dropped. |
+| `--max-stderr-line N` | 1 MiB | Largest stderr line of a child in bytes. The log keeps the first N bytes of a longer line and drops its tail. |
 | `--detached-buffer N` | 16 MiB | Child answers in bytes that a session keeps while no client is attached. |
 | `--end-timeout N` | 5 | Stop a child that does not exit within N seconds after `end-session`, or after the server ends the session. |
 | `--log-dir DIR` | `~/.tau/tgf/logs` | Directory of the session logs and `server.log`. With no home folder, give `--log-dir` or `--no-log`. |
 | `--no-log` | off | Write no logs. |
 | `--start SYM`, `-s SYM` | none | Initial start symbol of each session. |
 | `--enabled-productions LIST`, `-G LIST` | none | Comma-separated production guards each session enables. |
-| `--tls` | off | Serve TLS on the port. It needs `--tls-cert` and `--tls-key`. |
+| `--tls` | off | Serve TLS on both the TCP and WebSocket ports. It needs `--tls-cert` and `--tls-key`. |
 | `--tls-cert FILE` | none | PEM certificate chain of `--tls`. |
-| `--tls-key FILE` | none | PEM private key of `--tls-cert`. Limit: on POSIX each session child is a fork of the server, so it holds a copy of the private key. The child parses the grammar and the input of a client. |
+| `--tls-key FILE` | none | PEM private key of `--tls-cert`. |
 
-With `--tls` the server uses TLS 1.2 or later. A client that does not end
+With `--tls` both listeners use TLS 1.2 or later and the same certificate and key. A client that does not end
 the TLS handshake within 30 seconds is closed, and the first-line timeout
 starts after the handshake. A failed or late handshake writes the event
 `tls-handshake-failed` or `tls-handshake-timeout` and opens no session.
@@ -73,26 +75,50 @@ listening line has `"secure":true`.
     tgf g.tgf serve -p 4443 --tls --tls-cert server.pem --tls-key server-key.pem
     tgf connect tgfs://localhost:4443 --ca-file ca.pem
 
-The server binds `127.0.0.1` only. No host option exists. When the port
-is busy, the server stops with an error that names the port. Use `-p <port>`
-for another port, or `-p 0` to let the system pick a free port.
+The server binds `127.0.0.1` only. No host option exists. When a port
+is busy, the server stops with an error that names the port. Use `-p N`
+for another TCP port or `--ws-port N` for another WebSocket port. Use 0
+for a free port.
+
+Without `--ws-port`, the server has only the TCP listener. `--ws-port 0`
+adds a WebSocket listener on an assigned port. The WebSocket path is `/`.
+Each request and response is one text message, with no newline required.
+A client has 30 seconds to complete the WebSocket upgrade after the TLS
+handshake, if any.
+
+Any web page can open a WebSocket to a local port. Thus, with no
+`--allowed-origin`, every upgrade
+request with an `Origin` header gets HTTP 403 and starts no session.
+Use repeated `--allowed-origin` options to accept exact Origin strings.
+There are no wildcard or pattern matches. An origin outside the list
+gets HTTP 403 and starts no session. A client without an `Origin` header,
+such as `tgf connect`, can connect without an allowlist entry.
+
+    tgf g.tgf serve --port 4000 --ws-port 4001 --allowed-origin https://editor.example
+    tgf connect ws://127.0.0.1:4001
+
+With `--tls`, use a `wss://` address for the WebSocket listener and
+`--ca-file` for the certificate authority when needed.
 
 Without `--json`, the server writes text lines on stdout. The first lines
-give the port and the log directory. Then each server event writes one
+give one port per listener, then the log directory. Then each server event writes one
 line. Each line starts with the UTC time, the same `t` value that the log
 line of the event gets:
 
     2026-10-13T08:02:14.328Z listening on 127.0.0.1:4000
+    2026-10-13T08:02:14.328Z listening on ws://127.0.0.1:4001/
     2026-10-13T08:02:14.328Z logs in ~/.tau/tgf/logs
     2026-10-13T08:02:20.101Z session bf48da16a1c0e1f2a3b4c5d6e7f80910 new
     2026-10-13T08:02:31.554Z session bf48da16a1c0e1f2a3b4c5d6e7f80910 detach
     2026-10-13T08:02:40.012Z session bf48da16a1c0e1f2a3b4c5d6e7f80910 exit 143
 
-With `--json`, stdout gets JSON lines only. The first line gives the port,
-and each server event writes the JSON object that `server.log` gets. The
+With `--json`, stdout gets JSON lines only. The first lines give one
+port per listener, TCP first. Each server event writes the JSON object
+that `server.log` gets. The
 `event_line` definition of the API schema describes these lines:
 
     {"listening":{"kind":"tcp","port":4000}}
+    {"listening":{"kind":"websocket","port":4001,"path":"/"}}
     {"t":"2026-10-13T10:15:03.123Z","dir":"event","event":"new","session":"bf48..."}
 
 With `--debug-sessions`, each line that goes to a session log also goes to
@@ -106,8 +132,10 @@ With `--json`, the line is the JSON object of the session log plus a
 `session` field. The `debug_line` definition of the API schema describes
 it.
 
-A program that reads the port starts the server with `--json -p 0`. The
-server prints its report (errors and warnings) at the end, as text or as
+These examples include `--ws-port 4001`. Without that option, the server
+prints only the TCP listener event. A program that reads assigned ports
+uses `--json -p 0 --ws-port 0` and selects each event by `listening.kind`.
+The server prints its report (errors and warnings) at the end, as text or as
 one JSON line. The log files always hold JSON. A text report has colors
 only when the `colors` option is on, in every tgf command. `-c false`
 turns them off.
@@ -123,6 +151,7 @@ A SIGINT or SIGTERM stops the server and ends its sessions.
     tgf connect
     tgf connect -p 5000
     tgf connect tgfs://example.org:5000
+    tgf connect ws://127.0.0.1:4001
     tgf connect [::1]:5000
     tgf g.tgf connect --session 0123456789abcdef0123456789abcdef
 
@@ -138,8 +167,9 @@ and the port instead. It has one of these forms:
 - `<host>[:<port>]`
 - `[<ipv6>][:<port>]`, an IPv6 address in brackets
 
-A missing port is 4000. Another scheme, a path, a query, a fragment, user
-info or a bad port is an error that names the address. An address argument
+A missing port is 4000. The WebSocket path defaults to `/`. A path or
+query on a TCP address, another scheme, a fragment, user info, or a bad
+port is an error that names the address. An address argument
 together with `--host` or `--port` is an error. Only the command line
 counts here, not a default or an environment value. A plain `tgf://`,
 `ws://` or `--host` target that is not a loopback address is an error
@@ -150,7 +180,7 @@ an error with the host. A failed connect gives an error with the host and
 the port. On glibc, a non-ASCII host name resolves through IDN. Without
 IDN support, the client gives an error for such a name.
 
-With `tgfs://` the client uses TLS 1.2 or later. It checks the server
+With `tgfs://` or `wss://` the client uses TLS 1.2 or later. It checks the server
 certificate against the PEM file of `--ca-file`. Without `--ca-file` it uses
 `SSL_CERT_FILE`, then `SSL_CERT_DIR`, then the system CA store (the ROOT store
 on Windows). It also checks that the certificate names the host. A host name also goes to the server as SNI. A failed check
@@ -262,7 +292,8 @@ The server removes the session when the child exits. A child that does not
 exit within `--end-timeout` seconds is stopped with `SIGKILL` on POSIX; on
 Windows the server calls `TerminateProcess`. An idle timeout or a lost pipe
 sends `SIGTERM` first and does not wait for the exit: the reap writes
-`child-exit` later.
+`child-exit` later. On POSIX the spawner sends each signal and reaps each
+child, and it tells the server the exit code.
 
 The idle timeout ends a session with no traffic. While a request waits for
 its answer, the timeout counts from the last child output, so a child that
@@ -278,9 +309,17 @@ so every session and every reload sees the bytes of the load, not a later
 change of the file. A file that cannot be read at start fails the server
 with a report error.
 
-On POSIX the server forks after the grammar load, so the child starts
-warm. The parent runs one thread and one Asio `io_context`; a fork in a
-process with more threads is not safe. On Windows the server starts the
+On POSIX the server forks one spawner process after the grammar load and
+before it opens a listener. At that time the server has one thread and
+holds no client byte, no socket and no TLS key. Each session child is a
+fork of the spawner, so the child starts warm with the grammar. The server
+makes the three pipes of a child and gives the child ends to the spawner
+over a Unix socket pair. The spawner ignores `SIGINT` and `SIGTERM`, and
+it stops when the server closes the socket pair. It then ends each child
+as the server ends a session. When the spawner dies, the server refuses
+each new session with `Could not start a session`, writes the event
+`spawner-exit` to `server.log` and puts an error into its report at the
+stop. The running sessions go on. On Windows the server starts the
 same program with `repl --json --session <id> --init-stdin` and three
 overlapped named pipes, then writes one init line with the grammar text,
 the start symbol, the option values and the line limit. The child applies
@@ -310,7 +349,8 @@ for a session event,
 `session`; the events are `new`, `attach`, `detach`, `quit`, `end-session`,
 `idle-timeout`, `line-too-long`, `dropped-buffer-lines` (with `count`) and
 `child-exit` (with `exit`). `first-line-timeout` (with `kind`) goes into
-`server.log` only, because the connection has no session yet. `stderr` carries the standard error of the
+`server.log` only, because the connection has no session yet. `spawner-exit`
+goes into `server.log` only, because the spawner serves all sessions. `stderr` carries the standard error of the
 child in `line`. The server never deletes a log. A failed log write goes in
 the report of the server once and never stops it.
 
@@ -321,6 +361,12 @@ A REPL on a socket runs code for any client, so the server listens on
 open a new session, and only the session id protects an attached session.
 The id is a secret of the server and of the client: the server logs it and
 the client prints it, so do not share them.
+
+On POSIX a session child is a fork of the spawner, not of the server. The
+spawner starts before the first listener, so it never holds a request, a
+socket or the TLS key. So a child holds no byte of a request of another
+session, also not in freed memory. A Windows child is a new process and
+gets only the init line.
 
 On Windows the session pipes need no check of the server user. The
 parent makes each pipe `\\.\pipe\tgf_<nonce>_<tag>` first, with a nonce

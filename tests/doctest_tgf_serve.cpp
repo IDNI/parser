@@ -23,6 +23,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <csignal>
+#endif
+
 // The dep script ships headers only, so Boost.System must stay header-only.
 #ifndef BOOST_ERROR_CODE_HEADER_ONLY
 #define BOOST_ERROR_CODE_HEADER_ONLY
@@ -33,6 +37,8 @@
 
 #include <boost/asio.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core/flat_buffer.hpp>
+#include <boost/beast/websocket.hpp>
 
 using namespace idni;
 using namespace idni::format;
@@ -167,6 +173,200 @@ static std::string hello_session(const htref& v) {
 	auto s = member(hello, "session");
 	REQUIRE(s != nullptr);
 	return std::string(s->get_string());
+}
+
+
+namespace beast = boost::beast;
+
+struct serve_ws_client {
+	serve_ws_client(uint16_t port, const std::string& origin = "") {
+		if (!origin.empty()) ws.set_option(
+			beast::websocket::stream_base::decorator(
+				[origin](beast::websocket::request_type& req) {
+					req.set(beast::http::field::origin, origin);
+				}));
+		REQUIRE_FALSE(run([&](auto done) {
+			ws.next_layer().async_connect(tcp::endpoint(
+				ba::ip::make_address("127.0.0.1"), port), done);
+		}));
+		handshake_error = run([&](auto done) {
+			ws.async_handshake(response, "127.0.0.1:" + std::to_string(port),
+				"/", done);
+		});
+		ws.text(true);
+	}
+
+	~serve_ws_client() {
+		error_code ec;
+		ws.next_layer().close(ec);
+	}
+
+	template <typename Start>
+	error_code run(Start start) {
+		io.restart();
+		error_code result = ba::error::timed_out;
+		ba::steady_timer deadline(io, std::chrono::seconds(10));
+		deadline.async_wait([&](error_code ec) {
+			if (!ec) {
+				error_code ignored;
+				ws.next_layer().close(ignored);
+			}
+		});
+		start([&](error_code ec) {
+			result = ec;
+			deadline.cancel();
+		});
+		io.run();
+		return result;
+	}
+
+	void send(const std::string& line) {
+		REQUIRE_FALSE(handshake_error);
+		REQUIRE_FALSE(run([&](auto done) {
+			ws.async_write(ba::buffer(line),
+				[done](error_code ec, size_t) { done(ec); });
+		}));
+	}
+
+	std::string read_line() {
+		beast::flat_buffer buffer;
+		REQUIRE_FALSE(run([&](auto done) {
+			ws.async_read(buffer,
+				[done](error_code ec, size_t) { done(ec); });
+		}));
+		return std::string(static_cast<const char*>(buffer.data().data()),
+			buffer.size());
+	}
+
+	ba::io_context io;
+	beast::websocket::stream<tcp::socket> ws{io};
+	beast::websocket::response_type response;
+	error_code handshake_error;
+};
+
+TEST_SUITE("tgf serve: websocket") {
+	TEST_CASE("WebSocket parse matches TCP without an Origin header") {
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0" });
+		serve_client tcp_client(f.bound_port());
+		serve_ws_client ws_client(f.websocket_port());
+		REQUIRE_FALSE(ws_client.handshake_error);
+		tcp_client.send(R"({"cmd":"new"})");
+		ws_client.send(R"({"cmd":"new"})");
+		CHECK_FALSE(hello_session(parse_line(tcp_client.read_line())).empty());
+		CHECK_FALSE(hello_session(parse_line(ws_client.read_line())).empty());
+		const std::string request = R"({"id":1,"cmd":"parse","input":"12"})";
+		tcp_client.send(request);
+		ws_client.send(request);
+		auto tcp_reply = parse_line(tcp_client.read_line());
+		auto ws_reply = parse_line(ws_client.read_line());
+		REQUIRE(member(tcp_reply, "result") != nullptr);
+		REQUIRE(member(ws_reply, "result") != nullptr);
+		CHECK(member(ws_reply, "status")->get_string() == "ok");
+		CHECK(member(ws_reply, "status")->get_string()
+			== member(tcp_reply, "status")->get_string());
+		CHECK(member(ws_reply, "result")->to_str()
+			== member(tcp_reply, "result")->to_str());
+	}
+
+	TEST_CASE("WebSocket refuses browser origins before a session starts") {
+		for (const bool configured : { false, true }) {
+			CAPTURE(configured);
+			std::vector<std::string> extra = { "--ws-port", "0" };
+			if (configured) extra.insert(extra.end(), {
+				"--allowed-origin", "https://ok.example" });
+			serve_fixture f(1, 16777216, "", true, "", extra);
+			for (const auto& origin : { "https://evil.example",
+					"https://ok.example.evil", "https://ok.example:443", "null" }) {
+				CAPTURE(origin);
+				serve_ws_client refused(f.websocket_port(), origin);
+				CHECK(refused.handshake_error
+					== beast::websocket::error::upgrade_declined);
+				CHECK(refused.response.result() == beast::http::status::forbidden);
+				CHECK(refused.response.body().find("hello") == std::string::npos);
+			}
+			serve_client c(f.bound_port());
+			c.send(R"({"cmd":"new"})");
+			CHECK_FALSE(hello_session(parse_line(c.read_line())).empty());
+		}
+	}
+
+	TEST_CASE("WebSocket accepts each repeated exact allowed Origin") {
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0",
+			"--allowed-origin", "https://one.example",
+			"--allowed-origin", "https://two.example" });
+		for (const auto& origin : { "https://one.example", "https://two.example" }) {
+			CAPTURE(origin);
+			serve_ws_client c(f.websocket_port(), origin);
+			REQUIRE_FALSE(c.handshake_error);
+			c.send(R"({"cmd":"new"})");
+			CHECK_FALSE(hello_session(parse_line(c.read_line())).empty());
+			c.send(R"({"id":1,"cmd":"parse","input":"12"})");
+			auto reply = parse_line(c.read_line());
+			CHECK(member(reply, "status")->get_string() == "ok");
+			REQUIRE(member(member(reply, "result"), "tree") != nullptr);
+		}
+	}
+
+	TEST_CASE("WebSocket port zero reports both ports and omission keeps TCP only") {
+		{
+			serve_fixture f;
+			CHECK(f.websocket_port() == 0);
+			CHECK(f.listening_lines.size() == 1);
+			std::string line;
+			CHECK_FALSE(f.proc.read_stdout_line(line, 200));
+		}
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0" });
+		REQUIRE(f.listening_lines.size() == 2);
+		CHECK(f.bound_port() != f.websocket_port());
+		CHECK(member(member(parse_line(f.listening_lines[0]), "listening"),
+			"kind")->get_string() == "tcp");
+		auto ws_event = parse_line(f.listening_lines[1]);
+		auto listener = member(ws_event, "listening");
+		CHECK(member(listener, "kind")->get_string() == "websocket");
+		CHECK(member(listener, "path")->get_string() == "/");
+		serve_client tcp_client(f.bound_port());
+		tcp_client.send(R"({"cmd":"new"})");
+		CHECK_FALSE(hello_session(parse_line(tcp_client.read_line())).empty());
+		serve_ws_client ws_client(f.websocket_port());
+		ws_client.send(R"({"cmd":"new"})");
+		CHECK_FALSE(hello_session(parse_line(ws_client.read_line())).empty());
+	}
+
+	TEST_CASE("WebSocket port rejects values above 65535 before binding") {
+		auto r = capture_tgf_run({ "tgf", "serve", "--ws-port", "65536",
+			"--no-log" });
+		CHECK(r.code == 1);
+		CHECK(r.out.find("--ws-port must be between 0 and 65535")
+			!= std::string::npos);
+	}
+
+	TEST_CASE("WebSocket busy port hint names the WebSocket option") {
+		serve_fixture f;
+		child_process proc;
+		REQUIRE(proc.start(tgf_binary_path(), { "serve", "--port", "0",
+			"--ws-port", std::to_string(f.bound_port()), "--no-log" }));
+		std::string line;
+		REQUIRE(proc.read_stdout_line(line, 30000));
+		CHECK(line.find("--ws-port") != std::string::npos);
+	}
+
+	TEST_CASE("WebSocket address reaches tgf connect") {
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0" });
+		child_process proc;
+		REQUIRE(proc.start(tgf_binary_path(), { "connect", "--json",
+			"ws://127.0.0.1:" + std::to_string(f.websocket_port()) }));
+		std::string line;
+		REQUIRE(proc.read_stdout_line(line, 20000));
+		CHECK_FALSE(hello_session(parse_line(line)).empty());
+		REQUIRE(proc.write_stdin(R"({"id":1,"cmd":"parse","input":"12"})"));
+		REQUIRE(proc.read_stdout_line(line, 20000));
+		auto reply = parse_line(line);
+		CHECK(member(reply, "status")->get_string() == "ok");
+		REQUIRE(member(member(reply, "result"), "tree") != nullptr);
+		REQUIRE(proc.write_stdin(R"({"id":2,"cmd":"quit"})"));
+		REQUIRE(proc.read_stdout_line(line, 20000));
+		CHECK(member(parse_line(line), "status")->get_string() == "quit");
+	}
 }
 
 
@@ -939,12 +1139,122 @@ TEST_SUITE("tgf serve: options") {
 	}
 }
 
+#ifdef TAU_TEST_HAS_TEST_CHILD
+// Read the server stdout into @p out up to the first line that @p stop
+// accepts. False when the server ends its stdout first.
+template <typename Stop>
+static bool read_stdout_until(serve_fixture& f, std::string& out,
+	const Stop& stop)
+{
+	std::string line;
+	while (f.proc.read_stdout_line(line, 30000)) {
+		out += line + "\n";
+		if (stop(jt::get(parse_line(line)))) return true;
+	}
+	return false;
+}
+
+TEST_SUITE("tgf serve: child limits") {
+	TEST_CASE("an extra command of the child answers before the tgf commands") {
+		serve_fixture f(16, 16777216, "", true, "", {},
+			tgf_serve_test::test_child_binary_path());
+		serve_client c(f.bound_port());
+		c.send(R"({"cmd":"new"})");
+		REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
+		c.send(R"({"id":1,"cmd":"stderr","bytes":4})");
+		auto a = parse_line(c.read_line());
+		CHECK(member(a, "cmd")->get_string() == "stderr");
+		CHECK(member(a, "status")->get_string() == "ok");
+		c.send(R"({"id":2,"cmd":"parse","input":"12"})");
+		CHECK(member(parse_line(c.read_line()), "status")->get_string()
+			== "ok");
+	}
+
+	TEST_CASE("a long stderr line logs its first bytes") {
+		serve_fixture f(16, 16777216, "", true, "",
+			{ "--max-stderr-line", "32", "--debug-sessions" },
+			tgf_serve_test::test_child_binary_path());
+		serve_client c(f.bound_port());
+		c.send(R"({"cmd":"new"})");
+		REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
+		c.send(R"({"id":1,"cmd":"stderr","bytes":100})");
+		CHECK(member(parse_line(c.read_line()), "status")->get_string()
+			== "ok");
+		std::vector<std::string> lines;
+		std::string out;
+		REQUIRE(read_stdout_until(f, out, [&lines](const jt& l) {
+			auto dir = member(l, "dir");
+			auto text = member(l, "line");
+			if (!dir || !dir->is_string() || dir->get_string() != "stderr"
+					|| !text || !text->is_string()) return false;
+			lines.emplace_back(text->get_string());
+			return lines.back() == "short";
+		}));
+		CHECK(lines == std::vector<std::string>{
+			std::string(32, 'x'), "short" });
+	}
+
+	TEST_CASE("a CR LF stderr line logs with no CR") {
+		serve_fixture f(16, 16777216, "", true, "",
+			{ "--debug-sessions" },
+			tgf_serve_test::test_child_binary_path());
+		serve_client c(f.bound_port());
+		c.send(R"({"cmd":"new"})");
+		REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
+		c.send(R"({"id":1,"cmd":"stderr","bytes":4,"crlf":true})");
+		CHECK(member(parse_line(c.read_line()), "status")->get_string()
+			== "ok");
+		std::vector<std::string> lines;
+		std::string out;
+		REQUIRE(read_stdout_until(f, out, [&lines](const jt& l) {
+			auto dir = member(l, "dir");
+			auto text = member(l, "line");
+			if (!dir || !dir->is_string() || dir->get_string() != "stderr"
+					|| !text || !text->is_string()) return false;
+			lines.emplace_back(text->get_string());
+			return lines.back().rfind("short", 0) == 0;
+		}));
+		CHECK(lines == std::vector<std::string>{ "xxxx", "short" });
+	}
+}
+#endif
+
 // A file of the TLS test fixtures.
 static std::string tls_fixture(const std::string& name) {
 	return std::string(PROJECT_SOURCE_DIR) + "/tests/net/tls/" + name;
 }
 
 TEST_SUITE("tgf serve: tls") {
+	TEST_CASE("WebSocket TLS secures both listeners and reaches wss connect") {
+		serve_fixture f(16, 16777216, "", true, "", { "--ws-port", "0",
+			"--tls", "--tls-cert", tls_fixture("server.pem"),
+			"--tls-key", tls_fixture("server-key.pem") });
+		for (const auto& line : f.listening_lines) {
+			auto event = parse_line(line);
+			auto secure = member(member(event, "listening"), "secure");
+			REQUIRE(secure != nullptr);
+			CHECK(secure->get_bool());
+		}
+		for (const bool websocket : { false, true }) {
+			CAPTURE(websocket);
+			child_process proc;
+			const std::string address = std::string(websocket ? "wss" : "tgfs")
+				+ "://127.0.0.1:"
+				+ std::to_string(websocket ? f.websocket_port() : f.bound_port());
+			REQUIRE(proc.start(tgf_binary_path(), { "connect", "--json",
+				address, "--ca-file", tls_fixture("ca.pem") }));
+			std::string line;
+			REQUIRE(proc.read_stdout_line(line, 20000));
+			CHECK_FALSE(hello_session(parse_line(line)).empty());
+			REQUIRE(proc.write_stdin(R"({"id":1,"cmd":"parse","input":"12"})"));
+			REQUIRE(proc.read_stdout_line(line, 20000));
+			CHECK(member(parse_line(line), "status")->get_string() == "ok");
+			REQUIRE(proc.write_stdin(R"({"id":2,"cmd":"quit"})"));
+			REQUIRE(proc.read_stdout_line(line, 20000));
+			CHECK(member(parse_line(line), "status")->get_string() == "quit");
+		}
+	}
+
 	TEST_CASE("serve --tls and connect tgfs:// --ca-file: a request and its reply") {
 		serve_fixture f(16, 16777216, "", true, "", { "--tls",
 			"--tls-cert", tls_fixture("server.pem"),
@@ -1129,3 +1439,111 @@ TEST_SUITE("tgf: colors in a pipe") {
 		CHECK(colored.find('\x1b') != std::string::npos);
 	}
 }
+
+#ifdef __linux__
+// The text of the terminals of an AST node, in order. The child parses
+// the input that it gets, so its tree shows that input.
+static std::string ast_text(const jt& node) {
+	std::string out;
+	std::vector<const jt*> pending{ &node };
+	while (!pending.empty()) {
+		const jt& n = *pending.back();
+		pending.pop_back();
+		if (auto t = member(n, "text"); t && t->is_string())
+			out += t->get_string();
+		auto ch = member(n, "children");
+		if (!ch || !ch->is_array()) continue;
+		std::vector<const jt*> kids;
+		for (const jt& c : ch->children_trees()) kids.push_back(&c);
+		for (auto it = kids.rbegin(); it != kids.rend(); ++it)
+			pending.push_back(*it);
+	}
+	return out;
+}
+
+// The parse answer of the child to @p input, as the text of its tree.
+static std::string child_parse(serve_client& c, int id,
+	const std::string& input)
+{
+	c.send("{\"id\":" + std::to_string(id)
+		+ ",\"cmd\":\"parse\",\"input\":\"" + input + "\"}");
+	auto p = parse_line(c.read_line());
+	CHECK(member(p, "status")->get_string() == "ok");
+	auto tree = member(member(p, "result"), "tree");
+	return tree ? ast_text(*tree) : std::string();
+}
+
+static std::string file_text(const std::filesystem::path& p) {
+	std::ifstream in(p, std::ios::binary);
+	return std::string((std::istreambuf_iterator<char>(in)),
+		std::istreambuf_iterator<char>());
+}
+
+// The pids of the children of @p parent, from the stat files of /proc.
+static std::vector<pid_t> child_pids(pid_t parent) {
+	std::vector<pid_t> out;
+	for (const auto& e : std::filesystem::directory_iterator("/proc")) {
+		const std::string name = e.path().filename().string();
+		if (name.empty() || name.find_first_not_of("0123456789")
+				!= std::string::npos) continue;
+		std::ifstream in(e.path() / "stat");
+		std::string stat;
+		if (!std::getline(in, stat)) continue;
+		// The name of the command can hold spaces, so the read starts
+		// after its closing parenthesis.
+		const size_t close = stat.rfind(')');
+		if (close == std::string::npos) continue;
+		std::istringstream rest(stat.substr(close + 1));
+		char state = 0;
+		long ppid = 0;
+		if (rest >> state >> ppid && ppid == parent)
+			out.push_back(static_cast<pid_t>(std::stol(name)));
+	}
+	return out;
+}
+
+TEST_SUITE("tgf serve: clean spawner") {
+	TEST_CASE("a dead spawner keeps the running sessions and refuses new ones") {
+		std::string dir = tgf_serve_test::make_temp_dir(
+			"tgf_serve_spawner_");
+		{
+			serve_fixture f(16, 16777216, dir, false);
+			serve_client a(f.bound_port());
+			a.send(R"({"cmd":"new"})");
+			REQUIRE_FALSE(hello_session(parse_line(a.read_line())).empty());
+			CHECK(child_parse(a, 1, "12") == "12");
+			// The session children are children of the spawner, so the
+			// spawner is the only child of the server.
+			const auto children = child_pids(f.proc.pid());
+			REQUIRE(children.size() == 1);
+			REQUIRE(::kill(children[0], SIGKILL) == 0);
+			bool logged = false;
+			const auto deadline = std::chrono::steady_clock::now()
+				+ std::chrono::seconds(30);
+			while (!logged && std::chrono::steady_clock::now() < deadline) {
+				logged = file_text(dir + "/server.log").find(
+					"\"event\":\"spawner-exit\"") != std::string::npos;
+				if (!logged) std::this_thread::sleep_for(
+					std::chrono::milliseconds(20));
+			}
+			CHECK(logged);
+			CHECK(child_parse(a, 2, "12") == "12");
+			serve_client b(f.bound_port());
+			b.send(R"({"cmd":"new"})");
+			auto e = parse_line(b.read_line());
+			CHECK(member(e, "status")->get_string() == "error");
+			CHECK(report_contains_key(e, "Could not start a session"));
+			CHECK(b.at_eof());
+			// The stop gives exit code 1 and the error of the dead spawner.
+			CHECK(f.proc.terminate() == 1);
+			std::string out;
+			for (std::string l; f.proc.read_stdout_line(l, 5000); )
+				out += l + "\n";
+			CHECK(out.find(std::string(
+				idni::parser_strings::messages::spawner_exited))
+				!= std::string::npos);
+		}
+		std::filesystem::remove_all(dir);
+	}
+}
+#endif
