@@ -12,6 +12,9 @@
 # net/line_transport.h, net/line_address.h and net/request_budget.h, links
 # only the core library and runs is_loopback_host and a request budget.
 
+# -DSDK_MEASURE=ON builds the native SDK with the measures. The default has no
+# measures.
+
 # line_server_asio.h includes Boost, so the SDK does not install it.
 
 # wasm: -DEMSCRIPTEN_DIR=<dir> names the Emscripten folder. The SDK exports
@@ -88,6 +91,11 @@ endforeach()
 
 if(MODE STREQUAL "native")
 	set(SDK_BUILD_TARGETS tauparser_static)
+	# The tests build tgf, which turns the measures on for the library. With the
+	# same defines the compiler cache reuses the library objects of that build.
+	if(SDK_MEASURE)
+		set(SDK_EXTRA_ARGS -DTAU_PARSER_MEASURE=ON)
+	endif()
 else()
 	set(SDK_EXTRA_ARGS "-DCMAKE_TOOLCHAIN_FILE=${_toolchain}"
 		-DTAU_PARSER_BUILD_NET=ON)

@@ -217,6 +217,13 @@ programs also link with `-O1`. The libraries, the programs that ship and
 `.github/workflows/test-release.yml` and in the test stages of the
 `Dockerfile`. A local build keeps `OFF`. cl and clang-cl ignore the option.
 
+`TAU_PARSER_TEST_SDK_MEASURE` (default `OFF`) builds the SDK of the test
+`sdk_consumer_no_net` with `TAU_PARSER_MEASURE=ON`. The compiler cache then
+reuses the library objects of the main build. `OFF` tests the SDK as a user
+of the library gets it. Only the job `Windows x86_64 · tests (cl)` sets it
+`ON`. Only this job took more than 40 minutes with an empty cache. The option
+does not change the library of the main build or the store id of a package.
+
 `TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
 benchmark with the tests. No test runs it. The `-ci-tests` presets set it
 `OFF`.
