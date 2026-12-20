@@ -24,6 +24,8 @@ DEV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "${DEV_ROOT}/scripts/devrc"
 
 DEP_RECIPE_COMMON="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+DEP_RECIPE_LICENSES="$(dirname "$DEP_RECIPE_COMMON")/parser-licenses.sh"
+source "$DEP_RECIPE_LICENSES"
 
 # Content hash of the parser tree. The skip set matches .dockerignore plus the
 # build outputs generated in the source tree (doctest.h, version_license.h),
@@ -84,7 +86,8 @@ _parser_wasm_emcc() {
 }
 
 _dep_parser_wasm_field_block() {
-	local recipe_hash recipe_common_hash tree_hash build_type threads cflags cxxflags compiler
+	local recipe_hash recipe_common_hash recipe_licenses_hash
+	local tree_hash build_type threads cflags cxxflags compiler
 	local ftxui_id unordered_dense_id unicode_version
 	local build_helper publish_helper manifest store
 	local build_hash publish_hash manifest_hash store_hash
@@ -120,6 +123,7 @@ _dep_parser_wasm_field_block() {
 	store="${__devrc_dir}/../cmake/tau-store.cmake"
 	recipe_hash="$(dep_sha256 "$DEP_RECIPE")" || return 1
 	recipe_common_hash="$(dep_sha256 "$DEP_RECIPE_COMMON")" || return 1
+	recipe_licenses_hash="$(dep_sha256 "$DEP_RECIPE_LICENSES")" || return 1
 	tree_hash="$(_dep_parser_wasm_tree_hash "$TAU_PARSER_WASM_TREE")" || return 1
 	build_hash="$(dep_sha256 "$build_helper")" || return 1
 	publish_hash="$(dep_sha256 "$publish_helper")" || return 1
@@ -139,14 +143,15 @@ _dep_parser_wasm_field_block() {
 		"unordered_dense_package_id=${unordered_dense_id}" \
 		"recipe_hash=${recipe_hash}" \
 		"recipe_common_hash=${recipe_common_hash}" \
+		"recipe_licenses_hash=${recipe_licenses_hash}" \
 		"helper_build_hash=${build_hash}" \
 		"provenance.publish_helper_hash=${publish_hash}" \
 		"provenance.manifest_writer_hash=${manifest_hash}" \
 		"provenance.store_writer_hash=${store_hash}"
 }
 
-# Publish exactly the files the node and browser gates read. A partial set
-# must never reach the store, so every listed file is required.
+# Publish exactly the files the node and browser gates read, and the license
+# texts. A partial set must never reach the store, so every file is required.
 _dep_parser_wasm_producer() {
 	local staging_prefix="$1" build_dir="$2"
 	local rel
@@ -173,6 +178,8 @@ _dep_parser_wasm_producer() {
 		mkdir -p "$(dirname "$staging_prefix/$rel")" || return 1
 		cp "$build_dir/$rel" "$staging_prefix/$rel" || return 1
 	done
+	dep_parser_install_licenses dep-parser-wasm "$TAU_PARSER_WASM_TREE" \
+		"$staging_prefix" parser-wasm || return 1
 	return 0
 }
 
