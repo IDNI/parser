@@ -2258,9 +2258,10 @@ static void check_stop_cases(bool notifies, Read read) {
 struct fast_line {
 	std::atomic<bool> go{ false }, pause{ false }, released{ false };
 
-	static bool wait_for(const std::atomic<bool>& on) {
-		const auto end = std::chrono::steady_clock::now()
-			+ std::chrono::seconds(4);
+	static bool wait_for(const std::atomic<bool>& on,
+		std::chrono::seconds limit = std::chrono::seconds(4))
+	{
+		const auto end = std::chrono::steady_clock::now() + limit;
 		while (!on) {
 			if (std::chrono::steady_clock::now() >= end) return false;
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -2336,6 +2337,30 @@ static bool fast_send(Socket& s, std::string_view bytes) {
 	error_code ec;
 	ba::write(s, ba::buffer(bytes.data(), bytes.size()), ec);
 	return !ec;
+}
+
+// A flood leaves megabytes in the socket buffers at a pause, and a slow
+// machine reads them for seconds. The cases check only peer_closed.
+static constexpr size_t flood_rest_seconds = 30;
+
+// The time limit of the peer starts before the connect. So it also holds the
+// connect, the flood of 4 s and the peer_closed calls before the read.
+static constexpr std::chrono::seconds flood_peer_limit{
+	flood_rest_seconds + 15 };
+
+// A short gap in the flood also ends a poll that has no time bound. One pair
+// of calls can miss that fault, so the check takes several pairs. The pause
+// before each pair lets the peer fill the socket again.
+static void check_flooded_peer_closed(line_transport& t) {
+	using namespace std::chrono_literals;
+	using clock = std::chrono::steady_clock;
+	for (int pair = 0; pair < 4; ++pair) {
+		std::this_thread::sleep_for(50ms);
+		const auto t0 = clock::now();
+		CHECK_FALSE(t.peer_closed());
+		CHECK_FALSE(t.peer_closed());
+		CHECK(clock::now() - t0 < 1s);
+	}
 }
 
 // Seals TLS 1.3 records with the keys of a server, so the peer sends records
@@ -2500,9 +2525,9 @@ TEST_SUITE("line transport: stop") {
 		};
 		// The frames of a server have no mask: the type, the length, the
 		// payload. max_line limits only the payload, so it ends no row.
-		// Short frames in a large socket buffer take a slow reader over 3 s.
-		const std::string payload = std::string("\x00\x7d"sv)
-			+ std::string(0x7d, 'x');
+		// With a long payload, the reader is fast and can empty the socket.
+		const std::string payload = std::string("\x00\x10"sv)
+			+ std::string(0x10, 'x');
 		for (const flood_row& row : {
 			flood_row{ "one endless message", "\x01\x01x"sv, payload,
 				"\x80\x02hi"sv, true },
@@ -2516,6 +2541,7 @@ TEST_SUITE("line transport: stop") {
 			while (block.size() < 256 * 1024) block += row.frame;
 			auto line = std::make_shared<fast_line>();
 			std::unique_ptr<tcp_peer> p(make_tcp_peer());
+			p->limit = flood_peer_limit;
 			p->start([line, row, &block](tcp::socket& s) {
 				beast::websocket::stream<tcp::socket&> ws(s);
 				error_code ec;
@@ -2526,27 +2552,26 @@ TEST_SUITE("line transport: stop") {
 				while (!line->pause && clock::now() < end)
 					if (!fast_send(s, block)) return;
 				if (fast_send(s, row.last))
-					fast_line::wait_for(line->released);
+					fast_line::wait_for(line->released,
+						std::chrono::seconds(flood_rest_seconds));
 			});
 			line_test::wait_on_exit<tcp_peer> peer_end{ *p };
 			struct release_on_exit {
 				fast_line& line;
 				~release_on_exit() { line.pause = line.released = true; }
 			} release{ *line };
+			line_limits limits{ .max_line = 0, .timeout_seconds = 3,
+				.close_timeout_seconds = 1 };
 			auto t = line_connect({ .kind = line_transport_kind::websocket,
 				.host = "127.0.0.1",
 				.port = p->acceptor.local_endpoint().port(), .ws_path = "/" },
-				{ .max_line = 0, .timeout_seconds = 3,
-					.close_timeout_seconds = 1 });
+				limits);
 			REQUIRE(t.has_value());
 			REQUIRE(fast_line::wait_for(line->go));
-			// the peer fills the socket
-			std::this_thread::sleep_for(50ms);
-			const auto t0 = clock::now();
-			CHECK_FALSE(t.value()->peer_closed());
-			CHECK_FALSE(t.value()->peer_closed());
-			CHECK(clock::now() - t0 < 1s);
+			check_flooded_peer_closed(*t.value());
 			line->pause = true;
+			limits.timeout_seconds = flood_rest_seconds;
+			t.value()->set_limits(limits);
 			std::string text;
 			CHECK(t.value()->read_line(text) == read_status::ok);
 			CHECK(text.ends_with("hi"));
@@ -2562,6 +2587,7 @@ TEST_SUITE("line transport: stop") {
 		auto context = std::make_shared<ba::ssl::context>(tls_server_context());
 		auto line = std::make_shared<fast_line>();
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		p->limit = flood_peer_limit;
 		p->start([context, line](tcp::socket& s) {
 			tls_memory_peer tls(*context, s);
 			if (!tls.handshake()) return;
@@ -2571,12 +2597,17 @@ TEST_SUITE("line transport: stop") {
 			line->go = true;
 			while (!line->pause && clock::now() < end) {
 				std::string block;
-				for (int i = 0; i < 16; ++i)
-					block += sealer.seal(SSL3_RT_HANDSHAKE, session_tickets());
+				for (int i = 0; i < 16; ++i) {
+					const std::string record =
+						sealer.seal(SSL3_RT_HANDSHAKE, session_tickets());
+					if (record.empty()) return;
+					block += record;
+				}
 				if (!fast_send(s, block)) return;
 			}
 			if (fast_send(s, sealer.seal(SSL3_RT_APPLICATION_DATA, "hi\n")))
-				fast_line::wait_for(line->released);
+				fast_line::wait_for(line->released,
+					std::chrono::seconds(flood_rest_seconds));
 		});
 		line_test::wait_on_exit<tcp_peer> peer_end{ *p };
 		struct release_on_exit {
@@ -2591,13 +2622,10 @@ TEST_SUITE("line transport: stop") {
 		REQUIRE(t.has_value());
 		REQUIRE_MESSAGE(fast_line::wait_for(line->go),
 			"the peer sealed no TLS 1.3 record");
-		// the peer fills the socket
-		std::this_thread::sleep_for(50ms);
-		const auto t0 = clock::now();
-		CHECK_FALSE(t.value()->peer_closed());
-		CHECK_FALSE(t.value()->peer_closed());
-		CHECK(clock::now() - t0 < 1s);
+		check_flooded_peer_closed(*t.value());
 		line->pause = true;
+		limits.timeout_seconds = flood_rest_seconds;
+		t.value()->set_limits(limits);
 		std::string text;
 		CHECK(t.value()->read_line(text) == read_status::ok);
 		CHECK(text == "hi");
