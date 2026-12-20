@@ -387,8 +387,9 @@ tested() {
 		gate_error "GITHUB_REPOSITORY is empty"
 		return 1
 	fi
+	# With a status filter, GitHub leaves some finished runs out of its answer.
 	runs="$(gh api -X GET "repos/${repo}/actions/workflows/${workflow}/runs" \
-		-f "head_sha=${sha}" -f status=completed -F per_page=100 \
+		-f "head_sha=${sha}" -F per_page=100 \
 		--jq '.workflow_runs[] | [.id, .head_sha, .event, .status, (.conclusion // "none")] | @tsv')" \
 		|| { gate_error "cannot read the runs of ${sha}"; return 1; }
 	while IFS="$tab" read -r id run_sha run_event run_status run_conclusion; do

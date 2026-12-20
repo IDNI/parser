@@ -741,6 +741,11 @@ case "$method $path" in
 			fi
 			if [ -n "$branch" ]; then
 				answer lookup "$dir/runs-$sha"
+			elif [ -n "$status" ]; then
+				# The filtered answer misses the newest run of the commit.
+				{ IFS= read -r line; while IFS= read -r line; do printf '%s\n' "$line"; done; } \
+					< "$dir/runs-$sha" > "$dir/page"
+				answer tested "$dir/page"
 			else
 				answer tested "$dir/runs-$sha"
 			fi
@@ -1373,7 +1378,7 @@ EOF
 }
 # The commit hash of each nightly case. printf -v sets no array element in
 # bash 3.2.
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
 	printf -v hash 'abc%037d' "$i"
 	n_sha[$i]="$hash"
 done
@@ -1411,6 +1416,10 @@ job_lines 202 success failure
 job_lines 211 success success
 job_lines 212 success success
 
+tested_runs "${n_sha[18]}" "271 master push failure" "272 master push success"
+job_lines 271 success failure
+job_lines 272 success success
+tested_case "nightly: a newer red run above a green one" stop "${n_sha[18]}"
 tested_case "nightly: green with tests" pass "${n_sha[1]}"
 tested_case "nightly: red with tests" stop "${n_sha[2]}"
 tested_case "nightly: a newer skipped run above a red one" stop "${n_sha[3]}"
