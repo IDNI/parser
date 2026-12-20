@@ -138,4 +138,23 @@ TAU_PYTHON="$PY_B" run_preset \
 	|| fail "TAU_PYTHON only: exit $?: $(cat "$SCRATCH/err")"
 assert_python "$PY_B" "TAU_PYTHON only"
 
+# ./dev gives the arguments after -- to ctest, as the CI jobs need it.
+cat > "$SCRATCH/bin/ctest" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" > "$FAKE_CTEST_LOG"
+EOF
+chmod +x "$SCRATCH/bin/ctest"
+export FAKE_CTEST_LOG="$SCRATCH/ctest.log"
+assert_ctest() {
+	local label="$1" want="$2"
+	shift 2
+	: > "$FAKE_CTEST_LOG"
+	(cd "$PARSER_ROOT" && bash "$PRESET_SCRIPT" release-tests run "$@") \
+		> "$SCRATCH/out" 2> "$SCRATCH/err" || fail "${label}: exit $?: $(cat "$SCRATCH/err")"
+	[ "$(tr '\n' ' ' < "$FAKE_CTEST_LOG")" = "--preset release-tests -j 1 --output-on-failure ${want}" ] \
+		|| fail "${label}: ctest got: $(cat "$FAKE_CTEST_LOG")"
+}
+assert_ctest "ctest with no argument" ""
+assert_ctest "ctest with arguments" "-LE some_label " -- -LE some_label
+
 echo "preset-python self-check: ok"

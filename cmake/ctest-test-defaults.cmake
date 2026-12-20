@@ -19,6 +19,12 @@ function(tau_set_subproject_tests)
 		TIMEOUT "${TAU_SUBPROJECT_TEST_TIMEOUT}")
 endfunction()
 
+# The Windows arm64 cl job takes too long with these tests, so one more job runs
+# them. That job builds no target, so a test here reads no output of the build.
+function(tau_set_script_job_tests)
+	set_property(TEST ${ARGN} APPEND PROPERTY LABELS script_job)
+endfunction()
+
 # set_tests_properties reaches only the calling directory, so call this after the
 # last add_test() of every directory that adds tests. A cross binary started
 # from a script reaches binfmt, where qemu takes the loader path from QEMU_LD_PREFIX.
