@@ -681,6 +681,11 @@ if(TAU_TEST_BASH)
 	add_test(NAME tau_dep_ensure
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/tau-dep-ensure-self-check.sh")
+	# The license texts of the parser packages and their part in the package id,
+	# with a fake cmake and a fake compiler.
+	add_test(NAME parser_licenses
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/parser-licenses-self-check.sh")
 	# Transport round-trip and its failure paths: export, import, verify, a
 	# forced mode loss, a truncated archive, a content corruption, and a missing
 	# expected entry.

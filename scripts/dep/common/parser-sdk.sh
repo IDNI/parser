@@ -32,6 +32,8 @@ DEV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "${DEV_ROOT}/scripts/devrc"
 
 DEP_RECIPE_COMMON="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+DEP_RECIPE_LICENSES="$(dirname "$DEP_RECIPE_COMMON")/parser-licenses.sh"
+source "$DEP_RECIPE_LICENSES"
 PARSER_SOURCE_DEFAULT="${DEV_ROOT}"
 PARSER_CXX_STANDARD=17
 
@@ -106,13 +108,15 @@ _dep_parser_resolve_dep() {
 _dep_parser_field_block() {
 	local dep="$1" ftxui_id="$2" unordered_dense_id="$3" boost_headers_id="$4"
 	local build_helper publish_helper manifest store
-	local recipe_hash recipe_common_hash build_hash publish_hash manifest_hash store_hash
+	local recipe_hash recipe_common_hash recipe_licenses_hash
+	local build_hash publish_hash manifest_hash store_hash
 	build_helper="${__devrc_dir}/dep-build"
 	publish_helper="${__devrc_dir}/devrc"
 	manifest="${__devrc_dir}/../cmake/tau-manifest.cmake"
 	store="${__devrc_dir}/../cmake/tau-store.cmake"
 	recipe_hash="$(dep_sha256 "$DEP_RECIPE")" || return 1
 	recipe_common_hash="$(dep_sha256 "$DEP_RECIPE_COMMON")" || return 1
+	recipe_licenses_hash="$(dep_sha256 "$DEP_RECIPE_LICENSES")" || return 1
 	build_hash="$(dep_sha256 "$build_helper")" || return 1
 	publish_hash="$(dep_sha256 "$publish_helper")" || return 1
 	manifest_hash="$(dep_sha256 "$manifest")" || return 1
@@ -125,6 +129,7 @@ _dep_parser_field_block() {
 		"unicode_version=${PARSER_UNICODE_VERSION}" \
 		"recipe_hash=${recipe_hash}" \
 		"recipe_common_hash=${recipe_common_hash}" \
+		"recipe_licenses_hash=${recipe_licenses_hash}" \
 		"helper_build_hash=${build_hash}" \
 		"provenance.publish_helper_hash=${publish_hash}" \
 		"provenance.manifest_writer_hash=${manifest_hash}" \
@@ -248,14 +253,10 @@ PY
 			return 1
 		fi
 	done
-	# The parser install puts LICENSE.md under share/doc; also record it as the
-	# package license, like the other dependencies.
-	if [ -f "$PARSER_SOURCE/LICENSE.md" ]; then
-		mkdir -p "$staging_prefix/share/licenses/${DEP_PARSER_NAME}"
-		cp "$PARSER_SOURCE/LICENSE.md" \
-			"$staging_prefix/share/licenses/${DEP_PARSER_NAME}/LICENSE.md"
-	else
-		echo "dep-parser-sdk: no LICENSE.md in the parser source" >&2
+	# The parser install puts LICENSE.md under share/doc; also record the
+	# license texts in share/licenses, like the other dependencies.
+	if ! dep_parser_install_licenses dep-parser-sdk "$PARSER_SOURCE" \
+			"$staging_prefix" "$DEP_PARSER_NAME"; then
 		rm -rf "$work"
 		return 1
 	fi

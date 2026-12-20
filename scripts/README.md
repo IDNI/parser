@@ -231,6 +231,21 @@ target. A change to a target script changes the id of that target only.
 The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
 `dep-parser-sdk` (the parser SDK and tgf) and `dep-parser-wasm`.
 
+## Parser packages
+
+- Each parser package holds the license texts of the parser source in
+  `<prefix>/share/licenses/<name>/`: `LICENSE.md` and `NOTICE.txt`. `<name>`
+  is `parser-sdk`, `tgf` or `parser-wasm`. `NOTICE.txt` holds the texts of
+  the software that the package includes, for example the Unicode tables. A
+  consumer that copies only `share/licenses` keeps them.
+- `scripts/dep/common/parser-licenses.sh` copies the texts. A missing text
+  stops the producer. `dep-parser-sdk` and `dep-parser-wasm` record the hash
+  of this file as `recipe_licenses_hash`. So a change of the file changes
+  both ids, also when `-DTAU_PARSER_WASM_TREE` names another tree. A change of
+  `NOTICE.txt` changes the tree hash of both producers.
+- The test `parser_licenses` checks the copy and the ids with no build and
+  no network.
+
 ## Boost
 
 - `dep-boost-headers` — produce the `boost_headers` package in the dependency
