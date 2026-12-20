@@ -10,6 +10,9 @@
 # With the argument host-tgf, check that the host tgf job and the cl test job
 # resolve the same host tgf package. Check also that only the cl test job
 # builds the SDK of sdk_consumer_no_net with the measures.
+
+# With the arguments script-job <ctest> <build folder>, check that each test
+# runs in exactly one of the two Windows arm64 jobs with the cl preset.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,8 +24,8 @@ DOCKERFILE="${SCRIPT_DIR}/../Dockerfile"
 TESTS_CMAKE="${SCRIPT_DIR}/CMakeLists.txt"
 PRESETS="${SCRIPT_DIR}/../CMakePresets.json"
 MAIN_CMAKE="${SCRIPT_DIR}/../CMakeLists.txt"
-# A preset run of a job, also with the preset in a job variable.
-PRESET_RUN='\./dev preset ([^ $]+|\$\{\{ env\.[A-Z_]+ \}\}) run( |$)'
+# A test run of a job, also with the preset in a job variable.
+PRESET_RUN='(\./dev preset ([^ $]+|\$\{\{ env\.[A-Z_]+ \}\}) run|ctest --preset ([^ $]+|\$\{\{ env\.[A-Z_]+ \}\}))( |$)'
 
 fail() { echo "release-workflow self-check: $*" >&2; exit 1; }
 
@@ -336,6 +339,15 @@ job_step() {
 	' <<<"$1"
 }
 
+# Prints the permissions of the job text $1, with no comment.
+job_permissions() {
+	awk '
+		/^    permissions:/ { p = 1; next }
+		/^    [^ ]/ { p = 0 }
+		p && !/^[[:space:]]*(#.*)?$/
+	' <<<"$1"
+}
+
 # Prints "NAME=value" for each variable of the env block of the job text $1.
 job_env() {
 	awk '
@@ -582,7 +594,113 @@ check_host_tgf() {
 	exit 0
 }
 
-if [ "${1:-}" = ccache-base ]; then
+SCRIPT_JOB=windows-arm64-msvc-scripts
+CL_JOB=windows-arm64-msvc
+SCRIPT_LABEL=script_job
+
+# Prints the names of the tests that ctest lists in the build folder $2 with
+# the arguments after it. A native ctest under Git Bash writes CRLF.
+ctest_names() {
+	local ctest="$1" build="$2"
+	shift 2
+	"$ctest" --test-dir "$build" -N "$@" | tr -d '\r' \
+		| sed -n 's/^ *Test *#[0-9]*: *//p' | LC_ALL=C sort
+}
+
+# The script job runs the tests with the label, and the cl job runs the rest.
+# Both use one regex for the label, so ctest divides the tests.
+check_script_job() {
+	local ctest="$1" build="$2" script cl script_run cl_run step line file uses count
+	local all with without twice prefix other_prefix
+	for file in "$TEST_WORKFLOW" "$DOCKERFILE" "$PRESETS"; do
+		[ -f "$file" ] || fail "missing $file"
+	done
+	script="$(workflow_job "$SCRIPT_JOB")"
+	cl="$(workflow_job "$CL_JOB")"
+	[ -n "$script" ] || fail "no job $SCRIPT_JOB in $TEST_WORKFLOW"
+	[ -n "$cl" ] || fail "no job $CL_JOB in $TEST_WORKFLOW"
+
+	# The commands that select the tests.
+	script_run="$(job_step "$script" "Build and test")"
+	line="          ctest --preset \${{ env.PRESET }} -j \${{ env.TAU_BUILD_JOBS }} --output-on-failure -L $SCRIPT_LABEL"
+	[ "$(tail -n 1 <<<"$script_run")" = "$line" ] \
+		|| fail "the last line of the step 'Build and test' of $SCRIPT_JOB must be:$line"
+	[ "$(grep -cE 'ctest|\./dev' <<<"$script_run")" -eq 2 ] \
+		&& grep -qF './dev preset ${{ env.PRESET }} --configure-only ' <<<"$script_run" \
+		|| fail "$SCRIPT_JOB does not configure one time and run ctest one time"
+	cl_run="$(job_step "$cl" "Build and test")"
+	line="            -DTAU_PARSER_DEPS_FROM_STORE=ON \${{ matrix.compiler == 'cl' && '-- -LE $SCRIPT_LABEL' || '' }}"
+	[ "$(tail -n 1 <<<"$cl_run")" = "$line" ] \
+		|| fail "the last line of the step 'Build and test' of $CL_JOB must be:$line"
+	grep -qxF "          - compiler: cl" <<<"$cl" || fail "$CL_JOB has no leg with cl"
+
+	# Another job that selects by a label, or a filter in a preset, can leave
+	# tests out.
+	uses="$(grep -hE -- "$SCRIPT_LABEL|[[:space:]'\"](-LE|-E|--label-exclude|--exclude-regex)([[:space:]=]|\$)" \
+		"${SCRIPT_DIR}"/../.github/workflows/*.yml "$DOCKERFILE" "$PRESETS" \
+		| grep -vE '^[[:space:]]*#|grep -E')"
+	count="$(grep -c . <<<"$uses")"
+	[ "$count" -eq 2 ] \
+		|| fail "expected 2 lines that use the label $SCRIPT_LABEL or exclude tests, found $count:"$'\n'"$uses"
+	! grep -qE '"exclude"[[:space:]]*:' "$PRESETS" || fail "a preset excludes tests"
+
+	# The script job runs as the cl leg of the other job does.
+	grep -qxF '      PRESET: release-msvc-cl-all-ci-tests' <<<"$script" \
+		|| fail "$SCRIPT_JOB has another preset than release-msvc-cl-all-ci-tests"
+	grep -qxF "      PRESET: \${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-ci-tests-clang-cl' || 'release-msvc-cl-all-ci-tests' }}" \
+		<<<"$cl" || fail "$CL_JOB maps matrix.compiler to other presets"
+	for line in needs runs-on; do
+		[ "$(grep -E "^    $line:" <<<"$script")" = "$(grep -E "^    $line:" <<<"$cl")" ] \
+			|| fail "$SCRIPT_JOB and $CL_JOB have other values of $line"
+	done
+	[ "$(job_permissions "$script")" = "$(job_permissions "$cl")" ] \
+		|| fail "$SCRIPT_JOB and $CL_JOB have other permissions"
+	grep -qE '^    timeout-minutes: [0-9]+[[:space:]]*$' <<<"$script" \
+		|| fail "$SCRIPT_JOB has no timeout-minutes"
+	[ "$(job_env "$script" | grep -vE '^(PRESET|CACHE_PREFIX)=')" \
+		= "$(job_env "$cl" | grep -vE '^(PRESET|CACHE_PREFIX)=')" ] \
+		|| fail "$SCRIPT_JOB and $CL_JOB set other job variables"
+	for step in "Setup Ninja" "Setup MSVC environment" \
+			"Put the Visual Studio clang-cl first on PATH" \
+			"Restore the dependency store (~/.tau/store)" "Install ccache" \
+			"Keep one ccache entry" "Restore ccache" "Save ccache" \
+			"Install oras for the dependency store" "Log in to the dependency store"; do
+		[ -n "$(job_step "$script" "$step")" ] || fail "$SCRIPT_JOB has no step '$step'"
+		[ "$(job_step "$script" "$step")" = "$(job_step "$cl" "$step")" ] \
+			|| fail "the step '$step' differs between $SCRIPT_JOB and $CL_JOB"
+	done
+	! grep -qF 'Save the dependency store' <<<"$script" \
+		|| fail "$SCRIPT_JOB saves the store, so the other arm64 jobs cannot save their packages"
+
+	# GitHub restores an entry by its prefix, so no prefix starts another one.
+	prefix="$(job_env "$script" | sed -n 's/^CACHE_PREFIX=//p')"
+	[ -n "$prefix" ] || fail "$SCRIPT_JOB has no CACHE_PREFIX"
+	for other_prefix in ccache-windows-arm64-cl- ccache-windows-arm64-clang-cl-; do
+		case "$prefix" in "$other_prefix"*) fail "$SCRIPT_JOB uses the compiler cache $other_prefix" ;; esac
+		case "$other_prefix" in "$prefix"*) fail "the prefix $prefix also reads $other_prefix" ;; esac
+	done
+	[ "$(grep -cxF "      CACHE_PREFIX: $prefix" "$TEST_WORKFLOW")" -eq 1 ] \
+		|| fail "another job has the cache prefix $prefix"
+
+	# The lists that ctest makes of the configured tests.
+	all="$(ctest_names "$ctest" "$build")"
+	with="$(ctest_names "$ctest" "$build" -L "$SCRIPT_LABEL")"
+	without="$(ctest_names "$ctest" "$build" -LE "$SCRIPT_LABEL")"
+	[ -n "$all" ] || fail "ctest lists no test in $build"
+	[ -n "$with" ] || fail "no test has the label $SCRIPT_LABEL"
+	[ -n "$without" ] || fail "each test has the label $SCRIPT_LABEL"
+	twice="$(printf '%s\n%s\n' "$with" "$without" | LC_ALL=C sort | uniq -d)"
+	[ -z "$twice" ] || fail "these tests run in both jobs: $(echo $twice)"
+	[ "$(printf '%s\n%s\n' "$with" "$without" | LC_ALL=C sort)" = "$all" ] \
+		|| fail "the tests of both jobs are not all tests"
+	echo "release-workflow self-check: the script job runs $(grep -c . <<<"$with") of $(grep -c . <<<"$all") tests" >&2
+	exit 0
+}
+
+if [ "${1:-}" = script-job ]; then
+	[ $# -eq 3 ] || fail "usage: script-job <ctest> <build folder>"
+	check_script_job "$2" "$3"
+elif [ "${1:-}" = ccache-base ]; then
 	check_ccache_base
 elif [ "${1:-}" = tool-cache ]; then
 	check_tool_cache

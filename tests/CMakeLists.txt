@@ -534,6 +534,13 @@ foreach(X IN LISTS DOCTESTS)
 		set_tests_properties(${N} PROPERTIES COST 123)
 	elseif(${N} STREQUAL "doctest_parser")
 		set_tests_properties(${N} PROPERTIES COST 98)
+	elseif(${N} STREQUAL "doctest_error_replay")
+		set_tests_properties(${N} PROPERTIES COST 48)
+	elseif(${N} STREQUAL "doctest_tgf_connect"
+			OR ${N} STREQUAL "doctest_tgf_serve")
+		set_tests_properties(${N} PROPERTIES COST 28)
+	elseif(${N} STREQUAL "doctest_tgf_cli")
+		set_tests_properties(${N} PROPERTIES COST 22)
 	endif()
 	# a hang runs into the limit of the CI job, which ends it with no output
 	if(${N} STREQUAL "doctest_memory_map")
@@ -589,6 +596,7 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 				${CMAKE_CROSSCOMPILING_EMULATOR}
 				$<TARGET_FILE:repl_ftxui_async_fixture>)
 	endif()
+	set_tests_properties(ftxui_repl_pipe_bom PROPERTIES COST 42)
 	if(NOT CMAKE_HOST_WIN32)
 		add_test(NAME ftxui_repl_pipe_continuation
 			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/ftxui_repl_pipe_continuation.sh"
@@ -1188,6 +1196,7 @@ add_test(NAME emsdk_node_command
 		"${_emscripten_dir}")
 
 include(ctest-test-defaults)
+tau_set_script_job_tests(examples_cache_keep tau_store_local)
 
 # An installed SDK builds a consumer of its net declarations, natively without
 # net and on wasm with the browser transport. Both are cmake scripts on the
@@ -1213,7 +1222,8 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-parser-sdk-self-check.cmake")
 	# The producer builds nothing, so a run past two minutes is a hang.
-	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES TIMEOUT 120)
+	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES TIMEOUT 120
+		COST 93)
 	# The producer of the tgf package needs the parser commit. The build fills
 	# the store, so the test only resolves the package.
 	if(EXISTS "${PROJECT_SOURCE_DIR}/.git"
@@ -1352,6 +1362,9 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 		tau_deps_doctest_consumer sdk_consumer_no_net
 		sdk_generate_parser_consumer header_only_include_consumer
 		version_license_stale)
+	set_tests_properties(header_only_include_consumer PROPERTIES COST 35)
+	set_tests_properties(sdk_generate_parser_consumer PROPERTIES COST 29)
+	tau_set_script_job_tests(sdk_consumer_no_net)
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 	add_test(NAME sdk_consumer_wasm_net
@@ -1466,6 +1479,21 @@ if(TAU_TEST_BASH)
 	set_tests_properties(dep_cmake_package PROPERTIES
 		SKIP_REGULAR_EXPRESSION "dep-cmake-package self-check: skipped"
 		COST 184)
+	set_tests_properties(ci_stack_position PROPERTIES COST 87)
+	set_tests_properties(dep_scrub_baked_paths PROPERTIES COST 69)
+	set_tests_properties(store_prefix_identity PROPERTIES COST 63)
+	set_tests_properties(preset_python PROPERTIES COST 37)
+	set_tests_properties(audit_store_paths PROPERTIES COST 34)
+	tau_set_script_job_tests(tau_dep_ensure dep_cmake_package
+		tau_store_identity tau_store_remote tau_store_transport
+		ci_stack_position dep_scrub_baked_paths store_prefix_identity
+		audit_store_paths preset_python specialize_wrapper_library_kind
+		specialize_help)
+	# Two jobs share the tests, so each test must run in exactly one of them.
+	add_test(NAME test_workflow_script_job
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
+			script-job "${CMAKE_CTEST_COMMAND}" "${CMAKE_BINARY_DIR}")
 endif()
 
 if(TAU_PARSER_BUILD_NET)

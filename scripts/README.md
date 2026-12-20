@@ -221,7 +221,8 @@ programs also link with `-O1`. The libraries, the programs that ship and
 `sdk_consumer_no_net` with `TAU_PARSER_MEASURE=ON`. The compiler cache then
 reuses the library objects of the main build. `OFF` tests the SDK as a user
 of the library gets it. Only the job `Windows x86_64 · tests (cl)` sets it
-`ON`. Only this job took more than 40 minutes with an empty cache. The option
+`ON`, because this job is near 40 minutes with an empty cache. On arm64, the
+job `Windows arm64 · tests (scripts)` runs the test with `OFF`. The option
 does not change the library of the main build or the store id of a package.
 
 `TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
@@ -237,8 +238,9 @@ composed by the public presets above; see [`CMakePresets.json`](../CMakePresets.
   (`release-packages`, `release-w64-packages`, `release-w64-packages-zip`).
 - **`run`** — `ctest` when the name contains `test`, ends with `-all`, or is
   `all` (not used on packaging presets); otherwise runs `tgf` (args after `--`).
-  `run` builds the preset and then runs ctest. A direct `ctest` call runs the
-  binaries that the build tree holds.
+  `run` builds the preset and then runs ctest. ctest also gets the args after
+  `--`, for example `./dev preset release-tests run -- -LE examples`. A direct
+  `ctest` call runs the binaries that the build tree holds.
 - A test build also builds the examples. `-DTAU_PARSER_BUILD_EXAMPLES=OFF`
   builds a test tree without the examples, and `ctest -LE examples` runs
   every case except the example cases.
@@ -898,6 +900,39 @@ checks that each job of `test-release.yml` skips on a lower branch, the
 closed PR workflow, and the test gate of the nightly. It compares the name of
 each job with its step `Build and test`, so a new kind of job name fails it.
 It also counts the calls of one lookup, so a change that adds a call fails it.
+
+## The script tests of Windows arm64
+
+Two jobs of `test-release.yml` run the tests of the arm64 cl build:
+
+| Job | Tests |
+|---|---|
+| `Windows arm64 · tests (scripts)` | each test with the ctest label `script_job` |
+| `Windows arm64 · tests (cl)` | each other test |
+
+The tests with the label take long and need no output of the main build. They
+are scripts for the store, the dependencies, the presets and the CI, and
+`sdk_consumer_no_net`, which builds its own library. The script job only
+configures the preset, then it runs `ctest -L script_job`. Both jobs start
+after `Windows arm64 · environment`. Each other job runs all tests.
+
+The script job has its own compiler cache. It reads the store entry of the
+arm64 jobs and never saves one. It ends first, so its entry would hold no
+package of the other jobs.
+
+A new test has no label, so it runs in the cl job. To add a test to the group:
+
+1. Make sure that the test reads no target and no generated file of the build.
+   It can read the source tree, the configure results and its own work folder.
+2. Add its name to a call of `tau_set_script_job_tests` in
+   `tests/CMakeLists.txt`, after its `add_test`. The workflow needs no change.
+3. Configure, then run `ctest -N -L script_job` in the build folder. The list
+   must hold the test.
+
+The test `test_workflow_script_job` runs
+`tests/release-workflow-self-check.sh script-job <ctest> <build folder>`. It
+checks that each test runs in exactly one of the two jobs, that the group is
+not empty, and that no other job excludes tests.
 
 ## Testing
 
