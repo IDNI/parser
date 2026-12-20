@@ -1440,6 +1440,12 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
 			tool-cache)
+	# The cl test job pulls the host tgf package of another job only when both
+	# jobs compute the same package id.
+	add_test(NAME test_workflow_host_tgf
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
+			host-tgf)
 	# A lower stack branch skips its tests only while a branch above tests its
 	# commit. A wrong skip leaves a pushed commit with no test.
 	add_test(NAME ci_stack_position

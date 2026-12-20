@@ -778,6 +778,77 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # The host tgf package of the cl test job. That job does not wait: its target
+  # tau_test_host_tgf pulls the package near its end, else builds it. A test
+  # job reads only the remote store, so a run that cannot publish skips this.
+  windows-msvc-host-tgf:
+    name: Windows x86_64 · host tgf
+    needs: guard
+    if: needs.guard.outputs.lower != 'true' && needs.guard.outputs.allowed == 'true'
+    # The test job builds a missing package, so a failure here fails no test.
+    continue-on-error: true
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      # windows-latest runners are 4-core
+      TAU_BUILD_JOBS: 4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The next three steps are equal to those of the test job. The package id
+      # records the paths of cmake and ninja and the banner of cl.
+      - name: Setup Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v6
+
+      # clang-cl uses the MSVC headers and libraries, so both presets need
+      # this environment.
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # clang-cl from PATH must be the Visual Studio one: the MSVC STL
+      # rejects an older clang, and the standalone LLVM of the runner image
+      # lags behind it.
+      - name: Put the Visual Studio clang-cl first on PATH
+        shell: bash
+        run: |
+          llvm="${VCINSTALLDIR}Tools\\Llvm\\x64\\bin"
+          test -f "$llvm\\clang-cl.exe"
+          echo "$llvm" >> "$GITHUB_PATH"
+
+      - name: Install oras for the dependency store
+        run: ./dev dep-oras
+
+      - name: Log in to the dependency store
+        env:
+          STORE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$STORE_TOKEN" | oras login "${TAU_STORE_REMOTE%%/*}" \
+            -u "${{ github.actor }}" --password-stdin
+
+      # The arguments of the target tau_test_host_tgf with the compiler of the
+      # preset release-msvc-cl-all-ci-tests. The tree hash skips build/.
+      - name: Resolve the host tgf package
+        run: |
+          root="$(pwd -W)"
+          cmake "-DSOURCE=$root" "-DWORK=$root/build/host-tgf" -DGENERATOR=Ninja \
+            -DCXX=cl -DCC=cl "-DJOBS=$TAU_BUILD_JOBS" \
+            -DC_COMPILER_LAUNCHER= -DCXX_COMPILER_LAUNCHER= -DFILL_ONLY=ON \
+            -P tests/tau-deps-host-tgf-self-check.cmake
+
+      - name: Publish the store packages
+        run: ./dev store-publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   # The name holds no matrix value: GitHub appends "(cl)" or "(clang-cl)" to a
   # run, and a skipped job shows no unexpanded expression.
   windows-msvc:

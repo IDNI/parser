@@ -616,6 +616,19 @@ the `parser-sdk` package compiles with no base folder. A base folder changes
 the `__FILE__` strings of the Boost headers in the net archive. Both values
 replace the `CCACHE_BASEDIR` of the caller only for the producer build.
 
+In `.github/workflows/test-release.yml`, the job `Windows x86_64 · host tgf`
+builds the `tgf` package of the cl test job and publishes it. It runs only
+when the guard allows a publish, because a test job reads only the remote
+store. The test job does not wait for it. Near the end of the build, the
+target `tau_test_host_tgf` takes the package from the remote store. When the
+package is not there, the target builds it. So the job has
+`continue-on-error: true`, and its failure does not fail the run. Both jobs
+run `tests/tau-deps-host-tgf-self-check.cmake` in the same compiler
+environment. They give the arguments that move the id in the same way, so
+both compute the same id. The compiler path and the launcher can differ,
+because the id does not hold them.
+`tests/release-workflow-self-check.sh host-tgf` checks this.
+
 The flags of a caller (`-DTAU_DEP_CFLAGS`, `-DTAU_DEP_CXXFLAGS`) hold its
 release flags. So the producer clears `CMAKE_<LANG>_FLAGS_RELEASE`, and each
 flag comes one time. With cl and clang-cl, the producer then gets the compile
@@ -806,8 +819,9 @@ GitHub then starts two such runs at once. So such a run gets its own
 concurrency group with its run id, and one run does not cancel the other.
 Each other run uses the group of its ref, and a newer run cancels it. The
 jobs that need the guard have the
-condition `lower != 'true'`. The other jobs need one of them, so they skip
-too.
+condition `lower != 'true'`. A job can add a part with `&&`, for example
+`Windows x86_64 · host tgf`, which also needs the publish permission. The
+other jobs need one of them, so they skip too.
 
 `.github/workflows/closed-pr-base-tests.yml` runs when a pull request of a
 stack closes with no merge. When the newest run of its base branch skipped

@@ -6,6 +6,9 @@
 # ccache the build folder as base, so the store sub-builds reuse its objects.
 
 # With the argument tool-cache, check the Docker layer caches of the workflows.
+
+# With the argument host-tgf, check that the host tgf job and the cl test job
+# resolve the same host tgf package.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,6 +17,8 @@ TEST_WORKFLOW="${SCRIPT_DIR}/../.github/workflows/test-release.yml"
 NIGHTLY_WORKFLOW="${SCRIPT_DIR}/../.github/workflows/nightly-packages.yml"
 LOGIN_ACTION="${SCRIPT_DIR}/../.github/actions/tool-cache-login/action.yml"
 DOCKERFILE="${SCRIPT_DIR}/../Dockerfile"
+TESTS_CMAKE="${SCRIPT_DIR}/CMakeLists.txt"
+PRESETS="${SCRIPT_DIR}/../CMakePresets.json"
 # A preset run of a job, also with the preset in a job variable.
 PRESET_RUN='\./dev preset ([^ $]+|\$\{\{ env\.[A-Z_]+ \}\}) run( |$)'
 
@@ -304,10 +309,250 @@ check_tool_cache() {
 	exit 0
 }
 
+HOST_TGF_JOB=windows-msvc-host-tgf
+TEST_JOB=windows-msvc
+# The job variables of the test job that no host tgf package id reads: the
+# producer sets its own ccache base, and the tree hash skips the cache folder.
+NEUTRAL_TEST_ENV=" TAU_BUILD_JOBS PRESET CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CCACHE_DIR CCACHE_MAXSIZE CACHE_PREFIX CCACHE_LOGFILE CCACHE_BASEDIR CCACHE_NOHASHDIR "
+
+# Prints the lines of one job of the test workflow.
+workflow_job() {
+	awk -v want="$1" '
+		/^  [A-Za-z0-9_-]+:[[:space:]]*([[:space:]]#.*)?$/ { job = $1; sub(/:$/, "", job); next }
+		/^[^ #]/ { job = "" }
+		job == want
+	' "$TEST_WORKFLOW"
+}
+
+# Prints the lines of the step named $2 of the job text $1, with no comment
+# and no empty line.
+job_step() {
+	awk -v want="      - name: $2" '
+		/^      - / { in_step = ($0 == want) }
+		/^    [^ ]/ { in_step = 0 }
+		in_step && !/^[[:space:]]*(#.*)?$/
+	' <<<"$1"
+}
+
+# Prints "NAME=value" for each variable of the env block of the job text $1.
+job_env() {
+	awk '
+		/^    env:[[:space:]]*$/ { in_env = 1; next }
+		/^    [^ ]/ { in_env = 0 }
+		in_env && /^      [A-Za-z_][A-Za-z0-9_]*:/ {
+			name = $1; sub(/:$/, "", name)
+			value = $0; sub(/^      [A-Za-z_][A-Za-z0-9_]*:[[:space:]]*/, "", value)
+			print name "=" value
+		}
+	' <<<"$1"
+}
+
+# Prints the job and the step of each preset run with continue-on-error. The
+# Linux and wasm jobs run their preset in a Docker build.
+hidden_preset_runs() {
+	PRESET_RUN="$PRESET_RUN" awk '
+		BEGIN { run = ENVIRON["PRESET_RUN"] }
+		function end_step() {
+			if (tests && hides) print job ": " step
+			tests = 0; hides = 0
+		}
+		/^[[:space:]]*(#.*)?$/ { next }
+		/^ ? ? ? ?[^ ]/ || /^      - / {
+			end_step()
+			step = $0; sub(/^ *(- )?(name: )?/, "", step)
+		}
+		/^  [A-Za-z0-9_-]+:[[:space:]]*([[:space:]]#.*)?$/ { job = $1; sub(/:$/, "", job) }
+		$0 ~ run || /\.\/dev docker / { tests = 1 }
+		/continue-on-error/ { hides = 1 }
+		END { end_step() }
+	' "$TEST_WORKFLOW"
+}
+
+# Prints each statement of the job text $1 that names the file GITHUB_ENV or
+# GITHUB_PATH, on one line. The version of ccache moves no package id.
+runner_file_writes() {
+	awk '
+		function end_statement() {
+			if (tolower(stmt) ~ /github[._](env|path)/) {
+				gsub(/ccache-[0-9.]+-/, "ccache-N-", stmt)
+				print stmt
+			}
+			stmt = ""
+		}
+		/^[[:space:]]*(#.*)?$/ { next }
+		{
+			line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
+			stmt = (stmt == "") ? line : stmt " " line
+		}
+		line !~ /[|,`\\]$/ { end_statement() }
+		END { end_statement() }
+	' <<<"$1"
+}
+
+# Prints the -D names of the text $1, sorted, one on each line.
+define_names() {
+	grep -oE -- '-D[A-Z_]+=' <<<"$1" | sed 's/^-D//; s/=$//' | LC_ALL=C sort -u
+}
+
+# Prints the value of the field $2 of the configure preset $1.
+preset_field() {
+	awk -v want="\"name\": \"$1\"," -v key="\"$2\": " '
+		/^\t\t\{/ { in_preset = 0 }
+		index($0, want) { in_preset = 1 }
+		in_preset && index($0, key) {
+			v = substr($0, index($0, key) + length(key)); gsub(/[",]/, "", v)
+			print v; exit
+		}
+	' "$PRESETS"
+}
+
+# Succeeds when the configure preset $1 inherits $2 directly.
+preset_inherits() {
+	awk -v want="\"name\": \"$1\"," -v parent="\"$2\"" '
+		/^\t\t\{/ { in_preset = 0 }
+		index($0, want) { in_preset = 1 }
+		in_preset && /"inherits"/ { in_list = 1 }
+		in_list && index($0, parent) { found = 1 }
+		in_list && /\]/ { in_list = 0; in_preset = 0 }
+		END { exit !found }
+	' "$PRESETS"
+}
+
+# The cl test job resolves the host tgf package in its target
+# tau_test_host_tgf. The host tgf job publishes it, so both must compute one id.
+check_host_tgf() {
+	local file host test target launcher host_run test_run host_names target_names
+	local step env_line name value other preset jobs
+	for file in "$TEST_WORKFLOW" "$TESTS_CMAKE" "$PRESETS"; do
+		[ -f "$file" ] || fail "missing $file"
+	done
+	host="$(workflow_job "$HOST_TGF_JOB")"
+	test="$(workflow_job "$TEST_JOB")"
+	[ -n "$host" ] || fail "no job $HOST_TGF_JOB in $TEST_WORKFLOW"
+	[ -n "$test" ] || fail "no job $TEST_JOB in $TEST_WORKFLOW"
+
+	grep -qxF '    needs: guard' <<<"$host" || fail "$HOST_TGF_JOB does not need only the guard"
+	grep -qxF "    if: needs.guard.outputs.lower != 'true' && needs.guard.outputs.allowed == 'true'" \
+		<<<"$host" || fail "$HOST_TGF_JOB runs also when the guard allows no publish"
+	grep -qxF '    needs: windows-msvc-store' <<<"$test" \
+		|| fail "$TEST_JOB does not need only windows-msvc-store"
+	jobs="$(grep -nE "^    needs:.*$HOST_TGF_JOB|^      - $HOST_TGF_JOB[[:space:]]*$" "$TEST_WORKFLOW")"
+	[ -z "$jobs" ] || fail "a job waits for $HOST_TGF_JOB: $jobs"
+	grep -qE '^    timeout-minutes: [0-9]+[[:space:]]*$' <<<"$host" \
+		|| fail "$HOST_TGF_JOB has no timeout-minutes"
+	# The test job builds a missing package. On a job that tests, the same line
+	# hides a failed test from the result of the run.
+	grep -qxF '    continue-on-error: true' <<<"$host" \
+		|| fail "a failure of $HOST_TGF_JOB fails the run"
+	[ "$(grep -cE '^    continue-on-error:' "$TEST_WORKFLOW")" -eq 1 ] \
+		|| fail "a job other than $HOST_TGF_JOB has continue-on-error"
+	jobs="$(hidden_preset_runs)"
+	[ -z "$jobs" ] || fail "a step that runs a preset or a Docker build has continue-on-error: $jobs"
+	[ "$(awk '/^    permissions:/ { p = 1; next } /^    [^ ]/ { p = 0 } p' <<<"$host")" \
+		= "$(printf '      contents: read\n      packages: write')" ] \
+		|| fail "$HOST_TGF_JOB has other permissions than contents: read and packages: write"
+	! grep -qE 'actions/cache|ccache' <<<"$host" \
+		|| fail "$HOST_TGF_JOB uses a cache entry"
+	grep -qxF '        run: ./dev store-publish' <<<"$host" \
+		|| fail "$HOST_TGF_JOB does not publish with ./dev store-publish"
+
+	# The id records the paths of cmake and ninja and the banner of cl.
+	[ "$(grep -E '^    runs-on:' <<<"$host")" = "$(grep -E '^    runs-on:' <<<"$test")" ] \
+		|| fail "$HOST_TGF_JOB and $TEST_JOB run on other runners"
+	for step in "Setup Ninja" "Setup MSVC environment" \
+			"Put the Visual Studio clang-cl first on PATH"; do
+		[ -n "$(job_step "$host" "$step")" ] || fail "$HOST_TGF_JOB has no step '$step'"
+		[ "$(job_step "$host" "$step")" = "$(job_step "$test" "$step")" ] \
+			|| fail "the step '$step' differs between $HOST_TGF_JOB and $TEST_JOB"
+	done
+	[ "$(grep -E '^      - name: (Setup |Put the Visual)' <<<"$host")" \
+		= "$(grep -E '^      - name: (Setup |Put the Visual)' <<<"$test")" ] \
+		|| fail "the PATH steps of $HOST_TGF_JOB and $TEST_JOB come in another order"
+
+	# A variable of one job that the other job does not have can move the id.
+	while IFS= read -r env_line; do
+		[ -n "$env_line" ] || continue
+		name="${env_line%%=*}"
+		case "$NEUTRAL_TEST_ENV" in *" $name "*) continue ;; esac
+		other="$(job_env "$host" | grep -xF -- "$env_line")"
+		[ -n "$other" ] || fail "$TEST_JOB sets $name, and $HOST_TGF_JOB does not set it so"
+	done <<<"$(job_env "$test")"
+	while IFS= read -r env_line; do
+		[ -n "$env_line" ] || continue
+		other="$(job_env "$test" | grep -xF -- "$env_line")"
+		[ -n "$other" ] || fail "$HOST_TGF_JOB sets ${env_line%%=*}, and $TEST_JOB does not set it so"
+	done <<<"$(job_env "$host")"
+	# A step can also give a variable or a folder of PATH to the later steps.
+	value='echo "$llvm" >> "$GITHUB_PATH"'
+	other="$(runner_file_writes "$host")"
+	[ "$other" = "$value" ] \
+		|| fail "$HOST_TGF_JOB has other writes to GITHUB_ENV or GITHUB_PATH."$'\n'"Expected:"$'\n'"$value"$'\n'"Got:"$'\n'"$other"
+	value+=$'\n''Join-Path $env:RUNNER_TEMP "ccache-N-windows-x86_64" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
+	value+=$'\n''"CCACHE_LOGFILE=$log" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append'
+	other="$(runner_file_writes "$test")"
+	[ "$other" = "$value" ] \
+		|| fail "$TEST_JOB has other writes to GITHUB_ENV or GITHUB_PATH."$'\n'"Expected:"$'\n'"$value"$'\n'"Got:"$'\n'"$other"
+	# The consumer project also reads the variables of the step that runs it.
+	test_run="$(job_step "$test" "Build and test")"
+	[ -n "$test_run" ] || fail "$TEST_JOB has no step 'Build and test'"
+	host_run="$(job_step "$host" "Resolve the host tgf package")"
+	[ -n "$host_run" ] || fail "$HOST_TGF_JOB has no step 'Resolve the host tgf package'"
+	! grep -qE '^        env:' <<<"$test_run" \
+		|| fail "the step 'Build and test' of $TEST_JOB has an env block"
+	! grep -qE '^        env:' <<<"$host_run" \
+		|| fail "the step 'Resolve the host tgf package' of $HOST_TGF_JOB has an env block"
+	case "$(grep -A1 -xF '        run: |' <<<"$test_run")" in
+		*$'\n          ./dev preset ${{ env.PRESET }} run '*) ;;
+		*) fail "the step 'Build and test' of $TEST_JOB does not start with the run of its preset" ;;
+	esac
+
+	# The same arguments as the target, with the compiler of the cl preset.
+	target="$(awk '/^\t\tadd_custom_target\(tau_test_host_tgf ALL/ { t = 1 } t; t && /VERBATIM\)/ { exit }' \
+		"$TESTS_CMAKE")"
+	[ -n "$target" ] || fail "no target tau_test_host_tgf in $TESTS_CMAKE"
+	launcher="$(awk '/^\tset\(_tau_test_compiler_launcher_args/ { t = 1 } t; t && /\)$/ { exit }' \
+		"$TESTS_CMAKE")"
+	grep -qF '${_tau_test_compiler_launcher_args}' <<<"$target" \
+		|| fail "tau_test_host_tgf gives no compiler launcher"
+	target_names="$(define_names "$target$launcher")"
+	host_names="$(define_names "$host_run")"
+	[ "$host_names" = "$target_names" ] \
+		|| fail "$HOST_TGF_JOB gives other arguments than tau_test_host_tgf:"$'\n'"job: $(echo $host_names)"$'\n'"target: $(echo $target_names)"
+	grep -qF -- '-DFILL_ONLY=ON' <<<"$target" || fail "tau_test_host_tgf does not fill only"
+	grep -qF -- '-DFILL_ONLY=ON' <<<"$host_run" || fail "$HOST_TGF_JOB does not fill only"
+	grep -qF -- '-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake"' <<<"$target" \
+		|| fail "tau_test_host_tgf runs another script"
+	grep -qE -- '-P tests/tau-deps-host-tgf-self-check\.cmake[[:space:]]*$' <<<"$host_run" \
+		|| fail "$HOST_TGF_JOB runs another script"
+	grep -qF -- '"-DSOURCE=$root"' <<<"$host_run" && grep -qxF '          root="$(pwd -W)"' <<<"$host_run" \
+		|| fail "$HOST_TGF_JOB gives another source than its checkout"
+	grep -qF -- '"-DWORK=$root/build/' <<<"$host_run" \
+		|| fail "$HOST_TGF_JOB has a work folder outside build/, so the tree hash reads it"
+	grep -qxF "      PRESET: \${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-ci-tests-clang-cl' || 'release-msvc-cl-all-ci-tests' }}" \
+		<<<"$test" || fail "$TEST_JOB maps matrix.compiler to other presets"
+	preset_inherits release-msvc-cl-all-ci-tests release-msvc-cl \
+		&& preset_inherits release-msvc-cl _toolchain-msvc \
+		|| fail "release-msvc-cl-all-ci-tests does not take _toolchain-msvc"
+	preset=_toolchain-msvc
+	value="$(preset_field "$preset" generator)"
+	grep -qF -- "-DGENERATOR=$value " <<<"$host_run" \
+		|| fail "$HOST_TGF_JOB has another generator than '$value' of $preset"
+	value="$(preset_field "$preset" CMAKE_CXX_COMPILER)"
+	grep -qF -- "-DCXX=$value " <<<"$host_run" \
+		|| fail "$HOST_TGF_JOB has another C++ compiler than '$value' of $preset"
+	value="$(preset_field "$preset" CMAKE_C_COMPILER)"
+	grep -qF -- "-DCC=$value " <<<"$host_run" \
+		|| fail "$HOST_TGF_JOB has another C compiler than '$value' of $preset"
+	echo "release-workflow self-check: the host tgf job passed" >&2
+	exit 0
+}
+
 if [ "${1:-}" = ccache-base ]; then
 	check_ccache_base
 elif [ "${1:-}" = tool-cache ]; then
 	check_tool_cache
+elif [ "${1:-}" = host-tgf ]; then
+	check_host_tgf
 elif [ $# -ne 0 ]; then
 	fail "unknown argument '$1'"
 fi
