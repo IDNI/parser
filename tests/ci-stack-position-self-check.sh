@@ -1075,16 +1075,16 @@ if command -v jq >/dev/null 2>&1; then
 	lookup_case "own runs: a long run under short ones" lower $own_ref "$a"
 	check_calls "the usual lower branch" 1 1 1 1 1
 fi
-# Two job lists and all rounds of the wait: the most calls of one branch. The
-# pauses have the same relation to the wait as the default values.
+# Two job lists and three rounds: the most calls of one branch. The rounds ask
+# for the top, the next branch and the top again, so both have a late run. The
+# third answer ends the wait, so a long wait costs time only on a slow machine.
 own_runs "901 push completed success" "900 push completed success"
-echo 2 > "$tmp/gh/late-$b"
+echo 1 > "$tmp/gh/late-$c"
+echo 1 > "$tmp/gh/late-$b"
 : > "$tmp/gh/calls"
-WAIT=3 PAUSE=1 lookup_case "the calls of a late run" lower $own_ref "$a"
-rm -f "$tmp/gh/late-$b"
-slurp text "$tmp/gh/calls"
-count_lines "$text" .
-[ "$MATCHES" -le 8 ] || fail "a late run above costs $MATCHES calls"
+WAIT=60 PAUSE=1 lookup_case "the calls of a late run" lower $own_ref "$a"
+check_calls "the calls of a late run" 1 2 1 1 3
+rm -f "$tmp/gh/late-$b" "$tmp/gh/late-$c"
 
 # Some calls take 1 s, so the time limit ends the questions.
 printf '/jobs\n' > "$tmp/gh/slow"
