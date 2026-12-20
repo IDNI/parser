@@ -8,7 +8,8 @@
 # With the argument tool-cache, check the Docker layer caches of the workflows.
 
 # With the argument host-tgf, check that the host tgf job and the cl test job
-# resolve the same host tgf package.
+# resolve the same host tgf package. Check also that only the cl test job
+# builds the SDK of sdk_consumer_no_net with the measures.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +20,7 @@ LOGIN_ACTION="${SCRIPT_DIR}/../.github/actions/tool-cache-login/action.yml"
 DOCKERFILE="${SCRIPT_DIR}/../Dockerfile"
 TESTS_CMAKE="${SCRIPT_DIR}/CMakeLists.txt"
 PRESETS="${SCRIPT_DIR}/../CMakePresets.json"
+MAIN_CMAKE="${SCRIPT_DIR}/../CMakeLists.txt"
 # A preset run of a job, also with the preset in a job variable.
 PRESET_RUN='\./dev preset ([^ $]+|\$\{\{ env\.[A-Z_]+ \}\}) run( |$)'
 
@@ -418,6 +420,38 @@ preset_inherits() {
 	' "$PRESETS"
 }
 
+# The default SDK has no measures, so each other native job must build it so.
+# The preset of the cl job also serves the arm64 job.
+check_sdk_measure() {
+	local option=TAU_PARSER_TEST_SDK_MEASURE test_run file count uses line
+	for file in "$MAIN_CMAKE" "$DOCKERFILE"; do
+		[ -f "$file" ] || fail "missing $file"
+	done
+	grep -qE "^option\($option[[:space:]].*[[:space:]]OFF\)[[:space:]]*\$" "$MAIN_CMAKE" \
+		|| fail "the option $option has not the default OFF"
+	test_run="$(job_step "$(workflow_job "$TEST_JOB")" "Build and test")"
+	line="-D$option=\${{ matrix.compiler == 'cl' && 'ON' || 'OFF' }}"
+	grep -qxF "            $line" <<<"$test_run" \
+		|| fail "the last line of the step 'Build and test' of $TEST_JOB must be: $line"
+	# Each line that names the argument, with the line before and after it.
+	uses="$(awk '
+		/^[[:space:]]*(#.*)?$/ { next }
+		{ sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+		named { print $0; named = 0 }
+		/-DSDK_MEASURE/ { print prev; print; named = 1 }
+		{ prev = $0 }
+	' "$TESTS_CMAKE")"
+	line="if($option)"$'\n''set(_tau_test_sdk_measure_arg -DSDK_MEASURE=ON)'$'\n''endif()'
+	[ "$uses" = "$line" ] \
+		|| fail "tests/CMakeLists.txt gives -DSDK_MEASURE in another way."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$uses"
+	count="$(workflow_job "$TEST_JOB" | grep -cE '^          - compiler: cl[[:space:]]*$')"
+	[ "$count" -eq 1 ] || fail "$TEST_JOB has $count legs with cl, expected 1"
+	uses="$(grep -hF "$option" "${SCRIPT_DIR}"/../.github/workflows/*.yml \
+		"$PRESETS" "$DOCKERFILE")"
+	[ "$(grep -c . <<<"$uses")" -eq 1 ] \
+		|| fail "more than one job, preset or image sets $option:"$'\n'"$uses"
+}
+
 # The cl test job resolves the host tgf package in its target
 # tau_test_host_tgf. The host tgf job publishes it, so both must compute one id.
 check_host_tgf() {
@@ -543,6 +577,7 @@ check_host_tgf() {
 	value="$(preset_field "$preset" CMAKE_C_COMPILER)"
 	grep -qF -- "-DCC=$value " <<<"$host_run" \
 		|| fail "$HOST_TGF_JOB has another C compiler than '$value' of $preset"
+	check_sdk_measure
 	echo "release-workflow self-check: the host tgf job passed" >&2
 	exit 0
 }

@@ -1264,6 +1264,10 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCXX=${CMAKE_CXX_COMPILER}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/doctest-consumer-self-check.cmake")
+	set(_tau_test_sdk_measure_arg "")
+	if(TAU_PARSER_TEST_SDK_MEASURE)
+		set(_tau_test_sdk_measure_arg -DSDK_MEASURE=ON)
+	endif()
 	add_test(NAME sdk_consumer_no_net
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1276,6 +1280,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCXX_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
+			${_tau_test_sdk_measure_arg}
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 	set_tests_properties(sdk_consumer_no_net PROPERTIES COST 330)

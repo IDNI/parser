@@ -973,10 +973,13 @@ jobs:
             -u "${{ github.actor }}" --password-stdin
 
       # Git Bash runs ./dev, and the preset carries the compiler choice.
+      # Only this job took more than 40 minutes with an empty cache, with cl. So
+      # only its cl leg reuses the library objects in the SDK test.
       - name: Build and test
         run: |
           ./dev preset ${{ env.PRESET }} run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \
-            -DTAU_PARSER_DEPS_FROM_STORE=ON
+            -DTAU_PARSER_DEPS_FROM_STORE=ON \
+            -DTAU_PARSER_TEST_SDK_MEASURE=${{ matrix.compiler == 'cl' && 'ON' || 'OFF' }}
 
       # The slowest steps show what makes the build long, also after a failure.
       - name: Print the slowest build steps
