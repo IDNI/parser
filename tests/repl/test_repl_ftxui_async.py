@@ -26,6 +26,12 @@ def fail(message, tester):
     raise SystemExit(1)
 
 
+def prompt_below_answer(lines):
+    rows = [i for i, line in enumerate(lines) if "answer: yes" in line]
+    return bool(rows) and rows[-1] + 1 < len(lines) \
+        and lines[rows[-1] + 1].startswith("test>")
+
+
 def check_prompt_below_answer(tester):
     """The dialog keeps the text above it, and the prompt comes back on
     the row below the answer, as on a terminal with no alternate screen."""
@@ -38,6 +44,11 @@ def check_prompt_below_answer(tester):
         fail("the text above the dialog is gone", tester)
     if row + 1 >= len(lines) or not lines[row + 1].startswith("test>"):
         fail("the prompt is not on the row below the answer", tester)
+
+
+def input_line(lines):
+    rows = [line.rstrip() for line in lines if line.strip()]
+    return rows[-1] if rows else ""
 
 
 def check_plain_stop(fixture_bin):
@@ -93,13 +104,13 @@ def main():
         if not wait_for(tester, lambda lines: not any(
                 "evaluating" in line for line in lines)):
             fail("evaluation did not finish", tester)
-        tester._stabilize(0.2)
+        # the text must not show, so only a time that covers a late key
+        tester._stabilize(1.0)
         if "ignored while evaluating" in tester.get_input_line():
             fail("input changed during evaluation", tester)
 
         tester.send_text("\x1b[A")
-        tester._stabilize(0.1)
-        if command not in tester.get_input_line():
+        if not wait_for(tester, lambda lines: command in input_line(lines)):
             fail("completed evaluation was not stored in history", tester)
 
         tester.send_ctrl("u")
@@ -107,7 +118,9 @@ def main():
         if not wait_for(tester, lambda lines: not any(
                 "evaluating" in line for line in lines)):
             fail("incomplete evaluation did not finish", tester)
-        tester._stabilize(0.1)
+        wait_for(tester, lambda lines: any("incomplete" in line
+            for line in lines) and any(line.lstrip().startswith("...>")
+            for line in lines))
         if not any("incomplete" in line for line in tester.render()):
             fail("incomplete input was not restored", tester)
         if not any(line.lstrip().startswith("...>")
@@ -126,7 +139,7 @@ def main():
         if not wait_for(tester, lambda lines: not any("[ Yes ]" in line
                 for line in lines)):
             fail("the dialog stayed after the answer", tester)
-        tester._stabilize(0.2)
+        wait_for(tester, prompt_below_answer)
         check_prompt_below_answer(tester)
         tester.send("ask")
         if not wait_for(tester,
@@ -147,11 +160,9 @@ def main():
         if not any("answer: none, stop: no, ask 3" in line
                 for line in tester.render()):
             fail("Ctrl-C in the dialog was a stop of the command", tester)
-        tester._stabilize(0.2)
         tester.send_text("\x1b[A")
-        tester._stabilize(0.1)
-        recalled = tester.get_input_line()
-        if not recalled.endswith("ask"):
+        if not wait_for(tester,
+                lambda lines: input_line(lines).endswith("ask")):
             fail("Up did not recall the command of the question", tester)
         tester.send_ctrl("u")
         tester.send("loop")
@@ -160,6 +171,8 @@ def main():
         if not wait_for(tester,
                 lambda lines: any("evaluating" in line for line in lines)):
             fail("the loop did not start", tester)
+        # no line of the loop shows before its end, so a pause lets it pass
+        # its start line before the Ctrl-C
         tester._stabilize(0.3)
         tester.send_ctrl("c")
         if not wait_for(tester, lambda lines: any("loop stopped" in line
@@ -171,7 +184,8 @@ def main():
         if not wait_for(tester, lambda lines: not any(
                 "evaluating" in line for line in lines)):
             fail("the stopped loop did not give the prompt back", tester)
-        tester._stabilize(0.2)
+        # the REPL must not end, so only a time that covers a slow runner
+        tester._stabilize(1.0)
         if not tester.child.isalive():
             fail("Ctrl-C during the loop ended the REPL", tester)
         tester.send("check")
