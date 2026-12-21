@@ -84,6 +84,38 @@ job_needs() {
 	' "$TEST_WORKFLOW"
 }
 
+# Prints each line of a shell script of the job text $1 that has a workflow
+# expression. GitHub puts its value into the script text, so it can run as code.
+run_expressions() {
+	awk '
+		{ match($0, /^ */) }
+		in_run && NF && RLENGTH <= indent { in_run = 0 }
+		/^ *(- )?["\047]?run["\047]?[[:space:]]*:/ {
+			in_run = 1; indent = index($0, "run") - 1
+			if (substr($0, indent, 1) ~ /["\047]/) indent--
+		}
+		in_run && /[$][{][{]/
+	' <<<"$1"
+}
+
+# Prints each job of the test workflow that does not need the guard, also not
+# through another job.
+jobs_without_guard() {
+	job_needs | awk '
+		NF == 1 { job[++n] = $1; next }
+		{ from[++m] = $1; to[m] = $2 }
+		END {
+			ok["guard"] = 1
+			for (more = 1; more; ) {
+				more = 0
+				for (i = 1; i <= m; i++)
+					if (ok[to[i]] && !ok[from[i]]) ok[from[i]] = more = 1
+			}
+			for (i = 1; i <= n; i++) if (!ok[job[i]]) print job[i]
+		}
+	'
+}
+
 # Runs the nightly gate with a fake gh. $1 names the case, $2 is pass or stop,
 # and each other argument is a run "event status result", the newest first.
 gate_case() {
@@ -231,6 +263,17 @@ check_ci_runs() {
 	text="$(workflow_job guard)"
 	[ -n "$text" ] || fail "no job guard in $TEST_WORKFLOW"
 	! grep -qE '^    if:' <<<"$text" || fail "the guard has a condition"
+	[ "$(job_permissions "$text")" = '      contents: read' ] \
+		|| fail "the guard has other rights than contents: read"
+	# The status must not wait for the guard.
+	text="$(jobs_without_guard | grep -vx status-start)"
+	[ -z "$text" ] || fail "these jobs do not wait for the guard: $(echo $text)"
+	for want in guard status-start status-result check_tests; do
+		text="$(workflow_job "$want" "$([ "$want" != check_tests ] || echo "$NIGHTLY_WORKFLOW")")"
+		[ -n "$text" ] || fail "no job $want"
+		text="$(run_expressions "$text")"
+		[ -z "$text" ] || fail "a shell script of $want has an expression: $text"
+	done
 
 	tmp="$(mktemp -d "${TMPDIR:-/tmp}/ci-runs.XXXXXX")" || fail "cannot make a folder"
 	trap 'rm -rf "$tmp"' EXIT
