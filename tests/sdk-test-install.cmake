@@ -27,7 +27,22 @@ set(SDK_BUILD_TGF ON)
 set(SDK_BUILD_TARGETS tauparser_static tgf)
 set(SDK_ERROR_PREFIX "test sdk")
 set(SDK_BINDIR "${WORK}/tools")
-set(SDK_EXTRA_ARGS "-DCMAKE_INSTALL_BINDIR=${SDK_BINDIR}")
+# The value of serve stays in the cache of an earlier SDK build, so the default
+# gives it too.
+set(SDK_EXTRA_ARGS "-DCMAKE_INSTALL_BINDIR=${SDK_BINDIR}"
+	-DTAU_PARSER_BUILD_SERVE=OFF)
+# The default SDK has no FTXUI and no serve. SDK_MAIN_SETTINGS takes the values
+# of the outer build. TAU_PARSER_BUILD_CONNECT stays off, because the install
+# needs each program and the SDK builds only tgf.
+if(SDK_MAIN_SETTINGS)
+	list(APPEND SDK_EXTRA_ARGS -DTAU_PARSER_DEPS_FROM_STORE=ON
+		"-DTAU_PARSER_DONT_USE_FTXUI=${DONT_USE_FTXUI}"
+		"-DTAU_PARSER_BUILD_SERVE=${BUILD_SERVE}"
+		"-DTAU_PARSER_FTXUI_PREFIX=${FTXUI_PREFIX}"
+		"-DTAU_BOOST_INCLUDE_DIR=${BOOST_INCLUDE_DIR}"
+		"-DTAU_PARSER_BOOST_HEADERS_PREFIX=${BOOST_HEADERS_PREFIX}"
+		"-DTAU_PARSER_BORINGSSL_PREFIX=${BORINGSSL_PREFIX}")
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/sdk-consumer-install.inc.cmake")
 
 if(NOT CXX_COMPILER_LAUNCHER STREQUAL "")
@@ -39,3 +54,19 @@ if(NOT CXX_COMPILER_LAUNCHER STREQUAL "")
 			"'${_launcher}', not '${CXX_COMPILER_LAUNCHER}'")
 	endif()
 endif()
+
+# Another SDK passes the same tests, so only this check shows a wrong setting.
+set(_wanted_TAU_PARSER_DONT_USE_FTXUI ON)
+set(_wanted_TAU_PARSER_BUILD_SERVE OFF)
+if(SDK_MAIN_SETTINGS)
+	set(_wanted_TAU_PARSER_DONT_USE_FTXUI "${DONT_USE_FTXUI}")
+	set(_wanted_TAU_PARSER_BUILD_SERVE "${BUILD_SERVE}")
+endif()
+foreach(_v TAU_PARSER_DONT_USE_FTXUI TAU_PARSER_BUILD_SERVE)
+	file(STRINGS "${WORK}/parser-build/CMakeCache.txt" _value REGEX "^${_v}:")
+	string(REGEX REPLACE "^[^=]*=" "" _value "${_value}")
+	if(NOT _value STREQUAL _wanted_${_v})
+		message(FATAL_ERROR "test sdk: the SDK build has ${_v}="
+			"'${_value}', not '${_wanted_${_v}}'")
+	endif()
+endforeach()
