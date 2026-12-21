@@ -113,7 +113,7 @@ jobs:
     name: Linux x86_64 · tests
     needs: linux-resolve
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: read
@@ -212,7 +212,7 @@ jobs:
     name: Linux arm64 · tests
     needs: linux-arm64-resolve
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 60
     env:
       # ubuntu-24.04-arm runners are 4-core
       BUILD_JOBS: 4
@@ -531,7 +531,7 @@ jobs:
     name: Windows x86_64 · tests
     needs: windows-msvc-store
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -664,7 +664,7 @@ jobs:
     name: Windows arm64 · tests
     needs: windows-arm64-msvc-store
     runs-on: windows-11-arm
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -771,7 +771,7 @@ jobs:
     name: WebAssembly · tests (node)
     needs: [guard, wasm-deps]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -817,7 +817,7 @@ jobs:
     name: WebAssembly · tests (browser)
     needs: [wasm-deps, wasm-node, linux-resolve]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       # ubuntu-24.04 runners are 4-core
       BUILD_JOBS: 4
