@@ -1389,7 +1389,9 @@ TEST_SUITE("parser generator") {
 		r.report().print(printed);
 		CHECK(printed.str().find(
 			parser_strings::messages::cannot_open_file) != string::npos);
-		CHECK(printed.str().find(dir) != string::npos);
+		CHECK(printed.str().find((std::filesystem::temp_directory_path()
+			/ "tgf-no-such-dir" / "missing_dir_parser.generated.h").string())
+			!= string::npos);
 	}
 
 	TEST_CASE("production IDs above 9999 print without excess padding") {
@@ -1482,6 +1484,137 @@ TEST_SUITE("parser generator") {
 		CHECK_FALSE(regex_search(s, regex(R"(//G\d+:[^\n]*__P_)")));
 		CHECK(s.find("# prefix test") == string::npos);
 	}
+
+	TEST_CASE("an absolute --output is the path of the header") {
+		namespace fs = std::filesystem;
+		auto folder = idni::fs::temp_folder("tgf-gen-output");
+		REQUIRE(folder.has_value());
+		struct remove_guard {
+			fs::path root;
+			~remove_guard() { std::error_code ec; fs::remove_all(root, ec); }
+		} guard{ fs::path(folder.value()) };
+		const fs::path dir = guard.root / "dir", other = guard.root / "other";
+		REQUIRE(fs::create_directories(dir));
+		REQUIRE(fs::create_directories(other));
+		const string grammar_file = (dir / "out_path.tgf").string();
+		const auto gen = [&](const string& output_dir, const string& output) {
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, string("start => 'a'.\n"));
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			parser_gen_options gopt;
+			gopt.output_dir = output_dir;
+			gopt.output = output;
+			gopt.name = "out_path_parser";
+			gopt.header_only = false;
+			auto r = generate_parser_cpp<char>(grammar_file, g, gopt);
+			REQUIRE(r.has_value());
+			return r.value();
+		};
+		const string header = (other / "abs.generated.h").string();
+		const string source = (dir / "out_path_parser.generated.cpp")
+			.string();
+		SUBCASE("with --output-dir") {
+			auto files = gen(dir.string(), header);
+			CHECK(files.front() == header);
+			CHECK(fs::exists(header));
+			CHECK(fs::exists(source));
+		}
+		SUBCASE("without --output-dir") {
+			auto files = gen("", header);
+			CHECK(files.front() == header);
+			CHECK(fs::exists(header));
+			CHECK(fs::exists(source));
+		}
+		SUBCASE("a relative --output with --output-dir") {
+			auto files = gen(other.string(), "rel.generated.h");
+			CHECK(files.front() == (other / "rel.generated.h").string());
+			CHECK(fs::exists(other / "rel.generated.h"));
+			CHECK(fs::exists(other / "out_path_parser.generated.cpp"));
+		}
+		SUBCASE("a relative --output without --output-dir") {
+			auto files = gen("", "rel.generated.h");
+			CHECK(files.front() == (dir / "rel.generated.h").string());
+			CHECK(fs::exists(dir / "rel.generated.h"));
+			CHECK(fs::exists(source));
+		}
+	}
+
+	TEST_CASE("gen writes each file into a folder with a UTF-8 name") {
+		namespace fs = std::filesystem;
+		auto folder = idni::fs::temp_folder("tgf-gen-utf8");
+		REQUIRE(folder.has_value());
+		struct remove_guard {
+			fs::path root;
+			~remove_guard() { std::error_code ec; fs::remove_all(root, ec); }
+		} guard{ fs::path(folder.value()) };
+		// the western code page of Windows holds only the first character
+		const fs::path dir = guard.root
+			/ fs::path(idni::fs::to_path("\xC3\xB6_\xE6\x97\xA5"));
+		REQUIRE(fs::create_directories(dir));
+		parser_gen_options gopt;
+		gopt.name = "utf8_parser";
+		gopt.header_only = false;
+		gopt.builders = gopt.ast = gopt.printer = true;
+		string grammar_file = "utf8.tgf";
+		SUBCASE("from --output-dir") {
+			gopt.output_dir = idni::fs::to_utf8(dir.native());
+		}
+		SUBCASE("from the path of the grammar") {
+			grammar_file = idni::fs::to_utf8((dir / "utf8.tgf").native());
+		}
+		auto r = generate_parser_cpp_from_string<char>(grammar_file,
+			string("start => 'a'.\n"), gopt);
+		REQUIRE(r.has_value());
+		vector<string> expected;
+		for (const char* name : { "utf8_parser.generated.h",
+			"utf8_parser_builders.generated.h",
+			"utf8_parser_ast.generated.h",
+			"utf8_parser_printer.generated.h",
+			"utf8_parser.generated.cpp" })
+		{
+			CAPTURE(name);
+			CHECK(fs::exists(dir / name));
+			expected.push_back(idni::fs::to_utf8((dir / name).native()));
+		}
+		CHECK(r.value() == expected);
+	}
+
+#ifdef _WIN32
+	TEST_CASE("gen writes beside a grammar in the current folder of a drive") {
+		namespace fs = std::filesystem;
+		auto folder = idni::fs::temp_folder("tgf-gen-drive");
+		REQUIRE(folder.has_value());
+		struct folder_guard {
+			fs::path root, old = fs::current_path();
+			~folder_guard() {
+				std::error_code ec;
+				fs::current_path(old, ec);
+				fs::remove_all(root, ec);
+			}
+		} guard{ fs::path(folder.value()) };
+		// the root of the drive has no such folder, so a wrong path opens
+		// no file there
+		const fs::path sub = guard.root.filename();
+		REQUIRE(fs::create_directories(guard.root / sub));
+		fs::current_path(guard.root);
+		const string drive = guard.root.root_name().string();
+		parser_gen_options gopt;
+		gopt.name = "drive_parser";
+		gopt.output = (sub / "x.generated.h").string();
+		string grammar_file = drive + "x.tgf";
+		SUBCASE("from the path of the grammar") {}
+		SUBCASE("from --output-dir") {
+			gopt.output_dir = drive;
+			grammar_file = "x.tgf";
+		}
+		auto r = generate_parser_cpp_from_string<char>(grammar_file,
+			string("start => 'a'.\n"), gopt);
+		REQUIRE(r.has_value());
+		CHECK(r.value() == vector<string>{ drive + gopt.output });
+		CHECK(fs::exists(guard.root / sub / "x.generated.h"));
+	}
+#endif
 }
 
 // ---------------------------------------------------------------------------

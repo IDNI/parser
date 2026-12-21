@@ -1,0 +1,4 @@
+# Each terminal is a C1 control code, which a generated header must write
+# as an escape.
+start => c1+.
+c1    => '\u0080' | '\u009f'.

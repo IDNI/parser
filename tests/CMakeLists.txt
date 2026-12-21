@@ -1134,6 +1134,63 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
+# With no --utf8 the grammar is a byte grammar, so the emoji is four byte
+# terminals. Each generated header must compile with -Werror.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_gen_char_bytes)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/gen_char_bytes")
+	set(_gen_src "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/use_file_gen")
+	set(_name use_file_char_parser)
+	set(_outs "${_gen_dir}/${_name}.generated.h")
+	foreach(_part IN ITEMS builders ast printer)
+		list(APPEND _outs "${_gen_dir}/${_name}_${_part}.generated.h")
+	endforeach()
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	add_custom_command(
+		OUTPUT  ${_outs}
+		COMMAND $<TARGET_FILE:tgf> main.tgf gen --builders --ast --printer
+			--name ${_name} --output-dir "${_gen_dir}"
+		WORKING_DIRECTORY "${_gen_src}"
+		DEPENDS "${_gen_src}/main.tgf" "${_gen_src}/lib/escapes.tgf" tgf
+		VERBATIM)
+	# the control bytes in a byte grammar and in a code point grammar
+	set(_ctl_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/gen_control_bytes.tgf")
+	foreach(_ctl_name IN ITEMS control_char_parser control_u8_parser)
+		set(_ctl_opts "")
+		if(_ctl_name STREQUAL "control_u8_parser")
+			set(_ctl_opts --utf8)
+		endif()
+		set(_ctl_h "${_gen_dir}/${_ctl_name}.generated.h")
+		add_custom_command(
+			OUTPUT  "${_ctl_h}"
+			COMMAND $<TARGET_FILE:tgf> "${_ctl_tgf}" gen ${_ctl_opts}
+				--name ${_ctl_name} --output-dir "${_gen_dir}"
+			DEPENDS "${_ctl_tgf}" tgf
+			VERBATIM)
+		list(APPEND _outs "${_ctl_h}")
+	endforeach()
+	# the C1 control codes in a code point grammar
+	set(_c1_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/gen_c1_codes.tgf")
+	set(_c1_h "${_gen_dir}/c1_u8_parser.generated.h")
+	add_custom_command(
+		OUTPUT  "${_c1_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_c1_tgf}" gen --utf8
+			--name c1_u8_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_c1_tgf}" tgf
+		VERBATIM)
+	list(APPEND _outs "${_c1_h}")
+	add_executable(${N} "${N}.cpp" ${_outs})
+	tauparser_setup(${N} PRIVATE "")
+	if(TAU_PARSER_IS_GNU_OR_CLANG)
+		target_compile_options(${N} PRIVATE -Werror)
+	endif()
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	target_compile_definitions(${N} PRIVATE GEN_DIR="${_gen_dir}")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # A specialized binary embeds its grammar text. Here the text is longer than
 # one string literal may be, so the build must still give no warning.
 if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
