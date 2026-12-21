@@ -1907,6 +1907,10 @@ public:
 		/// could not decode, and the input position where it starts.
 		bool invalid_input = false;
 		size_t input_pos = SIZE_MAX;
+		/// False when the parse did not quote its input, see
+		/// parse_options::quote_input. Then ctxt holds one zero, each
+		/// terminal of unexp is zero, and expv is empty.
+		bool quoted = true;
 		error() : loc(SIZE_MAX) {}
 		bool at_eof() const;
 		/// Produces a string containing human readable information about the error.
@@ -1946,6 +1950,10 @@ public:
 		/// Record a syntax error into the diagnostics report. A caller that
 		/// reports the error itself, with its own positions, sets false.
 		bool report_syntax_error = true;
+		/// Quote the input at a syntax error. With false, the error names only
+		/// the place, and a debug parse prints only the start symbol, as the
+		/// grammar keeps earlier input. It guards a mistake: parse no secret.
+		bool quote_input = true;
 		/// Give only found: build no tree and no forest, and look for no
 		/// error. The result has no tree, no error and no syntax error in
 		/// its report.

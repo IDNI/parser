@@ -209,11 +209,16 @@ add_executable(consumer src/main.cpp)
 target_link_libraries(consumer PRIVATE idni::tauparser_net)
 ]=])
 	file(WRITE "${_consumer}/src/main.cpp" [=[
+#include "net/line_client.h"
 #include "net/line_transport.h"
 
 int main() {
 	auto r = idni::line_connect(idni::connect_target{});
-	return r.has_value() ? 1 : 0;
+	if (r.has_value()) return 1;
+	// The empty target fails at once, so the open needs no server.
+	idni::htref hello;
+	auto open = idni::line_client_open(idni::connect_options{}, "new", hello);
+	return open.has_value() ? 2 : 0;
 }
 ]=])
 endif()

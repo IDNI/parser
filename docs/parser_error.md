@@ -44,6 +44,10 @@ List of expected tokens and respective productions. Is a vector of `exp_prod_t` 
 	} exp_prod_t;
 ```
 
+### bool quoted
+
+`quoted` is false when the parse ran with the parse option `quote_input` false (see [parser](parser.md)). Then `ctxt` holds one zero, each terminal of `unexp` is zero and `expv` is empty. `to_str` gives only the place for each `info_lvl`, for example `Syntax Error at 1:3 (3)`.
+
 ## methods
 
 ### std::string to_str(info_lvl lvl);

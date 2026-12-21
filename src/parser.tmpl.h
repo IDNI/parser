@@ -2444,13 +2444,19 @@ parser<C, T>::result parser<C, T>::_parse() {
 #endif
 	debug = po.debug;
 	if (debug) {
-		std::basic_string<C> tmp = in_->get_string();
-		std::cout << "parse: `" << to_std_string(tmp) << "`"
-			<< "`[" << tmp.size() << "] start sym:" << g.get_start()
+		if (po.quote_input) {
+			std::basic_string<C> tmp = in_->get_string();
+			std::cout << "parse: `" << to_std_string(tmp) << "`"
+				<< "`[" << tmp.size() << "]";
+		} else std::cout << "parse:";
+		std::cout << " start sym:" << g.get_start()
 			<< "(" << g.get_start().nt() << ")" << "\n";
-		g.print_internal_grammar(std::cout << "grammar: \n", "\t", true)
-			<< "\n";
+		// the grammar holds characters and dynamic values of other parses
+		if (po.quote_input) g.print_internal_grammar(
+			std::cout << "grammar: \n", "\t", true) << "\n";
 	}
+	// the lines of each item show input characters
+	if (!po.quote_input) debug = false;
 	// In forest_path the forest is built eagerly; in bintree_path
 	// the tref (stored in `fr` below) is built instead.
 	std::unique_ptr<pforest> f;
@@ -3237,6 +3243,14 @@ std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 	// A partial text must not become the report of a syntax error.
 	string_out ss;
 	bool eof = at_eof();
+	if (!quoted) {
+		ss << "Syntax Error";
+		if (invalid_input) ss << ": Unexpected invalid UTF-8";
+		else if (eof) ss << ": Unexpected end of file";
+		ss << " at " << (line_start+line) << ":" << col
+			<< " (" << loc+1 << ")";
+		return ss.str();
+	}
 	if (!eof && !invalid_input) {
 		if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>)
 			ss << unexp_display;
@@ -3869,13 +3883,23 @@ void parser<C, T>::locate(error& err) {
 	if (err.loc != SIZE_MAX && err.loc == in.invalid_tpos())
 		err.invalid_input = true, err.input_pos = in.invalid_pos();
 	err.line = 1;
+	size_t line_start = 0;
 	if (err.loc != SIZE_MAX) {
 		const text_position at = position_at(
 			[&in](size_t j) { return in.tat(j); }, err.loc);
-		err.line = at.line, err.col = at.col;
-		err.ctxt = near_ctxt(at.line_start, err.loc + 1);
-	} else
-		err.ctxt = near_ctxt(0, 0);
+		err.line = at.line, err.col = at.col, line_start = at.line_start;
+	}
+	// a non-empty context marks a syntax error for each reader of the error
+	if (!po.quote_input) {
+		err.quoted = false;
+		err.ctxt.assign(1, T{});
+		for (auto& t : err.unexp) t = lit<C, T>(T{});
+		// a rule of a dynamic value holds input, so no rule is listed
+		err.expv.clear();
+		return;
+	}
+	err.ctxt = err.loc != SIZE_MAX ? near_ctxt(line_start, err.loc + 1)
+		: near_ctxt(0, 0);
 	if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
 		err.unexp_display.clear();
 		std::string bytes;
