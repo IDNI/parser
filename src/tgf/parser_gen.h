@@ -715,6 +715,28 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 // lists the files it wrote. On failure the value is absent and the report
 // carries the errors. Caller prints the report once at the end via
 // print_and_ok().
+// @p sources holds the texts of the used files by their logical names, so
+// the generation reads no file.
+template <typename C = char, typename T = C>
+idni::diagnostics::result<std::vector<std::string>>
+generate_parser_cpp_from_string(
+	const std::string& tgf_filename,
+	const std::basic_string<C>& grammar_tgf,
+	typename tgf<C, T>::source_map sources,
+	parser_gen_options opt = {},
+	bool measure = false)
+{
+	nonterminals<C, T> nts;
+	auto gr = tgf<C, T>::from_string(nts, grammar_tgf, std::move(sources),
+		measure);
+	idni::diagnostics::result<std::vector<std::string>> r;
+	auto g = r.merge_take(std::move(gr));
+	if (!g) return r;
+	auto files = r.merge_take(generate_parser_cpp(tgf_filename, *g, opt));
+	if (files) r.emplace(std::move(*files));
+	return r;
+}
+
 template <typename C = char, typename T = C>
 idni::diagnostics::result<std::vector<std::string>>
 generate_parser_cpp_from_string(
@@ -723,14 +745,8 @@ generate_parser_cpp_from_string(
 	parser_gen_options opt = {},
 	bool measure = false)
 {
-	nonterminals<C, T> nts;
-	auto gr = tgf<C, T>::from_string(nts, grammar_tgf, measure);
-	idni::diagnostics::result<std::vector<std::string>> r;
-	auto g = r.merge_take(std::move(gr));
-	if (!g) return r;
-	auto files = r.merge_take(generate_parser_cpp(tgf_filename, *g, opt));
-	if (files) r.emplace(std::move(*files));
-	return r;
+	return generate_parser_cpp_from_string<C, T>(tgf_filename, grammar_tgf,
+		{}, std::move(opt), measure);
 }
 
 template <typename C = char, typename T = C>

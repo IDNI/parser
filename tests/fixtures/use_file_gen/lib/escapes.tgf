@@ -1,0 +1,5 @@
+# Under the profile tgf, the surrogate pair of smile is an error.
+@escape json.
+smile => "\uD83D\uDE00".
+digit => '0'..'9'.
+word  => "_".

@@ -875,6 +875,31 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
+# A generated parser of a grammar and its used file holds the rules of both
+# files. The run in the fixture folder keeps the fixture path out of the header.
+# With --utf8 the header writes the emoji as one code point, in valid UTF-8.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_use_file_gen)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/use_file_gen")
+	set(_gen_src "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/use_file_gen")
+	set(_gen_h "${_gen_dir}/use_file_gen_parser.generated.h")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	add_custom_command(
+		OUTPUT  "${_gen_h}"
+		COMMAND $<TARGET_FILE:tgf> main.tgf gen --utf8
+			--name use_file_gen_parser --output-dir "${_gen_dir}"
+		WORKING_DIRECTORY "${_gen_src}"
+		DEPENDS "${_gen_src}/main.tgf" "${_gen_src}/lib/escapes.tgf" tgf
+		VERBATIM)
+	add_executable(${N} "${N}.cpp" "${_gen_h}")
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	target_compile_definitions(${N} PRIVATE GEN_HEADER="${_gen_h}")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # A specialized binary embeds its grammar text. Here the text is longer than
 # one string literal may be, so the build must still give no warning.
 if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
@@ -893,7 +918,7 @@ if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME specialize_long_text
 		COMMAND long_text_grammar parse -e a)
 	# One line longer than a part, with a two-byte character across the
-	# cut at byte 60000: each part of main.cpp must stay valid UTF-8.
+	# cut at byte 60000: each embedded part must stay valid UTF-8.
 	set(_line_tgf "${CMAKE_CURRENT_BINARY_DIR}/long_line.tgf")
 	string(REPEAT "x" 59998 _line_text)
 	file(WRITE "${_line_tgf}.in"
@@ -913,11 +938,65 @@ if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME specialize_lookahead
 		COMMAND lookahead_grammar test
 			"${CMAKE_CURRENT_SOURCE_DIR}/lookahead.tgf.test")
+	# A specialized binary of a grammar with a used file runs gen on its
+	# embedded texts. The copies let the rebuild check touch a used file.
+	set(_use_src "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/use_file_spec")
+	set(_use_dir "${CMAKE_CURRENT_BINARY_DIR}/use_file_spec")
+	configure_file("${_use_src}/use_file_spec.tgf"
+		"${_use_dir}/use_file_spec.tgf" COPYONLY)
+	configure_file("${_use_src}/lib/word.tgf"
+		"${_use_dir}/lib/word.tgf" COPYONLY)
+	add_tgf_specialization_for("${_use_dir}/use_file_spec.tgf")
+	add_test(NAME specialize_use_file_parse
+		COMMAND use_file_spec_grammar parse -e "ab cd")
+	add_test(NAME specialize_use_file_gen
+		COMMAND "${CMAKE_COMMAND}" -DMODE=gen
+			"-DBINARY=$<TARGET_FILE:use_file_spec_grammar>"
+			"-DOUT_DIR=${_use_dir}/gen"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/specialize_use_file.cmake")
+	if(CMAKE_GENERATOR MATCHES "Ninja")
+		add_test(NAME specialize_use_file_rebuild
+			COMMAND "${CMAKE_COMMAND}" -DMODE=rebuild
+				"-DNINJA=${CMAKE_MAKE_PROGRAM}"
+				"-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+				"-DUSED=${_use_dir}/lib/word.tgf"
+				-DTARGET=use_file_spec_grammar
+				-P "${CMAKE_CURRENT_SOURCE_DIR}/specialize_use_file.cmake")
+		# the rebuild check builds the binary that the other checks run
+		set_tests_properties(specialize_use_file_parse
+			specialize_use_file_gen specialize_use_file_rebuild
+			PROPERTIES RESOURCE_LOCK use_file_spec_grammar)
+	endif()
+	# The depfile of gen with each build tool that reads it
+	set(_depfile_tools "")
+	if(CMAKE_GENERATOR MATCHES "Ninja")
+		list(APPEND _depfile_tools "Ninja=${CMAKE_MAKE_PROGRAM}")
+	endif()
+	find_program(TAU_PARSER_MAKE_PROGRAM NAMES gmake make)
+	if(NOT TARGET tgf)
+		set(_depfile_tools "")
+	elseif(TAU_PARSER_MAKE_PROGRAM AND NOT WIN32)
+		list(APPEND _depfile_tools "Unix Makefiles=${TAU_PARSER_MAKE_PROGRAM}")
+	endif()
+	foreach(_tool IN LISTS _depfile_tools)
+		string(REGEX REPLACE "=.*" "" _generator "${_tool}")
+		string(REGEX REPLACE "^[^=]*=" "" _program "${_tool}")
+		string(MAKE_C_IDENTIFIER "${_generator}" _id)
+		string(TOLOWER "${_id}" _id)
+		add_test(NAME gen_depfile_${_id}
+			COMMAND "${CMAKE_COMMAND}" "-DTGF=$<TARGET_FILE:tgf>"
+				"-DGENERATOR=${_generator}" "-DMAKE_PROGRAM=${_program}"
+				"-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/gen_depfile_${_id}"
+				-P "${CMAKE_CURRENT_SOURCE_DIR}/gen_depfile_build.cmake")
+		# the rebuild check can link tgf again while this test runs it
+		set_tests_properties(gen_depfile_${_id}
+			PROPERTIES RESOURCE_LOCK use_file_spec_grammar)
+	endforeach()
 	if(Python3_EXECUTABLE)
 		add_test(NAME specialize_long_line_utf8
 			COMMAND "${Python3_EXECUTABLE}" -c
 				"import sys; open(sys.argv[1], 'rb').read().decode('utf-8')"
-				"${CMAKE_BINARY_DIR}/specialize/long_line_grammar/main.cpp")
+				"${CMAKE_BINARY_DIR}/specialize/long_line_grammar/long_line_parser.sources.inc")
 	endif()
 	# only a library build has a table source of its own
 	if(NOT TAU_PARSER_BUILD_HEADER_ONLY AND CMAKE_GENERATOR MATCHES "Ninja"

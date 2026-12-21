@@ -71,6 +71,9 @@ struct tgf_sources {
 	struct source_bundle {
 		std::basic_string<C> main;
 		source_map used;
+		/// the identity of each text by its logical name, the main text
+		/// with an empty name
+		std::map<std::string, std::string> identities;
 	};
 
 	/// A resolver gives the identity and the text of a name. The entry
@@ -199,9 +202,12 @@ struct tgf_sources {
 		/// The texts of this load, for a source bundle
 		source_bundle bundle() const {
 			source_bundle b;
-			for (size_t i = 0; i != units.size(); ++i)
+			for (size_t i = 0; i != units.size(); ++i) {
 				if (i == 0) b.main = units[i].owned;
 				else b.used.emplace(units[i].logical, units[i].owned);
+				b.identities.emplace(units[i].logical,
+					units[i].identity);
+			}
 			return b;
 		}
 	private:
