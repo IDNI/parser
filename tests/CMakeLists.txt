@@ -1277,6 +1277,22 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	# The build installs the SDK with tgf one time. The test builds only its
 	# consumer.
 	set(_tau_test_sdk_dir "${CMAKE_CURRENT_BINARY_DIR}/tau-test-sdk")
+	# The store gives the SDK the include paths of this build, so the compiler
+	# cache reuses the tgf objects too.
+	set(_tau_test_sdk_main_args "")
+	if(TAU_PARSER_TEST_SDK_MAIN_SETTINGS)
+		if(NOT TAU_PARSER_DEPS_FROM_STORE)
+			message(FATAL_ERROR "TAU_PARSER_TEST_SDK_MAIN_SETTINGS=ON needs "
+				"-DTAU_PARSER_DEPS_FROM_STORE=ON")
+		endif()
+		set(_tau_test_sdk_main_args -DSDK_MAIN_SETTINGS=ON
+			"-DDONT_USE_FTXUI=${TAU_PARSER_DONT_USE_FTXUI}"
+			"-DBUILD_SERVE=${TAU_PARSER_BUILD_SERVE}"
+			"-DFTXUI_PREFIX=${TAU_PARSER_FTXUI_PREFIX}"
+			"-DBOOST_INCLUDE_DIR=${TAU_BOOST_INCLUDE_DIR}"
+			"-DBOOST_HEADERS_PREFIX=${TAU_PARSER_BOOST_HEADERS_PREFIX}"
+			"-DBORINGSSL_PREFIX=${TAU_PARSER_BORINGSSL_PREFIX}")
+	endif()
 	add_custom_target(tau_test_sdk ALL
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1287,6 +1303,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
+			${_tau_test_sdk_main_args}
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-test-install.cmake"
 		COMMENT "Installing the SDK of the SDK consumer tests"

@@ -9,7 +9,8 @@
 
 # With the argument host-tgf, check that the host tgf job and the cl test job
 # resolve the same host tgf package. Check also that only the cl test job and
-# its script job turn on the measures in the SDK of sdk_consumer_no_net.
+# its script job turn on the measures in the SDK of sdk_consumer_no_net, and
+# that only the cl test job builds the SDK with tgf as its main build.
 
 # With the arguments script-job <ctest> <build folder>, check that each test
 # runs in exactly one of the two jobs with the cl preset, on x86_64 and arm64.
@@ -467,6 +468,32 @@ check_sdk_measure() {
 		|| fail "a job other than $TEST_JOB and its script job, a preset or an image sets $option:"$'\n'"$uses"
 }
 
+# The default SDK of sdk_generate_parser_consumer has no FTXUI. The arm64 cl
+# job keeps this check for cl, so only the x86_64 cl job can turn it off.
+check_sdk_main_settings() {
+	local option=TAU_PARSER_TEST_SDK_MAIN_SETTINGS uses line
+	grep -qE "^option\($option[[:space:]].*[[:space:]]OFF\)[[:space:]]*\$" "$MAIN_CMAKE" \
+		|| fail "the option $option has not the default OFF"
+	line="-D$option=\${{ matrix.compiler == 'cl' && 'ON' || 'OFF' }} \\"
+	grep -qxF "            $line" <<<"$(job_step "$(workflow_job "$TEST_JOB")" "Build and test")" \
+		|| fail "the step 'Build and test' of $TEST_JOB must have the line: $line"
+	uses="$(grep -hF "$option" "${SCRIPT_DIR}"/../.github/workflows/*.yml \
+		"$PRESETS" "$DOCKERFILE")"
+	[ "$(grep -c . <<<"$uses")" -eq 1 ] \
+		|| fail "more than one job, preset or image sets $option:"$'\n'"$uses"
+	# Without the option, the target gives the SDK no setting of this build.
+	uses="$(awk '
+		/^[[:space:]]*(#.*)?$/ { next }
+		{ sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+		/SDK_MAIN_SETTINGS|_tau_test_sdk_main_args/ { print }
+	' "$TESTS_CMAKE")"
+	line='set(_tau_test_sdk_main_args "")'$'\n'"if($option)"$'\n'
+	line+="message(FATAL_ERROR \"$option=ON needs \""$'\n'
+	line+='set(_tau_test_sdk_main_args -DSDK_MAIN_SETTINGS=ON'$'\n''${_tau_test_sdk_main_args}'
+	[ "$uses" = "$line" ] \
+		|| fail "tests/CMakeLists.txt gives -DSDK_MAIN_SETTINGS in another way."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$uses"
+}
+
 # The cl test job resolves the host tgf package in its target
 # tau_test_host_tgf. The host tgf job publishes it, so both must compute one id.
 check_host_tgf() {
@@ -593,6 +620,7 @@ check_host_tgf() {
 	grep -qF -- "-DCC=$value " <<<"$host_run" \
 		|| fail "$HOST_TGF_JOB has another C compiler than '$value' of $preset"
 	check_sdk_measure
+	check_sdk_main_settings
 	echo "release-workflow self-check: the host tgf job passed" >&2
 	exit 0
 }
@@ -608,10 +636,12 @@ ctest_names() {
 		| sed -n 's/^ *Test *#[0-9]*: *//p' | LC_ALL=C sort
 }
 
-# Prints the -D arguments of the step 'Build and test' $1 for cl, sorted.
+# Prints the -D arguments of the step 'Build and test' $1 for cl, sorted. It
+# leaves out the option of the target tau_test_sdk, which changes no test list.
 cl_arguments() {
 	sed "s/\${{ matrix\.compiler == 'cl' && '\([^']*\)' || '[^']*' }}/\1/g" <<<"$1" \
-		| grep -oE -- '-D[A-Z_0-9]+=(\$\{\{[^}]*\}\}|[^[:space:]]+)' | LC_ALL=C sort
+		| grep -oE -- '-D[A-Z_0-9]+=(\$\{\{[^}]*\}\}|[^[:space:]]+)' \
+		| grep -v '^-DTAU_PARSER_TEST_SDK_MAIN_SETTINGS=' | LC_ALL=C sort
 }
 
 # GitHub shows a skipped job as passed, so no condition can stand before the

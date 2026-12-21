@@ -43,8 +43,9 @@ if(DEFINED CXX_COMPILER_LAUNCHER AND NOT CXX_COMPILER_LAUNCHER STREQUAL "")
 endif()
 
 # The outer build gives the unordered_dense source or prefix, so a fetch is a
-# fault.
-set(_sdk_args -DTAU_PARSER_BUILD_NET=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON)
+# fault. SDK_EXTRA_ARGS comes later, so its value of an option wins.
+set(_sdk_args -DTAU_PARSER_BUILD_NET=OFF -DTAU_PARSER_DONT_USE_FTXUI=ON
+	-DFETCHCONTENT_FULLY_DISCONNECTED=ON)
 if(DEFINED SDK_EXTRA_ARGS)
 	list(APPEND _sdk_args ${SDK_EXTRA_ARGS})
 endif()
@@ -78,7 +79,6 @@ else()
 		-DTAU_PARSER_BUILD_TGF=${_build_tgf}
 		-DTAU_PARSER_BUILD_TESTS=OFF
 		-DTAU_PARSER_BUILD_EXAMPLES=OFF
-		-DTAU_PARSER_DONT_USE_FTXUI=ON
 		-DTAU_PARSER_LTO=OFF)
 	sdk_consumer_run("the SDK build" "${CMAKE_COMMAND}" --build "${_build}"
 		--target ${SDK_BUILD_TARGETS} --config Release --parallel "${JOBS}")

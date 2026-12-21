@@ -228,6 +228,15 @@ With `ON`, the test has no ctest label `script_job`. So the job
 have the same test list. The option does not change the library of the main
 build or the store id of a package.
 
+`TAU_PARSER_TEST_SDK_MAIN_SETTINGS` (default `OFF`) builds the SDK of the test
+`sdk_generate_parser_consumer` with the FTXUI and serve settings of the main
+build. The compiler cache then reuses the `tgf` objects of the main build.
+`OFF` builds this SDK without FTXUI and without serve. Only the job
+`Windows x86_64 · tests (cl)` sets it `ON`. The job
+`Windows arm64 · tests (cl)` builds the SDK without FTXUI with cl. The option
+needs `TAU_PARSER_DEPS_FROM_STORE=ON`. It does not change the main build or
+the store id of a package.
+
 `TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
 benchmark with the tests. No test runs it. The `-ci-tests` presets set it
 `OFF`.
@@ -921,7 +930,8 @@ and stays in the cl job. The option `TAU_PARSER_TEST_SDK_MEASURE` decides this.
 
 A script job only configures the preset, then it runs `ctest -L script_job`.
 Both jobs of a pair configure with the same options and start after the
-environment job of their architecture. Each other job runs all tests.
+environment job of their architecture. Only `TAU_PARSER_TEST_SDK_MAIN_SETTINGS`
+can differ, because it changes no test list. Each other job runs all tests.
 
 Each script job has its own compiler cache. It reads the store entry of its
 runner and never saves one. It ends first, so its entry would hold no package
