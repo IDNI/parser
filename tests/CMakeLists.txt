@@ -447,56 +447,25 @@ foreach(X IN LISTS DOCTESTS)
 			PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 			PROJECT_BINARY_DIR="${PROJECT_BINARY_DIR}")
 	endif()
-	# the highlighter compiles treemr patterns, so it needs the DSL parser
-	if(${N} STREQUAL "doctest_highlight" AND NOT EMSCRIPTEN AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
-		target_sources(${N} PRIVATE
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp")
-		set_source_files_properties(
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
-			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
-	endif()
-	# these tests include a generated header directly, without linking
-	# tgf_cli_core; a header-only build resolves productions() inline instead
-	if(${N} STREQUAL "doctest_treemr" AND NOT EMSCRIPTEN AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
-		target_sources(${N} PRIVATE
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp")
-		set_source_files_properties(
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
-			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
-	endif()
-	if((${N} STREQUAL "doctest_first_sets"
-			OR ${N} STREQUAL "doctest_error_replay") AND NOT EMSCRIPTEN
-			AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
-		target_sources(${N} PRIVATE
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
-			"${PROJECT_SOURCE_DIR}/src/format/tgf.test/tgf_test_parser.generated.cpp")
-		set_source_files_properties(
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
-			"${PROJECT_SOURCE_DIR}/src/format/tgf.test/tgf_test_parser.generated.cpp"
-			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
-	endif()
-	# the generic REPL base runs on the tgf REPL parser
-	if(${N} STREQUAL "doctest_repl_evaluator_base" AND NOT EMSCRIPTEN
-			AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
-		target_sources(${N} PRIVATE
-			"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp")
-		set_source_files_properties(
-			"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp"
-			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+	# These tests use the parser of treemr, tgf.test or the tgf REPL, but not
+	# the tgf core. A header-only build resolves productions() inline instead.
+	if((${N} STREQUAL "doctest_highlight"
+			OR ${N} STREQUAL "doctest_treemr"
+			OR ${N} STREQUAL "doctest_first_sets"
+			OR ${N} STREQUAL "doctest_error_replay"
+			OR ${N} STREQUAL "doctest_repl_evaluator_base")
+			AND NOT EMSCRIPTEN AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
+		target_link_libraries(${N} PRIVATE tgf_generated_parsers)
 	endif()
 	if(${N} STREQUAL "doctest_tgf_cli" AND NOT EMSCRIPTEN)
 		if(_test_core)
-			# the core library owns the generated parsers
+			# tgf_generated_parsers owns the parsers, and the core links it
 			target_link_libraries(${N} PRIVATE ${_test_core})
 			# tgf_run() is defined by the core library only
 			target_compile_definitions(${N} PRIVATE TAU_TEST_HAS_TGF_CLI)
 		elseif(NOT TAU_PARSER_BUILD_HEADER_ONLY)
 			# a header-only build resolves productions() inline instead
-			target_sources(${N} PRIVATE
-				"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp")
-			set_source_files_properties(
-				"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp"
-				PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+			target_link_libraries(${N} PRIVATE tgf_generated_parsers)
 		endif()
 	endif()
 	# The fsync of a worker waits for the event loop of the main thread,
