@@ -2,16 +2,20 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 // A tgf serve for the tests with extra commands of the session child.
+
 // Usage: <grammar> serve [--json] [--no-log] [--debug-sessions] [--log-dir
-// DIR] [--port N] [--max-sessions N] [--max-line N]
+// DIR] [--port N] [--max-sessions N] [--max-line N] [--max-open-requests N]
+// [--end-timeout N]
 
 #include "tgf/tgf_cli.h"
 #include "tgf/tgf_serve.h"
 #include "format/json/json.h"
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <csignal>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -42,10 +46,31 @@ static tref stderr_lines(tref q) {
 	return ok_answer(q, "stderr");
 }
 
+// The child waits for a byte or the end of the FIFO, so the test decides
+// when the child reads its next request.
+static tref hold(tref q) {
+	const std::string* fifo = format::json::string_member(q, "fifo");
+	if (!fifo) return nullptr;
+	const int fd = ::open(fifo->c_str(), O_RDONLY);
+	if (fd < 0) return nullptr;
+	char c = 0;
+	while (::read(fd, &c, 1) < 0 && errno == EINTR) {}
+	::close(fd);
+	return ok_answer(q, "hold");
+}
+
+// Then only the SIGKILL of the server stops the child.
+static tref ignore_term(tref q) {
+	std::signal(SIGTERM, SIG_IGN);
+	return ok_answer(q, "ignore-term");
+}
+
 static tref child_command(tref q) {
 	const std::string* cmd = format::json::string_member(q, "cmd");
 	if (!cmd) return nullptr;
 	if (*cmd == "stderr") return stderr_lines(q);
+	if (*cmd == "hold") return hold(q);
+	if (*cmd == "ignore-term") return ignore_term(q);
 	return nullptr;
 }
 
@@ -65,6 +90,10 @@ int main(int argc, char** argv) {
 			opt.max_sessions = std::stoul(argv[++i]);
 		else if (a == "--max-line" && has_value)
 			opt.max_line = std::stoul(argv[++i]);
+		else if (a == "--max-open-requests" && has_value)
+			opt.max_open_requests = std::stoul(argv[++i]);
+		else if (a == "--end-timeout" && has_value)
+			opt.end_timeout_seconds = std::stoul(argv[++i]);
 		else {
 			std::cerr << "unknown argument: " << a << "\n";
 			return 2;

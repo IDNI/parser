@@ -16,12 +16,15 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #ifdef _WIN32
 #include <direct.h>
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -196,6 +199,36 @@ inline std::string make_temp_dir(const std::string& prefix) {
 	return tmpl;
 #endif
 }
+
+#ifndef _WIN32
+// A FIFO for the hold command of the test child, which waits until
+// release(). The end of this object ends the wait too, so a failed test
+// leaves no child that waits.
+struct child_hold {
+	child_hold() : dir(make_temp_dir("tgf_serve_hold_")),
+		fifo(dir + "/release")
+	{
+		REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
+		fd = ::open(fifo.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+		REQUIRE(fd >= 0);
+	}
+	~child_hold() {
+		if (fd >= 0) ::close(fd);
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+	}
+	child_hold(const child_hold&) = delete;
+	child_hold& operator=(const child_hold&) = delete;
+	std::string request(int id) const {
+		return "{\"id\":" + std::to_string(id)
+			+ ",\"cmd\":\"hold\",\"fifo\":\"" + fifo + "\"}";
+	}
+	void release() { REQUIRE(::write(fd, "\n", 1) == 1); }
+private:
+	std::string dir, fifo;
+	int fd = -1;
+};
+#endif
 
 } // namespace tgf_serve_test
 

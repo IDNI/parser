@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -954,6 +955,98 @@ TEST_SUITE("tgf serve: child limits") {
 		c.send(R"({"id":2,"cmd":"parse","input":"12"})");
 		CHECK(member(parse_line(c.read_line()), "status")->get_string()
 			== "ok");
+	}
+
+	TEST_CASE("a child that stops its read stops the read of the client") {
+		using clock = std::chrono::steady_clock;
+		// Only the queued bytes can stop the read, not the request count.
+		serve_fixture f(16, 4096, "", true, "",
+			{ "--max-open-requests", "1000", "--debug-sessions" },
+			tgf_serve_test::test_child_binary_path());
+		tgf_serve_test::child_hold hold;
+		serve_client c(f.bound_port());
+		c.send(R"({"cmd":"new"})");
+		REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
+		c.send(hold.request(0));
+		const size_t count = 60;
+		std::string many;
+		for (size_t i = 1; i <= count; ++i)
+			many += "{\"id\":" + std::to_string(i)
+				+ ",\"cmd\":\"parse\",\"input\":\"12\",\"pad\":\""
+				+ std::string(3950, 'x') + "\"}\n";
+		c.send_raw(many);
+		const size_t line_size = many.size() / count;
+		// The held child reads no more, so the read requests fill its stdin
+		// pipe first. A Linux pipe holds 64 KiB, a macOS pipe can start at 16.
+#ifdef __linux__
+		const size_t pipe_size = 65536;
+#else
+		const size_t pipe_size = 16384;
+#endif
+		const size_t filled = pipe_size / line_size;
+		// The pipe, the queue up to the line limit, one read of the
+		// server and the stdin buffer of the child hold the read lines.
+		const size_t bound = (65536 + 4096 + 8192 + 8192) / line_size + 2;
+		// The in lines are the new line, the hold and the read requests.
+		size_t in = 0;
+		auto requests = [&in] { return in > 2 ? in - 2 : 0; };
+		auto is_in = [](const std::string& line) {
+			return line.find("\"dir\":\"in\"") != std::string::npos;
+		};
+		std::string l;
+		const auto fill_end = clock::now() + std::chrono::seconds(20);
+		while (requests() < filled && clock::now() < fill_end)
+			if (f.proc.read_stdout_line(l, 1000) && is_in(l)) ++in;
+		REQUIRE(requests() >= filled);
+		// Only a full queue makes the server stop, so silence now means
+		// the pause.
+		while (in < count + 2 && f.proc.read_stdout_line(l, 2000))
+			if (is_in(l)) ++in;
+		CHECK(requests() <= bound);
+		hold.release();
+		// The child answers the hold and then each request.
+		size_t answers = 0;
+		const auto answer_end = clock::now() + std::chrono::seconds(20);
+		while (answers < count + 1 && clock::now() < answer_end) {
+			while (!c.read_line(1).empty()) ++answers;
+			while (f.proc.read_stdout_line(l, 1)) {}
+		}
+		CHECK(answers == count + 1);
+	}
+
+	TEST_CASE("a child that ignores the end stops after two end timeouts") {
+		using clock = std::chrono::steady_clock;
+		serve_fixture f(16, 16777216, "", true, "",
+			{ "--end-timeout", "1", "--debug-sessions" },
+			tgf_serve_test::test_child_binary_path());
+		tgf_serve_test::child_hold hold;
+		serve_client c(f.bound_port());
+		c.send(R"({"cmd":"new"})");
+		REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
+		c.send(R"({"id":1,"cmd":"ignore-term"})");
+		CHECK(member(parse_line(c.read_line()), "status")->get_string()
+			== "ok");
+		// The test does not release the child, so it never reads its end.
+		c.send(hold.request(2));
+		const auto start = clock::now();
+		c.send(R"({"id":3,"cmd":"end-session"})");
+		CHECK(member(parse_line(c.read_line()), "status")->get_string()
+			== "quit");
+		double exit_code = -1;
+		std::string l;
+		const auto end = start + std::chrono::seconds(15);
+		while (exit_code < 0 && clock::now() < end) {
+			if (!f.proc.read_stdout_line(l, 500)) continue;
+			const htref line = parse_line(l);
+			auto e = member(line, "event");
+			if (!e || !e->is_string() || e->get_string() != "child-exit")
+				continue;
+			if (auto x = member(line, "exit"); x && x->is_number())
+				exit_code = x->get_number();
+		}
+		// SIGTERM comes after the first timeout, SIGKILL after the second.
+		CHECK(exit_code == 128 + SIGKILL);
+		CHECK(clock::now() - start >= std::chrono::seconds(2));
 	}
 }
 #endif
