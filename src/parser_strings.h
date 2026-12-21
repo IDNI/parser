@@ -251,6 +251,17 @@ struct messages {
 	static constexpr sv nonterminal_generator_name =
 		"A nonterminal name is used by the generated code, so the "
 		"generated code renames it";
+	static constexpr sv builders_need_rule_descriptions =
+		"The builders need the rule descriptions of a TGF load with the "
+		"option describe-rules";
+	static constexpr sv builders_skip_alternative =
+		"The builders make no function for an alternative with a "
+		"negation or a conjunction";
+	static constexpr sv builders_need_label =
+		"The builders make no function for a rule with a group that "
+		"needs a label";
+	static constexpr sv builders_skip_dynamic =
+		"The builders make no function for a @dynamic rule";
 	static constexpr sv empty_grammar = "The grammar has no production";
 	static constexpr sv highlight_option_needs_own_grammar =
 		"Only a highlighter that compiles its own grammar sets an option";

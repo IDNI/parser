@@ -1138,6 +1138,40 @@ struct lcrs_tree : public bintree<T> {
 	}
 };
 
+// The builder wraps node values, not nonterminal ids, so each tree type keeps
+// its own node factory: a parser tree takes pnode values with their literal
+// and span.
+template <typename Tree>
+struct tree_builder {
+	using value_type = std::remove_cvref_t<
+		decltype(std::declval<const Tree&>().value)>;
+
+	trefs children;
+
+	tree_builder() = default;
+	tree_builder(tref t) : children{ t } {}
+	tree_builder(trefs ch) : children(std::move(ch)) {}
+
+	tree_builder operator|(const value_type& v) const {
+		return tree_builder(Tree::get(v, children));
+	}
+
+	tree_builder operator,(const tree_builder& other) const {
+		trefs combined = children;
+		combined.insert(combined.end(),
+			other.children.begin(), other.children.end());
+		return tree_builder(std::move(combined));
+	}
+
+	size_t size() const { return children.size(); }
+	bool empty() const { return children.empty(); }
+
+	operator tref() const {
+		assert(children.size() == 1);
+		return children.size() == 1 ? children.front() : nullptr;
+	}
+};
+
 template <typename node>
 std::ostream& dump(std::ostream& os, const std::map<tref, tref>& m,
 	bool subtree = true);

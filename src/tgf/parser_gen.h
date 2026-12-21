@@ -14,34 +14,9 @@
 #include "parser.h"
 #include "grammar_inspector.h"
 #include "utility/escapes.h"
+#include "generator_names.h"
 
 namespace idni {
-
-/// True for a C++26 keyword or alternative token, which cannot name an
-/// enumerator.
-inline bool is_cpp_keyword(std::string_view s) {
-	// sorted, for the binary search
-	static constexpr std::array<std::string_view, 93> words = {
-		"alignas", "alignof", "and", "and_eq", "asm", "auto",
-		"bitand", "bitor", "bool", "break", "case", "catch", "char",
-		"char16_t", "char32_t", "char8_t", "class", "co_await",
-		"co_return", "co_yield", "compl", "concept", "const",
-		"const_cast", "consteval", "constexpr", "constinit",
-		"continue", "contract_assert", "decltype", "default",
-		"delete", "do", "double", "dynamic_cast", "else", "enum",
-		"explicit", "export", "extern", "false", "float", "for",
-		"friend", "goto", "if", "inline", "int", "long", "mutable",
-		"namespace", "new", "noexcept", "not", "not_eq", "nullptr",
-		"operator", "or", "or_eq", "private", "protected", "public",
-		"register", "reinterpret_cast", "requires", "return",
-		"short", "signed", "sizeof", "static", "static_assert",
-		"static_cast", "struct", "switch", "template", "this",
-		"thread_local", "throw", "true", "try", "typedef", "typeid",
-		"typename", "union", "unsigned", "using", "virtual", "void",
-		"volatile", "wchar_t", "while", "xor", "xor_eq"
-	};
-	return std::binary_search(words.begin(), words.end(), s);
-}
 
 // A generated source is pure ASCII: a compiler reads a source with no
 // charset option in its own code page, so a byte from 0x80 up breaks it.
@@ -116,7 +91,382 @@ struct parser_gen_options {
 	bool header_only                             = true;
 	// true adds a matcher() member built on idni::treemr::matcher_for
 	bool treemr                                  = false;
+	// true writes NAME_builders.generated.h with a make_ function for each
+	// rule, from the rule descriptions of the grammar
+	bool builders                                = false;
 };
+
+/// The text of the builder header of a grammar with rule descriptions.
+template <typename C, typename T>
+struct builders_writer {
+	using element     = rule_element<C, T>;
+	using alternative = rule_alternative<C, T>;
+	using form        = typename element::form;
+	struct param { std::string type, name; };
+	/// The reason that a rule or an alternative gets no function
+	enum class gap { none, negation, label };
+
+	const grammar<C, T>& g;
+	const char_class_fns<T>& cc;
+	const std::vector<std::string>& enum_names;
+	const std::string& U;
+	const std::string& parser;
+	const std::string& ns;
+	gap why = gap::none;
+	size_t depth = 0;
+	generator_names names = {};
+
+	std::set<std::string> reserved_names() const {
+		std::set<std::string> seed = {
+			"ch_", "support_", "tref", "trefs", "terminal_type",
+			"alt", "std", "shaped", "assert", "child", parser,
+			parser + "_builders", parser + "_data",
+			parser + "_nonterminals" };
+		for (size_t b = 0, e = 0; b <= ns.size(); b = e + 2) {
+			e = std::min(ns.find("::", b), ns.size());
+			if (e > b) seed.insert(ns.substr(b, e - b));
+		}
+		return seed;
+	}
+
+	// the parser class also has members such as add and item
+	std::string nt(size_t n) const {
+		return parser + "_nonterminals::" + enum_names[n];
+	}
+	// a rule of the text stays a rule, also when the load derives a class
+	bool is_class(const element& e) const {
+		return e.f == form::symbol && e.sym.nt() && cc.is_fn(e.sym.n())
+			&& !g.descriptions()->contains(e.sym.n());
+	}
+	bool is_rule(const element& e) const {
+		return e.f == form::symbol && e.sym.nt() && !is_class(e);
+	}
+	/// Alternatives that each hold one rule symbol take one tref
+	bool is_choice(const std::vector<alternative>& alts) const {
+		for (const auto& a : alts)
+			if (a.conjunction || a.elements.size() != 1
+				|| !is_rule(a.elements[0])) return false;
+		return true;
+	}
+	std::string ids(const std::vector<alternative>& alts) const {
+		std::string s;
+		for (const auto& a : alts)
+			s += (s.empty() ? "" : ", ") + nt(a.elements[0].sym.n());
+		return s;
+	}
+	static std::string packed(const std::vector<param>& ps) {
+		if (ps.size() == 1) return ps[0].type;
+		std::string s = "std::tuple<";
+		for (size_t i = 0; i != ps.size(); ++i)
+			s += (i ? ", " : "") + ps[i].type;
+		return s + ">";
+	}
+	/// The parameters of a body: one alternative or a choice
+	bool body(const std::vector<alternative>& alts, std::vector<param>& out) {
+		if (alts.size() == 1 && !alts[0].conjunction)
+			return params(alts[0].elements, out);
+		if (is_choice(alts)) return out.push_back({ "tref", "" }), true;
+		if (why == gap::none) why = gap::label;
+		for (const auto& a : alts) if (a.conjunction) why = gap::negation;
+		return false;
+	}
+	bool params(const std::vector<element>& es, std::vector<param>& out) {
+		for (const auto& e : es) if (!params(e, out)) return false;
+		return true;
+	}
+	bool params(const element& e, std::vector<param>& out) {
+		std::vector<param> in;
+		switch (e.f) {
+		case form::terminal: case form::lookahead: return true;
+		case form::negation: why = gap::negation; return false;
+		case form::symbol:
+			if (!e.sym.nt()) return true;
+			if (is_class(e)) {
+				if (cc.is_eof_fn(e.sym.n()))
+					return why = gap::negation, false;
+				out.push_back({ "terminal_type", enum_names[e.sym.n()] });
+			} else out.push_back({ "tref", enum_names[e.sym.n()] });
+			return true;
+		case form::group:
+			if (e.alts.size() == 1 && !e.alts[0].conjunction)
+				return params(e.alts[0].elements, out);
+			if (!body(e.alts, in)) return false;
+			return out.push_back({ "tref", "" }), true;
+		case form::optional:
+			if (!body(e.alts, in)) return false;
+			out.push_back({ in.empty() ? "bool"
+				: "std::optional<" + packed(in) + ">", "" });
+			return true;
+		case form::repeat:
+			if (!body(e.alts, in)) return false;
+			out.push_back({ in.empty() ? "std::size_t"
+				: "std::vector<" + packed(in) + ">", "" });
+			return true;
+		}
+		return false;
+	}
+	std::string indent() const { return std::string(depth + 1, '\t'); }
+	std::string fail_return(const std::string& why_text) const {
+		return indent() + "\tassert(false && \"" + why_text + "\");\n"
+			+ indent() + "\treturn nullptr;\n";
+	}
+	/// The code of a body with the expressions @p args of its parameters
+	void emit_body(const std::vector<alternative>& alts,
+		const std::vector<std::string>& args, std::string& code,
+		bool choice = false)
+	{
+		if (alts.size() == 1 && !choice) {
+			size_t ai = 0;
+			emit(alts[0].elements, args, ai, code);
+			return;
+		}
+		code += indent() + "if (!support_::is_one_of(" + args[0] + ", { "
+			+ ids(alts) + " })) {\n" + fail_return("a wrong node kind")
+			+ indent() + "}\n" + indent() + "ch_.push_back(" + args[0]
+			+ ");\n";
+	}
+	/// The expressions of the parameters of a body in @p a
+	std::vector<std::string> unpack(const std::vector<alternative>& alts,
+		const std::string& a)
+	{
+		std::vector<param> in;
+		body(alts, in);
+		if (in.size() == 1) return { a };
+		std::vector<std::string> r;
+		for (size_t i = 0; i != in.size(); ++i)
+			r.push_back("std::get<" + std::to_string(i) + ">(" + a + ")");
+		return r;
+	}
+	void emit(const std::vector<element>& es,
+		const std::vector<std::string>& args, size_t& ai, std::string& code)
+	{
+		for (const auto& e : es) emit(e, args, ai, code);
+	}
+	void emit(const element& e, const std::vector<std::string>& args,
+		size_t& ai, std::string& code)
+	{
+		const std::string in = indent();
+		std::vector<param> inner;
+		switch (e.f) {
+		case form::terminal:
+			for (const auto& l : e.text)
+				code += in + "ch_.push_back(support_::leaf("
+					+ cpp_char_constant(l.t(), U) + "));\n";
+			return;
+		case form::lookahead: case form::negation: return;
+		case form::symbol:
+			if (!e.sym.nt()) return;
+			if (is_class(e)) code += in + "ch_.push_back(support_::cls("
+				+ nt(e.sym.n()) + ", " + args[ai++] + "));\n";
+			else code += in + "ch_.push_back(" + args[ai++] + ");\n";
+			return;
+		case form::group:
+			if (e.alts.size() == 1) emit(e.alts[0].elements, args, ai, code);
+			else emit_body(e.alts, { args[ai++] }, code);
+			return;
+		case form::optional: {
+			const std::string a = args[ai++];
+			body(e.alts, inner);
+			code += in + "if (" + a + ") {\n";
+			++depth;
+			emit_body(e.alts, inner.empty() ? std::vector<std::string>{}
+				: unpack(e.alts, "(*" + a + ")"), code);
+			--depth;
+			code += in + "}\n";
+			return;
+		}
+		case form::repeat: {
+			const std::string a = args[ai++];
+			const std::string x = names.take("x" + std::to_string(depth));
+			body(e.alts, inner);
+			if (e.min) code += in + "if (" + a + (inner.empty() ? " == 0"
+				: ".empty()") + ") {\n" + fail_return(
+				"a repeat needs one item") + in + "}\n";
+			code += in + (inner.empty()
+				? "for (std::size_t " + x + " = 0; " + x + " != " + a
+					+ "; ++" + x + ") {\n"
+				: "for (const auto& " + x + " : " + a + ") {\n");
+			++depth;
+			emit_body(e.alts, inner.empty() ? std::vector<std::string>{}
+				: unpack(e.alts, x), code);
+			--depth;
+			code += in + "}\n";
+			return;
+		}
+		}
+	}
+	/// The key of a signature: two scalars convert into each other
+	static std::string key(const std::vector<param>& ps) {
+		std::string s;
+		for (const auto& p : ps) s += (p.type == "bool"
+			|| p.type == "std::size_t" || p.type == "terminal_type"
+			? std::string("scalar") : p.type) + ",";
+		return s;
+	}
+	/// The overloads of one rule, or false when the rule needs a label
+	bool rule(size_t id, const rule_description<C, T>& d,
+		std::string& code, idni::diagnostics::report& rep)
+	{
+		using idni::parser_strings::label;
+		using idni::parser_strings::messages;
+		const std::string name = enum_names[id];
+		struct unit {
+			size_t first;
+			std::vector<param> ps;
+			std::string guard, body;
+		};
+		std::vector<unit> units;
+		std::vector<alternative> merged;
+		std::string merged_guard;
+		size_t merged_first = 0;
+		for (size_t i = 0; i != d.alts.size(); ++i) {
+			const auto& a = d.alts[i];
+			if (!a.conjunction && a.elements.size() == 1
+				&& is_rule(a.elements[0]))
+			{
+				if (merged.empty()) merged_first = i;
+				merged.push_back(a);
+				if (!a.guard.empty()) merged_guard += (merged_guard
+					.empty() ? "" : ", ") + a.guard;
+				continue;
+			}
+			why = gap::none;
+			unit u{ i, {}, a.guard, {} };
+			if (a.conjunction) why = gap::negation;
+			else params(a.elements, u.ps);
+			if (why == gap::label) {
+				rep.warning(messages::builders_need_label,
+					{{ label::name, name }});
+				return false;
+			}
+			if (why == gap::negation) {
+				rep.warning(messages::builders_skip_alternative,
+					{{ label::name, name }});
+				continue;
+			}
+			// two parameters of one symbol get their index
+			std::map<std::string, size_t> seen;
+			for (auto& p : u.ps) if (!p.name.empty()) ++seen[p.name];
+			names.reset(reserved_names());
+			for (size_t k = 0; k != u.ps.size(); ++k)
+				u.ps[k].name = names.take(u.ps[k].name.empty()
+					|| seen[u.ps[k].name] > 1
+					? (u.ps[k].name.empty() ? "p" : u.ps[k].name + "_")
+						+ std::to_string(k)
+					: u.ps[k].name);
+			std::vector<std::string> args;
+			for (const auto& p : u.ps) args.push_back(p.name);
+			size_t ai = 0;
+			emit(a.elements, args, ai, u.body);
+			units.push_back(std::move(u));
+		}
+		if (!merged.empty()) {
+			unit u{ merged_first, { { "tref", "child" } }, merged_guard, {} };
+			emit_body(merged, { "child" }, u.body, true);
+			units.push_back(std::move(u));
+		}
+		std::map<std::string, size_t> keys;
+		for (const auto& u : units) ++keys[key(u.ps)];
+		for (const auto& u : units) {
+			if (!u.guard.empty())
+				code += "// guard: " + ascii_comment(u.guard) + "\n";
+			std::string sig = keys[key(u.ps)] > 1
+				? "alt<" + std::to_string(u.first) + ">" : "";
+			for (const auto& p : u.ps)
+				sig += (sig.empty() ? "" : ", ") + p.type + " " + p.name;
+			code += "inline tref make_" + name + "(" + sig + ") {\n"
+				"\ttrefs ch_;\n" + u.body
+				+ "\treturn support_::node(" + nt(id)
+				+ ", std::move(ch_));\n}\n\n";
+		}
+		return true;
+	}
+};
+
+/// The builder header of @p g. It includes the parser header of @p opt.
+template <typename C, typename T>
+std::string builders_header(const grammar<C, T>& g,
+	const grammar_inspector<C, T>& gi, const parser_gen_options& opt,
+	const std::vector<std::string>& enum_names, const std::string& U,
+	const std::string& source, const std::string& guard,
+	idni::diagnostics::report& rep)
+{
+	using idni::parser_strings::label;
+	using idni::parser_strings::messages;
+	const std::string& p = opt.name;
+	builders_writer<C, T> w{ g, gi.cc_fns(), enum_names, U, p, opt.ns };
+	std::string fns;
+	for (const auto& [id, d] : *g.descriptions()) w.rule(id, d, fns, rep);
+	for (const auto& [name, values] : g.opt().dynamic)
+		if (auto id = g.get_nts().find(name);
+			!id || !g.descriptions()->contains(*id))
+				rep.warning(messages::builders_skip_dynamic,
+					{{ label::name, to_std_string(name) }});
+	std::stringstream os;
+	os <<	"// This file is generated from a file " << ascii_comment(source)
+		<< " by\n"
+		"//       https://github.com/IDNI/parser/src/tgf\n"
+		"//\n"
+		"#ifndef __" << guard << "_BUILDERS_H__\n"
+		"#define __" << guard << "_BUILDERS_H__\n"
+		"\n"
+		"#include <cassert>\n"
+		"#include <cstddef>\n"
+		"#include <initializer_list>\n"
+		"#include <optional>\n"
+		"#include <tuple>\n"
+		"#include <utility>\n"
+		"#include <vector>\n"
+		"#include \"" << opt.output << "\"\n"
+		"\n";
+	if (opt.ns.size()) os << "namespace " << opt.ns << " {\n\n";
+	os <<	"namespace " << p << "_builders {\n"
+		"\n"
+		"using tref = ::idni::tref;\n"
+		"using trefs = ::idni::trefs;\n"
+		"using terminal_type = " << p << "_data::terminal_type;\n"
+		"\n"
+		"// selects one of two overloads with the same parameters\n"
+		"template <std::size_t K> struct alt {};\n"
+		"\n"
+		"namespace support_ {\n"
+		"using tree = " << p << "::tree;\n"
+		"using pnode = " << p << "::pnode;\n"
+		"using symbol = " << p << "::symbol_type;\n"
+		"inline pnode value(std::size_t nt) {\n"
+		"	return pnode(symbol(nt, &" << p << "_data::nts()), { 0, 0 });\n"
+		"}\n"
+		"inline tref leaf(terminal_type t) {\n"
+		"	return tree::get(pnode(symbol(t), { 0, 0 }));\n"
+		"}\n"
+		"inline tref node(std::size_t nt, trefs ch) {\n"
+		"	return ::idni::tree_builder<tree>(std::move(ch)) | value(nt);\n"
+		"}\n"
+		"inline tref cls(std::size_t nt, terminal_type t) {\n"
+		"	return node(nt, { leaf(t) });\n"
+		"}\n"
+		"inline bool is_one_of(tref t,\n"
+		"	std::initializer_list<std::size_t> ids)\n"
+		"{\n"
+		"	if (!t || !tree::get(t).value.first.nt()) return false;\n"
+		"	for (std::size_t id : ids)\n"
+		"		if (tree::get(t).value.first.n() == id) return true;\n"
+		"	return false;\n"
+		"}\n"
+		"} // namespace support_\n"
+		"\n"
+		"// the tree of a complete root, with the shaping of the grammar\n"
+		"inline tref shaped(tref root) {\n"
+		"	return " << p << "::shape(root,\n"
+		"		" << p << "::instance().get_grammar().opt().shaping);\n"
+		"}\n"
+		"\n"
+		<< fns <<
+		"} // namespace " << p << "_builders\n";
+	if (opt.ns.size()) os << "\n} // " << opt.ns << " namespace\n";
+	os <<	"#endif // __" << guard << "_BUILDERS_H__\n";
+	return os.str();
+}
 
 /// Write the parser of @p g. The value lists the files it wrote. A file
 /// that does not open or write is an error, and no later file is written.
@@ -129,6 +479,9 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	using idni::parser_strings::messages;
 	idni::diagnostics::result<std::vector<std::string>> r;
 	if (g.size() == 0) return r.with_value(std::vector<std::string>{});
+	if (opt.builders && !g.descriptions())
+		return r.with_error(idni::diagnostics::code::invalid_argument,
+			messages::builders_need_rule_descriptions);
 	auto file_error = [&r](std::string_view msg, const std::string& path)
 		-> idni::diagnostics::result<std::vector<std::string>>
 	{
@@ -673,8 +1026,19 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	os.close();
 	if (!os) return file_error(messages::cannot_write_file, header);
 
-	if (opt.header_only) return r.with_value(
-		std::vector<std::string>{ header });
+	std::vector<std::string> files{ header };
+	if (opt.builders) {
+		const std::string path = opt.output_dir + opt.name
+			+ "_builders.generated.h";
+		std::ofstream bs(path);
+		if (!bs) return file_error(messages::cannot_open_file, path);
+		bs << builders_header(g, gi, opt, enum_names, U,
+			tgf_filename_stripped, guard, r.report());
+		bs.close();
+		if (!bs) return file_error(messages::cannot_write_file, path);
+		files.push_back(path);
+	}
+	if (opt.header_only) return r.with_value(std::move(files));
 
 	// companion translation unit holding the grammar table, compiled once
 	const std::string cpp_name = opt.name + ".generated.cpp";
@@ -707,8 +1071,37 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	if (opt.ns.size()) cs << "\n} // " << opt.ns << " namespace\n";
 	cs.close();
 	if (!cs) return file_error(messages::cannot_write_file, source);
-	return r.with_value(std::vector<std::string>{ header, source });
+	files.push_back(source);
+	return r.with_value(std::move(files));
 }
+
+/// The option describe-rules is true while it lives, and gets its old value
+/// back at its end. A repository that lacks the option gets a scope of its
+/// own with the grammar options.
+struct describe_rules_scope {
+	std::optional<idni::options_repository> own;
+	std::optional<idni::options_scope> scope;
+	bool old = false, restore = false;
+	explicit describe_rules_scope(bool on) {
+		if (!on) return;
+		auto& repo = idni::options();
+		if (repo.find("describe-rules")) {
+			old = repo.get<bool>("describe-rules");
+			repo.set("describe-rules", true);
+			restore = true;
+			return;
+		}
+		own.emplace();
+		if (own->declare(grammar_option_set()).has_error()) return;
+		own->set("describe-rules", true);
+		scope.emplace(*own);
+	}
+	~describe_rules_scope() {
+		if (restore) idni::options().set("describe-rules", old);
+	}
+	describe_rules_scope(const describe_rules_scope&) = delete;
+	describe_rules_scope& operator=(const describe_rules_scope&) = delete;
+};
 
 // generate_parser_cpp_from_* returns a result<vector<string>> whose report
 // holds the report of the load and of the generator. On success the value
@@ -727,8 +1120,11 @@ generate_parser_cpp_from_string(
 	bool measure = false)
 {
 	nonterminals<C, T> nts;
-	auto gr = tgf<C, T>::from_string(nts, grammar_tgf, std::move(sources),
-		measure);
+	auto gr = [&] {
+		describe_rules_scope describe(opt.builders);
+		return tgf<C, T>::from_string(nts, grammar_tgf, std::move(sources),
+			measure);
+	}();
 	idni::diagnostics::result<std::vector<std::string>> r;
 	auto g = r.merge_take(std::move(gr));
 	if (!g) return r;
@@ -757,7 +1153,10 @@ generate_parser_cpp_from_file(
 	bool measure = false)
 {
 	nonterminals<C, T> nts;
-	auto gr = tgf<C, T>::from_file(nts, tgf_filename, measure);
+	auto gr = [&] {
+		describe_rules_scope describe(opt.builders);
+		return tgf<C, T>::from_file(nts, tgf_filename, measure);
+	}();
 	idni::diagnostics::result<std::vector<std::string>> r;
 	auto g = r.merge_take(std::move(gr));
 	if (!g) return r;

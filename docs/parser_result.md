@@ -145,7 +145,7 @@ Extracts the first parse tree from the parsed forest.
 
 
 ### tref get_trimmed_bintree(tref ref) const;
-### tref get_trimmed_bintree(tref ref, const shaping_options opts) const;
+### static tref get_trimmed_bintree(tref ref, const shaping_options& opts);
 
 *Legacy name: `get_trimmed_tree2` (still available as an alias).*
 
@@ -157,17 +157,19 @@ This is called by `get_shaped_bintree()`.
 
 ### tref inline_bintree_nodes(tref t) const;
 ### tref inline_bintree_nodes(tref t, const shaping_options opts) const;
+### static tref inline_bintree_nodes(tref t, const shaping_options& opts, const lit<C, T>& amb);
 
 *Legacy name: `inline_tree_nodes2` (still available as an alias).*
 
 Applies inlining to a bintree (w/o tree paths) according to grammar options or
 shaping options provided as an argument.
+The static form takes the literal `amb` of the ambiguity node, whose children stay.
 
 This is called by `inline_bintree()`.
 
 
 ### tref inline_bintree_paths(tref t) const;
-### tref inline_bintree_paths(tref t, const shaping_options opts) const;
+### static tref inline_bintree_paths(tref t, const shaping_options& opts);
 
 *Legacy name: `inline_tree_paths2` (still available as an alias).*
 
@@ -190,7 +192,7 @@ This is called by `get_shaped_bintree()`.
 
 
 ### tref trim_bintree_child_terminals(tref ref) const;
-### tref trim_bintree_child_terminals(tref ref, const shaping_options opts) const;
+### static tref trim_bintree_child_terminals(tref ref, const shaping_options& opts);
 
 *Legacy name: `trim_children_terminals2` (still available as an alias).*
 
@@ -210,6 +212,7 @@ This is called by `get_shaped_bintree()`.
 Transforms forest into a bintree and applies shaping according to grammar
 options or shaping options provided as an argument. If no `tref` argument is
 given, uses `get_bintree()` to obtain the root.
+The shape steps run in [`parser::shape()`](parser.md#methods).
 
 
 ### bool good() const;

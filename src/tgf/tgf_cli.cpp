@@ -1349,6 +1349,7 @@ tgf_tool::tgf_tool() {
 	bind("namespace", gen.ns);
 	bind("header-only", gen.header_only);
 	bind("treemr", gen.treemr);
+	bind("builders", gen.builders);
 	bind("decoder", gen.decoder);
 	bind("encoder", gen.encoder);
 #ifdef TAU_PARSER_BUILD_SERVE
@@ -1503,8 +1504,11 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 	auto generate = [&]<typename T>() {
 		nonterminals<char, T> nts;
 		// the texts of the load, so gen reads no file
-		auto lg = tgf<char, T>::from_string(nts, re.source(),
-			re.grammar_sources());
+		auto lg = [&] {
+			describe_rules_scope describe(tool.gen.builders);
+			return tgf<char, T>::from_string(nts, re.source(),
+				re.grammar_sources());
+		}();
 		// a loaded file reports the same diagnostics the second time
 		if (re.has_fixed_grammar() || !lg.has_value())
 			rep.append(lg.report());

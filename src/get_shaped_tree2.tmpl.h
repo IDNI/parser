@@ -9,7 +9,7 @@ namespace idni {
 
 template <typename C, typename T>
 tref parser<C, T>::result::get_trimmed_bintree(tref ref,
-	const shaping_options& opts) const
+	const shaping_options& opts)
 {
 	if (!ref) return nullptr;
 	// the root stays also when trim names it, so a parse keeps a tree
@@ -47,8 +47,13 @@ template <typename C, typename T>
 tref parser<C, T>::result::inline_bintree_nodes(tref ref,
 	const shaping_options& opts) const
 {
+	return inline_bintree_nodes(ref, opts, amb_node);
+}
+template <typename C, typename T>
+tref parser<C, T>::result::inline_bintree_nodes(tref ref,
+	const shaping_options& opts, const lit<C, T>& amb)
+{
 	if (!ref) return nullptr;
-	const lit<C, T> amb = amb_node;
 	inline_table<C, T> to_inline(opts);
 	auto is_amb = [&amb](const pnode& v) {
 		return v.first.nt() && v.first == amb;
@@ -108,7 +113,7 @@ tref parser<C, T>::result::inline_bintree_nodes(tref ref) const {
 
 template <typename C, typename T>
 tref parser<C, T>::result::inline_bintree_paths(tref ref,
-	const shaping_options& opts) const
+	const shaping_options& opts)
 {
 	if (!ref || tree::get(ref).is_null()) return nullptr;
 	std::vector<const std::vector<size_t>*> paths;
@@ -167,7 +172,7 @@ tref parser<C, T>::result::inline_bintree(tref ref) const {
 
 template <typename C, typename T>
 tref parser<C, T>::result::trim_bintree_child_terminals(tref ref,
-	const shaping_options& opts) const
+	const shaping_options& opts)
 {
 	if (!ref) return nullptr;
 	auto trim = [&opts](tref n) {
@@ -201,17 +206,28 @@ tref parser<C, T>::result::shape_tree2_impl(tref t,
 	const shaping_options& opts)
 {
 	auto _ = diag_report.open_if(measure_scopes, label::shaped_tree);
-	t = diag_report.step(measure_scopes, label::trim, [&] {
-		return get_trimmed_bintree(t, opts);
+	return shape(t, opts, amb_node,
+		measure_scopes ? &diag_report : nullptr);
+}
+
+template <typename C, typename T>
+tref parser<C, T>::shape(tref t, const shaping_options& opts,
+	const symbol_type& amb, idni::diagnostics::report* rep)
+{
+	auto step = [rep](auto name, auto f) {
+		return rep ? rep->step(true, name, f) : f();
+	};
+	t = step(label::trim, [&] {
+		return result::get_trimmed_bintree(t, opts);
 	});
-	t = diag_report.step(measure_scopes, label::inline_nodes, [&] {
-		return inline_bintree_nodes(t, opts);
+	t = step(label::inline_nodes, [&] {
+		return result::inline_bintree_nodes(t, opts, amb);
 	});
-	t = diag_report.step(measure_scopes, label::inline_paths, [&] {
-		return inline_bintree_paths(t, opts);
+	t = step(label::inline_paths, [&] {
+		return result::inline_bintree_paths(t, opts);
 	});
-	t = diag_report.step(measure_scopes, label::trim_terminals, [&] {
-		return trim_bintree_child_terminals(t, opts);
+	t = step(label::trim_terminals, [&] {
+		return result::trim_bintree_child_terminals(t, opts);
 	});
 	return t;
 }

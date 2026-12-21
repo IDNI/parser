@@ -29,6 +29,9 @@ inline const option_set& grammar_option_set() {
 	static const option_set v = { .options = {
 		{ "unproductive-error", "load", false,
 			"make an unproductive nonterminal a grammar load error" },
+		{ "describe-rules", "load", false,
+			"keep a description of each rule of the TGF text in the "
+			"grammar" },
 		{ "auto-disambiguate", "grammar", true,
 			"enables auto-disambiguation" },
 		{ "nodisambig-list", "grammar", option_list{},
