@@ -1221,9 +1221,10 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DUNORDERED_DENSE_DIR=${unordered_dense_DIR}"
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-parser-sdk-self-check.cmake")
-	# The producer builds nothing, so a run past two minutes is a hang.
-	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES TIMEOUT 120
-		COST 93)
+	# It runs CMake configures and compiles no target. The slowest CI runner
+	# needs about 100 s, so a run past 300 s is a hang.
+	tau_set_subproject_tests(tau_deps_parser_sdk_unicode16 TIMEOUT 300)
+	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES COST 93)
 	# The producer of the tgf package needs the parser commit. The build fills
 	# the store, so the test only resolves the package.
 	if(EXISTS "${PROJECT_SOURCE_DIR}/.git"
@@ -1358,7 +1359,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			${_tau_test_tgf_arg}
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/header-only-include-self-check.cmake")
-	tau_set_subproject_tests(tau_deps_parser_sdk_unicode16 tau_deps_host_tgf
+	tau_set_subproject_tests(tau_deps_host_tgf
 		tau_deps_doctest_consumer sdk_consumer_no_net
 		sdk_generate_parser_consumer header_only_include_consumer
 		version_license_stale)
