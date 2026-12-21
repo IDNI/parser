@@ -11,11 +11,7 @@ target_include_directories(tgf_connect_core PUBLIC
 )
 # a header-only build resolves productions() inline instead
 if(NOT TAU_PARSER_BUILD_HEADER_ONLY)
-	target_sources(tgf_connect_core PRIVATE
-		"${CMAKE_CURRENT_SOURCE_DIR}/tgf_repl_parser.generated.cpp")
-	set_source_files_properties(
-		"${CMAKE_CURRENT_SOURCE_DIR}/tgf_repl_parser.generated.cpp"
-		PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+	target_link_libraries(tgf_connect_core PUBLIC tgf_generated_parsers)
 else()
 	# a header-only build has no library that holds the git values
 	target_sources(tgf_connect_core PRIVATE "${TAU_PARSER_BUILD_STAMP_SOURCE}")
@@ -97,19 +93,6 @@ add_library(tgf_cli_core STATIC
 tauparser_setup(tgf_cli_core PUBLIC tgf_connect_core)
 target_compile_definitions_if(tgf_cli_core PRIVATE
 	"${TAU_PARSER_DEFINITIONS}")
-
-# tgf_cli.cpp reaches tgf_test_parser and treemr_parser (via tgf_test.h)
-# directly; a header-only build resolves productions() inline instead, so
-# these stay out of that build entirely
-if(NOT TAU_PARSER_BUILD_HEADER_ONLY)
-	set(TGF_CLI_CORE_GENERATED_SOURCES
-		"${CMAKE_CURRENT_SOURCE_DIR}/../format/treemr/treemr_parser.generated.cpp"
-		"${CMAKE_CURRENT_SOURCE_DIR}/../format/tgf.test/tgf_test_parser.generated.cpp"
-	)
-	target_sources(tgf_cli_core PRIVATE ${TGF_CLI_CORE_GENERATED_SOURCES})
-	set_source_files_properties(${TGF_CLI_CORE_GENERATED_SOURCES}
-		PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
-endif()
 
 if(NOT WIN32)
 	target_compile_options(tgf_cli_core PRIVATE -fPIC)
