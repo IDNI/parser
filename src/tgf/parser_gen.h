@@ -98,6 +98,9 @@ struct parser_gen_options {
 	// true writes NAME_ast.generated.h with a typed read view for each
 	// rule, from the rule descriptions of the grammar
 	bool ast                                     = false;
+	// true writes NAME_printer.generated.h with the rule descriptions of
+	// the grammar and a tree_printer of its shaped trees
+	bool printer                                 = false;
 };
 
 /// The text of the builder header of a grammar with rule descriptions.
@@ -472,6 +475,181 @@ std::string builders_header(const grammar<C, T>& g,
 	return os.str();
 }
 
+/// The rule descriptions of a grammar as C++ data, one function for each
+/// rule. Each element takes the helper of its form.
+template <typename C, typename T>
+struct descriptions_writer {
+	using element     = rule_element<C, T>;
+	using alternative = rule_alternative<C, T>;
+	using form        = typename element::form;
+
+	const std::vector<std::string>& enum_names;
+	const std::string& U;
+
+	std::string lit(const idni::lit<C, T>& l) const {
+		if (l.nt()) return "N(nt::" + enum_names[l.n()] + ")";
+		if (l.is_null()) return "lit_t{}";
+		return cpp_char_constant(l.t(), U);
+	}
+	static const char* form_name(form f) {
+		static constexpr const char* names[] = { "symbol", "terminal",
+			"group", "optional", "repeat", "lookahead", "negation" };
+		return names[static_cast<size_t>(f)];
+	}
+	std::string elem(const element& e, size_t depth) const {
+		if (e.f == form::symbol)
+			return "S(" + lit(e.sym) + (e.label ? ", true)" : ")");
+		if (e.f == form::terminal) {
+			std::string s = "X({";
+			for (const auto& l : e.text) s += " " + lit(l) + ",";
+			return s + " })";
+		}
+		return "P(form::" + std::string(form_name(e.f)) + ", "
+			+ std::to_string(e.min) + ", " + alts(e.alts, depth + 1) + ")";
+	}
+	std::string alt(const alternative& a, size_t depth) const {
+		std::string s = "A({";
+		for (const auto& e : a.elements) s += " " + elem(e, depth) + ",";
+		s += " }";
+		if (a.conjunction || !a.guard.empty())
+			s += a.conjunction ? ", true" : ", false";
+		if (!a.guard.empty()) s += ", \"" + escapes::encode(a.guard,
+			escapes::c_like) + "\"";
+		return s + ")";
+	}
+	std::string alts(const std::vector<alternative>& as, size_t depth) const {
+		const std::string in(depth + 1, '\t');
+		std::string s = "{\n";
+		for (const auto& a : as) s += in + alt(a, depth) + ",\n";
+		return s + std::string(depth, '\t') + "}";
+	}
+	std::string rule(const std::string& fn, size_t id,
+		const rule_description<C, T>& d) const
+	{
+		return "inline void " + fn + "(descriptions_type& d) {\n"
+			"\td[nt::" + enum_names[id] + "] = { " + lit(d.head) + ", "
+			+ alts(d.alts, 1) + " };\n}\n\n";
+	}
+};
+
+/// The printer header of @p g. It includes the parser header of @p opt.
+template <typename C, typename T>
+std::string printer_header(const grammar<C, T>& g,
+	const parser_gen_options& opt,
+	const std::vector<std::string>& enum_names, const std::string& U,
+	const std::string& source, const std::string& guard)
+{
+	const std::string& p = opt.name;
+	descriptions_writer<C, T> w{ enum_names, U };
+	generator_names names;
+	names.reset({ "nt", "lit_t", "element", "alternative", "form", "N",
+		"S", "X", "P", "A", "d", "state" });
+	std::string fns, calls;
+	for (const auto& [id, d] : *g.descriptions()) {
+		const std::string fn = names.take_plain("describe_"
+			+ rule_word(enum_names[id], id));
+		fns += w.rule(fn, id, d);
+		calls += "\tsupport_::" + fn + "(d);\n";
+	}
+	std::stringstream os;
+	os <<	"// This file is generated from a file " << source << " by\n"
+		"//       https://github.com/IDNI/parser/src/tgf\n"
+		"//\n"
+		"#ifndef __" << guard << "_PRINTER_H__\n"
+		"#define __" << guard << "_PRINTER_H__\n"
+		"\n"
+		"#include <cstddef>\n"
+		"#include <cstdint>\n"
+		"#include <initializer_list>\n"
+		"#include <memory>\n"
+		"#include <string>\n"
+		"#include <utility>\n"
+		"#include <vector>\n"
+		"#include \"" << opt.output << "\"\n"
+		"#include \"tree_printer.h\"\n"
+		"\n";
+	if (opt.ns.size()) os << "namespace " << opt.ns << " {\n\n";
+	os <<	"namespace " << p << "_printer {\n"
+		"\n"
+		"using tref = ::idni::tref;\n"
+		"using char_type = " << p << "_data::char_type;\n"
+		"using terminal_type = " << p << "_data::terminal_type;\n"
+		"using descriptions_type =\n"
+		"	::idni::rule_descriptions<char_type, terminal_type>;\n"
+		"using printer_type = ::idni::tree_printer<char_type, terminal_type>;\n"
+		"\n"
+		"namespace support_ {\n"
+		"using nt = " << p << "_nonterminals;\n"
+		"using lit_t = ::idni::lit<char_type, terminal_type>;\n"
+		"using element = ::idni::rule_element<char_type, terminal_type>;\n"
+		"using alternative = ::idni::rule_alternative<char_type, "
+			"terminal_type>;\n"
+		"using form = element::form;\n"
+		"inline lit_t N(std::size_t n) {\n"
+		"	return lit_t(n, &" << p << "_data::nts());\n"
+		"}\n"
+		"inline element S(lit_t sym, bool label = false) {\n"
+		"	return { .f = form::symbol, .label = label, .sym = sym };\n"
+		"}\n"
+		"inline element X(std::initializer_list<lit_t> text) {\n"
+		"	element e{ .f = form::terminal };\n"
+		"	e.text.assign(text.begin(), text.end());\n"
+		"	return e;\n"
+		"}\n"
+		"inline element P(form f, std::uint8_t min,\n"
+		"	std::vector<alternative> alts)\n"
+		"{\n"
+		"	return { .f = f, .min = min, .alts = std::move(alts) };\n"
+		"}\n"
+		"inline alternative A(std::vector<element> elements,\n"
+		"	bool conjunction = false, std::string guard = {})\n"
+		"{\n"
+		"	return { .elements = std::move(elements),\n"
+		"		.conjunction = conjunction, .guard = std::move(guard) };\n"
+		"}\n"
+		"\n"
+		<< fns <<
+		"} // namespace support_\n"
+		"\n"
+		"// the descriptions that a TGF load with describe-rules gives\n"
+		"inline descriptions_type make_descriptions() {\n"
+		"	descriptions_type d;\n"
+		<< calls <<
+		"	return d;\n"
+		"}\n"
+		"\n"
+		"namespace support_ {\n"
+		"// the printer has its own grammar, because a parse writes into a "
+			"grammar\n"
+		"struct state {\n"
+		"	descriptions_type descs = make_descriptions();\n"
+		"	std::shared_ptr<::idni::grammar<char_type, terminal_type>> g =\n"
+		"		" << p << "_data::make_grammar();\n"
+		"	::idni::diagnostics::result<printer_type> printer =\n"
+		"		printer_type::make(*g, &descs);\n"
+		"};\n"
+		"} // namespace support_\n"
+		"\n"
+		"// the printer of the grammar with its own guards, made once\n"
+		"inline const ::idni::diagnostics::result<printer_type>& printer() {\n"
+		"	static const support_::state s;\n"
+		"	return s.printer;\n"
+		"}\n"
+		"\n"
+		"inline ::idni::diagnostics::result<std::string> print(tref t) {\n"
+		"	const auto& pr = printer();\n"
+		"	if (pr.has_value()) return pr.value().print(t);\n"
+		"	::idni::diagnostics::result<std::string> r;\n"
+		"	r.report().append(pr.report());\n"
+		"	return r;\n"
+		"}\n"
+		"\n"
+		"} // namespace " << p << "_printer\n";
+	if (opt.ns.size()) os << "\n} // " << opt.ns << " namespace\n";
+	os <<	"#endif // __" << guard << "_PRINTER_H__\n";
+	return os.str();
+}
+
 /// Write the parser of @p g. The value lists the files it wrote. A file
 /// that does not open or write is an error, and no later file is written.
 template <typename C = char, typename T = C>
@@ -489,6 +667,9 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	if (opt.ast && !g.descriptions())
 		return r.with_error(idni::diagnostics::code::invalid_argument,
 			messages::ast_need_rule_descriptions);
+	if (opt.printer && !g.descriptions())
+		return r.with_error(idni::diagnostics::code::invalid_argument,
+			messages::printer_need_rule_descriptions);
 	auto file_error = [&r](std::string_view msg, const std::string& path)
 		-> idni::diagnostics::result<std::vector<std::string>>
 	{
@@ -1067,6 +1248,17 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		if (!as) return file_error(messages::cannot_write_file, path);
 		files.push_back(path);
 	}
+	if (opt.printer) {
+		const std::string path = opt.output_dir + opt.name
+			+ "_printer.generated.h";
+		std::ofstream ps(path);
+		if (!ps) return file_error(messages::cannot_open_file, path);
+		ps << printer_header(g, opt, enum_names, U,
+			tgf_filename_stripped, guard);
+		ps.close();
+		if (!ps) return file_error(messages::cannot_write_file, path);
+		files.push_back(path);
+	}
 	if (opt.header_only) return r.with_value(std::move(files));
 
 	// companion translation unit holding the grammar table, compiled once
@@ -1150,7 +1342,8 @@ generate_parser_cpp_from_string(
 {
 	nonterminals<C, T> nts;
 	auto gr = [&] {
-		describe_rules_scope describe(opt.builders || opt.ast);
+		describe_rules_scope describe(opt.builders || opt.ast
+			|| opt.printer);
 		return tgf<C, T>::from_string(nts, grammar_tgf, std::move(sources),
 			measure);
 	}();
@@ -1183,7 +1376,8 @@ generate_parser_cpp_from_file(
 {
 	nonterminals<C, T> nts;
 	auto gr = [&] {
-		describe_rules_scope describe(opt.builders || opt.ast);
+		describe_rules_scope describe(opt.builders || opt.ast
+			|| opt.printer);
 		return tgf<C, T>::from_file(nts, tgf_filename, measure);
 	}();
 	idni::diagnostics::result<std::vector<std::string>> r;

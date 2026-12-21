@@ -50,6 +50,8 @@ struct grammar_inspector {
 	/// The predicate trees of the lookahead and derived classes.
 	const std::map<size_t, cc_expr<T>>& class_exprs() const
 		{ return g.class_exprs_; }
+	/// The rules that a derived class reads and that are no class.
+	const std::set<size_t>& cc_inner_nts() const { return g.cc_inner_nts_; }
 	/// Gives the class @p nt the predicate tree @p e, so a test can fold
 	/// a tree of its own.
 	static void set_class_expr(grammar<C, T>& g, size_t nt, cc_expr<T> e)

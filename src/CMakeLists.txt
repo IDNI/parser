@@ -7,6 +7,7 @@ set(TAU_PARSER_HEADERS
 	forest.tmpl.h
 	grammar.tmpl.h
 	grammar_description.h
+	grammar_inspector.h
 	grammar_regular.tmpl.h
 	grammar_options.h
 	grammar_options.tmpl.h
@@ -23,6 +24,8 @@ set(TAU_PARSER_HEADERS
 	recoders.h
 	recoders.impl.h
 	shaping_projection.h
+	tree_printer.h
+	tree_printer.tmpl.h
 	tgf/generator_names.h
 	tgf/ast_gen.h
 	format/tgf/tgf.h
