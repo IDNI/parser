@@ -1480,7 +1480,7 @@ if(TAU_TEST_BASH)
 	set_tests_properties(dep_cmake_package PROPERTIES
 		SKIP_REGULAR_EXPRESSION "dep-cmake-package self-check: skipped"
 		COST 184)
-	set_tests_properties(ci_stack_position PROPERTIES COST 87)
+	set_tests_properties(ci_stack_position PROPERTIES COST 256)
 	set_tests_properties(dep_scrub_baked_paths PROPERTIES COST 69)
 	set_tests_properties(store_prefix_identity PROPERTIES COST 63)
 	set_tests_properties(preset_python PROPERTIES COST 37)
