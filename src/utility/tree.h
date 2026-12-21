@@ -193,8 +193,6 @@ inline bool tree_store_lock = false;
 	std::abort();
 }
 
-template <typename C, typename T> struct pnode_type;
-template <typename NodeT> struct forest;
 template <typename T> struct lcrs_tree;
 template <typename C, typename T> class parser;
 
@@ -490,8 +488,6 @@ protected:
 
 	static void collect(std::unordered_set<tref>* keep);
 private:
-	template <typename C, typename U> friend struct pnode_type;
-	template <typename N> friend struct forest;
 	friend struct lcrs_tree<T>;
 	template <typename C, typename U> friend class parser;
 	// The thread inside the store while tree_store_lock is off.

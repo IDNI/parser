@@ -192,30 +192,6 @@ TEST_CASE("two threads in one store with the lock off stop the process") {
 			enter_beside_gc<bt>(-1, [] { bt::node_count(); });
 		}));
 	}
-	SUBCASE("a new forest node") {
-		using pt = bintree<pnode>;
-		check_stop(run_child([] {
-			enter_beside_gc<pt>(pn('x', 0), [] {
-				for (size_t i = 0; i < size_t(rounds); ++i)
-					fnode n = pn('a', i);
-			});
-		}));
-	}
-	SUBCASE("the end of a forest node handle") {
-		using pt = bintree<pnode>;
-		check_stop(run_child([] {
-			auto* held = new fnode(pn('b', 0));
-			enter_beside_gc<pt>(pn('x', 0), [held] { delete held; });
-		}));
-	}
-	SUBCASE("the size of the forest node map") {
-		using pt = bintree<pnode>;
-		check_stop(run_child([] {
-			enter_beside_gc<pt>(pn('x', 0), [] {
-				[[maybe_unused]] const size_t n = pn('a', 0)._mpsize();
-			});
-		}));
-	}
 	SUBCASE("set_hook") {
 		using lt = lcrs_tree<int>;
 		check_stop(run_child([] {
@@ -243,6 +219,25 @@ TEST_CASE("two threads in one store with the lock off stop the process") {
 			enter_beside_parse([] { pt::get(pn('z', 0), nullptr, nullptr); });
 		}));
 	}
+}
+
+// Each thread has its own forest nodes, so they stay outside the store.
+TEST_CASE("forest nodes beside a gc of the store with the lock off pass") {
+	using pt = bintree<pnode>;
+	REQUIRE_FALSE(tree_store_lock);
+	const child_result r = run_child([] {
+		auto* held = new fnode(pn('b', 0));
+		enter_beside_gc<pt>(pn('x', 0), [held] {
+			for (size_t i = 0; i < size_t(rounds); ++i)
+				fnode n = pn('a', i);
+			[[maybe_unused]] const size_t n = pn('a', 0)._mpsize();
+			delete held;
+		});
+	});
+	CHECK_FALSE(r.timed_out);
+	CHECK(r.exited);
+	CHECK(r.code == 0);
+	CHECK(r.err.find(stop_line) == std::string::npos);
 }
 #endif // TREE_USE_CHECK_CHILD
 

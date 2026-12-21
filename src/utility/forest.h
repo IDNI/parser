@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <set>
 #include <map>
 #include <memory>
@@ -44,34 +46,80 @@ namespace idni {
  */
 template <typename NodeT>
 struct forest {
+	friend NodeT;
 
 private:
+	struct node_hash {
+		size_t operator()(const NodeT& n) const {
+			return static_cast<size_t>(n.hash);
+		}
+	};
+	static constexpr size_t owner_bit = ~(SIZE_MAX >> 1);
+	/// The forest nodes of one thread. Only that thread changes the set, so
+	/// a handle on another thread changes only the count.
+	struct arena {
+		std::unordered_set<NodeT, node_hash> ids;
+		/// The live handles, plus owner_bit while the thread lives.
+		std::atomic<size_t> refs{ owner_bit };
+	};
+	struct arena_owner {
+		arena* a = new arena;
+		arena_owner() { current = a; }
+		~arena_owner() {
+			current = nullptr;
+			if (a->refs.fetch_sub(owner_bit, std::memory_order_acq_rel)
+				== owner_bit) delete a;
+		}
+		arena_owner(const arena_owner&) = delete;
+		arena_owner& operator=(const arena_owner&) = delete;
+	};
+	inline static thread_local arena* current = nullptr;
+	/// The arena of the calling thread. It drops its nodes when no handle
+	/// points into it.
+	static arena& live_arena() {
+		thread_local arena_owner o;
+		arena& a = *o.a;
+		if (a.refs.load(std::memory_order_acquire) == owner_bit)
+			a.ids.clear();
+		return a;
+	}
+	// A release on another thread leaves the clear to the owner thread.
+	static void release(arena* a) {
+		const size_t left =
+			a->refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
+		if (left == 0) delete a;
+		else if (left == owner_bit && a == current) a->ids.clear();
+	}
+
 	/// Node pointer in forest
 	struct nptr_t {
 		friend NodeT;
+		friend forest;
 	private:
 		/// Points to pnode
 		const NodeT *id;
 	public:
 		std::uint64_t hash;
 	private:
-		/**
-		 * Maintains a refcount for # of id pointers to NodeT obj in NodeT::nid
-		 * map both externally and from inside nid
-		 */
-		static std::atomic<size_t> nc;
+		/// The arena that holds *id, or null for a handle with no node.
+		arena* ar = nullptr;
+		nptr_t(const NodeT* _id, arena* a) : id(_id), hash(_id->hash),
+			ar(a) { hold(); }
+		void hold() const {
+			if (ar) ar->refs.fetch_add(1, std::memory_order_relaxed);
+		}
+		void drop() {
+			if (ar) release(ar);
+			ar = nullptr, id = nullptr;
+		}
 
 	public:
-		nptr_t(const NodeT *_id = nullptr) : id(_id) { //if(id)
-			hash = 0;
-			if(id) hash = id->hash;
-			nc.fetch_add(1, std::memory_order_relaxed); }
-		nptr_t(const nptr_t& rhs) {  id = rhs.id; //if(id)
-			hash = rhs.hash;
-			nc.fetch_add(1, std::memory_order_relaxed); }
-		nptr_t(const nptr_t&& rhs) { id = rhs.id; //if(id)
-			hash = rhs.hash;
-			nc.fetch_add(1, std::memory_order_relaxed); }
+		nptr_t() : id(nullptr), hash(0) {}
+		nptr_t(std::nullptr_t) : nptr_t() {}
+		nptr_t(const nptr_t& rhs) : id(rhs.id), hash(rhs.hash), ar(rhs.ar) {
+			hold(); }
+		nptr_t(const nptr_t&& rhs) : id(rhs.id), hash(rhs.hash), ar(rhs.ar) {
+			hold(); }
 		// did not define conversion constructor.
 		// as we use NodeT::nptr_t aka NodeT::node() operator
 		inline operator NodeT() const {
@@ -80,18 +128,10 @@ private:
 		}
 		inline const NodeT* operator->() const { return id; }
 		inline nptr_t& operator=(const nptr_t& rhs) {
-			//if(  !id && rhs.id)
-			//if(&rhs != this) nc++;
-			//else if( id && !rhs.id) nc--;
-			if (&rhs != this) id = rhs.id, hash = rhs.hash;
-			return *this;
+			return assign(rhs);
 		}
 		inline nptr_t& operator=(const nptr_t&& rhs) {
-			//if( //!id && 	rhs.id)
-			//if(&rhs != this) nc++;
-			//else if( id && !rhs.id) nc--;
-			if (&rhs != this) id = rhs.id, hash = rhs.hash;
-			return *this;
+			return assign(rhs);
 		}
 		inline bool operator<(const nptr_t& rhs) const {
 			if (hash == rhs.hash) {
@@ -123,26 +163,29 @@ private:
 		~nptr_t() {
 			//DBG(std::cout <<"-"<< NodeT::nid().size() <<" "<<nc );
 			//if(id){
-			if (!tree_store_lock) {
-				typename bintree<NodeT>::use_check in;
-				const size_t n = nc.load(std::memory_order_relaxed);
-				if (n == NodeT::nid().size() + 1) {
 					//DBG(std::cout<<"GCing nodes:  "<< nc-1 <<std::endl);
-					nc.fetch_sub(1, std::memory_order_relaxed);
-					NodeT::nid().clear();
+			drop();
 					//DBG(std::cout <<"-D"<< NodeT::nid().size() <<" "<<nc) ;
-				} else if (n > 0)
-					nc.fetch_sub(1, std::memory_order_relaxed);
-				id = 0; //dont delete as nid.clear takes responsibility
-				return;
-			}
-			NodeT::locked_nid_release();
-			id = 0; //dont delete as nid.clear takes responsibility
 			//}
+		}
+	private:
+		nptr_t& assign(const nptr_t& rhs) {
+			if (&rhs == this) return *this;
+			rhs.hold();
+			drop();
+			id = rhs.id, hash = rhs.hash, ar = rhs.ar;
+			return *this;
 		}
 		//inline lit<C,T> &first() const { DBG(assert(id!=0)); return id->first; }
 		//inline std::array<size_t, 2>& second() const { DBG(assert(id!=0)); return id->second; }
 	};
+	/// The handle of the node equal to n in the arena of the calling thread.
+	static nptr_t intern(const NodeT& n) {
+		arena& a = live_arena();
+		return nptr_t(&*a.ids.insert(n).first, &a);
+	}
+	/// The count of the nodes in the arena of the calling thread.
+	static size_t local_size() { return live_arena().ids.size(); }
 public:
 	using node       = nptr_t;
 	using nodes      = std::vector<node>;
@@ -324,9 +367,6 @@ private:
 		std::vector<node>& todo, graphv& graphs, size_t gid,
 		cb_next_graph_t g, bool& no_stop) const;
 };
-
-template<typename NodeT>
-std::atomic<size_t> forest<NodeT>::nptr_t::nc{0};
 
 } // idni namespace
 #include "forest.tmpl.h"  // template definitions for forest
