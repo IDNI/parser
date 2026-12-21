@@ -13,10 +13,15 @@ set(TAU_SUBPROJECT_TEST_TIMEOUT 1800 CACHE STRING
 
 # Each sub-project build uses the full job count, so parallel builds share one
 # job budget and reach the time limit. One lock runs them one at a time.
+# A test that compiles no target gives its own lower limit with TIMEOUT.
 function(tau_set_subproject_tests)
-	set_tests_properties(${ARGN} PROPERTIES
+	cmake_parse_arguments(PARSE_ARGV 0 _arg "" "TIMEOUT" "")
+	if(NOT DEFINED _arg_TIMEOUT)
+		set(_arg_TIMEOUT "${TAU_SUBPROJECT_TEST_TIMEOUT}")
+	endif()
+	set_tests_properties(${_arg_UNPARSED_ARGUMENTS} PROPERTIES
 		RESOURCE_LOCK tau_subproject_build
-		TIMEOUT "${TAU_SUBPROJECT_TEST_TIMEOUT}")
+		TIMEOUT "${_arg_TIMEOUT}")
 endfunction()
 
 # The Windows arm64 cl job takes too long with these tests, so one more job runs
