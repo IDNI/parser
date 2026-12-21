@@ -1355,6 +1355,39 @@ TEST_CASE("the help text of the program and of a command") {
 	CHECK(contains(c, "(default: none)"));
 }
 
+TEST_CASE("numeric help can hide a default without changing its value") {
+	option_spec hidden{ "port", "run", size_t{ 0 }, "optional port",
+		{ { "" }, { "run", '\0', size_t{ 12 } } } };
+	hidden.show_default = false;
+	option_spec visible{ "count", "run", size_t{ 7 }, "how many",
+		{ { "" }, { "run" } } };
+	options_repository repo;
+	REQUIRE(repo.declare({ .options = { hidden, visible },
+		.commands = { { "run", "run the tool" } } }).has_value());
+	size_t port = 0;
+	REQUIRE(repo.bind("port", port).has_value());
+	CHECK(port == 0);
+	CHECK_FALSE(repo.given("port"));
+	ostringstream program, command;
+	repo.help(program);
+	repo.help(command, "run");
+	for (const auto& text : { program.str(), command.str() }) {
+		CHECK(contains(text, "optional port\n"));
+		CHECK_FALSE(contains(text, "optional port (default:"));
+		CHECK(contains(text, "how many (default: 7)"));
+	}
+	argv_of a{ "tool", "run" };
+	REQUIRE(repo.parse_args(a.argc(), a.argv(), tool_config()).has_value());
+	CHECK(port == 12);
+	CHECK_FALSE(repo.given("port"));
+	argv_of b{ "tool", "run", "--port", "0" };
+	REQUIRE(repo.parse_args(b.argc(), b.argv(), tool_config()).has_value());
+	CHECK(port == 0);
+	CHECK(repo.given("port"));
+	CHECK(kind_of(*repo.find("port")) == option_kind::numeric);
+	REQUIRE(repo.declare({ .options = { hidden } }).has_value());
+}
+
 TEST_CASE("the help shows the declared default and no trailing space") {
 	fixture f;
 	args_config cfg = tool_config();

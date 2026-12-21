@@ -471,6 +471,10 @@ struct messages {
 		"The connection to the server is gone";
 	static constexpr sv session_memory_failed  =
 		"Could not set the session memory limit";
+	static constexpr sv spawner_exited         =
+		"The session spawner stopped, so a new session cannot start";
+	// the server log event of a dead spawner
+	static constexpr sv spawner_exit_event     = "spawner-exit";
 	// server start and log errors
 	static constexpr sv bad_address            =
 		"Invalid listen address";
@@ -544,6 +548,14 @@ struct messages {
 		"The line holds a line end or a NUL byte";
 	static constexpr sv net_read_timeout       =
 		"No line arrived before the read timeout";
+	static constexpr sv net_fd_frame_invalid =
+		"A descriptor frame needs one byte or more and 3 descriptors or less";
+	static constexpr sv net_fd_send_failed =
+		"Could not send the descriptor frame";
+	static constexpr sv net_fd_receive_failed =
+		"Could not receive the descriptor frame";
+	static constexpr sv net_fd_too_many =
+		"The descriptor frame carries more descriptors than the receiver allows";
 	static constexpr sv net_transport_not_built =
 		"The transport is not in this build";
 	static constexpr sv net_no_trusted_ca =

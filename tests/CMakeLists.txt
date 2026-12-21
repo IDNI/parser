@@ -487,12 +487,26 @@ foreach(X IN LISTS DOCTESTS)
 		set_tests_properties(${N} PROPERTIES
 			ENVIRONMENT "TGF_BINARY_PATH=$<TARGET_FILE:tgf>")
 	endif()
+	# A Windows session child is a new tgf process, so the extra command of
+	# this test server reaches only a POSIX child.
+	if((${N} STREQUAL "doctest_tgf_serve"
+			OR ${N} STREQUAL "doctest_tgf_connect") AND NOT WIN32)
+		if(NOT TARGET tgf_serve_test_child)
+			add_executable(tgf_serve_test_child
+				serve/tgf_serve_test_child.cpp)
+			tauparser_setup(tgf_serve_test_child PRIVATE tgf_cli_core)
+		endif()
+		add_dependencies(${N} tgf_serve_test_child)
+		target_compile_definitions(${N} PRIVATE TAU_TEST_HAS_TEST_CHILD)
+		set_tests_properties(${N} PROPERTIES ENVIRONMENT
+			"TGF_BINARY_PATH=$<TARGET_FILE:tgf>;TGF_TEST_CHILD_PATH=$<TARGET_FILE:tgf_serve_test_child>")
+	endif()
 	# These cases run the tgf-connect program against a real server.
 	if(${N} STREQUAL "doctest_tgf_connect" AND TARGET tgf-connect)
 		target_compile_definitions(${N} PRIVATE TAU_TEST_HAS_TGF_CONNECT)
 		add_dependencies(${N} tgf-connect)
-		set_tests_properties(${N} PROPERTIES ENVIRONMENT
-			"TGF_BINARY_PATH=$<TARGET_FILE:tgf>;TGF_CONNECT_BINARY_PATH=$<TARGET_FILE:tgf-connect>")
+		set_property(TEST ${N} APPEND PROPERTY ENVIRONMENT
+			"TGF_CONNECT_BINARY_PATH=$<TARGET_FILE:tgf-connect>")
 	endif()
 	if(${N} STREQUAL "doctest_measure")
 		set_tests_properties(${N} PROPERTIES TIMEOUT 120)

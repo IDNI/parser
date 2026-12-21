@@ -36,6 +36,7 @@ endif()
 
 set(NET_DOCTESTS
 	line_address
+	fd_passing
 	line_transport
 	line_tls
 	line_server

@@ -330,6 +330,26 @@ struct child_process {
 #endif
 	}
 
+#ifndef _WIN32
+	pid_t pid() const { return pid_; }
+
+	/// Send SIGTERM and give the exit code, or -1 when the process does
+	/// not exit in time. The pipes stay open, so a test reads the rest.
+	int terminate(int timeout_ms = 15000) {
+		if (pid_ <= 0) return -1;
+		::kill(pid_, SIGTERM);
+		int status = 0;
+		for (int waited = 0; waited < timeout_ms; waited += 10) {
+			if (::waitpid(pid_, &status, WNOHANG) == pid_) {
+				pid_ = -1;
+				return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+			}
+			::usleep(10000);
+		}
+		return -1;
+	}
+#endif
+
 private:
 	std::string out_buf_;
 	std::string err_buf_;

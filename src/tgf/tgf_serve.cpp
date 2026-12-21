@@ -38,11 +38,21 @@
 #include <io.h>
 #else
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <span>
+#include <thread>
+#include <type_traits>
+
+#include "net/fd_passing.h"
 #endif
 
 // The dep script ships headers only, so Boost.System must stay header-only.
@@ -59,7 +69,6 @@
 #else
 #include <boost/asio/posix/stream_descriptor.hpp>
 #endif
-#include <boost/asio/signal_set.hpp>
 #include <boost/asio/steady_timer.hpp>
 
 #include "format/json/json.h"
@@ -105,6 +114,32 @@ static void add_session_start_error(diagnostics::report& rep,
 struct tgf_child;
 struct tgf_serve_state;
 struct tgf_session_relay;
+
+#ifndef _WIN32
+// The frames between the server and the spawner. All frames have one size,
+// so a read never parses a length.
+enum class spawn_kind : uint32_t { start = 1, started, signal, exited };
+inline constexpr size_t spawn_id_max = 64;
+struct spawn_frame {
+	spawn_kind kind{};
+	int32_t pid = 0;
+	// The key of a session child. Unlike a pid, the server never gives a
+	// number again, so a frame never reaches a later child.
+	uint64_t seq = 0;
+	// the errno of started, the signal of signal, the exit code of exited
+	int32_t value = 0;
+	uint32_t id_size = 0;
+	std::array<char, spawn_id_max> id{};
+};
+static_assert(std::is_trivially_copyable_v<spawn_frame>);
+
+static std::span<const std::byte> frame_bytes(const spawn_frame& f) {
+	return std::as_bytes(std::span(&f, 1));
+}
+static std::span<std::byte> frame_bytes(spawn_frame& f) {
+	return std::as_writable_bytes(std::span(&f, 1));
+}
+#endif
 
 // The error answer to a line that reaches no session.
 static tref serve_error_response(const diagnostics::report& rep) {
@@ -160,6 +195,8 @@ struct tgf_child : std::enable_shared_from_this<tgf_child> {
 	HANDLE process = nullptr;
 #else
 	pid_t pid = -1;
+	// the key of the child in the frames of the spawner
+	uint64_t seq = 0;
 #endif
 	child_pipe to_child;
 	child_pipe from_child;
@@ -243,8 +280,27 @@ struct tgf_serve_state {
 	/// Write the exit of a reaped child and close its log.
 	void finish_child(const std::shared_ptr<tgf_child>& s);
 	void end_session(const std::shared_ptr<tgf_child>& s, tref id);
-	void on_sigchld();
 	void reap_children();
+#ifndef _WIN32
+	/// Fork the spawner before any client byte, so each session child is
+	/// a fork of a process that never holds a request.
+	diagnostics::result<void> start_spawner();
+	struct spawned { pid_t pid; uint64_t seq; };
+	/// Start the session child @p id on the pipe ends @p fds in the
+	/// spawner and give its pid and its key.
+	diagnostics::result<spawned> spawn_child(const std::string& id,
+		std::span<const int> fds);
+	void spawner_signal(uint64_t seq, int sig);
+	/// Wait for the exit of the child of @p s, when the loop runs no more.
+	void wait_exit(tgf_child& s);
+	bool read_spawner(spawn_frame& f);
+	/// Take each frame that waits on the control socket, then reap.
+	void drain_spawner();
+	void watch_spawner();
+	void on_spawner_gone();
+	void handle_exit(uint64_t seq, int code);
+	void close_spawner();
+#endif
 	void start_idle_timer();
 	void check_idle();
 
@@ -257,7 +313,19 @@ struct tgf_serve_state {
 	std::string log_dir;
 	ba::io_context* io = nullptr;
 	std::unique_ptr<ba::steady_timer> idle_timer;
-	std::unique_ptr<ba::signal_set> sigchld;
+#ifndef _WIN32
+	int spawner_fd = -1;
+	pid_t spawner_pid = -1;
+	bool spawner_gone = false;
+	// Watches the control socket on the loop. It owns spawner_fd.
+	std::unique_ptr<child_pipe> spawner_watch;
+	struct child_exit { uint64_t seq; int code; };
+	// the key of the last start
+	uint64_t last_seq = 0;
+	// Exits that a blocking read took, for the next reap_children.
+	std::vector<child_exit> pending_exits;
+	bool reap_posted = false;
+#endif
 	std::map<std::string, std::shared_ptr<tgf_child>> sessions;
 	// Ended sessions whose child still runs. The reap writes their exit.
 	std::vector<std::shared_ptr<tgf_child>> reaping;
@@ -293,22 +361,26 @@ static void apply_child_limits(size_t mb, diagnostics::report& r) {
 			parser_strings::messages::session_memory_failed);
 }
 
-// The line server does not list its descriptors, so the child closes
-// every descriptor above stderr: listeners, client sockets and logs.
-static void close_inherited_fds() {
+static void close_fds_from(int first) {
 #ifdef SYS_close_range
-	if (::syscall(SYS_close_range, 3u, ~0u, 0u) == 0) return;
+	if (::syscall(SYS_close_range, static_cast<unsigned>(first), ~0u, 0u)
+			== 0) return;
 #endif
 	long max = ::sysconf(_SC_OPEN_MAX);
 	if (max < 0 || max > (1L << 20)) max = 1L << 20;
-	for (long fd = 3; fd < max; ++fd) ::close(static_cast<int>(fd));
+	for (long fd = first; fd < max; ++fd) ::close(static_cast<int>(fd));
 }
+
+// The parent does not list its descriptors, so the child closes every
+// descriptor above stderr.
+static void close_inherited_fds() { close_fds_from(3); }
 
 // The child runs the JSON loop on the pipes and never returns. @p limits
 // carries the errors of apply_child_limits() into the first hello.
-[[noreturn]] static void child_run(tgf_repl_evaluator* re,
-	const std::string& id, size_t max_line, diagnostics::report limits)
+[[noreturn]] static void child_run(const serve_options& opt,
+	const std::string& id, diagnostics::report limits)
 {
+	tgf_repl_evaluator* re = opt.evaluator;
 	if (!re) ::_exit(1);
 	re->begin_server_session(id);
 	// A forked child keeps the loaded grammar but reload must use the
@@ -316,8 +388,8 @@ static void close_inherited_fds() {
 	re->make_grammar_source_backed();
 	std::cin.clear();
 	std::cout.clear();
-	tgf_json_loop(*re, std::cin, std::cout, max_line, false,
-		std::move(limits));
+	tgf_json_loop(*re, std::cin, std::cout, opt.max_line, false,
+		std::move(limits), opt.child_command);
 	std::cout.flush();
 	::_exit(0);
 }
@@ -331,13 +403,175 @@ static int exit_code_of(int status) {
 // Stop the child process with no Asio call.
 static void kill_child(tgf_child& s) {
 	if (s.pid <= 0) return;
-	::kill(s.pid, SIGKILL);
-	int status = 0;
-	if (::waitpid(s.pid, &status, 0) == s.pid) {
-		s.exit_code = exit_code_of(status);
-		s.have_exit_code = true;
-	}
+	s.st->spawner_signal(s.seq, SIGKILL);
+	s.st->wait_exit(s);
 	s.pid = -1;
+}
+
+// The session child: the pipe ends on 0, 1 and 2, then the JSON loop.
+[[noreturn]] static void session_child(const serve_options& opt,
+	const spawn_frame& req, const received_fds& fds)
+{
+	const std::string id(req.id.data(), req.id_size);
+	// Copy the pipe ends to fresh descriptors first, so the dup2 order
+	// onto 0, 1 and 2 can never clobber another end.
+	int in_fd = ::fcntl(fds.get(0), F_DUPFD, 3);
+	int out_fd = ::fcntl(fds.get(1), F_DUPFD, 3);
+	int err_fd = ::fcntl(fds.get(2), F_DUPFD, 3);
+	if (in_fd < 0 || out_fd < 0 || err_fd < 0) ::_exit(1);
+	if (::dup2(in_fd, STDIN_FILENO) < 0) ::_exit(1);
+	if (::dup2(out_fd, STDOUT_FILENO) < 0) ::_exit(1);
+	if (::dup2(err_fd, STDERR_FILENO) < 0) ::_exit(1);
+	// This also closes the pipe ends, their copies and the control socket.
+	close_inherited_fds();
+	// A session child dies on a signal, unlike the spawner.
+	std::signal(SIGTERM, SIG_DFL);
+	std::signal(SIGINT, SIG_DFL);
+	std::signal(SIGCHLD, SIG_DFL);
+	diagnostics::report limits;
+	apply_child_limits(opt.session_memory_mb, limits);
+	child_run(opt, id, std::move(limits));
+}
+
+// The write end of the SIGCHLD pipe of the spawner.
+static int spawner_wake_fd = -1;
+
+static void spawner_on_sigchld(int) {
+	const int saved = errno;
+	const char c = 0;
+	[[maybe_unused]] const ssize_t n = ::write(spawner_wake_fd, &c, 1);
+	errno = saved;
+}
+
+// The spawner process: it makes each session child and is its parent.
+struct spawner {
+	const serve_options& opt;
+	int ctl;
+	// The live children by key. Only a live child gets a signal.
+	std::map<uint64_t, pid_t> live;
+
+	void send(const spawn_frame& f) {
+		static_cast<void>(send_fd_frame(ctl, frame_bytes(f), {}));
+	}
+
+	void reap() {
+		for (;;) {
+			int status = 0;
+			const pid_t p = ::waitpid(-1, &status, WNOHANG);
+			if (p <= 0) return;
+			auto it = std::find_if(live.begin(), live.end(),
+				[p](const auto& kv) { return kv.second == p; });
+			if (it == live.end()) continue;
+			spawn_frame f;
+			f.kind = spawn_kind::exited;
+			f.pid = p;
+			f.seq = it->first;
+			f.value = exit_code_of(status);
+			live.erase(it);
+			send(f);
+		}
+	}
+
+	// The caller checks the frame.
+	void start(const spawn_frame& req, received_fds& fds) {
+		spawn_frame reply;
+		reply.kind = spawn_kind::started;
+		reply.seq = req.seq;
+		const pid_t pid = ::fork();
+		if (pid == 0) session_child(opt, req, fds);
+		if (pid < 0) reply.value = errno;
+		else {
+			live[req.seq] = pid;
+			reply.pid = pid;
+		}
+		fds.close_all();
+		send(reply);
+	}
+
+	void send_signal(const spawn_frame& req) {
+		auto it = live.find(req.seq);
+		if (it != live.end()) ::kill(it->second, req.value);
+	}
+
+	// The server is gone: end each child as the server ends a session.
+	[[noreturn]] void finish() {
+		for (const auto& [seq, p] : live) ::kill(p, SIGTERM);
+		const auto deadline = std::chrono::steady_clock::now()
+			+ std::chrono::seconds(opt.end_timeout_seconds);
+		while (!live.empty() && std::chrono::steady_clock::now() < deadline)
+		{
+			reap();
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		for (const auto& [seq, p] : live) ::kill(p, SIGKILL);
+		for (const auto& [seq, p] : live) {
+			int status = 0;
+			while (::waitpid(p, &status, 0) < 0 && errno == EINTR) {}
+		}
+		::_exit(0);
+	}
+};
+
+// A start frame carries 3 pipe ends and an id. A signal frame carries no
+// descriptor and only the signals of a session end.
+static bool valid_request(const spawn_frame& req, size_t fds) {
+	if (req.kind == spawn_kind::start)
+		return fds == 3 && req.id_size != 0 && req.id_size <= spawn_id_max;
+	return req.kind == spawn_kind::signal && fds == 0
+		&& (req.value == SIGTERM || req.value == SIGKILL);
+}
+
+// The spawner holds the grammar and the options, and no client byte.
+[[noreturn]] static void spawner_run(const serve_options& opt, int ctl) {
+	if (ctl != 3) {
+		if (::dup2(ctl, 3) < 0) ::_exit(1);
+		ctl = 3;
+	}
+	close_fds_from(4);
+	const int null_fd = ::open("/dev/null", O_RDWR);
+	if (null_fd < 0 || ::dup2(null_fd, STDIN_FILENO) < 0
+			|| ::dup2(null_fd, STDOUT_FILENO) < 0) ::_exit(1);
+	::close(null_fd);
+	// The stop of the server still talks to the spawner after a Ctrl-C,
+	// and a session child keeps the ignored SIGPIPE of the server.
+	std::signal(SIGINT, SIG_IGN);
+	std::signal(SIGTERM, SIG_IGN);
+	std::signal(SIGPIPE, SIG_IGN);
+	int wake[2] = { -1, -1 };
+	if (::pipe(wake) != 0) ::_exit(1);
+	for (const int fd : wake) {
+		::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+		::fcntl(fd, F_SETFD, FD_CLOEXEC);
+	}
+	spawner_wake_fd = wake[1];
+	struct sigaction sa{};
+	sa.sa_handler = spawner_on_sigchld;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+	if (::sigaction(SIGCHLD, &sa, nullptr) != 0) ::_exit(1);
+	spawner sp{ opt, ctl, {} };
+	for (;;) {
+		pollfd p[2] = { { ctl, POLLIN, 0 }, { wake[0], POLLIN, 0 } };
+		if (::poll(p, 2, -1) < 0) {
+			if (errno == EINTR) continue;
+			sp.finish();
+		}
+		if (p[1].revents) {
+			char buf[64];
+			while (::read(wake[0], buf, sizeof buf) > 0) {}
+		}
+		sp.reap();
+		if (!p[0].revents) continue;
+		spawn_frame req;
+		auto got = receive_fd_frame(ctl, frame_bytes(req), fd_frame_max_fds);
+		// The server is the only peer, so each bad frame ends the spawner.
+		if (!got.has_value() || !valid_request(req, got.value().size())) {
+			if (got.has_value()) got.value().close_all();
+			sp.finish();
+		}
+		if (req.kind == spawn_kind::start) sp.start(req, got.value());
+		else sp.send_signal(req);
+	}
 }
 #else
 // The path of the running executable, so a session starts a second tgf.
@@ -409,7 +643,10 @@ tgf_serve_state::~tgf_serve_state() {
 	static_cast<void>(new std::map<std::string,
 		std::shared_ptr<tgf_child>>(std::move(sessions)));
 	static_cast<void>(idle_timer.release());
-	static_cast<void>(sigchld.release());
+#ifndef _WIN32
+	static_cast<void>(spawner_watch.release());
+	close_spawner();
+#endif
 }
 
 void tgf_serve_state::bind_io() {
@@ -417,13 +654,15 @@ void tgf_serve_state::bind_io() {
 	io = &line_server_io();
 	idle_timer = std::make_unique<ba::steady_timer>(*io);
 #ifndef _WIN32
-	sigchld = std::make_unique<ba::signal_set>(*io);
+	if (spawner_fd < 0 || spawner_gone) return;
+	spawner_watch = std::make_unique<child_pipe>(*io);
 	error_code ec;
-	sigchld->add(SIGCHLD, ec);
-	if (!ec)
-		sigchld->async_wait([this](error_code e, int) {
-			if (!e) on_sigchld();
-		});
+	spawner_watch->assign(spawner_fd, ec);
+	if (ec) {
+		spawner_watch.reset();
+		return;
+	}
+	watch_spawner();
 #endif
 }
 
@@ -439,7 +678,10 @@ void tgf_serve_state::stop() {
 	}
 	reaping.clear();
 	idle_timer.reset();
-	sigchld.reset();
+#ifndef _WIN32
+	pending_exits.clear();
+	close_spawner();
+#endif
 	io = nullptr;
 	stopped = true;
 }
@@ -674,50 +916,21 @@ tgf_serve_state::fork_session(
 		add_session_start_error(res.report(), error_number);
 		return res;
 	}
-	// The parent holds one thread, so the fork inherits no second one.
-	std::cout.flush();
-	io->notify_fork(ba::io_context::fork_prepare);
-	pid_t pid = ::fork();
-	if (pid < 0) {
-		const int_t error_number = static_cast<int_t>(errno);
-		io->notify_fork(ba::io_context::fork_parent);
-		::close(p2c[0]);
-		::close(p2c[1]);
-		::close(c2p[0]);
-		::close(c2p[1]);
-		::close(e2p[0]);
-		::close(e2p[1]);
-		add_session_start_error(res.report(), error_number);
-		return res;
-	}
-	if (pid == 0) {
-		io->notify_fork(ba::io_context::fork_child);
-		// Copy the child pipe ends to fresh descriptors first, so the
-		// dup2 order onto 0, 1 and 2 can never clobber another end.
-		int in_fd = ::fcntl(p2c[0], F_DUPFD, 3);
-		int out_fd = ::fcntl(c2p[1], F_DUPFD, 3);
-		int err_fd = ::fcntl(e2p[1], F_DUPFD, 3);
-		if (in_fd < 0 || out_fd < 0 || err_fd < 0) ::_exit(1);
-		if (::dup2(in_fd, STDIN_FILENO) < 0) ::_exit(1);
-		if (::dup2(out_fd, STDOUT_FILENO) < 0) ::_exit(1);
-		if (::dup2(err_fd, STDERR_FILENO) < 0) ::_exit(1);
-		// This also closes the pipe ends and their copies.
-		close_inherited_fds();
-		// The server catches these signals with Asio handlers. The
-		// child must die on a signal instead, so restore the defaults.
-		std::signal(SIGTERM, SIG_DFL);
-		std::signal(SIGINT, SIG_DFL);
-		std::signal(SIGCHLD, SIG_DFL);
-		diagnostics::report limits;
-		apply_child_limits(opt.session_memory_mb, limits);
-		child_run(opt.evaluator, id, opt.max_line, std::move(limits));
-	}
-	io->notify_fork(ba::io_context::fork_parent);
+	const int child_ends[3] = { p2c[0], c2p[1], e2p[1] };
+	auto spawned = spawn_child(id, child_ends);
 	::close(p2c[0]);
 	::close(c2p[1]);
 	::close(e2p[1]);
+	if (!spawned.has_value()) {
+		::close(p2c[1]);
+		::close(c2p[0]);
+		::close(e2p[0]);
+		res.report().append(std::move(spawned).report());
+		return res;
+	}
 	auto s = std::make_shared<tgf_child>(*io, this, id);
-	s->pid = pid;
+	s->pid = spawned.value().pid;
+	s->seq = spawned.value().seq;
 	error_code ec;
 	s->to_child.assign(p2c[1], ec);
 	if (ec) {
@@ -972,23 +1185,17 @@ void tgf_serve_state::shutdown_session(const std::shared_ptr<tgf_child>& s,
 		}
 	}
 #else
-	// A pipe read can reach the end of the child output before SIGCHLD
-	// arrives, so reap here too and keep the code for the log below.
 	if (s->pid > 0 && !s->have_exit_code) {
-		int status = 0;
-		const pid_t p = ::waitpid(s->pid, &status, WNOHANG);
-		if (p == s->pid) {
-			s->exit_code = exit_code_of(status);
-			s->have_exit_code = true;
-			s->pid = -1;
-		} else if (p == 0 && wait) kill_child(*s);
-		else if (p == 0) {
-			// The SIGCHLD reap writes the exit, and the end timer
-			// stops a child that ignores SIGTERM.
-			::kill(s->pid, SIGTERM);
-			running = true;
+		if (wait) kill_child(*s);
+		else {
+			// The exit frame of the spawner writes the exit, and the
+			// end timer stops a child that ignores SIGTERM.
+			spawner_signal(s->seq, SIGTERM);
+			running = !spawner_gone;
 		}
 	}
+	// A child of a dead spawner belongs to init, so its pid is not ours.
+	if (spawner_gone) s->pid = -1;
 #endif
 	error_code ec;
 	s->to_child.close(ec);
@@ -1042,16 +1249,6 @@ void tgf_serve_state::end_session(const std::shared_ptr<tgf_child>& s,
 	s->start_end_timer();
 }
 
-#ifndef _WIN32
-void tgf_serve_state::on_sigchld() {
-	reap_children();
-	if (!sigchld) return;
-	sigchld->async_wait([this](error_code e, int) {
-		if (!e) on_sigchld();
-	});
-}
-#endif
-
 void tgf_serve_state::reap_children() {
 #ifdef _WIN32
 	// The idle tick polls each process handle, which is the only wait a
@@ -1077,27 +1274,191 @@ void tgf_serve_state::reap_children() {
 		finish_child(s);
 	}
 #else
-	for (;;) {
-		int status = 0;
-		pid_t p = ::waitpid(-1, &status, WNOHANG);
-		if (p <= 0) break;
-		std::shared_ptr<tgf_child> found;
-		for (auto& kv : sessions)
-			if (kv.second->pid == p) { found = kv.second; break; }
-		for (auto& r : reaping)
-			if (!found && r->pid == p) found = r;
-		if (!found) continue;
-		found->exit_code = exit_code_of(status);
-		found->have_exit_code = true;
-		// The child is reaped, so do not signal this pid again.
-		found->pid = -1;
-		if (found->shutting_down) {
-			found->end_timer.cancel();
-			finish_child(found);
-		} else shutdown_session(found);
-	}
+	reap_posted = false;
+	for (const auto& e : std::exchange(pending_exits, {}))
+		handle_exit(e.seq, e.code);
 #endif
 }
+
+#ifndef _WIN32
+void tgf_serve_state::handle_exit(uint64_t seq, int code) {
+	std::shared_ptr<tgf_child> found;
+	for (auto& kv : sessions)
+		if (kv.second->seq == seq) { found = kv.second; break; }
+	for (auto& r : reaping)
+		if (!found && r->seq == seq) found = r;
+	if (!found) return;
+	found->exit_code = code;
+	found->have_exit_code = true;
+	// The spawner reaped the child, so do not signal it again.
+	found->pid = -1;
+	if (found->shutting_down) {
+		found->end_timer.cancel();
+		finish_child(found);
+	} else shutdown_session(found);
+}
+
+diagnostics::result<void> tgf_serve_state::start_spawner() {
+	diagnostics::result<void> res;
+	int sv[2] = { -1, -1 };
+	if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+		add_session_start_error(res.report(), static_cast<int_t>(errno));
+		return res;
+	}
+	std::cout.flush();
+	const pid_t pid = ::fork();
+	if (pid < 0) {
+		const int_t error_number = static_cast<int_t>(errno);
+		::close(sv[0]);
+		::close(sv[1]);
+		add_session_start_error(res.report(), error_number);
+		return res;
+	}
+	if (pid == 0) {
+		::close(sv[0]);
+		spawner_run(opt, sv[1]);
+	}
+	::close(sv[1]);
+	::fcntl(sv[0], F_SETFD, FD_CLOEXEC);
+	spawner_fd = sv[0];
+	spawner_pid = pid;
+	return std::move(res).with_value();
+}
+
+bool tgf_serve_state::read_spawner(spawn_frame& f) {
+	if (spawner_gone) return false;
+	if (receive_fd_frame(spawner_fd, frame_bytes(f), 0).has_value())
+		return true;
+	on_spawner_gone();
+	return false;
+}
+
+diagnostics::result<tgf_serve_state::spawned>
+tgf_serve_state::spawn_child(const std::string& id, std::span<const int> fds)
+{
+	diagnostics::result<spawned> res;
+	if (spawner_gone || id.size() > spawn_id_max) {
+		res.error(diagnostics::code::runtime_error,
+			parser_strings::messages::session_start_failed);
+		return res;
+	}
+	spawn_frame f;
+	f.kind = spawn_kind::start;
+	f.seq = ++last_seq;
+	f.id_size = static_cast<uint32_t>(id.size());
+	std::copy(id.begin(), id.end(), f.id.begin());
+	if (!send_fd_frame(spawner_fd, frame_bytes(f), fds).has_value()) {
+		on_spawner_gone();
+		res.error(diagnostics::code::runtime_error,
+			parser_strings::messages::session_start_failed);
+		return res;
+	}
+	for (spawn_frame r; read_spawner(r); ) {
+		if (r.kind == spawn_kind::exited) {
+			pending_exits.push_back({ r.seq, r.value });
+			if (io && !reap_posted) {
+				reap_posted = true;
+				ba::post(*io, [this] { reap_children(); });
+			}
+			continue;
+		}
+		if (r.kind != spawn_kind::started || r.seq != f.seq) continue;
+		if (r.pid > 0)
+			return std::move(res).with_value(spawned{ r.pid, r.seq });
+		add_session_start_error(res.report(), static_cast<int_t>(r.value));
+		return res;
+	}
+	res.error(diagnostics::code::runtime_error,
+		parser_strings::messages::session_start_failed);
+	return res;
+}
+
+void tgf_serve_state::spawner_signal(uint64_t seq, int sig) {
+	if (spawner_gone || seq == 0) return;
+	spawn_frame f;
+	f.kind = spawn_kind::signal;
+	f.seq = seq;
+	f.value = sig;
+	if (!send_fd_frame(spawner_fd, frame_bytes(f), {}).has_value())
+		on_spawner_gone();
+}
+
+void tgf_serve_state::wait_exit(tgf_child& s) {
+	for (auto it = pending_exits.begin(); it != pending_exits.end(); ++it)
+		if (it->seq == s.seq) {
+			s.exit_code = it->code;
+			s.have_exit_code = true;
+			pending_exits.erase(it);
+			return;
+		}
+	for (spawn_frame r; read_spawner(r); ) {
+		if (r.kind != spawn_kind::exited) continue;
+		if (r.seq != s.seq) {
+			pending_exits.push_back({ r.seq, r.value });
+			continue;
+		}
+		s.exit_code = r.value;
+		s.have_exit_code = true;
+		return;
+	}
+}
+
+// A blocking read of a session start can take a frame before the watch,
+// so the read waits for no frame here.
+void tgf_serve_state::drain_spawner() {
+	for (;;) {
+		if (spawner_gone) break;
+		pollfd p{ spawner_fd, POLLIN, 0 };
+		if (::poll(&p, 1, 0) <= 0) break;
+		spawn_frame f;
+		if (!read_spawner(f)) break;
+		if (f.kind == spawn_kind::exited)
+			pending_exits.push_back({ f.seq, f.value });
+	}
+	reap_children();
+}
+
+void tgf_serve_state::watch_spawner() {
+	if (!spawner_watch || spawner_gone) return;
+	spawner_watch->async_wait(child_pipe::wait_read, [this](error_code ec) {
+		if (ec || spawner_gone) return;
+		drain_spawner();
+		watch_spawner();
+	});
+}
+
+// The running sessions keep their pipes. Only a new session needs the
+// spawner.
+void tgf_serve_state::on_spawner_gone() {
+	if (spawner_gone) return;
+	spawner_gone = true;
+	report.error(diagnostics::code::runtime_error,
+		parser_strings::messages::spawner_exited);
+	log_event(jt::build_object(line_log::event_base(
+		parser_strings::messages::spawner_exit_event)), nullptr);
+	for (auto& kv : sessions) kv.second->pid = -1;
+	for (auto& r : std::vector(reaping)) {
+		r->pid = -1;
+		r->end_timer.cancel();
+		finish_child(r);
+	}
+	if (spawner_pid > 0 && ::waitpid(spawner_pid, nullptr, WNOHANG)
+			== spawner_pid) spawner_pid = -1;
+}
+
+void tgf_serve_state::close_spawner() {
+	if (spawner_watch) {
+		error_code ec;
+		spawner_watch->close(ec);
+		spawner_watch.reset();
+	} else if (spawner_fd >= 0) ::close(spawner_fd);
+	spawner_fd = -1;
+	if (spawner_pid <= 0) return;
+	int status = 0;
+	while (::waitpid(spawner_pid, &status, 0) < 0 && errno == EINTR) {}
+	spawner_pid = -1;
+}
+#endif
 
 void tgf_serve_state::start_idle_timer() {
 	if (idle_tick_running || !idle_timer) return;
@@ -1108,6 +1469,9 @@ void tgf_serve_state::start_idle_timer() {
 		if (ec) return;
 #ifdef _WIN32
 		reap_children();
+#else
+		// The watch of the control socket can miss a frame.
+		drain_spawner();
 #endif
 		check_idle();
 		// No session means no tick; the next session arms it again.
@@ -1148,12 +1512,14 @@ void tgf_child::on_read(error_code ec, size_t n) {
 		// still be in the pipe. Drain and discard it so the child never
 		// blocks on a full pipe and the session leaves the table.
 		feed_lines(line, dropping, st->opt.max_answer,
-			read_buf.data(), n, [](std::string&) {}, [] {});
+			read_buf.data(), n, [](std::string&) {}, [](std::string&) {});
 	} else {
 		feed_lines(line, dropping, st->opt.max_answer,
 			read_buf.data(), n,
 			[this](std::string& l) { deliver(std::move(l)); },
-			[this] { st->shutdown_session(shared_from_this()); });
+			[this](std::string&) {
+				st->shutdown_session(shared_from_this());
+			});
 	}
 	// The answers are relayed and logged, so no JSON tref is left.
 	jt::gc_if_grown();
@@ -1169,10 +1535,16 @@ void tgf_child::start_stderr_read() {
 
 void tgf_child::on_stderr_read(error_code ec, size_t n) {
 	if (ec) return;
+	// A long line logs its first bytes and drops its tail.
+	auto log_line = [this](std::string& l) {
+		log_write(line_log::text("stderr", l));
+	};
+	// A Windows child ends its lines with CR LF.
 	feed_lines(err_line, err_dropping, st->opt.max_stderr_line,
-		err_buf.data(), n,
-		[this](std::string& l) { log_write(line_log::text("stderr", l)); },
-		[] {});
+		err_buf.data(), n, [&log_line](std::string& l) {
+			if (!l.empty() && l.back() == '\r') l.pop_back();
+			log_line(l);
+		}, log_line);
 	if (!ended) start_stderr_read();
 }
 
@@ -1269,7 +1641,7 @@ void tgf_child::start_end_timer() {
 #ifdef _WIN32
 		if (self->process) ::TerminateProcess(self->process, 1);
 #else
-		if (self->pid > 0) ::kill(self->pid, SIGKILL);
+		if (self->pid > 0) self->st->spawner_signal(self->seq, SIGKILL);
 #endif
 	});
 }
@@ -1288,10 +1660,22 @@ static diagnostics::result<int> serve_run_impl(const serve_options& opt)
 		res.report().append(std::move(state.report));
 		return res;
 	}
+#ifndef _WIN32
+	if (auto started = state.start_spawner(); !started.has_value()) {
+		res.report().append(std::move(started).report());
+		return res;
+	}
+#endif
 	line_server_options o;
 	// the caller checks the range of the port
 	o.listen = { { .kind = line_transport_kind::tcp,
 		.port = static_cast<uint16_t>(opt.port), .secure = opt.tls } };
+	if (opt.ws_port) o.listen.push_back({
+		.kind = line_transport_kind::websocket,
+		.port = static_cast<uint16_t>(*opt.ws_port), .secure = opt.tls });
+	// Any web page can reach this local port. The empty allowlist refuses
+	// every browser Origin to protect the sessions.
+	o.allowed_origins = opt.allowed_origins;
 	o.tls_cert_file = opt.tls_cert_file;
 	o.tls_key_file = opt.tls_key_file;
 	// The relay counts the children, so a connection is no session.

@@ -551,7 +551,7 @@ size_t server_connection::feed(const char* data, size_t n) {
 			if (srv->opt.raw_line_ends) l.push_back('\n');
 			handle_line(l);
 		},
-		[this] { handle_too_long(); },
+		[this](std::string&) { handle_too_long(); },
 		[this] { return lines_stopped(); });
 	in_input = false;
 	return used;
