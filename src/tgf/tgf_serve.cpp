@@ -12,6 +12,7 @@
 #include "tgf_serve.h"
 
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <deque>
@@ -92,6 +93,14 @@ using child_pipe = ba::posix::stream_descriptor;
 inline constexpr int serve_tick_ms = 200;
 // The log event of a child that exits.
 inline constexpr const char* serve_child_exit_event = "child-exit";
+
+static void add_session_start_error(diagnostics::report& rep,
+	int_t error_number)
+{
+	rep.error(diagnostics::code::runtime_error,
+		parser_strings::messages::session_start_failed,
+		{ { parser_strings::label::error_number, error_number } });
+}
 
 struct tgf_child;
 struct tgf_serve_state;
@@ -221,9 +230,11 @@ struct tgf_serve_state {
 	void handle_new(tgf_session_relay& r, const std::string& first_line);
 	void handle_attach(tgf_session_relay& r, const std::string& id,
 		const std::string& first_line);
-	std::shared_ptr<tgf_child> fork_session(const std::string& id);
+	diagnostics::result<std::shared_ptr<tgf_child>> fork_session(
+		const std::string& id);
 #ifdef _WIN32
-	std::shared_ptr<tgf_child> start_child(const std::string& id);
+	diagnostics::result<std::shared_ptr<tgf_child>> start_child(
+		const std::string& id);
 #endif
 	/// End the child of @p s. With @p wait the call waits for the exit,
 	/// for the stop, when the loop runs no more.
@@ -485,26 +496,26 @@ void tgf_serve_state::handle_new(tgf_session_relay& r,
 	}
 	std::string id = std::move(sid).value();
 	auto s = fork_session(id);
-	if (!s) {
-		r.refuse(diagnostics::code::runtime_error,
-			parser_strings::messages::session_start_failed);
+	if (!s.has_value()) {
+		r.refuse(std::move(s).report());
 		return;
 	}
-	sessions[id] = s;
+	auto child = std::move(s).value();
+	sessions[id] = child;
 	// The idle tick runs while a session exists, also on Windows where
 	// it polls the child handles.
 	start_idle_timer();
-	r.child = s;
-	s->attach(&r);
+	r.child = child;
+	child->attach(&r);
 	// The child writes one unsolicited hello, so count it as an open
 	// request: a request that arrives before the hello must not shift
 	// the count.
-	s->open_requests = 1;
-	s->start_read();
-	s->start_stderr_read();
+	child->open_requests = 1;
+	child->start_read();
+	child->start_stderr_read();
 	// The log holds the first line of the connection too.
-	s->log_write(line_log::text("in", first_line));
-	log_event(line_log::session_event(tp::new_session, id), s.get());
+	child->log_write(line_log::text("in", first_line));
+	log_event(line_log::session_event(tp::new_session, id), child.get());
 }
 
 void tgf_serve_state::handle_attach(tgf_session_relay& r,
@@ -635,30 +646,40 @@ void tgf_session_relay::close_after_flush() {
 }
 
 #ifndef _WIN32
-std::shared_ptr<tgf_child> tgf_serve_state::fork_session(
+diagnostics::result<std::shared_ptr<tgf_child>>
+tgf_serve_state::fork_session(
 	const std::string& id)
 {
+	diagnostics::result<std::shared_ptr<tgf_child>> res;
 	int p2c[2] = { -1, -1 };
 	int c2p[2] = { -1, -1 };
 	int e2p[2] = { -1, -1 };
-	if (::pipe(p2c) != 0) return nullptr;
+	if (::pipe(p2c) != 0) {
+		add_session_start_error(res.report(), static_cast<int_t>(errno));
+		return res;
+	}
 	if (::pipe(c2p) != 0) {
+		const int_t error_number = static_cast<int_t>(errno);
 		::close(p2c[0]);
 		::close(p2c[1]);
-		return nullptr;
+		add_session_start_error(res.report(), error_number);
+		return res;
 	}
 	if (::pipe(e2p) != 0) {
+		const int_t error_number = static_cast<int_t>(errno);
 		::close(p2c[0]);
 		::close(p2c[1]);
 		::close(c2p[0]);
 		::close(c2p[1]);
-		return nullptr;
+		add_session_start_error(res.report(), error_number);
+		return res;
 	}
 	// The parent holds one thread, so the fork inherits no second one.
 	std::cout.flush();
 	io->notify_fork(ba::io_context::fork_prepare);
 	pid_t pid = ::fork();
 	if (pid < 0) {
+		const int_t error_number = static_cast<int_t>(errno);
 		io->notify_fork(ba::io_context::fork_parent);
 		::close(p2c[0]);
 		::close(p2c[1]);
@@ -666,7 +687,8 @@ std::shared_ptr<tgf_child> tgf_serve_state::fork_session(
 		::close(c2p[1]);
 		::close(e2p[0]);
 		::close(e2p[1]);
-		return nullptr;
+		add_session_start_error(res.report(), error_number);
+		return res;
 	}
 	if (pid == 0) {
 		io->notify_fork(ba::io_context::fork_child);
@@ -702,26 +724,31 @@ std::shared_ptr<tgf_child> tgf_serve_state::fork_session(
 		::close(p2c[1]);
 		::close(c2p[0]);
 		::close(e2p[0]);
-		return nullptr;
+		add_session_start_error(res.report(), static_cast<int_t>(ec.value()));
+		return res;
 	}
 	s->from_child.assign(c2p[0], ec);
 	if (ec) {
 		::close(c2p[0]);
 		::close(e2p[0]);
-		return nullptr;
+		add_session_start_error(res.report(), static_cast<int_t>(ec.value()));
+		return res;
 	}
 	s->child_stderr.assign(e2p[0], ec);
 	if (ec) {
 		::close(e2p[0]);
-		return nullptr;
+		add_session_start_error(res.report(), static_cast<int_t>(ec.value()));
+		return res;
 	}
 	open_session_log(*s);
-	return s;
+	res.emplace(std::move(s));
+	return res;
 }
 
 #else // _WIN32
 
-std::shared_ptr<tgf_child> tgf_serve_state::fork_session(
+diagnostics::result<std::shared_ptr<tgf_child>>
+tgf_serve_state::fork_session(
 	const std::string& id)
 {
 	return start_child(id);
@@ -756,15 +783,25 @@ static tref serve_init_line(const tgf_repl_evaluator& re,
 // A Windows session is a second tgf process. Each pipe has an overlapped
 // server end for the relay and a plain client end that the child inherits
 // as one of its standard handles.
-std::shared_ptr<tgf_child> tgf_serve_state::start_child(
+diagnostics::result<std::shared_ptr<tgf_child>>
+tgf_serve_state::start_child(
 	const std::string& id)
 {
+	diagnostics::result<std::shared_ptr<tgf_child>> res;
 	struct pipe_pair { HANDLE parent = nullptr; HANDLE child = nullptr; };
 	pipe_pair in, out, err;
 	// Another process must neither guess the name nor open the pipe.
 	const user_only_security security;
-	const auto nonce = new_session_id();
-	if (!security.descriptor() || !nonce.has_value()) return nullptr;
+	auto nonce = new_session_id();
+	if (!security.descriptor()) {
+		add_session_start_error(res.report(),
+			static_cast<int_t>(::GetLastError()));
+		return res;
+	}
+	if (!nonce.has_value()) {
+		res.report().append(std::move(nonce).report());
+		return res;
+	}
 	const std::wstring base = L"\\\\.\\pipe\\tgf_"
 		+ win_widen(nonce.value()) + L"_";
 	auto make_pair = [&base, &security](const wchar_t* tag,
@@ -808,11 +845,18 @@ std::shared_ptr<tgf_child> tgf_serve_state::start_child(
 	if (!make_pair(L"in", true, in)
 			|| !make_pair(L"out", false, out)
 			|| !make_pair(L"err", false, err)) {
+		const int_t error_number = static_cast<int_t>(::GetLastError());
 		close_all();
-		return nullptr;
+		add_session_start_error(res.report(), error_number);
+		return res;
 	}
 	std::wstring exe = current_executable();
-	if (exe.empty()) { close_all(); return nullptr; }
+	if (exe.empty()) {
+		const int_t error_number = static_cast<int_t>(::GetLastError());
+		close_all();
+		add_session_start_error(res.report(), error_number);
+		return res;
+	}
 	std::wstring cmd = win_quote_arg(exe);
 	cmd += L" repl --json --session " + win_quote_arg(win_widen(id));
 	cmd += L" --init-stdin";
@@ -845,7 +889,12 @@ std::shared_ptr<tgf_child> tgf_serve_state::start_child(
 		have_attrs ? EXTENDED_STARTUPINFO_PRESENT : 0,
 		nullptr, nullptr, &si.StartupInfo, &pi);
 	if (attrs_initialized) ::DeleteProcThreadAttributeList(attrs);
-	if (!ok) { close_all(); return nullptr; }
+	if (!ok) {
+		const int_t error_number = static_cast<int_t>(::GetLastError());
+		close_all();
+		add_session_start_error(res.report(), error_number);
+		return res;
+	}
 	::CloseHandle(pi.hThread);
 	// The parent owns only the server ends; the child owns the client ends.
 	::CloseHandle(in.child); in.child = nullptr;
@@ -860,7 +909,8 @@ std::shared_ptr<tgf_child> tgf_serve_state::start_child(
 		::TerminateProcess(pi.hProcess, 1);
 		::CloseHandle(pi.hProcess);
 		s->process = nullptr;
-		return nullptr;
+		add_session_start_error(res.report(), static_cast<int_t>(ec.value()));
+		return res;
 	}
 	in.parent = nullptr;
 	s->from_child.assign(out.parent, ec);
@@ -869,7 +919,8 @@ std::shared_ptr<tgf_child> tgf_serve_state::start_child(
 		::TerminateProcess(pi.hProcess, 1);
 		::CloseHandle(pi.hProcess);
 		s->process = nullptr;
-		return nullptr;
+		add_session_start_error(res.report(), static_cast<int_t>(ec.value()));
+		return res;
 	}
 	out.parent = nullptr;
 	s->child_stderr.assign(err.parent, ec);
@@ -878,7 +929,8 @@ std::shared_ptr<tgf_child> tgf_serve_state::start_child(
 		::TerminateProcess(pi.hProcess, 1);
 		::CloseHandle(pi.hProcess);
 		s->process = nullptr;
-		return nullptr;
+		add_session_start_error(res.report(), static_cast<int_t>(ec.value()));
+		return res;
 	}
 	err.parent = nullptr;
 	open_session_log(*s);
@@ -888,7 +940,8 @@ std::shared_ptr<tgf_child> tgf_serve_state::start_child(
 		opt.max_line)).to_str();
 	s->log_write(line_log::text("in", init_text));
 	s->send_to_child(std::move(init_text) + "\n");
-	return s;
+	res.emplace(std::move(s));
+	return res;
 }
 
 #endif // _WIN32

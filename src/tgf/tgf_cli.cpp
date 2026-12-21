@@ -272,7 +272,7 @@ void tgf_repl_evaluator::bind_grammar_options() {
 	report.append(g().bind_options().report());
 }
 
-// A load resets only the owner grammar, so only its options lose a flag.
+// A load resets only the owner grammar, so the load rules keep each value.
 void tgf_repl_evaluator::write_argv_values() {
 	auto& opts = idni::options();
 	for (const auto& [name, v] : argv_values)
@@ -325,12 +325,19 @@ void tgf_repl_evaluator::reset_parse_options() {
 	opts.reset("parse");
 }
 
+void tgf_repl_evaluator::reset_load_options() {
+	auto& opts = idni::options();
+	report.append(opts.declare(grammar_option_set()).report());
+	// a load keeps the load rules, a new evaluator starts from the defaults
+	opts.reset("load");
+}
+
 tref tgf_repl_evaluator::parsed(parser_type::result& res) {
+	text_tree_.reset();
 	if (!res.good() || !res.found) {
 		report.append(std::move(res.report()));
 		return jt::build_object({});
 	}
-	auto f = res.get_forest();
 	using c_t = parser_type::char_type;
 	using t_t = parser_type::terminal_type;
 	trefs v;
@@ -421,6 +428,8 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 				ss << "TML rules:\n", g), ss << "\n";
 			return true;
 		};
+		// a parse of a bintree builds its forest on demand, so only here
+		auto f = res.get_forest();
 		f->extract_graphs(f->root(), cb_next_g);
 		v.push_back(jt::build_pair(tp::tml_rules,
 			jt::build_string(ss.str())));
@@ -431,11 +440,47 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 		v.push_back(jt::build_pair(tp::tml_facts,
 			jt::build_string(ss.str())));
 	}
-	if (opt.print_graphs) v.push_back(jt::build_pair(tp::tree,
-		format::ast_json::node_to_tree<tree>(
-			res.get_shaped_tree2(shaping()))));
+	if (opt.print_graphs) {
+		const tref t = res.get_shaped_tree2(shaping());
+		if (tree_as_text_) text_tree_ = tree::geth(t);
+		else v.push_back(jt::build_pair(tp::tree,
+			format::ast_json::node_to_tree<tree>(t)));
+	}
 	report.append(std::move(res.report()));
 	return jt::build_object(v);
+}
+
+// The order and the lines of render_data_tree on the AST JSON tree of
+// node_to_tree, which skips a null child.
+void tgf_repl_evaluator::render_parse_tree(std::ostream& os) const {
+	// a handle of a null tree is not empty
+	if (!text_tree_ || text_tree_->get() == nullptr) {
+		text_tree_.reset();
+		return;
+	}
+	os << "parsed graph:\n";
+	std::vector<std::pair<tref, size_t>> todo{ { text_tree_->get(), 1 } };
+	while (!todo.empty()) {
+		const auto [n, l] = todo.back();
+		todo.pop_back();
+		const auto& t = tree::get(n);
+		const auto& lit = t.value.first;
+		const auto& [from, to] = t.value.second;
+		const auto b = static_cast<long long>(from);
+		const auto e = static_cast<long long>(to);
+		if (lit.nt()) render_tree_line(os, TC, l, lit.to_std_string(),
+			static_cast<long long>(lit.n()), b, e);
+		else render_tree_line(os, TC, l,
+			terminal_label(to_std_string(lit.t())), std::nullopt, b, e);
+		if (!lit.nt()) continue;
+		const size_t first = todo.size();
+		for (tref c : t.children())
+			if (!tree::get(c).value.first.is_null())
+				todo.emplace_back(c, l + 1);
+		std::reverse(todo.begin() + static_cast<std::ptrdiff_t>(first),
+			todo.end());
+	}
+	text_tree_.reset();
 }
 
 tref tgf_repl_evaluator::parse(const char* input, size_t size) {
@@ -880,20 +925,62 @@ static std::string help_text(const tgf_repl_evaluator& re, size_t nt,
 	return os.str();
 }
 
-cmd_result tgf_repl_evaluator::run(const trv& s) {
-	using p = tgf_repl_parser;
-	const auto nt = s | tt::nonterminal;
+cmd_result tgf_repl_evaluator::run_command(size_t nt,
+	const std::function<tref()>& body)
+{
 	cmd_result res;
 	res.cmd = name_of(nt);
 	tref data = nullptr;
 	{
 		auto _ = report.open_if(
-			idni::options().get<bool>("measure") || nt == p::parse_cmd,
+			idni::options().get<bool>("measure")
+				|| nt == tgf_repl_parser::parse_cmd,
 			tgf_repl_parser_data::nts().get(nt),
 			idni::diagnostics::code::info_micros);
+		data = body();
+	}
+	if (data) res.data = jt::geth(data);
+	res.report = std::move(report);
+	report.clear();
+	if (res.report.has_error()) res.status = cmd_status::error;
+	return res;
+}
+
+tref tgf_repl_evaluator::parse_file_command(const std::string& filename) {
+	if (!paths_allowed()) return nullptr;
+	return parse(filename);
+}
+
+tref tgf_repl_evaluator::load_command(const std::string& filename) {
+	if (!loads_allowed() || !paths_allowed()) return nullptr;
+	return load_file_data(filename);
+}
+
+cmd_result tgf_repl_evaluator::run(size_t nt, std::string_view argument) {
+	using p = tgf_repl_parser;
+	return run_command(nt, [&]() -> tref {
+		switch (nt) {
+		case p::parse_cmd:
+			return parse(argument.data(), argument.size());
+		case p::parse_file_cmd:
+			return parse_file_command(std::string(argument));
+		case p::load_cmd:
+			return load_command(std::string(argument));
+		default:
+			report.error(diagnostics::code::invalid_argument,
+				parser_strings::messages::unknown_command);
+			return nullptr;
+		}
+	});
+}
+
+cmd_result tgf_repl_evaluator::run(const trv& s) {
+	using p = tgf_repl_parser;
+	const auto nt = s | tt::nonterminal;
+	cmd_result res = run_command(nt, [&]() -> tref {
+		tref data = nullptr;
 		switch (nt) {
 		case p::quit_cmd:
-			res.status = cmd_status::quit;
 			break;
 		case p::clear_cmd:
 			if (front) front->clear();
@@ -954,11 +1041,10 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			data = reload_data(tgf_filename);
 			break;
 		case p::load_cmd: {
-			if (!loads_allowed() || !paths_allowed()) break;
 			auto n = s | p::filename;
 			auto filename = unquote(n | tt::terminals, report);
 			if (report.has_error()) break;
-			data = load_file_data(filename);
+			data = load_command(filename);
 			break;
 		}
 		case p::start_cmd: {
@@ -1017,11 +1103,10 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 			break;
 		}
 		case p::parse_file_cmd: {
-			if (!paths_allowed()) break;
 			auto n = s | p::filename;
 			auto filename = unquote(n | tt::terminals, report);
 			if (report.has_error()) break;
-			data = parse(filename);
+			data = parse_file_command(filename);
 			break;
 		}
 		default:
@@ -1029,11 +1114,10 @@ cmd_result tgf_repl_evaluator::run(const trv& s) {
 				parser_strings::messages::unknown_command);
 			break;
 		}
-	}
-	if (data) res.data = jt::geth(data);
-	res.report = std::move(report);
-	report.clear();
-	if (res.report.has_error()) res.status = cmd_status::error;
+		return data;
+	});
+	if (nt == p::quit_cmd && res.status != cmd_status::error)
+		res.status = cmd_status::quit;
 	return res;
 }
 
@@ -1057,7 +1141,9 @@ void tgf_repl_evaluator::on_parsed(tgf_repl_parser::result& res) {
 }
 
 cmd_result tgf_repl_evaluator::run_statement(const trv& s) {
+	print_tree_as_text(true);
 	cmd_result r = run(s);
+	print_tree_as_text(false);
 	render_text(r, cout);
 	return r;
 }
@@ -1079,6 +1165,7 @@ tgf_repl_evaluator::tgf_repl_evaluator(std::string tgf_file, options opt)
 	: tgf_repl_evaluator_base(opt), tgf_filename(std::move(tgf_file))
 {
 	reset_parse_options();
+	reset_load_options();
 	load_file(tgf_filename);
 	bind_repl_options();
 }
@@ -1087,6 +1174,7 @@ tgf_repl_evaluator::tgf_repl_evaluator(options opt)
 	: tgf_repl_evaluator_base(opt)
 {
 	reset_parse_options();
+	reset_load_options();
 	owned_nts = make_unique<nonterminals_type>();
 	owned_g = make_unique<grammar_type>(*owned_nts);
 	owned_p = make_unique<parser_type>(*owned_g,
@@ -1119,6 +1207,7 @@ tgf_repl_evaluator::tgf_repl_evaluator(
 	  p_(&parser)
 {
 	reset_parse_options();
+	reset_load_options();
 	bind_grammar_options();
 	report.append(p().bind_options().report());
 	bind_repl_options();
@@ -1280,6 +1369,11 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 		if (re.has_fixed_grammar() || !lg.has_value())
 			rep.append(lg.report());
 		if (!lg.has_value()) return false;
+		// a load rule of the REPL or argv also acts on gen
+		std::vector<std::pair<std::string, option_value>> load_values;
+		for (const auto& o : grammar_option_set().options)
+			if (o.owner == "load") load_values.emplace_back(o.name,
+				idni::options().value(o.name));
 		options_repository own;
 		options_scope scope(own);
 		grammar<char, T> g = std::move(lg).value();
@@ -1287,6 +1381,8 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 			rep.warning(parser_strings::messages::empty_grammar);
 		rep.append(g.bind_options().report());
 		re.write_argv_values();
+		for (auto& [name, v] : load_values)
+			rep.append(own.set(name, std::move(v)).report());
 		rep.append(re.take_report());
 		if (!rep.has_error())
 			gr = generate_parser_cpp(re.filename(), g, tool.gen);
@@ -1679,9 +1775,11 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 		parse_result.cmd = tgf_repl_evaluator_base::name_of(
 			tgf_repl_parser::parse_cmd);
 		tref data = nullptr;
+		re.print_tree_as_text(!json);
 		if (infile == "-") data = re.parse(cin);
 		else if (infile.size()) data = re.parse(infile);
 		else data = re.parse(inexp.c_str(), inexp.size());
+		re.print_tree_as_text(false);
 		parse_result.data = jt::geth(data);
 		if (json) {
 			if (opts.get<bool>("grammar")) {
@@ -1740,8 +1838,15 @@ static int run_tool(int argc, char** argv, const args_config& cfg,
 	parsed_args args = std::move(*read);
 
 	re.set_argv_values(args.values);
+	// A load option of argv applies only to a load after argv. The new
+	// load makes the whole report again and reports its cycles itself.
+	if (grammar_input && idni::options().get<bool>("unproductive-error")) {
+		(void) re.take_report();
+		if (!re.load_file(tool.grammar_file))
+			return re.flush_report(), 1;
+	}
 	// argv sets the variant, and the variant decides the cycles
-	re.report_negation_cycles();
+	else re.report_negation_cycles();
 	if (grammar_input && !args.inputs.empty())
 		args.inputs.erase(args.inputs.begin());
 	// A server keeps the bytes it loaded, so a session and a reload see

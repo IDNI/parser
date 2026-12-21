@@ -448,6 +448,15 @@ The hook runs once per write. It does not run on a failed write.
 
 ## options() and options_scope
 
+The grammar load reads `unproductive-error` from the current repository.
+The option belongs to `grammar_option_set()`, with the owner `load`, and defaults to `false`.
+With `true`, an unproductive nonterminal gives an `invalid_argument` error, and the load fails.
+With `false`, it gives a warning.
+Set the option before the load. It has no grammar directive.
+`derive-char-classes` also has the owner `load`, because no grammar directive sets it.
+A `reset("grammar")` does not change an option of the owner `load`, so its value holds over each load.
+See [tgf](tgf.md) for a call and command line examples.
+
 ```
 options_repository& options();
 

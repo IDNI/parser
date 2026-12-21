@@ -225,6 +225,25 @@ TEST_CASE("a node that two alternatives share keeps its tree") {
 	}
 }
 
+TEST_CASE("the tree count is 1 for a parse with no __AMB__ node") {
+	nonterminals<char> nts;
+	auto g = load(nts, listed_list);
+	parser<char> p(g);
+	struct row { std::string in; size_t trees; bool ambiguous; };
+	for (const row& x : { row{ "abc", 1, false }, row{ "abc;", 2, true },
+		row{ "abc;abc;", 4, true }, row{ ";;", 1, false } })
+	{
+		INFO(x.in);
+		auto r = p.parse(x.in.data(), x.in.size());
+		REQUIRE(r.found);
+		CHECK(r.count_trees() == x.trees);
+		CHECK(r.is_ambiguous() == x.ambiguous);
+		CHECK(r.ambiguous_nodes().empty() == !x.ambiguous);
+		// the count of the rebuilt forest gives the same number
+		CHECK(r.get_forest()->count_trees() == x.trees);
+	}
+}
+
 TEST_CASE("a cycle cut keeps the tree of each open path") {
 	nonterminals<char> nts;
 	// b below a is cut on the path start > a > b, and a below b on the

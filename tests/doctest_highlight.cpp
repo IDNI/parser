@@ -547,6 +547,27 @@ TEST_CASE("treemr pattern without captures types the whole match root span") {
 	CHECK(tokens[0].type == "operator");
 }
 
+TEST_CASE("a treemr pattern types each terminal of a repetition") {
+	// the '.' children of one group are siblings, so one root holds both
+	syntax_highlighting hl(
+		"@use char class alpha.\n"
+		"@highlight delimiter : group > ('.').\n"
+		"start => group.\n"
+		"group => (word '.')* word.\n"
+		"word => alpha+.\n");
+	REQUIRE(hl.good());
+
+	string input = "a.b.c";
+	auto tokens = decode(hl.get_tokens(input), input);
+	REQUIRE(tokens.size() == 2);
+	CHECK(tokens[0].text == ".");
+	CHECK(tokens[0].col == 1u);
+	CHECK(tokens[0].type == "delimiter");
+	CHECK(tokens[1].text == ".");
+	CHECK(tokens[1].col == 3u);
+	CHECK(tokens[1].type == "delimiter");
+}
+
 TEST_CASE("a bad treemr pattern is diagnosed and other entries still work") {
 	syntax_highlighting hl(
 		"@use char class alpha.\n"
