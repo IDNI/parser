@@ -886,6 +886,11 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	set(_amb "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_amb.tgf")
 	set(_alts "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_alts.tgf")
 	set(_api "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_api.tgf")
+	set(_derived "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_derived.tgf")
+	set(_derived_path
+		"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_derived_path.tgf")
+	set(_derived_trim
+		"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_derived_trim.tgf")
 	# a comma separates the options, because a semicolon splits the list
 	set(_ast_runs
 		"ast_forms_parser|${_forms}|--builders"
@@ -899,7 +904,10 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 		"ast_mutual_parser|${_mutual}|"
 		"ast_amb_parser|${_amb}|"
 		"ast_alts_parser|${_alts}|"
-		"ast_api_parser|${_api}|")
+		"ast_api_parser|${_api}|"
+		"ast_derived_parser|${_derived}|"
+		"ast_derived_path_parser|${_derived_path}|"
+		"ast_derived_trim_parser|${_derived_trim}|")
 	set(_gen_srcs "")
 	foreach(_run IN LISTS _ast_runs)
 		string(REPLACE "|" ";" _parts "${_run}")

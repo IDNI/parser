@@ -6,16 +6,15 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <map>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 #include "parser.h"
+#include "shaping_projection.h"
 #include "grammar_inspector.h"
 #include "generator_names.h"
 
@@ -27,36 +26,11 @@ struct ast_writer {
 	using alternative = rule_alternative<C, T>;
 	using form        = typename element::form;
 	using pnode       = typename parser<C, T>::pnode;
-	static constexpr size_t many = std::numeric_limits<size_t>::max();
+	using projection  = shaping_projection<C, T>;
+	using item        = typename projection::item;
+	using kind        = typename item::kind;
+	using range       = typename projection::range;
 
-	/// One part of the children of a rule node after the shaping
-	struct item {
-		enum class kind {
-			field, term, gap, seq, opt, rep, alt, lost, cond };
-		kind k = kind::seq;
-		/// field, gap, lost and cond: the nonterminal of the node
-		size_t id = 0;
-		/// field: the rule whose view reads the node, after a path inline
-		size_t view = 0;
-		/// field: a class node, read as its text
-		bool text = false;
-		/// gap: the removed subtree holds only space, tab, CR or LF
-		bool blank = false;
-		/// term: false when the shaping trims the terminal
-		bool kept = true;
-		/// term: the code points, none for an unknown character
-		std::vector<size_t> codes = {};
-		std::string chars = {};
-		/// rep: the least count
-		uint8_t min = 0;
-		/// lost: an inline of a rule inside its own inline. seq and alt:
-		/// the inlined rule of this expansion, else 0.
-		bool loop = false;
-		size_t inl = 0;
-		std::vector<item> sub = {};
-	};
-	using kind = typename item::kind;
-	struct range { size_t lo = 0, hi = 0; };
 	/// A node kind and the rule of its view
 	struct part {
 		size_t id, view;
@@ -110,7 +84,7 @@ struct ast_writer {
 	const std::map<size_t, api_override>& api_;
 	/// The quote of each string rule and of its body
 	std::map<size_t, T> quote_ = {};
-	std::map<size_t, bool> blank_ = {}, chars_ = {};
+	std::map<size_t, bool> chars_ = {};
 	std::set<size_t> strings_ = {}, bodies_ = {};
 	/// The body of each string rule, 0 for a body with no node
 	std::map<size_t, size_t> body_ = {};
@@ -120,34 +94,31 @@ struct ast_writer {
 	std::map<size_t, size_t> proj_ = {};
 	std::map<size_t, std::string> types_ = {};
 	std::map<size_t, view_plan> plans_ = {};
-	/// false while a path inline is checked: the runtime matches a path
-	/// before it inlines the paths below
-	bool paths_ = true;
 	/// The guards of the statements of the grammar
 	std::set<std::string> guards_ = {};
-	/// While a layout of one guard is planned: that guard. A guarded
-	/// alternative of another guard is off then.
-	const std::string* guard_ = nullptr;
+	projection shape_;
+	/// While a layout of one guard set is planned: that set, else null
+	const typename projection::guard_set* on_ = nullptr;
 
 	ast_writer(const grammar<C, T>& g_, const char_class_fns<T>& cc_,
 		const nonterminals<C, T>& names, const std::vector<std::string>&
 		enum_names_, const std::string& parser_, const std::string& ns_)
 		: g(g_), cc(cc_), enum_names(enum_names_), parser(parser_),
 		  ns(ns_), descs(*g_.descriptions()), sh(g_.opt().shaping),
-		  names_(names), api_(g_.opt().api)
+		  names_(names), api_(g_.opt().api), shape_(g_, cc_, descs, sh)
 	{
-		fixed_point(blank_, [this](size_t id) { return blank_rule(id); });
 		for (const auto& [id, d] : descs)
 			for (const auto& a : d.alts)
 				if (!a.guard.empty()) guards_.insert(a.guard);
-		fixed_point(chars_, [this](size_t id) { return chars_rule(id); });
+		shape_.fixed_point(chars_,
+			[this](size_t id) { return chars_rule(id); });
 		for (const auto& [id, d] : descs) {
 			size_t b = 0;
 			bool inlined = false;
 			if (!string_shape(id, b, inlined)) continue;
 			// a path at the rule keeps the text only when it ends at the
 			// body. A path of some trees leaves only complete rule nodes.
-			const auto end = path_end(id);
+			const auto end = shape_.path_end(id, on_);
 			if (!body_kept(id, b, inlined)
 				|| (end && *end != id && (!b || *end != b)))
 			{
@@ -163,48 +134,14 @@ struct ast_writer {
 
 	// ---- facts of a rule ----
 
-	// a rule of the text stays a rule, also when the load derives a class
-	bool is_class(size_t id) const {
-		return cc.is_fn(id) && !descs.contains(id);
-	}
-	bool trims(size_t parent, size_t child) const {
-		return trimmable_child<C, T>(pnode(g.nt(parent), { 0, 0 }),
-			pnode(g.nt(child), { 0, 0 }), sh);
-	}
-	/// The trim step keeps the terminals of the node @p owner
-	bool pre_keeps(size_t owner) const {
-		return !sh.to_trim_children.contains(owner)
-			&& !sh.to_trim_children_terminals.contains(owner);
-	}
-	/// The terminal trim keeps the terminals of the node @p up. It runs
-	/// after the inline step, so @p up is the node that holds them then.
-	bool post_keeps(size_t up) const {
-		return !(sh.trim_terminals && !sh.dont_trim_terminals_of.contains(up))
-			&& !sh.to_trim_children_terminals.contains(up);
-	}
 	bool keeps_terminals(size_t rule) const {
-		return pre_keeps(rule) && post_keeps(rule);
-	}
-	/// A path inline can replace the node @p id with a node below it, and
-	/// so drop the text around that node
-	bool path_can_match(size_t id) {
-		const bool old = paths_;
-		paths_ = false;
-		bool r = false;
-		for (const auto& p : sh.to_inline)
-			if (p.size() > 1 && p.front() == id && matches(p) != match::never)
-			{
-				r = true;
-				break;
-			}
-		paths_ = old;
-		return r;
+		return shape_.pre_keeps(rule) && shape_.post_keeps(rule);
 	}
 	/// True when the shaping keeps each terminal below the node @p id,
 	/// which the node @p up holds after the inline step
 	bool keeps_text(size_t id, size_t up, std::set<size_t>& seen) {
-		if (!pre_keeps(id) || !post_keeps(up)) return false;
-		if (cc.is_fn(id) || !descs.contains(id)) return true;
+		if (!shape_.pre_keeps(id) || !shape_.post_keeps(up)) return false;
+		if (shape_.is_class(id) || !descs.contains(id)) return true;
 		if (!seen.insert(id).second) return true;
 		for (const auto& a : descs.at(id).alts)
 			if (!keeps_text(id, a.elements, up, seen)) return false;
@@ -217,11 +154,11 @@ struct ast_writer {
 		case form::symbol: {
 			if (!e.sym.nt()) break;
 			const size_t c = e.sym.n();
-			if (trims(id, c)) return false;
+			if (shape_.trims(id, c)) return false;
 			const bool inl = node_to_inline<C, T>(pnode(g.nt(c), { 0, 0 }),
 				sh);
 			// the node inline runs before the path inline
-			if (!inl && path_can_match(c)) return false;
+			if (!inl && shape_.path_can_match(c, on_)) return false;
 			if (!keeps_text(c, inl ? up : c, seen)) return false;
 			break;
 		}
@@ -239,96 +176,9 @@ struct ast_writer {
 		std::set<size_t> seen;
 		if (!b) return keeps_text(rule,
 			{ descs.at(rule).alts[0].elements[1] }, rule, seen);
-		return !trims(rule, b) && (inlined || !path_can_match(b))
+		return !shape_.trims(rule, b)
+			&& (inlined || !shape_.path_can_match(b, on_))
 			&& keeps_text(b, inlined ? rule : b, seen);
-	}
-	static size_t code_of(T c) {
-		if constexpr (std::is_same_v<T, char>)
-			return static_cast<unsigned char>(c);
-		else return static_cast<size_t>(c);
-	}
-	enum class match { never, some, each };
-	/// The trees of the start of @p path where the path matches
-	match matches(const std::vector<size_t>& path) {
-		// the node inline runs before the path inline, but it keeps the root
-		if (path[0] != g.get_start().n()
-			&& node_to_inline<C, T>(pnode(g.nt(path[0]), { 0, 0 }), sh))
-			return match::never;
-		match r = match::each;
-		for (size_t i = 1; i != path.size(); ++i) {
-			const size_t up = path[i - 1];
-			// the node of a class holds a terminal only
-			if (cc.is_fn(up)) return match::never;
-			if (!descs.contains(up)) {
-				r = match::some;
-				continue;
-			}
-			const range c = count_loops(project(up), up, path[i]);
-			if (c.hi == 0) return match::never;
-			if (c.lo == 0) r = match::some;
-		}
-		return r;
-	}
-	/// The node that the path inlines put in the place of a node @p id:
-	/// @p id, the end of the first path that can match when it matches in
-	/// each tree, or nullopt when that path matches only in some trees.
-	std::optional<size_t> path_end(size_t id) {
-		const bool old = paths_;
-		paths_ = false;
-		std::optional<size_t> r = id;
-		for (std::set<size_t> seen; r && seen.insert(*r).second;) {
-			std::optional<size_t> next;
-			for (const auto& p : sh.to_inline) {
-				if (p.size() < 2 || p.front() != *r) continue;
-				const match m = matches(p);
-				if (m == match::never) continue;
-				if (m == match::some) r = std::nullopt;
-				else next = p.back();
-				break;
-			}
-			if (!r || !next) break;
-			r = next;
-		}
-		paths_ = old;
-		return r;
-	}
-	/// The greatest fixed point: a cycle keeps the property
-	template <typename F>
-	void fixed_point(std::map<size_t, bool>& m, F test) {
-		for (const auto& [id, d] : descs) m[id] = true;
-		for (bool changed = true; changed;) {
-			changed = false;
-			for (auto& [id, v] : m)
-				if (v && !test(id)) v = false, changed = true;
-		}
-	}
-	bool blank_rule(size_t id) const {
-		for (const auto& a : descs.at(id).alts)
-			if (a.conjunction || !blank(a.elements)) return false;
-		return true;
-	}
-	bool blank(const std::vector<element>& es) const {
-		for (const auto& e : es) switch (e.f) {
-		case form::terminal:
-			for (const auto& l : e.text) {
-				if (l.nt()) return false;
-				if (l.is_null()) continue;
-				const T c = l.t();
-				if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
-					return false;
-			}
-			break;
-		case form::symbol:
-			if (e.sym.nt() && !(blank_.contains(e.sym.n())
-				&& blank_.at(e.sym.n()))) return false;
-			break;
-		case form::group: case form::optional: case form::repeat:
-			for (const auto& a : e.alts)
-				if (a.conjunction || !blank(a.elements)) return false;
-			break;
-		case form::lookahead: case form::negation: break;
-		}
-		return true;
 	}
 	/// A class, or a rule of character text only
 	bool is_chars(size_t id) const {
@@ -397,180 +247,6 @@ struct ast_writer {
 		return true;
 	}
 
-	// ---- the projection of the shaping ----
-
-	item project(size_t rule) {
-		// the node of a derived class holds one terminal
-		if (cc.is_fn(rule)) return { .k = kind::seq,
-			.sub = { { .k = kind::term } } };
-		std::vector<size_t> stack{ rule };
-		return alts(rule, descs.at(rule).alts, stack);
-	}
-	bool on(const alternative& a) const {
-		return !guard_ || a.guard.empty() || a.guard == *guard_;
-	}
-	item alts(size_t rule, const std::vector<alternative>& as,
-		std::vector<size_t>& stack)
-	{
-		std::vector<const alternative*> xs;
-		for (const auto& x : as) if (on(x)) xs.push_back(&x);
-		if (xs.size() == 1) return seq(rule, xs[0]->elements, stack);
-		item a{ .k = kind::alt };
-		for (const alternative* x : xs)
-			a.sub.push_back(seq(rule, x->elements, stack));
-		return a;
-	}
-	item seq(size_t rule, const std::vector<element>& es,
-		std::vector<size_t>& stack)
-	{
-		item s{ .k = kind::seq };
-		for (const auto& e : es) add(rule, e, s, stack);
-		return s;
-	}
-	void add(size_t rule, const element& e, item& s,
-		std::vector<size_t>& stack)
-	{
-		switch (e.f) {
-		case form::lookahead: case form::negation: return;
-		case form::terminal: {
-			item t{ .k = kind::term,
-				.kept = pre_keeps(rule) && post_keeps(stack.front()) };
-			for (const auto& l : e.text)
-				if (!l.nt() && !l.is_null()) {
-					t.codes.push_back(code_of(l.t()));
-					t.chars += to_std_string(l.t());
-				}
-			if (!t.codes.empty()) s.sub.push_back(std::move(t));
-			return;
-		}
-		case form::symbol: {
-			if (!e.sym.nt()) return;
-			const size_t id = e.sym.n();
-			if (trims(rule, id)) {
-				s.sub.push_back({ .k = kind::gap, .id = id,
-					.blank = blank_.contains(id) && blank_.at(id) });
-				return;
-			}
-			if (node_to_inline<C, T>(pnode(g.nt(id), { 0, 0 }), sh)) {
-				if (cc.is_fn(id)) {
-					s.sub.push_back({ .k = kind::term,
-						.kept = pre_keeps(id) && post_keeps(stack.front()) });
-					return;
-				}
-				if (!descs.contains(id)
-					|| std::ranges::find(stack, id) != stack.end())
-				{
-					s.sub.push_back({ .k = kind::lost, .id = id,
-						.loop = descs.contains(id) });
-					return;
-				}
-				stack.push_back(id);
-				item x = alts(id, descs.at(id).alts, stack);
-				x.inl = id;
-				s.sub.push_back(std::move(x));
-				stack.pop_back();
-				return;
-			}
-			const auto end = paths_ ? path_end(id) : std::optional(id);
-			if (!end) {
-				s.sub.push_back({ .k = kind::cond, .id = id });
-				return;
-			}
-			s.sub.push_back({ .k = kind::field, .id = *end, .view = id,
-				.text = is_class(*end) });
-			return;
-		}
-		case form::group:
-			if (e.alts.size() == 1 && !e.alts[0].conjunction) {
-				for (const auto& x : e.alts[0].elements)
-					add(rule, x, s, stack);
-				return;
-			}
-			s.sub.push_back(alts(rule, e.alts, stack));
-			return;
-		case form::optional:
-			s.sub.push_back({ .k = kind::opt,
-				.sub = { alts(rule, e.alts, stack) } });
-			return;
-		case form::repeat:
-			s.sub.push_back({ .k = kind::rep, .min = e.min,
-				.sub = { alts(rule, e.alts, stack) } });
-			return;
-		}
-	}
-
-	// ---- counts ----
-
-	static size_t plus(size_t a, size_t b) {
-		return a == many || b == many || a > many - b ? many : a + b;
-	}
-	/// @p loops: the count of each rule whose inline repeats inside itself
-	static range count(const item& x, size_t id,
-		const std::map<size_t, range>* loops = nullptr)
-	{
-		switch (x.k) {
-		case kind::field:
-			return x.id == id ? range{ 1, 1 } : range{ 0, 0 };
-		case kind::lost: {
-			if (!loops || !x.loop) return {};
-			const auto it = loops->find(x.id);
-			return it == loops->end() ? range{} : it->second;
-		}
-		case kind::term: case kind::gap: case kind::cond: return {};
-		case kind::seq: {
-			range r;
-			for (const auto& s : x.sub) {
-				const range c = count(s, id, loops);
-				r = { plus(r.lo, c.lo), plus(r.hi, c.hi) };
-			}
-			return r;
-		}
-		case kind::opt: return { 0, count(x.sub[0], id, loops).hi };
-		case kind::rep: {
-			const range c = count(x.sub[0], id, loops);
-			return { x.min ? c.lo : 0, c.hi ? many : 0 };
-		}
-		case kind::alt: {
-			range r{ many, 0 };
-			for (const auto& s : x.sub) {
-				const range c = count(s, id, loops);
-				r = { std::min(r.lo, c.lo), std::max(r.hi, c.hi) };
-			}
-			return r;
-		}
-		}
-		return {};
-	}
-	/// The count of @p id in @p top, the projection of @p rule. The runtime
-	/// lifts each inner node of an inline that repeats inside itself, so
-	/// such an inline counts as its expansion, by a least fixed point.
-	static range count_loops(const item& top, size_t rule, size_t id) {
-		std::map<size_t, range> loops;
-		std::map<size_t, const item*> at{ { rule, &top } };
-		auto walk = [&](const auto& self, const item& x) -> void {
-			if (x.k == kind::lost && x.loop)
-				loops.emplace(x.id, range{ many, 0 });
-			if (x.inl) at.emplace(x.inl, &x);
-			for (const auto& s : x.sub) self(self, s);
-		};
-		walk(walk, top);
-		if (loops.empty()) return count(top, id);
-		for (size_t round = 0; round != 128; ++round) {
-			bool changed = false;
-			for (auto& [r, v] : loops) {
-				const auto e = at.find(r);
-				range c = e == at.end() ? range{}
-					: count(*e->second, id, &loops);
-				// round 0 gives each loop a value. An upper count that still
-				// grows takes the safe bound many, and matches() reads only
-				// whether a count is zero.
-				if (round > 0 && c.hi > v.hi) c.hi = many;
-				if (c.lo != v.lo || c.hi != v.hi) v = c, changed = true;
-			}
-			if (!changed) return count(top, id, &loops);
-		}
-		return { 0, many };
-	}
 	static size_t places(const item& x, size_t id) {
 		size_t n = x.k == kind::field && x.id == id;
 		for (const auto& s : x.sub) n += places(s, id);
@@ -661,7 +337,7 @@ struct ast_writer {
 		if (s->size() != 3 || b->size() != 1 || !is_view_field((*b)[0])
 			|| !descs.contains((*b)[0].id)) return false;
 		const size_t via = (*b)[0].id;
-		const auto vs = data(project(via));
+		const auto vs = data(shape_.project(via, on_));
 		if (!vs) return false;
 		if (auto i = separated(*vs)) return p.via = via, found(*i);
 		return false;
@@ -669,7 +345,7 @@ struct ast_writer {
 	/// An item with two required fields, and a key with a string shape
 	bool map_shape(view_plan& p) {
 		if (!descs.contains(p.item_part.id)) return false;
-		const auto s = data(project(p.item_part.id));
+		const auto s = data(shape_.project(p.item_part.id, on_));
 		if (!s) return false;
 		std::vector<part> f;
 		for (const auto& x : *s) {
@@ -873,23 +549,22 @@ struct ast_writer {
 		using idni::parser_strings::messages;
 		view_plan p = plan_all(rule, rep);
 		if (guards_.empty() || !descs.contains(rule)
-			|| broken(project(rule))) return p;
-		// the empty guard is no guard of an alternative
-		static const std::string none;
-		std::vector<const std::string*> sets{ &none };
-		for (const std::string& g : guards_) sets.push_back(&g);
-		for (const std::string* g : sets) {
-			guard_ = g;
+			|| broken(shape_.project(rule, on_))) return p;
+		// the empty set enables only the alternatives with no guard
+		std::vector<std::set<std::string>> sets{ {} };
+		for (const std::string& g : guards_) sets.push_back({ g });
+		for (const auto& gs : sets) {
+			on_ = &gs;
 			idni::diagnostics::report scratch;
-			const bool same = impossible(project(rule))
+			const bool same = impossible(shape_.project(rule, on_))
 				|| covered(plan_all(rule, scratch), p);
-			guard_ = nullptr;
+			on_ = nullptr;
 			if (same) continue;
-			if (g->empty()) rep.warning(messages::ast_guard_layouts, {
+			if (gs.empty()) rep.warning(messages::ast_guard_layouts, {
 				{ label::rule, enum_names[rule] } });
 			else rep.warning(messages::ast_guard_layouts, {
 				{ label::rule, enum_names[rule] },
-				{ label::name, *g } });
+				{ label::name, *gs.begin() } });
 			return {};
 		}
 		return p;
@@ -898,7 +573,7 @@ struct ast_writer {
 		using idni::parser_strings::label;
 		using idni::parser_strings::messages;
 		view_plan p;
-		const item top = project(rule);
+		const item top = shape_.project(rule, on_);
 		if (const item* l = broken(top)) {
 			rep.warning(l->k == kind::cond ? messages::ast_conditional_path
 				: messages::ast_lost_inline, {
@@ -920,7 +595,7 @@ struct ast_writer {
 		fields(top, fs);
 		for (const auto& [id, views] : fs) {
 			if (done.contains(id)) continue;
-			const range r = count(top, id);
+			const range r = projection::count(top, id);
 			const part f{ id, *views.begin() };
 			// an accessor of an alternative reads each field of it
 			if (alt && (views.size() > 1
@@ -1001,10 +676,10 @@ struct ast_writer {
 		fields(top, fs);
 		for (const auto& [id, views] : fs)
 			if (id != rule && views.size() == 1 && *views.begin() == id
-				&& descs.contains(id) && !is_class(id)
-				&& places(top, id) == 1 && count(top, id).hi == 1)
+				&& descs.contains(id) && !shape_.is_class(id)
+				&& places(top, id) == 1 && projection::count(top, id).hi == 1)
 			{
-				const item sub = project(id);
+				const item sub = shape_.project(id, on_);
 				if (!broken(sub)) f(sub, id);
 			}
 	}
@@ -1053,7 +728,7 @@ struct ast_writer {
 				r = part{ id, v };
 			}
 		if (!r) return r;
-		const range c = count(it, r->id);
+		const range c = projection::count(it, r->id);
 		if (places(it, r->id) != 1 || c.lo != 1 || c.hi != 1)
 			return std::nullopt;
 		return r;
@@ -1093,11 +768,12 @@ struct ast_writer {
 		}
 		if (o.shape == "number") {
 			std::set<size_t> seen;
-			if (k != id || path_can_match(id) || !keeps_text(id, id, seen))
+			if (k != id || shape_.path_can_match(id, on_)
+				|| !keeps_text(id, id, seen))
 				return fault(messages::api_text_removed, o.shape);
 			return p;
 		}
-		const item top = project(k);
+		const item top = shape_.project(k, on_);
 		if (broken(top)) return fault(messages::api_shape_mismatch, o.shape);
 		if (o.shape == "list") {
 			const std::string e = opt("element");
@@ -1113,7 +789,8 @@ struct ast_writer {
 		const std::string kn = opt("key"), vn = opt("value");
 		auto holds = [&](const std::string& n) {
 			return [&, n](const part& q) {
-				return descs.contains(q.id) && mentions(project(q.id), n); };
+				return descs.contains(q.id)
+					&& mentions(shape_.project(q.id, on_), n); };
 		};
 		const auto with_key = sites(k, top, holds(kn));
 		if (with_key.empty()) return fault(messages::api_no_field, "key");
@@ -1121,7 +798,7 @@ struct ast_writer {
 		for (const site& x : with_key) if (holds(vn)(x.q)) s.push_back(x);
 		if (s.empty()) return fault(messages::api_no_field, "value");
 		if (s.size() > 1) return fault(messages::api_not_unique, "key");
-		const item it = project(s[0].q.id);
+		const item it = shape_.project(s[0].q.id, on_);
 		const auto key = single(it, kn), value = single(it, vn);
 		if (!key) return fault(messages::api_bad_role, "key");
 		if (!value || kn == vn) return fault(messages::api_bad_role, "value");
@@ -1175,13 +852,13 @@ struct ast_writer {
 		return n;
 	}
 	std::string type(size_t view) const {
-		if (is_class(view)) return "std::string";
+		if (shape_.is_class(view)) return "std::string";
 		auto it = types_.find(view);
 		return it == types_.end() ? "node_view" : it->second;
 	}
 	/// The read of the child @p c of the part @p f
 	std::string read(const part& f, const std::string& c) const {
-		if (is_class(f.id)) return "support_::terminals(" + c + ")";
+		if (shape_.is_class(f.view)) return "support_::terminals(" + c + ")";
 		return "support_::access::make<" + type(f.view) + ">(" + c + ")";
 	}
 	/// The body of `text()` of the view of @p id on a node @p k, or empty
@@ -1449,7 +1126,7 @@ struct ast_writer {
 		generator_names names;
 		names.reset(reserved());
 		for (const auto& [id, d] : descs) {
-			proj_[id] = path_end(id).value_or(id);
+			proj_[id] = shape_.path_end(id, on_).value_or(id);
 			if (!excluded(id)) types_[id] = take(names, word(id) + "_view");
 		}
 		std::map<size_t, view_plan> chosen;
@@ -1467,7 +1144,7 @@ struct ast_writer {
 				// a view on the node of a path end reads that node, so the
 				// literal forms of the rule are gone
 				if (proj_[id] != id) {
-					const item top = project(id);
+					const item top = shape_.project(id, on_);
 					view_plan raw;
 					if (!broken(top)) literals(id, top, raw, rep, true);
 				}
