@@ -30,6 +30,8 @@ Encoder takes a vector of terminals and returns a string with char type of the i
 
 This library currently provides decoder and encoder for conversions between UTF-8 in `char` and Unicode in `char32_t`.
 
+`recoders.h` declares both functions, and the library compiles them. A header-only build (`TAU_PARSER_BUILD_HEADER_ONLY`) gets their inline definitions from `recoders.impl.h`.
+
 ## utf8_to_u32_conv
 
 Decoder for UTF-8 in `char` into Unicode in `char32_t`.

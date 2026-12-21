@@ -29,9 +29,16 @@ PARSER_CXX_STANDARD=17
 #                               dependency id
 #   cmake/tau-manifest.cmake    the manifest writer, provenance (runs after
 #   cmake/tau-store.cmake       install); the store writer likewise
+#   CCACHE_DIR, CCACHE_LOGFILE  inside the tree (CI keeps them in the checkout),
+#                               they change with each compile, so a later
+#                               resolve would get another id
 _dep_parser_tree_hash() {
-	local src="$1" value digest
+	local src="$1" value digest path
 	local exclude='^\./(scripts/devrc|scripts/dep-build|scripts/dep-.*\.sh|scripts/dep/.*|cmake/tau-manifest\.cmake|cmake/tau-store\.cmake)$'
+	local cache_prune=()
+	while IFS= read -r path; do
+		cache_prune+=(-o -path "$path")
+	done < <(_dep_parser_cache_paths "$src")
 	if command -v sha256sum > /dev/null 2>&1; then
 		digest="sha256sum"
 	elif command -v shasum > /dev/null 2>&1; then
@@ -45,7 +52,8 @@ _dep_parser_tree_hash() {
 	value="$(cd "$src" && find . \
 		\( -name .git -o -name .local -o -name .claude -o -name node_modules \
 			-o -name __pycache__ -o -name tau-lang -o -name build -o -name 'build-*' \
-			-o -name doctest.h -o -name version_license.h -o -name '.*_history' \) -prune -o \
+			-o -name doctest.h -o -name version_license.h -o -name '.*_history' \
+			${cache_prune[@]+"${cache_prune[@]}"} \) -prune -o \
 		-type f -print0 \
 		| tr '\0' '\n' | grep -vE "$exclude" | LC_ALL=C sort \
 		| tr '\n' '\0' | xargs -0 -n 100 $digest | dep_sha256_stdin)"
@@ -126,13 +134,25 @@ _dep_parser_producer() {
 	staging="$(dirname "$staging_prefix")"
 	work="${staging}/work"
 	build="${work}/build"
-	# The staging work tree is random per build, so it cannot enter the identity.
+	# The staging work tree depends on the store folder, so it cannot enter the
+	# identity.
 	# The real paths go into the compiler flags; the identity records the fixed
 	# placeholder each role maps to. cl and clang-cl have no flag-encoded path
 	# map, so they rely on the install-time rewrite below instead.
 	prefix_map=""
 	if ! dep_compiler_takes_msvc_options "$DEP_PARSER_CXX"; then
-		prefix_map="-ffile-prefix-map=${build}=parser-build -ffile-prefix-map=${work}=parser-src -ffile-prefix-map=${PARSER_SOURCE}=parser-src -ffile-prefix-map=${staging_prefix}=staging -ffile-prefix-map=${staging}=staging"
+		# CMAKE_CXX_FLAGS is a command line: a path with a space needs quotes.
+		prefix_map="\"-ffile-prefix-map=${build}=parser-build\" \"-ffile-prefix-map=${work}=parser-src\" \"-ffile-prefix-map=${PARSER_SOURCE}=parser-src\" \"-ffile-prefix-map=${staging_prefix}=staging\" \"-ffile-prefix-map=${staging}=staging\""
+	fi
+	# The staging folder name holds the id. Relative to it, the compile commands
+	# of each id are equal, so the compiler cache hits after a new commit. The
+	# SDK gets no base: it changes the __FILE__ strings of the Boost headers.
+	local ccache_base=""
+	if [ "$PARSER_PACKAGE" = "tgf" ]; then
+		ccache_base="$staging"
+		if command -v cygpath > /dev/null 2>&1; then
+			ccache_base="$(cygpath -m "$staging")"
+		fi
 	fi
 	rm -rf "$work"
 	mkdir -p "$work"
@@ -155,7 +175,7 @@ _dep_parser_producer() {
 		component=""
 	fi
 	# A producer passes a shared set of variables, and a project reads only some.
-	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS \
+	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS CCACHE_BASEDIR="$ccache_base" \
 		"$DEP_PARSER_CMAKE" -S "$PARSER_SOURCE" -B "$build" \
 		"$(dep_cmake_no_unused_cli "$DEP_PARSER_CMAKE")" \
 		"${_DEP_PARSER_CONFIGURE_ARGS[@]}" \
@@ -170,7 +190,7 @@ _dep_parser_producer() {
 		${tls_args[@]+"${tls_args[@]}"} \
 		-DCMAKE_INSTALL_PREFIX="$staging_prefix" \
 		|| { rm -rf "$work"; return 1; }
-	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS \
+	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS CCACHE_BASEDIR="$ccache_base" \
 		"$DEP_PARSER_CMAKE" --build "$build" --target "${targets[@]}" -- -j "$DEP_PARSER_JOBS" \
 		|| { rm -rf "$work"; return 1; }
 	if [ -n "$component" ]; then
@@ -208,6 +228,14 @@ _dep_parser_producer() {
 	# license texts in share/licenses, like the other dependencies.
 	if ! dep_parser_install_licenses dep-parser-sdk "$PARSER_SOURCE" \
 			"$staging_prefix" "$DEP_PARSER_NAME"; then
+		rm -rf "$work"
+		return 1
+	fi
+	# The linker can copy a path of the source or of the caller build below it,
+	# and the store audit does not know a CI workspace such as D:\a\parser.
+	if [ "$PARSER_PACKAGE" = "tgf" ] && ! "$DEV_ROOT/scripts/audit-store-paths.sh" \
+			--root "$PARSER_SOURCE" "$staging_prefix" >&2; then
+		echo "dep-parser-sdk: the tgf package holds the parser source folder" >&2
 		rm -rf "$work"
 		return 1
 	fi
@@ -403,6 +431,16 @@ else
 	)
 fi
 
+# The flags of a caller hold its release flags already, so CMake must not add
+# them again. With no flags, the release flags of CMake optimize the build.
+_DEP_PARSER_RELEASE_FLAG_ARGS=()
+if [ -n "$DEP_PARSER_CFLAGS" ]; then
+	_DEP_PARSER_RELEASE_FLAG_ARGS+=(-DCMAKE_C_FLAGS_RELEASE=)
+fi
+if [ -n "$DEP_PARSER_CXXFLAGS" ]; then
+	_DEP_PARSER_RELEASE_FLAG_ARGS+=(-DCMAKE_CXX_FLAGS_RELEASE=)
+fi
+
 _DEP_PARSER_CONFIGURE_ARGS=(
 	-G Ninja
 	-DCMAKE_BUILD_TYPE=Release
@@ -415,6 +453,7 @@ _DEP_PARSER_CONFIGURE_ARGS=(
 	-DTAU_PARSER_UNICODE_VERSION="$PARSER_UNICODE_VERSION"
 	-DCMAKE_C_FLAGS="$DEP_PARSER_CFLAGS"
 	-DCMAKE_CXX_FLAGS="$PARSER_CONFIG_CXX_FLAGS"
+	${_DEP_PARSER_RELEASE_FLAG_ARGS[@]+"${_DEP_PARSER_RELEASE_FLAG_ARGS[@]}"}
 	-DTAU_PARSER_INSTALL=ON
 	-DTAU_PARSER_BUILD_TESTS=OFF
 	-DTAU_PARSER_BUILD_EXAMPLES=OFF

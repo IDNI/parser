@@ -8,6 +8,17 @@ if(MSVC AND TAU_PARSER_MSVC_TESTS_O1)
 	string(REPLACE "/O2" "/O1" TAU_PARSER_COMPILE_OPTIONS
 		"${TAU_PARSER_COMPILE_OPTIONS}")
 endif()
+# The CI test runs do the same on gcc, clang and em++. CMAKE_CXX_FLAGS_RELEASE
+# keeps -O3, because the store ids read it. A later -O1 wins over it.
+if(TAU_PARSER_IS_GNU_OR_CLANG AND TAU_PARSER_TESTS_O1)
+	string(REPLACE "-O3" "-O1" TAU_PARSER_COMPILE_OPTIONS
+		"${TAU_PARSER_COMPILE_OPTIONS}")
+	add_compile_options(-O1)
+	# em++ optimizes again at the link.
+	if(EMSCRIPTEN)
+		add_link_options(-O1)
+	endif()
+endif()
 
 set(TESTS
 	input
@@ -436,56 +447,25 @@ foreach(X IN LISTS DOCTESTS)
 			PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 			PROJECT_BINARY_DIR="${PROJECT_BINARY_DIR}")
 	endif()
-	# the highlighter compiles treemr patterns, so it needs the DSL parser
-	if(${N} STREQUAL "doctest_highlight" AND NOT EMSCRIPTEN AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
-		target_sources(${N} PRIVATE
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp")
-		set_source_files_properties(
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
-			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
-	endif()
-	# these tests include a generated header directly, without linking
-	# tgf_cli_core; a header-only build resolves productions() inline instead
-	if(${N} STREQUAL "doctest_treemr" AND NOT EMSCRIPTEN AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
-		target_sources(${N} PRIVATE
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp")
-		set_source_files_properties(
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
-			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
-	endif()
-	if((${N} STREQUAL "doctest_first_sets"
-			OR ${N} STREQUAL "doctest_error_replay") AND NOT EMSCRIPTEN
-			AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
-		target_sources(${N} PRIVATE
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
-			"${PROJECT_SOURCE_DIR}/src/format/tgf.test/tgf_test_parser.generated.cpp")
-		set_source_files_properties(
-			"${PROJECT_SOURCE_DIR}/src/format/treemr/treemr_parser.generated.cpp"
-			"${PROJECT_SOURCE_DIR}/src/format/tgf.test/tgf_test_parser.generated.cpp"
-			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
-	endif()
-	# the generic REPL base runs on the tgf REPL parser
-	if(${N} STREQUAL "doctest_repl_evaluator_base" AND NOT EMSCRIPTEN
-			AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
-		target_sources(${N} PRIVATE
-			"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp")
-		set_source_files_properties(
-			"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp"
-			PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+	# These tests use the parser of treemr, tgf.test or the tgf REPL, but not
+	# the tgf core. A header-only build resolves productions() inline instead.
+	if((${N} STREQUAL "doctest_highlight"
+			OR ${N} STREQUAL "doctest_treemr"
+			OR ${N} STREQUAL "doctest_first_sets"
+			OR ${N} STREQUAL "doctest_error_replay"
+			OR ${N} STREQUAL "doctest_repl_evaluator_base")
+			AND NOT EMSCRIPTEN AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
+		target_link_libraries(${N} PRIVATE tgf_generated_parsers)
 	endif()
 	if(${N} STREQUAL "doctest_tgf_cli" AND NOT EMSCRIPTEN)
 		if(_test_core)
-			# the core library owns the generated parsers
+			# tgf_generated_parsers owns the parsers, and the core links it
 			target_link_libraries(${N} PRIVATE ${_test_core})
 			# tgf_run() is defined by the core library only
 			target_compile_definitions(${N} PRIVATE TAU_TEST_HAS_TGF_CLI)
 		elseif(NOT TAU_PARSER_BUILD_HEADER_ONLY)
 			# a header-only build resolves productions() inline instead
-			target_sources(${N} PRIVATE
-				"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp")
-			set_source_files_properties(
-				"${PROJECT_SOURCE_DIR}/src/tgf/tgf_repl_parser.generated.cpp"
-				PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+			target_link_libraries(${N} PRIVATE tgf_generated_parsers)
 		endif()
 	endif()
 	# The fsync of a worker waits for the event loop of the main thread,
@@ -516,6 +496,20 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	if(${N} STREQUAL "doctest_measure")
 		set_tests_properties(${N} PROPERTIES TIMEOUT 120)
+	endif()
+	# A fresh build folder has no cost data, so ctest starts the slow tests
+	# first only with a COST. Each COST is its seconds on the slowest CI runner.
+	if(${N} STREQUAL "doctest_negation_prefix")
+		set_tests_properties(${N} PROPERTIES COST 123)
+	elseif(${N} STREQUAL "doctest_parser")
+		set_tests_properties(${N} PROPERTIES COST 98)
+	elseif(${N} STREQUAL "doctest_error_replay")
+		set_tests_properties(${N} PROPERTIES COST 48)
+	elseif(${N} STREQUAL "doctest_tgf_connect"
+			OR ${N} STREQUAL "doctest_tgf_serve")
+		set_tests_properties(${N} PROPERTIES COST 28)
+	elseif(${N} STREQUAL "doctest_tgf_cli")
+		set_tests_properties(${N} PROPERTIES COST 22)
 	endif()
 	# a hang runs into the limit of the CI job, which ends it with no output
 	if(${N} STREQUAL "doctest_memory_map")
@@ -571,6 +565,7 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 				${CMAKE_CROSSCOMPILING_EMULATOR}
 				$<TARGET_FILE:repl_ftxui_async_fixture>)
 	endif()
+	set_tests_properties(ftxui_repl_pipe_bom PROPERTIES COST 42)
 	if(NOT CMAKE_HOST_WIN32)
 		add_test(NAME ftxui_repl_pipe_continuation
 			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/ftxui_repl_pipe_continuation.sh"
@@ -1121,6 +1116,8 @@ add_test(NAME examples_cache_keep
 		-DCXX=${CMAKE_CXX_COMPILER}
 		-DCC=${CMAKE_C_COMPILER}
 		-P ${CMAKE_CURRENT_SOURCE_DIR}/examples-cache-self-check.cmake)
+# COST: the seconds on the slowest CI runner, as for the doctests above.
+set_tests_properties(examples_cache_keep PROPERTIES COST 168)
 
 # LOCAL store primitive: another pure, hermetic self-check with the same
 # build-local temp dir.
@@ -1129,6 +1126,7 @@ add_test(NAME tau_store_local
 		"${CMAKE_CURRENT_SOURCE_DIR}/tau-store-self-check.cmake"
 		"${PROJECT_SOURCE_DIR}/cmake/tau-store.cmake"
 		"${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(tau_store_local PROPERTIES COST 65)
 
 # Who decides TAU_PARSER_BUILD_SERVE over a series of configures of a fixture
 # project: the rules, or a value the user gave.
@@ -1167,20 +1165,19 @@ add_test(NAME emsdk_node_command
 		"${_emscripten_dir}")
 
 include(ctest-test-defaults)
+tau_set_script_job_tests(examples_cache_keep tau_store_local)
 
 # An installed SDK builds a consumer of its net declarations, natively without
 # net and on wasm with the browser transport. Both are cmake scripts on the
 # host, so the wasm one registers in the wasm build too.
 if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
-	set(_tau_test_compiler_launcher_args "")
-	if(CMAKE_C_COMPILER_LAUNCHER)
-		list(APPEND _tau_test_compiler_launcher_args
-			"-DC_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}")
-	endif()
-	if(CMAKE_CXX_COMPILER_LAUNCHER)
-		list(APPEND _tau_test_compiler_launcher_args
-			"-DCXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
-	endif()
+	# The two store builds run side by side, so they share the cores with the
+	# main build. Only the Ninja generators use the pool.
+	set_property(GLOBAL APPEND PROPERTY JOB_POOLS tau_test_store=2)
+	# The store scripts require both values, so a call without them fails.
+	set(_tau_test_compiler_launcher_args
+		"-DC_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
+		"-DCXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
 	add_test(NAME tau_deps_parser_sdk_unicode16
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1193,8 +1190,10 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DUNORDERED_DENSE_DIR=${unordered_dense_DIR}"
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-parser-sdk-self-check.cmake")
-	# The producer builds nothing, so a run past two minutes is a hang.
-	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES TIMEOUT 120)
+	# It runs CMake configures and compiles no target. The slowest CI runner
+	# needs about 100 s, so a run past 300 s is a hang.
+	tau_set_subproject_tests(tau_deps_parser_sdk_unicode16 TIMEOUT 300)
+	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES COST 93)
 	# The producer of the tgf package needs the parser commit. The build fills
 	# the store, so the test only resolves the package.
 	if(EXISTS "${PROJECT_SOURCE_DIR}/.git"
@@ -1207,11 +1206,22 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 				"-DCXX=${CMAKE_CXX_COMPILER}"
 				"-DCC=${CMAKE_C_COMPILER}"
 				"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+				${_tau_test_compiler_launcher_args}
 				-DFILL_ONLY=ON
 				-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake"
 			COMMENT "Filling the store with the host tgf package"
-			USES_TERMINAL
+			JOB_POOL tau_test_store
 			VERBATIM)
+		# cl and clang-cl give the producer the compile commands of this build,
+		# so a compiler launcher reuses the objects when it starts after them.
+		# Each other build reuses nothing, so its producer starts early.
+		if(MSVC AND NOT "${CMAKE_CXX_COMPILER_LAUNCHER}" STREQUAL "")
+			foreach(_tau_test_host_tgf_dep IN ITEMS tauparser_static tgf)
+				if(TARGET ${_tau_test_host_tgf_dep})
+					add_dependencies(tau_test_host_tgf ${_tau_test_host_tgf_dep})
+				endif()
+			endforeach()
+		endif()
 	endif()
 	add_test(NAME tau_deps_host_tgf
 		COMMAND "${CMAKE_COMMAND}"
@@ -1222,6 +1232,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DEMSCRIPTEN_DIR=${_emscripten_dir}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-host-tgf-self-check.cmake")
 	set_tests_properties(tau_deps_host_tgf PROPERTIES
 		SKIP_REGULAR_EXPRESSION "tau-deps host-tgf: cross skipped")
@@ -1233,6 +1244,10 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCXX=${CMAKE_CXX_COMPILER}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/doctest-consumer-self-check.cmake")
+	set(_tau_test_sdk_measure_arg "")
+	if(TAU_PARSER_TEST_SDK_MEASURE)
+		set(_tau_test_sdk_measure_arg -DSDK_MEASURE=ON)
+	endif()
 	add_test(NAME sdk_consumer_no_net
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1244,8 +1259,11 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DC_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
 			"-DCXX_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
+			${_tau_test_sdk_measure_arg}
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
+	set_tests_properties(sdk_consumer_no_net PROPERTIES COST 330)
 	add_test(NAME version_license_stale
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1254,10 +1272,27 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCXX=${CMAKE_CXX_COMPILER}"
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/version-license-stale-self-check.cmake")
 	# The build installs the SDK with tgf one time. The test builds only its
 	# consumer.
 	set(_tau_test_sdk_dir "${CMAKE_CURRENT_BINARY_DIR}/tau-test-sdk")
+	# The store gives the SDK the include paths of this build, so the compiler
+	# cache reuses the tgf objects too.
+	set(_tau_test_sdk_main_args "")
+	if(TAU_PARSER_TEST_SDK_MAIN_SETTINGS)
+		if(NOT TAU_PARSER_DEPS_FROM_STORE)
+			message(FATAL_ERROR "TAU_PARSER_TEST_SDK_MAIN_SETTINGS=ON needs "
+				"-DTAU_PARSER_DEPS_FROM_STORE=ON")
+		endif()
+		set(_tau_test_sdk_main_args -DSDK_MAIN_SETTINGS=ON
+			"-DDONT_USE_FTXUI=${TAU_PARSER_DONT_USE_FTXUI}"
+			"-DBUILD_SERVE=${TAU_PARSER_BUILD_SERVE}"
+			"-DFTXUI_PREFIX=${TAU_PARSER_FTXUI_PREFIX}"
+			"-DBOOST_INCLUDE_DIR=${TAU_BOOST_INCLUDE_DIR}"
+			"-DBOOST_HEADERS_PREFIX=${TAU_PARSER_BOOST_HEADERS_PREFIX}"
+			"-DBORINGSSL_PREFIX=${TAU_PARSER_BORINGSSL_PREFIX}")
+	endif()
 	add_custom_target(tau_test_sdk ALL
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1267,11 +1302,20 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
+			${_tau_test_sdk_main_args}
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-test-install.cmake"
 		COMMENT "Installing the SDK of the SDK consumer tests"
-		USES_TERMINAL
+		JOB_POOL tau_test_store
 		VERBATIM)
+	# The SDK compiles objects of these targets again. It starts after them,
+	# so that the compiler cache holds their objects also in a cold build.
+	foreach(_tau_test_sdk_dep IN ITEMS tauparser_static tgf)
+		if(TARGET ${_tau_test_sdk_dep})
+			add_dependencies(tau_test_sdk ${_tau_test_sdk_dep})
+		endif()
+	endforeach()
 	add_test(NAME sdk_generate_parser_consumer
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1297,13 +1341,21 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 			${_tau_test_tgf_arg}
 			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/header-only-include-self-check.cmake")
-	tau_set_subproject_tests(tau_deps_parser_sdk_unicode16 tau_deps_host_tgf
+	tau_set_subproject_tests(tau_deps_host_tgf
 		tau_deps_doctest_consumer sdk_consumer_no_net
 		sdk_generate_parser_consumer header_only_include_consumer
 		version_license_stale)
+	set_tests_properties(header_only_include_consumer PROPERTIES COST 35)
+	set_tests_properties(sdk_generate_parser_consumer PROPERTIES COST 29)
+	# With the measures, the test reuses the objects of the main build, so it
+	# stays in the job that makes them.
+	if(NOT TAU_PARSER_TEST_SDK_MEASURE)
+		tau_set_script_job_tests(sdk_consumer_no_net)
+	endif()
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 	add_test(NAME sdk_consumer_wasm_net
@@ -1317,9 +1369,11 @@ if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 			"-DC_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
 			"-DCXX_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 	set_tests_properties(sdk_consumer_wasm_net PROPERTIES
-		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped")
+		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped"
+		COST 149)
 	tau_set_subproject_tests(sdk_consumer_wasm_net)
 endif()
 
@@ -1330,6 +1384,7 @@ if(TAU_TEST_BASH)
 	add_test(NAME tau_dep_ensure
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/tau-dep-ensure-self-check.sh")
+	set_tests_properties(tau_dep_ensure PROPERTIES COST 225)
 	# The license texts of the parser packages and their part in the package id,
 	# with a fake cmake and a fake compiler. The real cmake builds only the
 	# licenses folder of the wasm package.
@@ -1356,11 +1411,13 @@ if(TAU_TEST_BASH)
 	add_test(NAME tau_store_remote
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/store-remote-self-check.sh")
+	set_tests_properties(tau_store_remote PROPERTIES COST 49)
 	# A header-only package keeps its store id over tool versions, and a
 	# compiled package does not.
 	add_test(NAME tau_store_identity
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/store-identity-self-check.sh")
+	set_tests_properties(tau_store_identity PROPERTIES COST 150)
 	add_test(NAME audit_store_paths
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/audit-store-paths-self-check.sh")
@@ -1381,6 +1438,23 @@ if(TAU_TEST_BASH)
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh")
+	# Without the base folder, the store sub-builds of CI compile each object
+	# again.
+	add_test(NAME test_workflow_ccache_base
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
+			ccache-base)
+	# Tool layers in the actions cache push the ccache entries out of its space.
+	add_test(NAME test_workflow_tool_cache
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
+			tool-cache)
+	# The cl test job pulls the host tgf package of another job only when both
+	# jobs compute the same package id.
+	add_test(NAME test_workflow_host_tgf
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
+			host-tgf)
 	# A lower stack branch skips its tests only while a branch above tests its
 	# commit. A wrong skip leaves a pushed commit with no test.
 	add_test(NAME ci_stack_position
@@ -1394,7 +1468,23 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/dep-cmake-package-self-check.sh")
 	set_tests_properties(dep_cmake_package PROPERTIES
-		SKIP_REGULAR_EXPRESSION "dep-cmake-package self-check: skipped")
+		SKIP_REGULAR_EXPRESSION "dep-cmake-package self-check: skipped"
+		COST 184)
+	set_tests_properties(ci_stack_position PROPERTIES COST 256)
+	set_tests_properties(dep_scrub_baked_paths PROPERTIES COST 69)
+	set_tests_properties(store_prefix_identity PROPERTIES COST 63)
+	set_tests_properties(preset_python PROPERTIES COST 37)
+	set_tests_properties(audit_store_paths PROPERTIES COST 34)
+	tau_set_script_job_tests(tau_dep_ensure dep_cmake_package
+		tau_store_identity tau_store_remote tau_store_transport
+		ci_stack_position dep_scrub_baked_paths store_prefix_identity
+		audit_store_paths preset_python specialize_wrapper_library_kind
+		specialize_help)
+	# Two jobs share the tests, so each test must run in exactly one of them.
+	add_test(NAME test_workflow_script_job
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-self-check.sh"
+			script-job "${CMAKE_CTEST_COMMAND}" "${CMAKE_BINARY_DIR}")
 endif()
 
 if(TAU_PARSER_BUILD_NET)

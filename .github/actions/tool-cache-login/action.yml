@@ -1,0 +1,22 @@
+name: Log in to the tool layer cache
+description: >
+  Set TOOL_CACHE to the GHCR tool-cache image and log in. A failed login only
+  warns: buildkit ignores a failed manifest import and each write sets
+  ignore-error. A layer download that fails after the import fails the step.
+inputs:
+  token:
+    description: >
+      The job token. packages read access reads the cache, and packages write
+      access also writes it.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Log in to ghcr.io
+      shell: bash
+      env:
+        CACHE_TOKEN: ${{ inputs.token }}
+      run: |
+        echo "TOOL_CACHE=ghcr.io/${GITHUB_REPOSITORY,,}/tool-cache" >> "$GITHUB_ENV"
+        printf '%s' "$CACHE_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin \
+          || echo "::warning::no login to ghcr.io: the tool layers are built"

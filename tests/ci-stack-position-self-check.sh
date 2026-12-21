@@ -146,9 +146,12 @@ check_test_workflow() {
 		esac
 		case " $needs " in
 			*" guard "*)
+				# Another part of the condition can only narrow it, so an "or"
+				# cannot run the job on a lower branch.
 				case "$cond" in
-					*"$LOWER_CONDITION"*) skip="$skip$job " ;;
-					*) fail "job $job needs the guard and has no condition $LOWER_CONDITION" ;;
+					*"||"*) fail "job $job has an or in its condition: $cond" ;;
+					"$LOWER_CONDITION"|"$LOWER_CONDITION && "*) skip="$skip$job " ;;
+					*) fail "job $job needs the guard and has no condition $LOWER_CONDITION first" ;;
 				esac
 				;;
 		esac
@@ -1453,6 +1456,10 @@ tested_case "nightly: a green run by hand" pass "${n_sha[15]}"
 tested_runs "${n_sha[16]}" "241 feature/fork pull_request success"
 job_lines 241 success success
 tested_case "nightly: only a green pull request run" stop "${n_sha[16]}"
+# A failed job with continue-on-error leaves the result of its run a success.
+tested_runs "${n_sha[17]}" "251 master push success"
+job_lines 251 success failure success
+tested_case "nightly: a green run with a failed optional job" pass "${n_sha[17]}"
 : > "$tmp/gh/calls"
 tested_case "nightly: no commit hash" stop ""
 tested_case "nightly: a commit hash with a quote" stop "${n_sha[1]}'"

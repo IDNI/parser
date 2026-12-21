@@ -3,11 +3,13 @@
 # cmake -DSOURCE=<parser source> -DWORK=<scratch dir> -DGENERATOR=<gen>
 #   -DCXX=<compiler> [-DCC=<compiler>] [-DJOBS=<n>] [-DMODE=native|wasm]
 #   [-DC_LAUNCHER=<launcher>] [-DCXX_LAUNCHER=<launcher>]
-#   [-DUNORDERED_DENSE_SOURCE=<dir>] [-DEMSCRIPTEN_DIR=<dir>] -P <this file>
+#   [-DUNORDERED_DENSE_SOURCE=<dir>] [-DUNORDERED_DENSE_PREFIX=<dir>]
+#   [-DEMSCRIPTEN_DIR=<dir>] [-DSDK_MEASURE=ON] -P <this file>
 
 # native: the SDK has no net library. Its consumer includes
 # net/line_transport.h, net/line_address.h and net/request_budget.h, links
 # only the core library and runs is_loopback_host and a request budget.
+# SDK_MEASURE builds this SDK with the measures. The default has no measures.
 
 # line_server_asio.h includes Boost, so the SDK does not install it.
 
@@ -84,6 +86,11 @@ endforeach()
 
 if(MODE STREQUAL "native")
 	set(SDK_BUILD_TARGETS tauparser_static)
+	# The tests build tgf, which turns the measures on for the library. With the
+	# same defines the compiler cache reuses the library objects of that build.
+	if(SDK_MEASURE)
+		set(SDK_EXTRA_ARGS -DTAU_PARSER_MEASURE=ON)
+	endif()
 else()
 	set(SDK_EXTRA_ARGS "-DCMAKE_TOOLCHAIN_FILE=${_toolchain}"
 		-DTAU_PARSER_BUILD_NET=ON)
@@ -144,6 +151,9 @@ if(NOT EXISTS "${_include}/request_budget.h")
 endif()
 if(EXISTS "${_include}/line_server_asio.h")
 	message(FATAL_ERROR "sdk-consumer: net/line_server_asio.h is installed")
+endif()
+if(EXISTS "${_include}/line_server_seam.h")
+	message(FATAL_ERROR "sdk-consumer: net/line_server_seam.h is installed")
 endif()
 
 if(MODE STREQUAL "native")

@@ -61,6 +61,19 @@ unset(ENV{TAU_STORE_REMOTE})
 set(ENV{TAU_PARSER_COMMIT} 0123456789abcdef0123456789abcdef01234567)
 set(ENV{CMAKE} "${PARSER_SOURCE}/tests/fake-cmake.sh")
 set(ENV{TAU_FAKE_CMAKE_REAL} "${CMAKE_COMMAND}")
+# The CI test jobs set a ccache base folder for the outer build.
+set(ENV{CCACHE_BASEDIR} "${OUT}/outer-base")
+foreach(_lang IN ITEMS C CXX)
+	file(WRITE "${OUT}/main-${_lang}-flags"
+		"${CMAKE_${_lang}_FLAGS} ${CMAKE_${_lang}_FLAGS_RELEASE}")
+endforeach()
+if(PROBE_LEAK)
+	set(ENV{TAU_FAKE_CMAKE_LOG} "${OUT}/leak.args")
+	set(ENV{TAU_FAKE_CMAKE_LEAK_SOURCE} 1)
+	tau_deps_producer_script(_script "${PARSER_STUB_ROOT}" parser-sdk)
+	tau_deps_ensure_prefix(tgf "${_script}" _tgf -DTAU_PARSER_PACKAGE=tgf)
+	return()
+endif()
 function(probe name lto lto_fat)
 	set(ENV{TAU_FAKE_CMAKE_LOG} "${OUT}/${name}.args")
 	tau_deps_resolve_parser_sdk(_sdk
@@ -71,9 +84,15 @@ function(probe name lto lto_fat)
 	get_filename_component(_entry "${_sdk}" DIRECTORY)
 	file(READ "${_entry}/manifest.json" _manifest)
 	file(WRITE "${OUT}/${name}" "${_manifest}")
+	file(WRITE "${OUT}/${name}.entry" "${_entry}")
 endfunction()
 probe(unicode16 OFF ON)
 probe(lto_thin ON OFF)
+set(ENV{TAU_FAKE_CMAKE_LOG} "${OUT}/tgf.args")
+tau_deps_producer_script(_script "${PARSER_STUB_ROOT}" parser-sdk)
+tau_deps_ensure_prefix(tgf "${_script}" _tgf -DTAU_PARSER_PACKAGE=tgf)
+get_filename_component(_entry "${_tgf}" DIRECTORY)
+file(WRITE "${OUT}/tgf.entry" "${_entry}")
 ]=])
 
 # One configure runs both resolves, so the compiler detection runs once.
@@ -82,7 +101,7 @@ file(MAKE_DIRECTORY "${WORK}/resolve")
 run("the resolve probe"
 	"${CMAKE_COMMAND}" -S "${WORK}/probe" -B "${_probe_build}"
 	-G "${GENERATOR}" ${_compilers}
-	"-DTAU_SHARED_PREFIX=${WORK}/tau-store"
+	"-DTAU_SHARED_PREFIX=${WORK}/tau store"
 	"-DTAU_BUILD_JOBS=${JOBS}"
 	"-DPARSER_SOURCE=${SOURCE}"
 	"-DPARSER_STUB_ROOT=${_stub}"
@@ -133,6 +152,84 @@ if(lto_thin_args MATCHES "-ffat-lto-objects")
 		"-ffat-lto-objects, expected no fat LTO flag")
 endif()
 
+# C4: the tgf producer compiles with its staging folder as the ccache base
+# folder. The SDK producer gets no base folder, because it changes the package.
+# The base folder of the outer build reaches none of them.
+file(READ "${WORK}/resolve/tgf.entry" _entry)
+file(STRINGS "${WORK}/resolve/tgf.args.ccache" _bases)
+expect("the ccache base folders of the tgf configure and build"
+	"${_bases}"
+	"configure ${_entry}.staging-claimed;build ${_entry}.staging-claimed")
+file(STRINGS "${WORK}/resolve/unicode16.args.ccache" _bases)
+expect("the ccache base folders of the SDK configure and build"
+	"${_bases}" "configure ;build ")
+
+# C7: the tgf producer refuses a package that holds the parser source folder.
+# The leak probe uses its own store, so its producer runs.
+execute_process(
+	COMMAND "${CMAKE_COMMAND}" -S "${WORK}/probe" -B "${WORK}/leak-build"
+	-G "${GENERATOR}" ${_compilers}
+	"-DTAU_SHARED_PREFIX=${WORK}/tau leak"
+	"-DTAU_BUILD_JOBS=${JOBS}"
+	"-DPARSER_SOURCE=${SOURCE}"
+	"-DPARSER_STUB_ROOT=${_stub}"
+	"-DOUT=${WORK}/resolve"
+	-DPROBE_LEAK=ON
+	RESULT_VARIABLE _rc
+	OUTPUT_VARIABLE _out
+	ERROR_VARIABLE _out)
+if(_rc EQUAL 0 OR NOT _out MATCHES
+		"the tgf package holds the parser source folder")
+	message(FATAL_ERROR "tau-deps parser-sdk: the tgf producer took a package "
+		"with the parser source folder (${_rc}):\n${_out}")
+endif()
+
+# C6: the store path has a space, and each path map of the producer stays one
+# argument. cl and clang-cl get no path map.
+set(_flags "")
+foreach(_arg IN LISTS unicode16_args)
+	if(_arg MATCHES "^-DCMAKE_CXX_FLAGS=(.*)$")
+		set(_flags "${CMAKE_MATCH_1}")
+	endif()
+endforeach()
+separate_arguments(_flags NATIVE_COMMAND "${_flags}")
+foreach(_flag IN LISTS _flags)
+	if(NOT _flag MATCHES "^[-/]"
+			OR (_flag MATCHES "^-ffile-prefix-map="
+			AND NOT _flag MATCHES "=(parser-build|parser-src|staging)$"))
+		message(FATAL_ERROR "tau-deps parser-sdk: the producer flag "
+			"'${_flag}' is a part of a path map; all flags: '${_flags}'")
+	endif()
+endforeach()
+
+# C5: the producer compiles with the release flags of the outer build, each
+# one time, so that its objects can be the objects of the outer build. A
+# missing release value means the CMake default, which equals the outer one.
+foreach(_lang IN ITEMS C CXX)
+	file(READ "${WORK}/resolve/main-${_lang}-flags" _main)
+	separate_arguments(_main NATIVE_COMMAND "${_main}")
+	set(_flags "")
+	set(_release "")
+	set(_release_given FALSE)
+	foreach(_arg IN LISTS unicode16_args)
+		if(_arg MATCHES "^-DCMAKE_${_lang}_FLAGS=(.*)$")
+			set(_flags "${CMAKE_MATCH_1}")
+		elseif(_arg MATCHES "^-DCMAKE_${_lang}_FLAGS_RELEASE=(.*)$")
+			set(_release "${CMAKE_MATCH_1}")
+			set(_release_given TRUE)
+		endif()
+	endforeach()
+	if(NOT _release_given)
+		file(STRINGS "${_probe_build}/CMakeCache.txt" _release
+			REGEX "^CMAKE_${_lang}_FLAGS_RELEASE:")
+		string(REGEX REPLACE "^[^=]*=" "" _release "${_release}")
+	endif()
+	separate_arguments(_producer NATIVE_COMMAND "${_flags} ${_release}")
+	list(FILTER _producer EXCLUDE REGEX "^-ffile-prefix-map=")
+	expect("the ${_lang} flags in effect of the producer" "${_producer}"
+		"${_main}")
+endforeach()
+
 # C2: the parser configure with the Unicode version of the producer exports
 # the macro to a consumer of the SDK. It builds no target.
 set(_unicode "")
@@ -141,7 +238,9 @@ foreach(_arg IN LISTS unicode16_args)
 		set(_unicode "${CMAKE_MATCH_1}")
 	endif()
 endforeach()
-set(_sdk_args "")
+# The outer build gives the unordered_dense package or source, so a fetch is a
+# fault.
+set(_sdk_args -DFETCHCONTENT_FULLY_DISCONNECTED=ON)
 foreach(_lang IN ITEMS C CXX)
 	if(${_lang}_COMPILER_LAUNCHER)
 		list(APPEND _sdk_args

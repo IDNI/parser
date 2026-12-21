@@ -20,6 +20,7 @@ set(TAU_PARSER_HEADERS
 	parser_strings.tmpl.h
 	parser_term_color_macros.h
 	recoders.h
+	recoders.impl.h
 	format/tgf/tgf.h
 	format/tgf/tgf_parser.generated.h
 	format/json/json.h
@@ -85,6 +86,7 @@ set(TAU_PARSER_HEADERS
 	utility/options_types.tmpl.h
 	utility/options.h
 	utility/options.tmpl.h
+	utility/options.impl.h
 	utility/program_args.h
 	utility/program_args.tmpl.h
 	utility/program_codes.h
@@ -136,6 +138,7 @@ set(TAU_PARSER_HEADERS
 set(TAU_PARSER_SOURCES
 	parser.cpp
 	format/tgf/tgf.cpp
+	utility/options.cpp
 	format/tgf/tgf_parser.generated.cpp
 	format/json/json_parser.generated.cpp
 	format/iri/iri_parser.generated.cpp
@@ -208,6 +211,26 @@ else()
 	endif()
 endif()
 
+# The tgf core libraries and the tests share these parsers, so each one
+# compiles one time. A build can have the tests and no tgf program.
+if(NOT TAU_PARSER_BUILD_HEADER_ONLY AND (TAU_PARSER_BUILD_TGF
+		OR TAU_PARSER_BUILD_CONNECT OR TAU_PARSER_BUILD_TESTS))
+	set(_generated_parsers tgf/tgf_repl_parser.generated.cpp)
+	# the tgf-connect client needs only the REPL parser
+	if(TAU_PARSER_BUILD_TGF OR TAU_PARSER_BUILD_TESTS)
+		list(APPEND _generated_parsers
+			format/treemr/treemr_parser.generated.cpp
+			format/tgf.test/tgf_test_parser.generated.cpp)
+	endif()
+	add_library(tgf_generated_parsers STATIC ${_generated_parsers})
+	tauparser_setup(tgf_generated_parsers PUBLIC tauparser)
+	set_source_files_properties(${_generated_parsers}
+		PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+	if(NOT WIN32)
+		target_compile_options(tgf_generated_parsers PRIVATE -fPIC)
+	endif()
+endif()
+
 if(TAU_PARSER_BUILD_NET)
 	add_subdirectory(net)
 endif()
@@ -233,6 +256,7 @@ if(TAU_PARSER_INSTALL)
 		FILES_MATCHING
 			PATTERN "*.h"
 			PATTERN "line_server_asio.h" EXCLUDE
+			PATTERN "line_server_seam.h" EXCLUDE
 			PATTERN "tls_trust.h" EXCLUDE
 			PATTERN "tgf" EXCLUDE
 			PATTERN "doctest*.h" EXCLUDE

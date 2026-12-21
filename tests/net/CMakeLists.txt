@@ -44,15 +44,15 @@ set(NET_DOCTESTS
 	tls_trust
 )
 
-# The shipped net library must not hold the fault point of the pipe listener,
-# so only this test copy of the library defines it.
+# The shipped net library must not hold the fault points of the pipe
+# listener. This test copy shares its objects and links the fault unit in
+# place of line_server_seam.cpp.
 if(WIN32)
 	set(NET_TEST_FAULTS tauparser_net_test_faults)
-	get_target_property(_net_sources tauparser_net SOURCES)
-	add_library(${NET_TEST_FAULTS} STATIC ${_net_sources})
+	add_library(${NET_TEST_FAULTS} STATIC
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_server_faults.cpp"
+		$<TARGET_OBJECTS:tauparser_net_common>)
 	tauparser_net_setup(${NET_TEST_FAULTS})
-	target_compile_definitions(${NET_TEST_FAULTS} PRIVATE
-		TAU_LINE_SERVER_TEST_FAULTS)
 endif()
 
 foreach(X IN LISTS NET_DOCTESTS)
@@ -89,6 +89,10 @@ endif()
 target_compile_definitions(doctest_line_tls PRIVATE
 	LINE_TLS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tls")
 set_tests_properties(doctest_line_tls PROPERTIES TIMEOUT 120)
+# COST: the seconds on the slowest CI runner, as in tests/CMakeLists.txt.
+set_tests_properties(doctest_line_tls PROPERTIES COST 51)
+set_tests_properties(doctest_line_server PROPERTIES COST 56)
+set_tests_properties(doctest_line_transport PROPERTIES COST 24)
 
 add_executable(line_tls_peer line_tls_peer.cpp)
 tauparser_setup(line_tls_peer PRIVATE tauparser_net)

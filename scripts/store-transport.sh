@@ -3,7 +3,8 @@
 # into a fresh store namespace.
 #
 #   store-transport.sh export <store-root> <out.tar> <dep>/<id>...
-#   store-transport.sh import <archive> <dest-store> [<dep>/<id>...]
+#   store-transport.sh import [--prefix-out <file>] <archive> <dest-store>
+#                             [<dep>/<id>...]
 #   store-transport.sh verify <store-root> <dep>/<id>...
 #
 # The archive is a POSIX tar of <dep>/<id>/{manifest.json,prefix}. It is the
@@ -28,7 +29,7 @@ STORE_MODULE="${SCRIPT_DIR}/../cmake/tau-store.cmake"
 
 usage() {
 	echo "usage: store-transport.sh export <store-root> <out.tar> <dep>/<id>..." >&2
-	echo "       store-transport.sh import <archive> <dest-store> [<dep>/<id>...]" >&2
+	echo "       store-transport.sh import [--prefix-out <file>] <archive> <dest-store> [<dep>/<id>...]" >&2
 	echo "       store-transport.sh verify <store-root> <dep>/<id>..." >&2
 	exit 2
 }
@@ -145,16 +146,28 @@ export)
 	echo "store-transport: exported $# entries to ${out_tar}"
 	;;
 import)
+	prefix_out=""
+	if [ "${1:-}" = --prefix-out ]; then
+		[ "$#" -ge 2 ] || usage
+		prefix_out="$2"; shift 2
+	fi
 	[ "$#" -ge 2 ] || usage
 	archive="$1"; dest_store="$2"; shift 2
 	[ -f "$archive" ] || { echo "store-transport: no archive '${archive}'" >&2; exit 2; }
+	phase_start=$SECONDS
 	_check_archive_members "$archive" || exit 1
+	check_seconds=$((SECONDS - phase_start))
 	mkdir -p "$dest_store"
 	extract="$(mktemp -d "${TMPDIR:-/tmp}/tau-transport.XXXXXX")" || exit 1
 	# shellcheck disable=SC2064
 	trap "rm -rf '${extract}'" EXIT
+	phase_start=$SECONDS
 	tar -xf - -C "$extract" < "$archive" || {
 		echo "store-transport: extract failed" >&2; exit 1; }
+	extract_seconds=$((SECONDS - phase_start))
+	if [ -n "$prefix_out" ]; then
+		: > "$prefix_out" || exit 1
+	fi
 
 	# The entry list is what the caller expects. With none, import everything the
 	# archive holds. Either way, an expected entry that is absent fails closed.
@@ -170,8 +183,11 @@ import)
 		[ -f "${extract}/${entry}/manifest.json" ] || {
 			echo "store-transport: archive is missing entry '${entry}'" >&2; exit 1; }
 	done
+	phase_start=$SECONDS
 	_check_import_modes "$archive" "$extract" ${expected[@]+"${expected[@]}"} || exit 1
+	modes_seconds=$((SECONDS - phase_start))
 
+	phase_start=$SECONDS
 	for entry in ${expected[@]+"${expected[@]}"}; do
 		dep="${entry%%/*}"; id="${entry##*/}"
 		dep_dir="${dest_store}/store/${dep}"
@@ -180,13 +196,21 @@ import)
 		mkdir -p "$dep_dir" || exit 1
 		mv "${extract}/${entry}" "$staging" || {
 			echo "store-transport: cannot stage '${entry}'" >&2; rm -rf "$staging"; exit 1; }
-		if ! cmake -P "$STORE_MODULE" publish "$dest_store" "$dep" "$id" "$staging" >/dev/null; then
+		if ! published="$(cmake -P "$STORE_MODULE" publish "$dest_store" "$dep" "$id" "$staging")"; then
 			echo "store-transport: publish failed for '${entry}'" >&2
 			rm -rf "$staging"
 			exit 1
 		fi
+		# The publish verified each digest, so a caller can use this prefix
+		# with no second verify.
+		if [ -n "$prefix_out" ]; then
+			printf '%s\n' "$published" >> "$prefix_out" || exit 1
+		fi
 		echo "store-transport: imported ${entry}"
 	done
+	echo "store-transport: import seconds: check ${check_seconds}," \
+		"extract ${extract_seconds}, modes ${modes_seconds}," \
+		"publish $((SECONDS - phase_start))"
 	rm -rf "$extract"
 	trap - EXIT
 	;;

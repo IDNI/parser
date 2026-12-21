@@ -523,6 +523,10 @@ preset_entry() {
 		fi
 		echo "Packages created in ${build_dir}/packages"
 	elif [[ $RUN == "run" ]]; then
+		local run_args=(${DEV_PROGRAM[@]+"${DEV_PROGRAM[@]}"})
+		if [[ ${run_args[0]:-} == -- ]]; then
+			run_args=("${run_args[@]:1}")
+		fi
 		if [[ $PRESET == *test* ]] || [[ $PRESET == *-all ]] \
 				|| [[ $PRESET == *-all-* ]] || [[ $PRESET == "all" ]]; then
 			# the wasm tests of every build type run the tgf.js of the
@@ -544,7 +548,7 @@ preset_entry() {
 			fi
 			echo "Running tests"
 			ctest --preset "${PRESET}" -j "${TAU_BUILD_JOBS}" \
-				--output-on-failure
+				--output-on-failure ${run_args[@]+"${run_args[@]}"}
 			status=$?
 			if [[ $status -ne 0 ]]; then
 				echo "Running tests failed"
@@ -552,11 +556,8 @@ preset_entry() {
 			fi
 			echo "All tests passed"
 		else
-			local build_dir run_args=(${DEV_PROGRAM[@]+"${DEV_PROGRAM[@]}"})
+			local build_dir
 			build_dir="$(preset_binary_dir "${PRESET}")"
-			if [[ ${run_args[0]:-} == -- ]]; then
-				run_args=("${run_args[@]:1}")
-			fi
 			"./${build_dir}/${PRESET_RUN_BIN}" ${run_args[@]+"${run_args[@]}"}
 		fi
 	fi
@@ -644,6 +645,26 @@ dep_common_fields() {
 		"provenance.publish_helper_hash=${publish_hash}" \
 		"provenance.manifest_writer_hash=${manifest_hash}" \
 		"provenance.store_writer_hash=${store_hash}"
+}
+
+# Print "./<path>" for each of CCACHE_DIR and CCACHE_LOGFILE that is inside
+# <src>. The log file can be absent. cd and pwd give the Git Bash form
+# of a Windows path.
+_dep_parser_cache_paths() {
+	local src path dir
+	src="$(cd "$1" && pwd)" || return 0
+	for path in "${CCACHE_DIR:-}" "${CCACHE_LOGFILE:-}"; do
+		[ -n "$path" ] || continue
+		if [ -d "$path" ]; then
+			dir="$(cd "$path" && pwd)" || continue
+		else
+			dir="$(cd "$(dirname "$path")" 2> /dev/null && pwd)" || continue
+			dir="${dir}/$(basename "$path")"
+		fi
+		case "$dir" in
+			"$src"/*) printf '%s\n' "./${dir#"$src"/}" ;;
+		esac
+	done
 }
 
 # Host identity lines for producers that record the build machine.
@@ -856,27 +877,40 @@ _tau_dep_ensure_valid_name() {
 	esac
 }
 
+# Succeed while the claim owner file holds the own text of this run. After a
+# take, the same path holds the claim of another run.
+_tau_dep_ensure_claim_is_own() {
+	[ -n "${_tau_dep_ensure_claim:-}" ] && [ -n "${_tau_dep_ensure_own_text:-}" ] \
+		&& [ "$(cat "${_tau_dep_ensure_claim}/owner" 2>/dev/null)" \
+			= "$_tau_dep_ensure_own_text" ]
+}
+
 # Remove the claim, staging, and field block owned by the current invocation.
 _tau_dep_ensure_cleanup() {
+	local _tau_dep_ensure_owns_claim=""
 	# One rm for all paths: each process start costs much on Windows.
 	set --
-	if [ -n "${_tau_dep_ensure_staging:-}" ]; then
-		set -- ${1+"$@"} "$_tau_dep_ensure_staging"
-	fi
 	if [ -n "${_tau_dep_ensure_claim:-}" ]; then
 		if [ -n "${_tau_dep_ensure_owner_tmp:-}" ]; then
 			set -- ${1+"$@"} "$_tau_dep_ensure_owner_tmp"
 		fi
-		# After a take, the path can hold the claim of another run. Its owner
-		# file or temporary file makes the rmdir fail.
-		if [ -n "${_tau_dep_ensure_own_text:-}" ] \
-				&& [ "$(cat "${_tau_dep_ensure_claim}/owner" 2>/dev/null)" \
-					= "$_tau_dep_ensure_own_text" ]; then
+		# The owner file or the temporary file of another claim makes the
+		# rmdir fail.
+		if _tau_dep_ensure_claim_is_own; then
+			_tau_dep_ensure_owns_claim=1
 			set -- ${1+"$@"} "${_tau_dep_ensure_claim}/owner"
 		fi
 	fi
+	# The staging path is fixed for the id. After a take, the new owner of the
+	# claim builds in the same folder, so only the owner removes it.
+	if [ -n "${_tau_dep_ensure_staging:-}" ] && [ -n "$_tau_dep_ensure_owns_claim" ]; then
+		set -- ${1+"$@"} "$_tau_dep_ensure_staging"
+	fi
 	if [ -n "${_tau_dep_ensure_block_file:-}" ]; then
 		set -- ${1+"$@"} "$_tau_dep_ensure_block_file"
+	fi
+	if [ -n "${_tau_dep_ensure_pulled:-}" ]; then
+		set -- ${1+"$@"} "$_tau_dep_ensure_pulled"
 	fi
 	if [ "$#" -gt 0 ]; then
 		rm -rf "$@"
@@ -889,6 +923,7 @@ _tau_dep_ensure_cleanup() {
 	_tau_dep_ensure_own_text=""
 	_tau_dep_ensure_owner_tmp=""
 	_tau_dep_ensure_block_file=""
+	_tau_dep_ensure_pulled=""
 }
 
 # EXIT trap for the producer subshell. It fires for a callback that calls
@@ -1082,6 +1117,7 @@ _tau_dep_ensure_run() {
 	_tau_dep_ensure_owner_tmp=""
 	_tau_dep_ensure_staging=""
 	_tau_dep_ensure_block_file=""
+	_tau_dep_ensure_pulled=""
 	trap 'exit 130' INT TERM
 	trap '_tau_dep_ensure_exit_trap' EXIT
 	# The store target identifies the entry; the dependency name alone is not.
@@ -1202,12 +1238,24 @@ _tau_dep_ensure_run() {
 		printf '%s: remote pull, log: %s\n' "$_tau_dep_ensure_tag" \
 			"$_tau_dep_ensure_log" >&2
 		_tau_dep_ensure_group_open "${_tau_dep_ensure_tag} remote pull"
+		_tau_dep_ensure_pulled="${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.pulled-$$-${RANDOM}"
 		# stdout carries the prefix, so the copy of the log goes to stderr.
 		"${__devrc_dir}/store-remote.sh" pull "$_tau_dep_ensure_prefix" \
-			"${_tau_dep_ensure_dep}/${_tau_dep_ensure_id}" 2>&1 \
+			"${_tau_dep_ensure_dep}/${_tau_dep_ensure_id}" \
+			"$_tau_dep_ensure_pulled" 2>&1 \
 			| tee "$_tau_dep_ensure_log" >&2
 		_tau_dep_ensure_rc=${PIPESTATUS[0]}
 		_tau_dep_ensure_group_close
+		_tau_dep_ensure_prefix_out=""
+		if [ "$_tau_dep_ensure_rc" -eq 0 ] && [ -f "$_tau_dep_ensure_pulled" ]; then
+			IFS= read -r _tau_dep_ensure_prefix_out < "$_tau_dep_ensure_pulled"
+		fi
+		# The import verified each digest before its publish, so a second
+		# verify of a large package only costs time.
+		if [ -n "$_tau_dep_ensure_prefix_out" ]; then
+			_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "remote pull"
+			return 0
+		fi
 		if [ "$_tau_dep_ensure_rc" -eq 0 ]; then
 			if ! _tau_dep_ensure_lookup; then
 				_tau_dep_ensure_cleanup
@@ -1355,8 +1403,12 @@ EOF
 		_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 		return 0
 	fi
-	if ! _tau_dep_ensure_staging="$(dep_build_staging \
-			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id")"; then
+	# The claim keeps each other producer of this id out, so the staging path
+	# can be fixed for the id. Then two builds of one id give equal compile
+	# commands, and the compiler cache hits.
+	if ! _tau_dep_ensure_staging="$(cmake -P "$_tau_dep_ensure_store_cmake" staging \
+			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id" \
+			claimed)"; then
 		echo "dep_ensure: cannot create a staging entry for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
 		_tau_dep_ensure_cleanup
 		return 1
@@ -1388,6 +1440,13 @@ EOF
 			"$_tau_dep_ensure_staging/manifest.json" "$_tau_dep_ensure_id" \
 			"$_tau_dep_ensure_block_file" "$_tau_dep_ensure_staging/prefix" >/dev/null; then
 		echo "dep_ensure: cannot write the manifest for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
+		_tau_dep_ensure_cleanup
+		return 1
+	fi
+	# After a take, the new owner fills the same staging folder, and the
+	# manifest check does not see a file that it adds later.
+	if ! _tau_dep_ensure_claim_is_own; then
+		echo "dep_ensure: another run took the producer claim ${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.claim during the build of ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}; nothing is published, and the staging folder stays for the new owner" >&2
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
