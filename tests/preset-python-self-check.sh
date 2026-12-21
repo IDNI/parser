@@ -52,6 +52,9 @@ chmod +x "$SCRATCH/bin/cmake" "$SCRATCH/bin/git" "$SCRATCH/py/a" \
 MSYS=winsymlinks:nativestrict ln -s a "$SCRATCH/py/link-a"
 HAVE_LINK=0
 [ -L "$SCRATCH/py/link-a" ] && HAVE_LINK=1
+# ctest hides the skip lines of a passed test, so CI must run the link cases.
+[ "${CI-}" = true ] && [ "$HAVE_LINK" = 0 ] \
+	&& fail "CI is true, but this host cannot make a symbolic link"
 
 export PATH="$SCRATCH/bin:$PATH"
 export TAU_BUILD_JOBS=1
