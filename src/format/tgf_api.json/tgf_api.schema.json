@@ -1451,6 +1451,17 @@
 			},
 			"additionalProperties": false
 		},
+		"source_bundle": {
+			"description": "The texts of the used files of a grammar, by their logical names: the paths from the folder of the main text.",
+			"type": "object",
+			"propertyNames": {
+				"minLength": 1,
+				"pattern": "^(?![A-Za-z]:)[^/\\\\\\u0000][^\\u0000]*$"
+			},
+			"additionalProperties": {
+				"type": "string"
+			}
+		},
 		"init_grammar": {
 			"type": "object",
 			"properties": {
@@ -1459,6 +1470,9 @@
 				},
 				"source": {
 					"type": "string"
+				},
+				"sources": {
+					"$ref": "#/$defs/source_bundle"
 				}
 			},
 			"required": [
@@ -1569,6 +1583,9 @@
 				},
 				"source": {
 					"type": "string"
+				},
+				"sources": {
+					"$ref": "#/$defs/source_bundle"
 				}
 			},
 			"required": [

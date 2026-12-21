@@ -147,7 +147,8 @@ using id_t = idni::int_t;
 	X(option,             "option") \
 	X(rule,               "rule") \
 	X(component,          "component") \
-	X(chain,              "chain")
+	X(chain,              "chain") \
+	X(files,              "files")
 
 // Human-readable labels for idni::diagnostics::code values.
 // Sentence form: capital first word, trailing period.
@@ -238,6 +239,8 @@ struct messages {
 	static constexpr sv invalid_file_import         =
 		"Use one nonempty quoted path with @use \"PATH\"";
 	static constexpr sv file_import_cycle           = "A file import makes a cycle";
+	static constexpr sv file_import_name_taken      =
+		"Two used files have the same logical name";
 	static constexpr sv home_of_user_unsupported    =
 		"Only ~ and ~/ name the home folder, not ~<user>";
 	static constexpr sv loading_grammars_unavailable =
@@ -612,6 +615,8 @@ struct messages {
 	// JSON API request errors
 	static constexpr sv missing_field          = "Missing field";
 	static constexpr sv invalid_field_type     = "Invalid field type";
+	static constexpr sv invalid_source_name    =
+		"A source name must be relative, not empty and with no NUL byte";
 	static constexpr sv request_not_object     =
 		"The request is not a JSON object";
 	static constexpr sv request_no_handler     =

@@ -1445,6 +1445,55 @@ TEST_SUITE("tgf serve: reload") {
 		CHECK(member(tree, "symbol")->get_string() == "start");
 	}
 
+	TEST_CASE("a session reloads a grammar with a used file") {
+		std::string dir = tgf_serve_test::make_temp_dir("tgf_use_");
+		const std::string path = dir + "/main.tgf";
+		const std::string used = dir + "/num.tgf";
+		const std::string main_text = "@use \"num.tgf\".\n"
+			"start => num+.\n";
+		{
+			std::ofstream(path, std::ios::binary) << main_text;
+			std::ofstream(used, std::ios::binary)
+				<< "num => '0'..'9'.\n";
+		}
+		const auto parses = [](serve_client& c) {
+			c.send(R"({"id":1,"cmd":"parse","input":"12"})");
+			auto p = parse_line(c.read_line());
+			CHECK(member(p, "status")->get_string() == "ok");
+			auto tree = member(member(p, "result"), "tree");
+			REQUIRE(tree != nullptr);
+			CHECK(member(tree, "symbol")->get_string() == "start");
+		};
+		// The reload of a session reads no file, so it needs the texts of
+		// the used files from the server.
+		const auto check_session = [&](uint16_t port) {
+			serve_client c(port);
+			c.send(R"({"cmd":"new"})");
+			REQUIRE(member(parse_line(c.read_line()), "hello") != nullptr);
+			c.send(R"({"id":2,"cmd":"grammar"})");
+			auto g = parse_line(c.read_line());
+			CHECK(member(g, "status")->get_string() == "ok");
+			auto data = member(g, "result");
+			REQUIRE(data != nullptr);
+			CHECK(member(data, "source")->get_string() == main_text);
+			parses(c);
+			c.send(R"({"id":3,"cmd":"reload"})");
+			auto v = parse_line(c.read_line());
+			CHECK(member(v, "status")->get_string() == "ok");
+			CHECK(member(member(v, "result"), "loaded")->get_bool());
+			parses(c);
+		};
+		{
+			serve_fixture f(16, 100000, "", true, path);
+			check_session(f.bound_port());
+			// A new session uses the texts that the server loaded, not
+			// the files on the disk.
+			std::filesystem::remove(used);
+			check_session(f.bound_port());
+		}
+		std::filesystem::remove_all(dir);
+	}
+
 	TEST_CASE("a session keeps the bytes the server loaded") {
 		std::string dir = tgf_serve_test::make_temp_dir(
 			"tgf_reload_");
