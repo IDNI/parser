@@ -302,11 +302,21 @@ bool parser<C, T>::input::eof() {
 }
 template <typename C, typename T>
 C parser<C, T>::input::at(size_t p) {
-	if (isstream()) return static_cast<C>(
-				sb->pubseekpos(static_cast<std::streamoff>(p),
-					std::ios_base::in), sb->sbumpc());
+	if (isstream()) return traits_type::to_char_type(stream_at(p));
 	if (p >= l || (max_l != 0 && p >= max_l)) return static_cast<C>(e);
 	return d[p];
+}
+template <typename C, typename T>
+typename parser<C, T>::int_type parser<C, T>::input::stream_at(size_t p) {
+	// next() takes its position from the stream, so a read here keeps it
+	const std::streampos back = sb->pubseekoff(0, std::ios_base::cur,
+							std::ios_base::in);
+	// a failed seek keeps the old position, whose byte is not the byte at p
+	const bool at_p = sb->pubseekpos(static_cast<std::streamoff>(p),
+		std::ios_base::in) != std::streampos(std::streamoff(-1));
+	const int_type c = at_p ? sb->sgetc() : traits_type::eof();
+	if (back != std::streampos(-1)) sb->pubseekpos(back, std::ios_base::in);
+	return c;
 }
 template <typename C, typename T>
 T parser<C, T>::input::tcur() {
@@ -355,8 +365,11 @@ template <typename C, typename T>
 bool parser<C, T>::input::tavail(size_t p) {
 	if (!decoder) {
 		if (max_l && p >= max_l) return false;
-		return isstream() ? at(p) != static_cast<C>(e) : p < l
-			&& !traits_type::eq_int_type(traits_type::to_int_type(d[p]), e);
+		if (!isstream()) return p < l && !traits_type::eq_int_type(
+			traits_type::to_int_type(d[p]), e);
+		const int_type c = stream_at(p);
+		return !traits_type::eq_int_type(c, traits_type::eof())
+			&& !traits_type::eq_int_type(c, e);
 	}
 	while (p >= ts.size() && !eof()) decode();
 	return p < ts.size();
@@ -4933,10 +4946,15 @@ terminal_string<T> parser<C, T>::input::get_terminals(
 		if (!isstream()) return terminal_string<T>(d + start,
 								end - start);
 		terminal_string<T> r;
-		sb->pubseekpos(static_cast<std::streamoff>(start),
-				std::ios_base::in);
-		while (end > start++)
-			r.push_back(traits_type::to_char_type(sb->sbumpc()));
+		// a failed seek keeps the old position, so there is no text to read
+		if (sb->pubseekpos(static_cast<std::streamoff>(start),
+			std::ios_base::in) == std::streampos(std::streamoff(-1)))
+				return clear(), r;
+		while (end > start++) {
+			const int_type c = sb->sbumpc();
+			if (traits_type::eq_int_type(c, traits_type::eof())) break;
+			r.push_back(traits_type::to_char_type(c));
+		}
 		return clear(), r;
 	} else {
 		return terminal_string<T>{};

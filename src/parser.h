@@ -447,10 +447,11 @@ char_class_fns<T> predefined_char_classes(
 	const std::map<std::string, std::string>& renames,
 	nonterminals<C, T>& nts, idni::diagnostics::report* diag = nullptr);
 
-/// The last code point of a range of terminals of type T.
+/// The last terminal value of a range: a byte for `char`, a code point for
+/// each other type.
 template <typename T>
 constexpr char32_t char_class_range_limit() {
-	return std::is_same_v<T, char> ? 0x7F : 0x10FFFF;
+	return std::is_same_v<T, char> ? 0xFF : 0x10FFFF;
 }
 
 /// Add the class of the code points from \p lo to \p hi, both included.
@@ -1805,13 +1806,15 @@ public:
 		bool next();
 		/// Whether the input has reached the end of file or a size stated in parse() call.
 		bool eof();
-		/// Reads value at pos (uses seek, if stream)
+		/// Reads value at pos (uses seek, if stream, and keeps the read
+		/// position of the stream)
 		C at(size_t p);
 		/// Transformed stream access
 		T tcur();
 		size_t tpos();
 		bool tnext();
-		/// True when the terminal at p exists. Decodes up to p.
+		/// True when the terminal at p exists. Decodes up to p. The end is
+		/// a position for each source, so a byte 0xFF in a stream is input.
 		bool tavail(size_t p);
 		/// The terminals around a span parse, so a lookaround and eof see
 		/// them. None is the edge of the input.
@@ -1843,6 +1846,9 @@ public:
 		size_t invalid_pos() const;
 	private:
 		void decode();
+		/// The int_type value at p of a stream, so the end and a byte 0xFF
+		/// stay apart. The read position of the stream stays.
+		int_type stream_at(size_t p);
 		/// input type
 		enum type { POINTER, STREAM, MMAP } itype = POINTER;
 		/// end of a stream

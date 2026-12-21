@@ -1828,36 +1828,70 @@ private:
 					t | tgf_parser::escaped_c)
 				: raw_text(txt);
 		}
-		/// The code points of one end of a range. Raw text cannot hold a
-		/// surrogate, so only an escape can give one, as a decoder error.
+		/// The values of one end of a range, as a single terminal gives
+		/// them: code points or bytes. Raw text cannot hold a surrogate,
+		/// so only an escape can give one, as a decoder error.
 		idni::escapes::u32decoded range_end(const trv& t) {
 			auto [txt, escaped] = terminal_char_text(t);
-			if (escaped) return decode_escapes<
-				idni::escapes::u32decoded>(txt, char_profile_);
 			idni::escapes::u32decoded r;
-			r.emplace(to_u32string(txt));
-			return r;
+			if constexpr (std::is_same_v<T, char>) {
+				auto bytes_of = [](std::string_view s) {
+					std::u32string v;
+					v.reserve(s.size());
+					for (const char c : s)
+						v.push_back(static_cast<unsigned char>(c));
+					return v;
+				};
+				if (!escaped) {
+					r.emplace(bytes_of(txt));
+					return r;
+				}
+				auto dec = decode_escapes<
+					idni::escapes::decoded>(txt, char_profile_);
+				if (!dec.has_value()) return idni::escapes::
+					u32decoded(std::move(dec).report());
+				r.emplace(bytes_of(*dec));
+				return r;
+			} else {
+				if (escaped) return decode_escapes<
+					idni::escapes::u32decoded>(txt, char_profile_);
+				r.emplace(to_u32string(txt));
+				return r;
+			}
 		}
 		// A range is a class of the stable name, so the same range in two
 		// rules is one nonterminal, and the char-classes option keeps it.
 		prods_t terminal_range(const trv& t) {
+			using idni::diagnostics::attr_in;
 			auto ends = (t || tgf_parser::terminal_char)();
 			// the position counts from the source start, so only an
 			// error pays for it
 			auto error = [&](code c, std::string_view msg,
-				const std::string& limit = {})
+				const std::optional<attr_in>& last = {})
 			{
 				if (!diag) return nul;
 				const auto [line, col] = position(t);
 				const std::string v = span_text(t);
-				std::optional<idni::diagnostics::attr_in> lim;
-				if (!limit.empty()) lim.emplace(label::limit, limit);
 				report_at(unit_, true, c, msg, line, col,
-					{ label::value, v }, lim);
+					{ label::value, v }, last);
 				return nul;
 			};
 			if (ends.size() != 2) return nul;
 			auto lo = range_end(ends[0]), hi = range_end(ends[1]);
+			// a char class holds bytes, so 'é' (two bytes) is no end
+			if constexpr (std::is_same_v<T, char>)
+				if (lo.has_value() && hi.has_value()
+					&& (lo->size() != 1 || hi->size() != 1))
+				{
+					auto bad_end = [&](auto end_label, const trv& end) {
+						error(code::invalid_argument,
+							messages::char_class_range_byte,
+							attr_in(end_label, span_text(end)));
+					};
+					if (lo->size() != 1) bad_end(label::from, ends[0]);
+					if (hi->size() != 1) bad_end(label::to, ends[1]);
+					return nul;
+				}
 			if (!lo.has_value() || !hi.has_value()
 				|| lo->size() != 1 || hi->size() != 1)
 			{
@@ -1875,11 +1909,13 @@ private:
 			const char32_t l = (*lo)[0], h = (*hi)[0];
 			if (l > h) return error(code::invalid_argument,
 				messages::char_class_range_reversed);
+			// for a terminal type whose decoder can pass its limit: no
+			// char or char32_t end reaches this check
 			if (h > char_class_range_limit<T>())
 				return error(code::out_of_range,
 					messages::char_class_range_too_high,
-					detail::code_point_text(
-						char_class_range_limit<T>()));
+					attr_in(label::limit, detail::code_point_text(
+						char_class_range_limit<T>())));
 			const size_t before = cc.ranges.size();
 			auto nt = add_char_class_range<C, T>(cc, nts, l, h);
 			if (!nt.has_value()) {

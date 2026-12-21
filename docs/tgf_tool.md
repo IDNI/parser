@@ -153,6 +153,7 @@ A rule with the name of a C macro, for example `EOF`, `NULL` or `errno`, or of a
 With `--utf8`, `gen` loads the grammar with `char32_t` terminals, as the generated parser reads them.
 A range above U+007F, for example `'\u00E0'..'\u00FF'`, needs `--utf8`.
 Without `--utf8`, `gen` loads the grammar with `char` terminals.
+Then a range holds bytes, for example `'\x80'..'\xBF'`, and each end is one byte.
 
 With `--builders`, `gen` also writes `NAME_builders.generated.h`, with a function `make_NAME()` for each rule.
 See [generated builders](tree_builders.md#generated-builders).
