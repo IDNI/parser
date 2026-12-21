@@ -1459,7 +1459,10 @@ public:
 	}
 	friend std::ostream& operator<<<>(std::ostream& os, const node_type& n);
 	inline size_t _mpsize() const {
-		if (!tree_store_lock) return nid().size();
+		if (!tree_store_lock) {
+			typename bintree<pnode_type>::use_check in;
+			return nid().size();
+		}
 		auto lock = nid_read_lock();
 		return nid().size();
 	}

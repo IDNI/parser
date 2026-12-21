@@ -843,8 +843,6 @@ struct xml_parser : public idni::parser<char, char32_t>, public xml_parser_nonte
 	}
 	// each thread owns its grammar, because a parse writes into it
 	static xml_parser& thread_instance() {
-		[[maybe_unused]] thread_local const bool checked =
-			(assert(::idni::thread_use_ok()), true);
 		thread_local xml_parser inst(
 			xml_parser_data::make_grammar());
 		return inst;

@@ -42,10 +42,15 @@ static json_parser& thread_instance();  // one object for each thread
   thread calls one.
 - Two threads that each print a report must not share one output stream without a lock of their own.
 
-`thread_use_ok()` (`src/utility/tree.h`) records the first thread that calls it. It gives true on that thread,
-and on each other thread only while `tree_store_lock` is on. The generated `thread_instance()` asserts it one
-time for each thread. So a build without `NDEBUG` stops a program that uses `thread_instance()` on a second
-thread with `tree-lock` off. A build with `NDEBUG` does no check.
+While `tree_store_lock` is off, the tree store of each node type keeps the id of the thread that is inside it.
+Each entry into the store checks the id: `bintree::get()`, `geth()`, the gc, the counts of the store,
+the hook of `lcrs_tree` (`get()`, `set_hook()`, `reset_hook()` and `is_hooked()`), and the forest node paths of
+the parser. The hook is a part of the checked store. A parse holds the check of its node type from its start to
+its end. When a second thread enters while another thread is inside, the second
+thread writes `tree store: two threads at the same time with tree_store_lock off` to stderr and stops the
+process with `std::abort()`. It stops before it changes the store. The check also works in a build with
+`NDEBUG`. A program that uses the store on one thread at a time passes, also on new threads one after the other,
+as the FTXUI REPL does. While `tree_store_lock` is on, the lock protects the store, and the check does nothing.
 
 ## tree-lock
 

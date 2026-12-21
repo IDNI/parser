@@ -144,8 +144,6 @@ struct range_test_parser : public idni::parser<char, char32_t>, public range_tes
 	}
 	// each thread owns its grammar, because a parse writes into it
 	static range_test_parser& thread_instance() {
-		[[maybe_unused]] thread_local const bool checked =
-			(assert(::idni::thread_use_ok()), true);
 		thread_local range_test_parser inst(
 			range_test_parser_data::make_grammar());
 		return inst;

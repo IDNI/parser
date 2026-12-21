@@ -367,8 +367,6 @@ struct json_parser : public idni::parser<char, char32_t>, public json_parser_non
 	}
 	// each thread owns its grammar, because a parse writes into it
 	static json_parser& thread_instance() {
-		[[maybe_unused]] thread_local const bool checked =
-			(assert(::idni::thread_use_ok()), true);
 		thread_local json_parser inst(
 			json_parser_data::make_grammar());
 		return inst;

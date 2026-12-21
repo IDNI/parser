@@ -1708,22 +1708,6 @@ TEST_SUITE("json tree: the print field nonfinite of a parse") {
 
 #ifdef JSON_TREE_TEST_THREADS
 TEST_SUITE("json tree: threads") {
-	TEST_CASE("thread_use_ok needs the tree store lock on a second thread") {
-		const bool lock_was = tree_store_lock;
-		CHECK(thread_use_ok());
-		auto on_thread = [](bool lock) {
-			tree_store_lock = lock;
-			bool ok = false;
-			std::thread t([&ok] { ok = thread_use_ok(); });
-			t.join();
-			return ok;
-		};
-		CHECK_FALSE(on_thread(false));
-		CHECK(on_thread(true));
-		tree_store_lock = lock_was;
-		CHECK(thread_use_ok());
-	}
-
 	TEST_CASE("each thread reads with its own parser object") {
 		// both threads make trees in the shared store
 		const bool lock_was = tree_store_lock;

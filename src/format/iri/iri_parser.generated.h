@@ -689,8 +689,6 @@ struct iri_parser : public idni::parser<char, char32_t>, public iri_parser_nonte
 	}
 	// each thread owns its grammar, because a parse writes into it
 	static iri_parser& thread_instance() {
-		[[maybe_unused]] thread_local const bool checked =
-			(assert(::idni::thread_use_ok()), true);
 		thread_local iri_parser inst(
 			iri_parser_data::make_grammar());
 		return inst;

@@ -1215,8 +1215,6 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 		"	}\n"
 		"	// each thread owns its grammar, because a parse writes into it\n"
 		"	static " << opt.name << "& thread_instance() {\n"
-		"		[[maybe_unused]] thread_local const bool checked =\n"
-		"			(assert(::idni::thread_use_ok()), true);\n"
 		"		thread_local " << opt.name << " inst(\n"
 		"			" << opt.name << "_data::make_grammar());\n"
 		"		return inst;\n"
