@@ -9,6 +9,7 @@
 #   <prefix>/store/<dep>/<input-id>/manifest.json
 #   <prefix>/store/<dep>/<input-id>/prefix/
 #   <prefix>/store/<dep>/<input-id>.lock
+#   <prefix>/store/<dep>/<input-id>.claim/owner
 #   <prefix>/store/<dep>/<input-id>.lease-<token>
 #   <prefix>/roots/<sha256 of the build dir>.json
 #
@@ -36,7 +37,8 @@
 #     tau_store_entry(<out> <prefix> <dep> <input-id>)
 #     tau_store_prefix(<out> <prefix> <dep> <input-id>)
 #     tau_store_lookup(<prefix> <dep> <input-id> <out-found> <out-prefix>)
-#     tau_store_publish(<out-prefix> <prefix> <dep> <input-id> <staging>)
+#     tau_store_publish(<out-prefix> <prefix> <dep> <input-id> <staging>
+#       [<claim owner text>])
 #     tau_store_register_root(<prefix> <build-dir> <entry>...)
 #     tau_store_evict(<prefix> <keep> <entry>...)
 
@@ -178,7 +180,8 @@ endfunction()
 
 # Publish a fully prepared staging entry. The staging directory must be a
 # sibling of the final entry, under the same dependency directory, and its name
-# must start with "<input-id>.staging".
+# must start with "<input-id>.staging". With a claim owner text, the claim
+# owner file must hold that text under the lock, else nothing is published.
 function(tau_store_publish out_prefix prefix dep input_id staging)
 	tau_store_entry(_entry "${prefix}" "${dep}" "${input_id}")
 	get_filename_component(_entry "${_entry}" ABSOLUTE)
@@ -214,6 +217,21 @@ function(tau_store_publish out_prefix prefix dep input_id staging)
 	if(NOT _lock_rc EQUAL 0)
 		message(FATAL_ERROR "tau-store: could not lock '${_lock}': "
 			"${_lock_rc}")
+	endif()
+	# A take of the claim renames the claim folder under this lock, so no take
+	# falls between this check and the rename of the staging folder.
+	if(ARGC GREATER 5)
+		set(_owner_file "${_dep_dir}/${input_id}.claim/owner")
+		set(_owner_text "")
+		if(EXISTS "${_owner_file}")
+			file(READ "${_owner_file}" _owner_text)
+			string(REGEX REPLACE "\n+$" "" _owner_text "${_owner_text}")
+		endif()
+		if(_owner_text STREQUAL "" OR NOT _owner_text STREQUAL "${ARGV5}")
+			file(LOCK "${_lock}" RELEASE)
+			message(FATAL_ERROR "tau-store: another run took the claim "
+				"'${_dep_dir}/${input_id}.claim', nothing is published")
+		endif()
 	endif()
 	if(EXISTS "${_entry}")
 		_tau_store_existing_prefix("${_entry}" "${input_id}" "${_staging}"
@@ -650,8 +668,11 @@ endfunction()
 #   id-lookup <prefix> <dep> <block file>
 #     prints the input id of the field block, then the lookup result, and
 #     removes the block file on a hit
-#   publish <prefix> <dep> <input id> <staging>
+#   publish <prefix> <dep> <input id> <staging> [<claim owner text>]
 #     prints the final prefix
+#   take-claim <claim> <to>
+#     renames the claim folder <dir>/<input id>.claim to <to> under the lock
+#     <dir>/<input id>.lock, so a take never falls inside a publish
 #   run-with-lease <prefix> <dep>/<input id>... -- <command> [args...]
 #     runs the command with a lease on each entry and exits with its code
 #
@@ -668,7 +689,7 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 
 	if(CMAKE_ARGC LESS 4)
 		message(FATAL_ERROR "usage: cmake -P tau-store.cmake "
-			"<staging|lookup|id-lookup|publish|run-with-lease> ...")
+			"<staging|lookup|id-lookup|publish|take-claim|run-with-lease> ...")
 	endif()
 	if(CMAKE_ARGV3 STREQUAL "staging")
 		if(CMAKE_ARGC LESS 7)
@@ -724,11 +745,33 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 	elseif(CMAKE_ARGV3 STREQUAL "publish")
 		if(CMAKE_ARGC LESS 8)
 			message(FATAL_ERROR "usage: cmake -P tau-store.cmake publish "
-				"<prefix> <dep> <id> <staging>")
+				"<prefix> <dep> <id> <staging> [<claim owner text>]")
 		endif()
-		tau_store_publish(_prefix "${CMAKE_ARGV4}" "${CMAKE_ARGV5}"
-			"${CMAKE_ARGV6}" "${CMAKE_ARGV7}")
+		if(CMAKE_ARGC GREATER 8)
+			tau_store_publish(_prefix "${CMAKE_ARGV4}" "${CMAKE_ARGV5}"
+				"${CMAKE_ARGV6}" "${CMAKE_ARGV7}" "${CMAKE_ARGV8}")
+		else()
+			tau_store_publish(_prefix "${CMAKE_ARGV4}" "${CMAKE_ARGV5}"
+				"${CMAKE_ARGV6}" "${CMAKE_ARGV7}")
+		endif()
 		execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "${_prefix}")
+	elseif(CMAKE_ARGV3 STREQUAL "take-claim")
+		if(CMAKE_ARGC LESS 6 OR NOT CMAKE_ARGV4 MATCHES "^(.*)\\.claim$")
+			message(FATAL_ERROR "usage: cmake -P tau-store.cmake take-claim "
+				"<dir>/<id>.claim <to>")
+		endif()
+		set(_lock "${CMAKE_MATCH_1}.lock")
+		file(LOCK "${_lock}" RESULT_VARIABLE _lock_rc TIMEOUT 60)
+		if(NOT _lock_rc EQUAL 0)
+			message(FATAL_ERROR "tau-store: could not lock '${_lock}': "
+				"${_lock_rc}")
+		endif()
+		file(RENAME "${CMAKE_ARGV4}" "${CMAKE_ARGV5}" RESULT _rename_rc)
+		file(LOCK "${_lock}" RELEASE)
+		if(NOT _rename_rc EQUAL 0)
+			message(FATAL_ERROR "tau-store: cannot take the claim "
+				"'${CMAKE_ARGV4}': ${_rename_rc}")
+		endif()
 	elseif(CMAKE_ARGV3 STREQUAL "run-with-lease")
 		# Each lease is a file that this process keeps locked, so the lock ends
 		# with the process, also after a crash. Eviction keeps an entry with a
