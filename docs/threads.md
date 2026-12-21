@@ -58,6 +58,9 @@ store, the gc and the hooks. Turn it on at the start of the program, before the 
 
 A program of the parser can also set it by name. See [tree_option_set and tree-lock](options.md#tree_option_set-and-tree-lock).
 
+The lock of the store (`tree_lock`) serves a waiting writer before a new reader. So a thread that holds the
+shared lock must not take it again, because it deadlocks while a writer waits.
+
 ## The gc pause rule
 
 The gc keeps a node only when an `htref` or a gc pause holds it. A raw `tref` on the stack of a thread is no

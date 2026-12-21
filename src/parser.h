@@ -1440,10 +1440,10 @@ private:
 		static node_ids instance;
 		return instance;
 	}
-	static std::shared_lock<std::shared_mutex> nid_read_lock() {
+	static std::shared_lock<tree_lock> nid_read_lock() {
 		return bintree<pnode_type>::read_lock();
 	}
-	static std::unique_lock<std::shared_mutex> nid_write_lock() {
+	static std::unique_lock<tree_lock> nid_write_lock() {
 		return bintree<pnode_type>::write_lock();
 	}
 	// swap the node map out under tree-lock so nested dtors need no re-lock.
