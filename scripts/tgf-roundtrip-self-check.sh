@@ -2,6 +2,8 @@
 # Self-check: regenerate every committed parser from its own grammar with
 # the just-built tgf tool and fail if the output differs from what's committed.
 set -euo pipefail
+# set -e ends the script with no text.
+trap 'echo "roundtrip: FAIL at line $LINENO: exit code $? of: $BASH_COMMAND" >&2' ERR
 TOP="$(cd "$(dirname "$0")/.." && pwd)"
 TGF="${1:-$TOP/build/release/tgf}"
 
@@ -16,7 +18,8 @@ ENTRIES=(
 	"src/format/tgf.test/tgf.test.tgf|src/format/tgf.test|tgf_test_parser|1"
 )
 
-TMP="$(mktemp -d)"
+# Without a template, mktemp of macOS does not read TMPDIR.
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/tgf-roundtrip.XXXXXX")"
 trap "rm -rf '$TMP'" EXIT
 
 checked=0
@@ -40,8 +43,10 @@ for entry in "${ENTRIES[@]}"; do
 	args=("$grammar" gen --name "$name" --output-dir "$gendir" --header-only false)
 	[ "$utf8" = "1" ] && args+=(--utf8)
 
-	if ! ( cd "$TOP" && "$TGF" "${args[@]}" ) >"$TMP/$name.log" 2>&1; then
-		echo "roundtrip: FAIL $name: generator exited non-zero"
+	rc=0
+	( cd "$TOP" && "$TGF" "${args[@]}" ) >"$TMP/$name.log" 2>&1 || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		echo "roundtrip: FAIL $name: exit code $rc of the generator"
 		cat "$TMP/$name.log"
 		exit 1
 	fi
