@@ -1626,9 +1626,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # wasm-handoff holds only the wasm-build paths of the browser job. An
+      # wasm-handoff holds only the paths that the browser job copies. An
       # artifact also works for a fork. The same arguments as above make the
-      # export a cache hit of this builder.
+      # export a cache hit of this builder, so no build and no test runs again.
       - name: Export the wasm-build handoff
         run: |
           ./dev docker wasm-handoff \
@@ -1639,7 +1639,7 @@ jobs:
             --cache-from type=gha,scope=parser-wasm-build
           # tar keeps the modes and the links that an artifact drops.
           tar -C "${RUNNER_TEMP}/wasm-build-root" -cf "${RUNNER_TEMP}/wasm-build.tar" \
-            root/.tau/store parser-wasm-entry
+            root/.tau/store parser-wasm-entry wasm-websocket
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PARSER_WASM_HANDOFF_DIR: ${{ runner.temp }}/wasm-build-root
@@ -1652,7 +1652,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # The native tgf configure of the browser gate reads the linux-x86_64
+  # The native configure of tgf and the WebSocket peer reads the linux-x86_64
   # packages of the Linux x86_64 environment, so it waits for that job, not
   # for the Linux x86_64 test job.
   wasm-browser:
@@ -1695,8 +1695,8 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/wasm-build"
           tar -C "${RUNNER_TEMP}/wasm-build" -xf "${RUNNER_TEMP}/wasm-build.tar"
 
-      # The named context replaces the stage wasm-build, so its COPY lines read
-      # the handoff and the wasm build does not run again.
+      # The named contexts replace the stages wasm-build and wasm-node, so the
+      # COPY lines read the handoff. No wasm build and no node test runs again.
       - name: Build and test
         run: |
           ./dev docker wasm-browser \
@@ -1704,6 +1704,7 @@ jobs:
             --build-arg TAU_STORE_REMOTE=${{ env.TAU_STORE_REMOTE }} \
             --secret id=gh_token,env=GH_TOKEN \
             --cache-from type=registry,ref=${TOOL_CACHE}:parser-wasm-browser-deps \
-            --build-context "wasm-build=${RUNNER_TEMP}/wasm-build"
+            --build-context "wasm-build=${RUNNER_TEMP}/wasm-build" \
+            --build-context "wasm-node=${RUNNER_TEMP}/wasm-build"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

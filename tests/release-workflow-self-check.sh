@@ -14,6 +14,9 @@
 
 # With the arguments script-job <ctest> <build folder>, check that each test
 # runs in exactly one of the two jobs with the cl preset, on x86_64 and arm64.
+
+# With the argument wasm-websocket, check that the browser job runs the real
+# WebSocket test with the output of both wasm builds, and that no skip passes.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -625,6 +628,81 @@ check_host_tgf() {
 	exit 0
 }
 
+# Prints each instruction of the Dockerfile stage $1 on one line, with no
+# comment and one space between two words.
+docker_stage() {
+	awk -v want="$1" '
+		/^FROM / { stage = $NF; next }
+		stage != want || /^[[:space:]]*(#.*)?$/ { next }
+		{
+			more = sub(/\\[[:space:]]*$/, "")
+			line = line " " $0
+			if (more) next
+			gsub(/[[:space:]]+/, " ", line); sub(/^ /, "", line); sub(/ $/, "", line)
+			print line; line = ""
+		}
+	' "$DOCKERFILE"
+}
+
+# Prints the number of the first line of the text $1 that holds $2.
+line_of() {
+	grep -nF -- "$2" <<<"$1" | head -n1 | cut -d: -f1
+}
+
+# The test gives a skip, not an error, when a wasm file is missing, and a
+# copy of the wrong build passes.
+check_wasm_websocket() {
+	local node browser handoff run job build_copy first second clean file part
+	local name=doctest_line_websocket_wasm
+	for file in "$TEST_WORKFLOW" "$DOCKERFILE"; do
+		[ -f "$file" ] || fail "missing $file"
+	done
+	node="$(docker_stage wasm-node)"
+	browser="$(docker_stage wasm-browser)"
+	handoff="$(docker_stage wasm-handoff)"
+
+	first="$(line_of "$node" "/wasm-websocket/default/tests/net/")"
+	clean="$(line_of "$node" "rm -f build/release-wasm/tests/net/$name.js build/release-wasm/tests/net/$name.wasm && scripts/with-gh-token ./dev preset release-wasm-tests-pthreads ")"
+	second="$(line_of "$node" "/wasm-websocket/pthreads/tests/net/")"
+	[ -n "$first" ] && [ -n "$clean" ] && [ -n "$second" ] \
+		&& [ "$first" -lt "$clean" ] && [ "$clean" -lt "$second" ] \
+		|| fail "wasm-node does not copy the output of each wasm build in its turn"
+	for part in default pthreads; do
+		build_copy="RUN mkdir -p /wasm-websocket/$part/tests/net && cp build/release-wasm/CMakeCache.txt /wasm-websocket/$part/ && cp build/release-wasm/tests/net/$name.js build/release-wasm/tests/net/$name.wasm /wasm-websocket/$part/tests/net/"
+		grep -qxF -- "$build_copy" <<<"$node" \
+			|| fail "wasm-node does not copy the three files of the build $part"
+	done
+
+	[ "$(grep -E '^COPY --from=wasm-(build|node) ' <<<"$browser")" = "$handoff" ] \
+		|| fail "wasm-handoff and wasm-browser copy other paths"
+	grep -qxF 'COPY --from=wasm-node /wasm-websocket /wasm-websocket' <<<"$handoff" \
+		|| fail "wasm-handoff has no /wasm-websocket"
+
+	run="$(grep -F "ctest --preset release-tests -R '^$name\$'" <<<"$browser")"
+	[ "$(grep -c . <<<"$run")" -eq 1 ] \
+		|| fail "wasm-browser does not run $name in one step"
+	for part in "set -e; for build in default pthreads; do " \
+			'dir="/wasm-websocket/$build"; ' \
+			"for file in $name.js $name.wasm; do test -f \"\$dir/tests/net/\$file\" || { " \
+			' exit 1; }; done; ' \
+			'-DTAU_PARSER_WASM_TEST_DIR="$dir"; ctest ' \
+			"-R '^$name\$' --no-tests=error --output-on-failure; done"; do
+		grep -qF -- "$part" <<<"$run" \
+			|| fail "the $name step of wasm-browser has no '$part'"
+	done
+
+	job="$(workflow_job wasm-node)"
+	grep -qxF '            root/.tau/store parser-wasm-entry wasm-websocket' <<<"$job" \
+		|| fail "the handoff artifact of wasm-node has no wasm-websocket"
+	job="$(workflow_job wasm-browser)"
+	for part in wasm-build wasm-node; do
+		grep -qF -- "--build-context \"$part=\${RUNNER_TEMP}/wasm-build\"" <<<"$job" \
+			|| fail "the browser job gives no build context $part"
+	done
+	echo "release-workflow self-check: the real WebSocket test passed" >&2
+	exit 0
+}
+
 SCRIPT_LABEL=script_job
 
 # Prints the names of the tests that ctest lists in the build folder $2 with
@@ -745,8 +823,8 @@ check_script_job() {
 		"${SCRIPT_DIR}"/../.github/workflows/*.yml "$DOCKERFILE" "$PRESETS" \
 		| grep -vE '^[[:space:]]*#|grep -E')"
 	count="$(grep -c . <<<"$uses")"
-	[ "$count" -eq 5 ] \
-		|| fail "expected 5 lines that select or exclude tests, found $count:"$'\n'"$uses"
+	[ "$count" -eq 6 ] \
+		|| fail "expected 6 lines that select or exclude tests, found $count:"$'\n'"$uses"
 	! grep -qE '"exclude"[[:space:]]*:' "$PRESETS" || fail "a preset excludes tests"
 
 	# The lists that ctest makes of the configured tests.
@@ -782,6 +860,8 @@ elif [ "${1:-}" = tool-cache ]; then
 	check_tool_cache
 elif [ "${1:-}" = host-tgf ]; then
 	check_host_tgf
+elif [ "${1:-}" = wasm-websocket ]; then
+	check_wasm_websocket
 elif [ $# -ne 0 ]; then
 	fail "unknown argument '$1'"
 fi

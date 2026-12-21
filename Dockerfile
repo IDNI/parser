@@ -517,17 +517,6 @@ RUN --mount=type=secret,id=gh_token \
 
 
 # ------------------------------------------------------------
-# WebAssembly build handoff: only the wasm-build paths that wasm-browser
-# copies. An export of the whole wasm-build root also writes the emsdk.
-
-FROM scratch AS wasm-handoff
-
-# Keep these lines equal to the COPY --from=wasm-build lines of wasm-browser.
-COPY --from=wasm-build /root/.tau/store /root/.tau/store
-COPY --from=wasm-build /parser-wasm-entry /parser-wasm-entry
-
-
-# ------------------------------------------------------------
 # WebAssembly Node.js gate: run the node tests on the wasm-build stage.
 
 FROM wasm-build AS wasm-node
@@ -541,14 +530,44 @@ RUN echo "(BUILD) -- Running the wasm node tests" && \
 	TAU_PARSER_SDK_WASM_CHECK=1 ctest --preset release-wasm-tests \
 		-j ${BUILD_JOBS} --output-on-failure
 
-# The same folder again, with the test targets built with -pthread.
+# The real WebSocket test needs a native peer, so wasm-browser runs it. The
+# next build overwrites these files, so each build keeps its own copy.
+RUN mkdir -p /wasm-websocket/default/tests/net && \
+	cp build/release-wasm/CMakeCache.txt /wasm-websocket/default/ && \
+	cp build/release-wasm/tests/net/doctest_line_websocket_wasm.js \
+		build/release-wasm/tests/net/doctest_line_websocket_wasm.wasm \
+		/wasm-websocket/default/tests/net/
+
+# The same folder again, with the test targets built with -pthread. Without
+# the rm, the next copy can take the old output that has no pthreads.
 RUN --mount=type=secret,id=gh_token \
 	echo "(BUILD) -- Running the wasm node tests with threads" && \
+	rm -f build/release-wasm/tests/net/doctest_line_websocket_wasm.js \
+		build/release-wasm/tests/net/doctest_line_websocket_wasm.wasm && \
 	scripts/with-gh-token ./dev preset release-wasm-tests-pthreads \
 		--keep-cache -DTAU_BUILD_JOBS=${BUILD_JOBS} \
 		-DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TESTS_O1=ON && \
 	ctest --preset release-wasm-tests-pthreads -j ${BUILD_JOBS} \
 		--output-on-failure
+
+RUN mkdir -p /wasm-websocket/pthreads/tests/net && \
+	cp build/release-wasm/CMakeCache.txt /wasm-websocket/pthreads/ && \
+	cp build/release-wasm/tests/net/doctest_line_websocket_wasm.js \
+		build/release-wasm/tests/net/doctest_line_websocket_wasm.wasm \
+		/wasm-websocket/pthreads/tests/net/
+
+
+# ------------------------------------------------------------
+# WebAssembly build handoff: only the paths that wasm-browser copies. An
+# export of the whole root of a stage also writes the emsdk.
+
+FROM scratch AS wasm-handoff
+
+# Keep these lines equal to the COPY lines of wasm-browser that read
+# wasm-build and wasm-node.
+COPY --from=wasm-build /root/.tau/store /root/.tau/store
+COPY --from=wasm-build /parser-wasm-entry /parser-wasm-entry
+COPY --from=wasm-node /wasm-websocket /wasm-websocket
 
 
 # ------------------------------------------------------------
@@ -621,7 +640,7 @@ RUN echo "(BUILD) -- Installing js/tau-wasm-terminal dependencies" && \
 
 # ------------------------------------------------------------
 # WebAssembly browser gate: native tgf as the parity reference, the
-# browser REPL, and the puppeteer/Chrome test layer.
+# browser REPL, the puppeteer/Chrome test layer, and the real WebSocket test.
 
 FROM wasm-browser-deps AS wasm-browser
 
@@ -650,11 +669,20 @@ COPY --from=wasm-source /parser /parser
 COPY --from=wasm-build /root/.tau/store /root/.tau/store
 COPY --from=wasm-build /parser-wasm-entry /parser-wasm-entry
 
-# Native tgf is the parity reference for the browser parity tests.
+# The wasm output of the real WebSocket test, one folder for each build of
+# wasm-node. The CI browser job gives the named build context wasm-node too.
+COPY --from=wasm-node /wasm-websocket /wasm-websocket
+
+# Native tgf is the parity reference for the browser parity tests. The peer
+# of the real WebSocket test links the same static library, so one build
+# gives both.
 RUN --mount=type=secret,id=gh_token \
-	echo "(BUILD) -- Building native tgf" && \
-	scripts/with-gh-token ./dev preset release-tgf -DTAU_BUILD_JOBS=${BUILD_JOBS} \
-		-DTAU_PARSER_DEPS_FROM_STORE=ON
+	echo "(BUILD) -- Building native tgf and the WebSocket peer" && \
+	scripts/with-gh-token ./dev preset release-tgf \
+		--target tgf,line_websocket_peer -DTAU_BUILD_JOBS=${BUILD_JOBS} \
+		-DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_BUILD_STATIC_LIBRARY=ON \
+		-DTAU_PARSER_BUILD_NET=ON -DTAU_PARSER_BUILD_TESTS=ON \
+		-DTAU_PARSER_TESTS_O1=ON
 
 # ./dev docker passes CI of the runner. It changes only the layers below.
 ARG CI
@@ -681,3 +709,23 @@ RUN --mount=type=secret,id=gh_token \
 	# The browser tests read the package, so the build of the tree is not needed.
 	ctest --preset release-wasm-tests-browser -R tgf_browser -FA build_tree \
 		-j ${BUILD_JOBS} --output-on-failure
+
+# The test skips without its wasm output, so test -f fails first. Each
+# configure names one wasm folder, and no step builds the peer again.
+RUN --mount=type=secret,id=gh_token \
+	set -e; \
+	for build in default pthreads; do \
+		echo "(BUILD) -- Running the real WebSocket test: $build"; \
+		dir="/wasm-websocket/$build"; \
+		for file in doctest_line_websocket_wasm.js \
+				doctest_line_websocket_wasm.wasm; do \
+			test -f "$dir/tests/net/$file" || { \
+				echo "wasm-websocket: the file $dir/tests/net/$file is missing" >&2; \
+				exit 1; }; \
+		done; \
+		scripts/with-gh-token ./dev preset release-tgf --keep-cache \
+			--configure-only -DTAU_BUILD_JOBS=${BUILD_JOBS} \
+			-DTAU_PARSER_WASM_TEST_DIR="$dir"; \
+		ctest --preset release-tests -R '^doctest_line_websocket_wasm$' \
+			--no-tests=error --output-on-failure; \
+	done
