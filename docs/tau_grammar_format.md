@@ -697,3 +697,36 @@ p     => '(' p ')' | 'x'.
 ```
 A nonterminal of @regular is not regular (name=p value=self-embedding: p in the middle of a rule of p)
 ```
+
+#### `@api`
+
+This directive sets the public API of one rule for the generated AST views.
+It writes the grammar option `api`, with one entry for each directive.
+It does not change the parser, the shaping or the guards.
+
+`@api <name>.` removes the rule from the public API. The entry is `name`.
+`@api <name> :<shape>, <key>=<value>, ... .` gives the rule a shape and its options. The entry is `name: shape key=value ...`, with the options in key order.
+
+| Shape | Options |
+|---|---|
+| `map` | `key=<rule>` and `value=<rule>`, both needed. `duplicates=keep` or `duplicates=last` is optional |
+| `list` | `element=<rule>`, needed |
+| `string` | `decode=text` or `decode=json`, optional |
+| `number` | `type=double`, needed |
+| `bool_true`, `bool_false`, `null`, `raw` | no option |
+
+The name must be a rule of the grammar or a `@dynamic` name. The load checks it after all the rules, also in a presplit load.
+One directive names one rule. A second directive for the same rule is an error.
+An unknown shape, an unknown option, an option given twice, a missing option and a bad value are errors.
+Each error has the code `invalid_argument`, the label `target`, the label `option` when the error names an option, and the line and the column of the directive.
+An error fails the load.
+
+Usage:
+```
+@api internal.
+@api object :map, key=q_str, value=value, duplicates=last.
+@api arr :list, element=value.
+@api q_str :string, decode=json.
+@api number :number, type=double.
+@api true_sym :bool_true.
+```

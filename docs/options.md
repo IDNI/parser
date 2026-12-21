@@ -441,6 +441,12 @@ repo.unbind("ids");
 
 The parser has two codecs of its own in `src/parser_options.h`: `error_verbosity_codec` and `tree_path_codec`.
 
+The grammar binds the list option `api` to the field `api` of `grammar::options` with `api_codec` of `src/grammar_options.h`.
+An entry is `name` or `name: shape key=value ...`. The field maps the nonterminal id of `name` to an `api_override`.
+A name that is no rule of the grammar and no `@dynamic` name, a second entry for one name and a bad shape or option are errors.
+The directive `@api` and this option accept the same names, through `grammar::api_target()`.
+The directive `@api` writes this option. See [Tau Grammar Format](tau_grammar_format.md).
+
 
 ## hook
 

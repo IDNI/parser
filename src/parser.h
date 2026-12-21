@@ -646,6 +646,8 @@ struct grammar {
 		std::map<std::string, std::set<std::string>> variants = {};
 		/// The selected profile, empty when no profile has the guards.
 		std::string variant = {};
+		/// `@api`: the public API override of each rule, by nonterminal id
+		std::map<size_t, api_override> api = {};
 		/**
 		 * @brief Scan a rule that always matches one character as a class.
 		 *
@@ -884,6 +886,11 @@ public:
 		const lit<C, T>& start) const;
 	/// Returns the starting nonterminal literal.
 	const lit<C, T>& start_literal() const;
+	/// True when the directive `@api` and the option api can name @p nt:
+	/// the head of a source production, or a name of @p dynamic.
+	bool api_target(size_t nt, const std::set<std::string>& dynamic) const;
+	/// The directive `@api` of @p nt is at @p line and @p col of the text.
+	void set_api_place(size_t nt, size_t line, size_t col);
 	/// Returns true if the production rule with index p is a character class function.
 	bool is_cc_fn(const size_t& p) const;
 	/// Returns true if the production rule with index p is the eof character class.
