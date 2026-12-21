@@ -81,7 +81,8 @@ using id_t = idni::int_t;
 	X(lr0_dead_origins,           "lr0 dead origins") \
 	X(lr0_compactions,            "lr0 compactions") \
 	X(error_replay_items,         "error replay items") \
-	X(trees2_visits,              "trees2 visited nodes")
+	X(trees2_visits,              "trees2 visited nodes") \
+	X(error_replay_positions,     "error replay positions")
 
 // Well-known diagnostic label strings. Positive ids are O(1) lookups via
 // str(label). Unknown/dynamic labels are stored per-report with negative ids.

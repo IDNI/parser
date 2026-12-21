@@ -573,7 +573,7 @@ void parser<C, T>::reset_indexes() {
 		cache.clear(), open_nt_.clear(), open_nts_.clear(),
 		dead_rules.clear(), bin_tnt.clear();
 	// the kept LR(0) automata hold dense tables too
-	lr0_.reset(), detail::drop_container(lr0_automata_);
+	lr0_.reset(), lr0_reject_.reset(), detail::drop_container(lr0_automata_);
 }
 
 template <typename C, typename T>
@@ -1186,6 +1186,7 @@ void parser<C, T>::complete(const item& i, container_t& t) {
 	//const container_t& cont = S[i.from];
 	auto smbl = get_nt(i);
 	if (any_conj && smbl.nt()) note_done(smbl.n(), i.from);
+	if (i.from < seed_end_) seed_waiters(i.from);
 	if (i.from >= cache.size()) return;
 	const std::vector<wait_entry>& vec = cache[i.from];
 	const std::vector<uint32_t>* open = nullptr;
@@ -2576,7 +2577,15 @@ parser<C, T>::result parser<C, T>::_parse() {
 						: g.start_literal();
 	regular_scan_init(start_lit);
 	container_t t, c;
-	for (size_t p : g.prod_ids_of_literal(start_lit))
+	if (seed_end_) {
+		// the sets before the window give only the waiters of their origins
+		replay_pos = seed_end_;
+		cache.resize(seed_end_), seeded_.assign(seed_end_, false);
+		while (in_->tpos() < seed_end_ && in_->tnext()) {}
+		const auto& lr = *lr0_reject_;
+		lr.items_of(*lr.kept_at(seed_end_), seed_end_,
+			[&t](const item& x) { t.insert(x); });
+	} else for (size_t p : g.prod_ids_of_literal(start_lit))
 		for (size_t cj = 0; cj != g.n_conjs(p); ++cj)
 			add(t, { 0, p, cj, 0, 0 });
 	size_t r = 1, cb = 0; // row and cel beginning
@@ -2588,6 +2597,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	do {
 		if ((new_pos = (cn != in_->pos()))) cn = in_->pos();
 		n = error_replay_ ? replay_pos : in_->tpos();
+		MC(if (count_replay_ && error_replay_) ++cnt.error_replay_positions;)
 		// The error report reads the full chart of the window.
 		if (error_replay_ && error_window_ && n == error_window_) {
 			window_entered_ = true;
@@ -2821,9 +2831,10 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// An accept of the recognizer gives the result and the tree. A reject
 	// replays the item engine for the error report.
 	std::optional<bool> lr0_found;
-	lr0_.reset();
-	// a failed allocation of an earlier replay leaves the flag set
-	error_replay_ = use_live_first_ = false;
+	// a failed allocation of an earlier replay leaves no seed and no window
+	lr0_.reset(), lr0_reject_.reset(), seed_end_ = 0;
+	error_window_ = 0;
+	error_replay_ = count_replay_ = use_live_first_ = false;
 	if (lr0_applies()) {
 		auto _ = report_.open_if(po.measure_scopes, label::lr0_recognizer);
 		lr0_found = lr0_recognize();
@@ -2943,6 +2954,13 @@ parser<C, T>::result parser<C, T>::_parse() {
 			error_window_ = error_window_of(
 				lr0_skip ? lr0_reach_ : chart_reach_);
 			window_entered_ = window_missed_ = false;
+			// A reject keeps the full sets of its window and the waiters
+			// of its live origins, so the replay starts at the window.
+			if (error_window_ && lr0_skip && lr0_reject_
+				&& lr0_reject_->kept_at(error_window_))
+				seed_end_ = error_window_;
+			// a replay from 0 reads no recognizer
+			else lr0_reject_.reset();
 			// A conjunct that cannot complete its rule still has live
 			// items, and the window and the lines read them.
 			if (error_window_ && any_conj && po.first_sets) {
@@ -2960,17 +2978,23 @@ parser<C, T>::result parser<C, T>::_parse() {
 			if (!window_entered_ || window_missed_
 				|| last_set() == SIZE_MAX || negation_tail()
 				|| negation_before_window()) {
-				error_window_ = 0;
+				error_window_ = seed_end_ = 0;
+				seeded_.clear(), lr0_reject_.reset();
 				po.regular_scan = po.first_sets = false;
 				po.enable_gc = saved.enable_gc && !any_neg;
 				run_earley();
 			}
 			err = get_stopped_error();
-			error_window_ = 0;
+			error_window_ = seed_end_ = 0;
 			error_replay_ = count_replay_ = false;
+			seeded_.clear(), lr0_reject_.reset();
 			po = saved;
-			MC(if (po.measure_counters) report_.count(
-				label::error_replay_items, cnt.error_replay_items);)
+			MC(if (po.measure_counters) {
+				report_.count(label::error_replay_items,
+					cnt.error_replay_items);
+				report_.count(label::error_replay_positions,
+					cnt.error_replay_positions);
+			})
 		} else err = get_stopped_error();
 	}
 	MC(count_positions();)
@@ -3111,8 +3135,8 @@ template <typename C, typename T>
 void parser<C, T>::release_chart() {
 	auto drop = [](auto& c) { detail::drop_container(c); };
 	drop(S), drop(packed_), drop(bin_tnt), drop(sorted_citem),
-	drop(rsorted_citem);
-	lr0_.reset();
+	drop(rsorted_citem), drop(seeded_);
+	lr0_.reset(), lr0_reject_.reset();
 }
 template <typename C, typename T>
 void parser<C, T>::pack_set(size_t n) {
@@ -3314,6 +3338,7 @@ std::string parser<C, T>::error::to_str(info_lvl elvl, size_t line_start) const{
 	}
 	if (elvl == INFO_BASIC) return ss.str();
 	for (auto& e : expv) {
+		if (elvl == INFO_DETAILED ? e.same_item : e.same_chain) continue;
 		ss << "\n...expecting " << e.exp << " due to (" << e.prod_nt
 			<< " =>" << e.prod_body << ")";
 		if (elvl == INFO_DETAILED) continue;
@@ -3347,6 +3372,7 @@ std::vector<typename parser<C, T>::item> parser<C, T>::back_track(
 		};
 		// A packed set keeps its waiters only in the waiter index. The
 		// smallest origin decides, so no mode reads the order of a set.
+		if (cur.from < seed_end_) seed_waiters(cur.from);
 		if (cur.from >= cache.size() || !head.nt()) break;
 		const auto& v = cache[cur.from];
 		const auto [lo, hi] = waiters_of(v, head.n());
@@ -3806,12 +3832,23 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 				err.unexp.emplace_back(in.tat(k));
 			err.loc = neg->from, unexp_neg = true;
 		}
-		// the item of each line of err.expv
+		// the item of each line of err.expv, and the items of its chain
 		std::vector<item> keys;
 		const auto conjs = conj_items(i);
 		// The items of a conjunctive rule from one origin give the same
 		// lines, so each rule and origin gives them one time.
 		std::set<std::pair<size_t, size_t>> conj_done;
+		using item_key = std::tuple<uint32_t, uint16_t, uint16_t>;
+		auto key_of = [](const item& x) {
+			return item_key{ x.prod, x.con, x.dot };
+		};
+		std::vector<std::vector<item_key>> chains;
+		auto add_chain = [&](const std::vector<item>& bv) {
+			auto& c = chains.emplace_back();
+			c.reserve(bv.size() + 1);
+			c.push_back(key_of(keys.back()));
+			for (const item& b : bv) c.push_back(key_of(b));
+		};
 		// smallest length item that may be used as delimiter
 		for (const item& t : S[i]) {
 			//DBG(print(std::cout << "t0 = ", t) << "\n";)
@@ -3826,6 +3863,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 				// the back track reads only the rule and the origin of t
 				std::optional<std::vector<typename error::exp_prod_t>>
 					bktrk;
+				std::vector<item> bv;
 				for (size_t c = 0; c != g.n_conjs(t.prod); ++c){
 					const auto cj = conjs.find({ t.prod, c, t.from });
 					const bool ok = cj != conjs.end();
@@ -3842,12 +3880,16 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 							item2_ept(x));
 						keys.push_back(x);
 						if (!bktrk) {
+							bv = back_track(t);
 							bktrk.emplace();
-							for (const item& b : back_track(t))
+							for (const item& b : bv)
 								bktrk->emplace_back(
 									item2_ept(b));
 						}
 						err.expv.back().bktrk = *bktrk;
+						// each line has its own chain, also with a
+						// shared back track
+						add_chain(bv);
 					}
 				}
 			} else {
@@ -3865,6 +3907,7 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 				auto bv = back_track(x);
 				for (const item& b : bv) err.expv.back()
 						.bktrk.emplace_back(item2_ept(b));
+				add_chain(bv);
 			}
 		}
 		// The order of item gives the order of the lines, so no mode
@@ -3875,9 +3918,19 @@ typename parser<C, T>::error parser<C, T>::get_error() {
 		std::sort(order.begin(), order.end(), [&keys](size_t a, size_t b) {
 			return keys[a] < keys[b] || (!(keys[b] < keys[a]) && a < b);
 		});
+		// A level shows the line of the first origin for the lines that
+		// differ from it only in origins: by the item, or by the item and
+		// the chain when the level shows the chain.
+		std::set<item_key> items_shown;
+		std::set<std::vector<item_key>> chains_shown;
 		std::vector<typename error::exp_prod_t> sorted;
 		sorted.reserve(order.size());
-		for (size_t k : order) sorted.push_back(std::move(err.expv[k]));
+		for (size_t k : order) {
+			auto& e = sorted.emplace_back(std::move(err.expv[k]));
+			e.same_item = !items_shown.insert(key_of(keys[k])).second;
+			e.same_chain = !chains_shown.insert(std::move(chains[k]))
+				.second;
+		}
 		err.expv.swap(sorted);
 		if (!unexp_neg)
 			err.unexp = lits<C, T>{ { in.tat(i) } },
