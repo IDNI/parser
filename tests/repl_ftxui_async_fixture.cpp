@@ -17,6 +17,7 @@
 #else
 #include <signal.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -160,6 +161,14 @@ struct slow_evaluator {
 			std::cout << (step < 100 ? "loop stopped" : "loop done")
 				<< "\n";
 			result = 0;
+		} else if (text == "spin") {
+			// It does not read the stop request. The test creates spin.gate,
+			// and the 30 s bound ends a test that never does.
+			const auto end = std::chrono::steady_clock::now() + 30s;
+			while (!std::filesystem::exists("spin.gate")
+					&& std::chrono::steady_clock::now() < end)
+				std::this_thread::sleep_for(10ms);
+			result = 0;
 		} else if (text == "thread") {
 			thread_local bool seen = false;
 			std::cout << "thread: " << (thread_evals++ == 0 ? "first"
@@ -217,6 +226,22 @@ int drop_in_background() {
 	std::cout << (status == 0 ? "the keys can stay\n" : "no keys stay\n");
 	return 0;
 }
+
+// The SIGHUP handler of a host program. The mode tells if the screen gave
+// the terminal back before the handler ran.
+std::atomic<int> host_hangups{ 0 };
+std::atomic<bool> host_saw_raw{ false };
+void on_host_hangup(int) {
+	termios now{};
+	if (::tcgetattr(STDIN_FILENO, &now) == 0 && !(now.c_lflag & ICANON))
+		host_saw_raw = true;
+	++host_hangups;
+}
+
+void print_host_hangups() {
+	std::cout << "host hangups: " << host_hangups << ", raw: "
+		<< (host_saw_raw ? "yes" : "no") << std::endl;
+}
 #endif
 
 int main(int argc, char** argv) {
@@ -260,7 +285,29 @@ int main(int argc, char** argv) {
 	evaluator.injector = &injector;
 	std::streambuf* out = std::cout.rdbuf(&injector);
 	idni::repl_ftxui repl(evaluator, "test> ", {});
+#ifndef _WIN32
+	// --host-hangup runs a second screen after a line, as a host program
+	// with its own SIGHUP handler can do
+	const bool host_hangup = argc > 1
+		&& std::string(argv[1]) == "--host-hangup";
+	if (host_hangup) {
+		struct sigaction host{};
+		host.sa_handler = on_host_hangup;
+		sigemptyset(&host.sa_mask);
+		host.sa_flags = SA_RESTART;
+		::sigaction(SIGHUP, &host, nullptr);
+	}
+#endif
 	auto run = repl.run();
+#ifndef _WIN32
+	if (host_hangup && run.has_value() && run.value() == 0) {
+		print_host_hangups();
+		std::string go;
+		std::getline(std::cin, go);
+		run = repl.run();
+		print_host_hangups();
+	}
+#endif
 	std::cout.rdbuf(out);
 	if (run.report().has_error())
 		run.report().print(std::cerr, idni::term::colors(false));
