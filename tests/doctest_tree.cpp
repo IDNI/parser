@@ -6,9 +6,13 @@
 #include "init_test.h"
 #include "failing_new.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <set>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "utility/tree_options.h"
 #include "parser.h"
@@ -1482,6 +1486,16 @@ enum class gc_cache_node : uint32_t {};
 enum class gc_set_node : uint32_t {};
 enum class gc_deep_value_node : uint32_t {};
 enum class gc_lock_node : uint32_t {};
+enum class gc_reuse_node : uint32_t {};
+enum class gc_rehandle_node : uint32_t {};
+enum class gc_text_tag : uint32_t {};
+enum class gc_threads_node : uint32_t {};
+
+// handled() is not public, so the test reads it through a derived type
+template <typename N>
+struct store_of : bintree<N> {
+	using bintree<N>::handled;
+};
 
 TEST_SUITE("gc") {
 
@@ -1691,7 +1705,136 @@ TEST_SUITE("gc") {
 		CHECK( bintree<N>::node_count() == 0 );
 	}
 
+	TEST_CASE("gc: the slots that gc frees go to the next new nodes, and the "
+		"store does not grow")
+	{
+		using N = gc_reuse_node;
+		using tree = lcrs_tree<N>;
+		constexpr uint32_t count = 1000;
+		tref t = tree::get(N{ 0 });
+		for (uint32_t i = 1; i < count; ++i) t = tree::get(N{ i }, t);
+		htref h = tree::geth(t);
+		const auto full = bintree<N>::store_stats();
+		CHECK( full.entries == count );
+		CHECK( full.capacity >= count );
+		CHECK( full.free == 0 );
+		h.reset();
+		bintree<N>::gc();
+		const auto freed = bintree<N>::store_stats();
+		CHECK( freed.entries == 0 );
+		CHECK( freed.free == count );
+		CHECK( freed.capacity == full.capacity );
+		std::vector<tref> made;
+		tref u = tree::get(N{ count });
+		made.push_back(u);
+		for (uint32_t i = 1; i < count; ++i)
+			made.push_back(u = tree::get(N{ count + i }, u));
+		const auto again = bintree<N>::store_stats();
+		CHECK( again.entries == count );
+		CHECK( again.capacity == full.capacity );
+		CHECK( again.chunks == full.chunks );
+		CHECK( again.free == 0 );
+		// a node in a reused slot has its own value, children and hash
+		for (uint32_t i = 0; i < count; ++i) {
+			const auto& b = bintree<N>::get(made[i]);
+			CHECK( b.value == N{ count + i } );
+			CHECK( b.l == (i ? made[i - 1] : nullptr) );
+			CHECK( b.r == nullptr );
+			const tref same = i ? tree::get(N{ count + i }, made[i - 1])
+				: tree::get(N{ count });
+			CHECK( same == made[i] );
+		}
+		CHECK( bintree<N>::store_stats().entries == count );
+		size_t distinct = 0, largest = 0, values = 0, pairs = 0, leaves = 0;
+		size_t stale = 0, largest_stale = 0;
+		std::array<size_t, 5> sizes{}, triples{};
+		std::uint64_t largest_hash = 0;
+		bintree<N>::hash_group_stats(distinct, largest, sizes, triples,
+			values, pairs, leaves, stale, largest_hash, largest_stale);
+		CHECK( stale == 0 );
+	}
+
+	TEST_CASE("gc: a node in a reused slot has no handle of the old node") {
+		using N = gc_rehandle_node;
+		using tree = lcrs_tree<N>;
+		tref old = tree::get(N{ 0 });
+		htref h = tree::geth(old);
+		CHECK( h.use_count() == 1 );
+		h.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 0 );
+		// the free list gives the last freed slot first
+		tref fresh = tree::get(N{ 1 });
+		CHECK( fresh == old );
+		CHECK( bintree<N>::get(fresh).value == N{ 1 } );
+		htref g = tree::geth(fresh);
+		CHECK( g.use_count() == 1 );
+		CHECK( g->get() == fresh );
+		const auto& hs = store_of<N>::handled();
+		std::set<const void*> seen(hs.begin(), hs.end());
+		CHECK( seen.size() == hs.size() );
+		// the handle of the new node is a root of the next gc
+		CHECK( hs.size() == 1 );
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 1 );
+		g.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 0 );
+	}
+
+	TEST_CASE("gc: a freed node with a std::string value frees its string") {
+		using N = std::pair<gc_text_tag, std::string>;
+		using tree = lcrs_tree<N>;
+		// longer than the short string buffer, so each value allocates
+		const std::string text(64, 'x');
+		auto value = [&text](uint32_t i) {
+			return N{ gc_text_tag{ i }, text + std::to_string(i) };
+		};
+		tref t = tree::get(value(0));
+		for (uint32_t i = 1; i < 100; ++i) t = tree::get(value(i), t);
+		htref h = tree::geth(t);
+		h.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::store_stats().free == 100 );
+		// the new nodes take the slots of the freed nodes
+		tref u = tree::get(value(100));
+		for (uint32_t i = 101; i < 200; ++i) u = tree::get(value(i), u);
+		CHECK( bintree<N>::store_stats().free == 0 );
+		CHECK( bintree<N>::get(u).value.second == text + "199" );
+		htref g = tree::geth(u);
+		g.reset();
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == 0 );
+	}
+
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+	TEST_CASE("get: with tree-lock on, four threads that make the same nodes "
+		"get the same trefs")
+	{
+		using N = gc_threads_node;
+		using tree = lcrs_tree<N>;
+		constexpr uint32_t count = 10000;
+		tree_store_lock = true;
+		const size_t before = bintree<N>::node_count();
+		std::array<std::vector<tref>, 4> made;
+		std::vector<std::thread> threads;
+		for (auto& m : made)
+			threads.emplace_back([&m] {
+				typename bintree<N>::gc_pause pause;
+				tref t = nullptr;
+				for (uint32_t i = 0; i < count; ++i)
+					m.push_back(t = t ? tree::get(N{ i }, t)
+						: tree::get(N{ i }));
+			});
+		for (auto& t : threads) t.join();
+		for (size_t k = 1; k != made.size(); ++k)
+			CHECK( made[k] == made[0] );
+		CHECK( bintree<N>::node_count() == before + count );
+		bintree<N>::gc();
+		CHECK( bintree<N>::node_count() == before );
+		tree_store_lock = false;
+	}
+
 	TEST_CASE("gc_pause: a pause waits while the gc holds the lock") {
 		using N = gc_pause_node;
 		// a store without the lock serves one thread only
