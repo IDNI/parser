@@ -328,16 +328,25 @@ two cases:
 - A new pull request. The run tests the merge of the pull request and its base.
 
 A later push to an open pull request starts no run, and the pull request then
-shows no check for the new commit. GitHub also starts no run for a pull
-request with a merge conflict. In both cases, start a run by hand:
+shows no check for the new commit. A pull request that a person opens again
+starts no run. GitHub also starts no run for a pull request with a merge
+conflict. In each of these cases, start a run by hand:
 
 ```bash
 gh workflow run test-release.yml --ref <branch>
 ```
 
 Or open Actions, select Test Release, click Run workflow and select the
-branch. The run tests the tip of the branch, and the pull request shows its
-checks. A new run of a branch cancels an older run of the same branch.
+branch. The run tests the tip of the branch. A new run of a branch cancels an
+older run of the same branch.
+
+The pull request does not show the jobs of a run by hand. It shows the commit
+status `Test Release (by hand)` with a link to the run. The status is pending
+from the start of the run. At the end, it is a success when each job passed or
+was skipped and nobody cancelled the run. Else it is a failure and names the
+first jobs that did not pass. A forced cancel can leave the status on pending.
+Then open the link to see the state of the run. GitHub shows the two status
+jobs as skipped in a push run and in a pull request run.
 
 A run by hand and a push run publish a missing store package when the person
 that starts them has write access. A pull request run never publishes. A
@@ -349,7 +358,7 @@ passed. Only a push run and a run by hand count. The nightly also stops when
 no such run exists and when it cannot read the runs.
 
 `tests/release-workflow-self-check.sh ci-runs` checks these rules. It runs the
-step of the nightly with a fake `gh`.
+step of the nightly and the two status steps with a fake `gh`.
 
 ## Testing
 

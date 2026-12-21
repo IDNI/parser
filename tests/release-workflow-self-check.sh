@@ -3,7 +3,8 @@
 # This script reads the workflows and does not create a release.
 
 # With the argument ci-runs, check when Test Release starts, and that the
-# nightly packages only a commit whose newest full run passed.
+# nightly packages only a commit whose newest full run passed. Check also that
+# a run by hand writes its commit status.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,6 +42,48 @@ workflow_key() {
 	' "$TEST_WORKFLOW"
 }
 
+# Prints the shell script of the step named $2 of the job text $1.
+step_script() {
+	job_step "$1" "$2" \
+		| awk 'run { sub(/^          /, ""); print } /^        run: \|$/ { run = 1 }'
+}
+
+# Prints the permissions of the job text $1, with no comment.
+job_permissions() {
+	awk '
+		/^    permissions:/ { p = 1; next }
+		/^    [^ ]/ { p = 0 }
+		{ sub(/[[:space:]]+#.*/, "") }
+		p && !/^[[:space:]]*(#.*)?$/
+	' <<<"$1"
+}
+
+# Prints each line, with its number, of the file $1 that gives the right to
+# write commit statuses. A comment gives no right.
+status_write_lines() {
+	sed 's/[[:space:]]#.*//' "$1" \
+		| grep -nE "write-all|statuses[\"']?[[:space:]]*:[[:space:]]*[\"']?write" \
+		| grep -vE '^[0-9]+:[[:space:]]*#'
+}
+
+# Prints a line "job" for each job of the test workflow, and a line "job need"
+# for each job that it needs.
+job_needs() {
+	awk '
+		/^[^ #]/ { in_jobs = ($1 == "jobs:"); in_list = 0 }
+		!in_jobs || /^[[:space:]]*(#.*)?$/ { next }
+		{ sub(/[[:space:]]#.*/, "") }
+		/^  [^ ]/ { job = $1; sub(/:.*/, "", job); in_list = 0; print job; next }
+		/^    [^ ]/ { in_list = 0 }
+		/^    needs:/ {
+			in_list = 1; sub(/^    needs:/, ""); gsub(/[][,]/, " ")
+			for (i = 1; i <= NF; i++) print job, $i
+			next
+		}
+		in_list && /^      - / { print job, $2 }
+	' "$TEST_WORKFLOW"
+}
+
 # Runs the nightly gate with a fake gh. $1 names the case, $2 is pass or stop,
 # and each other argument is a run "event status result", the newest first.
 gate_case() {
@@ -52,6 +95,117 @@ gate_case() {
 		"$BASH" -e "$tmp/gate" > "$tmp/out" 2>&1; then got=pass; fi
 	[ ! -e "$tmp/bad-call" ] || fail "nightly gate, $name: $(cat "$tmp/bad-call")"
 	[ "$got" = "$want" ] || fail "nightly gate, $name: $got, not $want: $(cat "$tmp/out")"
+}
+
+# Runs the script $1 of a status job with a fake gh. $2 is the state and $3 the
+# description that it must write. Each other argument is a "job result".
+status_case() {
+	local script="$1" state="$2" description="$3" json='' job result want
+	shift 3
+	while read -r job result; do
+		[ -n "$job" ] || continue
+		json+="${json:+,}\"$job\":{\"result\":\"$result\",\"outputs\":{\"allowed\":\"true\"}}"
+	done <<<"$(printf '%s\n' "$@")"
+	want="$(printf '%s\n' api --silent repos/own/repo/statuses/abc123 -f "state=$state" \
+		-f "context=Test Release (by hand)" -f target_url=https://run/1 -f "description=$description")"
+	rm -f "$tmp/call"
+	PATH="$tmp/status-bin:$PATH" GATE_TMP="$tmp" REPOSITORY=own/repo SHA=abc123 \
+		RUN_URL=https://run/1 RESULTS="{$json}" RUN_CANCELLED="${RUN_CANCELLED:-}" \
+		"$BASH" -e "$script" > "$tmp/out" 2>&1 \
+		|| fail "the status step stops for $state ($*): $(cat "$tmp/out")"
+	[ "$(cat "$tmp/call")" = "$want" ] \
+		|| fail "the status step writes another status for $state ($*): $(cat "$tmp/call")"
+	: > "$tmp/status-fault"
+	! PATH="$tmp/status-bin:$PATH" GATE_TMP="$tmp" REPOSITORY=own/repo SHA=abc123 \
+		RUN_URL=https://run/1 RESULTS="{$json}" RUN_CANCELLED="${RUN_CANCELLED:-}" \
+		"$BASH" -e "$script" > "$tmp/out" 2>&1 \
+		|| fail "the status step for $state passes after a fault of gh"
+	rm "$tmp/status-fault"
+}
+
+# A check of a job shows on a pull request only after an event of a push or a
+# pull request. So a run by hand writes a commit status.
+check_manual_status() {
+	local job text step line want needs
+	needs="$(job_needs)"
+	printf '%s\n' '    permissions:' '      statuses: read' '      contents: read # statuses: write' \
+		'    # statuses: write' > "$tmp/rights.yml"
+	text="$(status_write_lines "$tmp/rights.yml")"
+	[ -z "$text" ] || fail "statuses: read or a comment counts as statuses: write: $text"
+	[ "$(job_permissions "$(cat "$tmp/rights.yml")")" = "$(printf '%s\n' '      statuses: read' '      contents: read')" ] \
+		|| fail "a comment counts as a right: $(job_permissions "$(cat "$tmp/rights.yml")")"
+	printf '%s\n' '      statuses: write # the status' "      \"statuses\": 'write'" > "$tmp/rights.yml"
+	[ "$(status_write_lines "$tmp/rights.yml" | grep -c .)" -eq 2 ] \
+		|| fail "statuses: write with a comment or quotes does not count"
+	text="$(status_write_lines "$TEST_WORKFLOW")"
+	[ "$(grep -c . <<<"$text")" -eq 2 ] \
+		|| fail "only status-start and status-result can have statuses: write: $text"
+	for job in status-start status-result; do
+		text="$(workflow_job "$job")"
+		[ -n "$text" ] || fail "no job $job in $TEST_WORKFLOW"
+		[ "$(job_permissions "$text")" = '      statuses: write' ] \
+			|| fail "$job has other rights than statuses: write"
+		! grep -qE '^[[:space:]]+(- )?uses:' <<<"$text" || fail "$job uses an action"
+		want="    if: github.event_name == 'workflow_dispatch'" step="Write the pending status"
+		if [ "$job" = status-result ]; then
+			want="    if: always() && github.event_name == 'workflow_dispatch'" step="Write the result status"
+		fi
+		[ "$(grep -E '^    if:' <<<"$text")" = "$want" ] || fail "$job has another condition than:$want"
+		for line in 'SHA: ${{ github.sha }}' 'REPOSITORY: ${{ github.repository }}' \
+				'RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'; do
+			grep -qxF "          $line" <<<"$(job_step "$text" "$step")" || fail "$job does not set $line"
+		done
+		step_script "$text" "$step" > "$tmp/$job"
+		[ -s "$tmp/$job" ] || fail "$job has no step '$step'"
+	done
+	grep -qxF '          RESULTS: ${{ toJSON(needs) }}' <<<"$text" \
+		|| fail "status-result does not read the results of its needs"
+	# A skipped job can follow a cancel, so the result step reads the cancel.
+	want="$(printf '%s\n' '      - name: Note a cancel of the run' '        if: cancelled()' \
+		'        run: echo "RUN_CANCELLED=true" >> "$GITHUB_ENV"')"
+	[ "$(job_step "$text" "Note a cancel of the run")" = "$want" ] \
+		|| fail "status-result does not note a cancel of the run"
+	grep -qxF '        if: always()' <<<"$(job_step "$text" "Write the result status")" \
+		|| fail "the result step of status-result does not run after a cancel"
+	[ "$(grep -E '^      - name: ' <<<"$text" | head -n 1)" = '      - name: Note a cancel of the run' ] \
+		|| fail "status-result notes the cancel after another step"
+	want="$(grep -vE ' |^status-result$' <<<"$needs" | LC_ALL=C sort)"
+	text="$(sed -n 's/^status-result //p' <<<"$needs" | LC_ALL=C sort)"
+	[ "$text" = "$want" ] || fail "status-result must need each other job. Expected:"$'\n'"$want"$'\n'"Got:"$'\n'"$text"
+	text="$(grep -E '^status-start | status-start$' <<<"$needs")"
+	[ "$text" = "status-result status-start" ] \
+		|| fail "status-start waits for a job, or a test job waits for it: $text"
+
+	mkdir "$tmp/status-bin" || fail "cannot make a folder"
+	cat > "$tmp/status-bin/gh" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" > "$GATE_TMP/call"
+[ ! -e "$GATE_TMP/status-fault" ]
+EOF
+	chmod +x "$tmp/status-bin/gh"
+	status_case "$tmp/status-start" pending "The run started."
+	if ! command -v jq >/dev/null 2>&1; then
+		echo "release-workflow self-check: no jq, the result status did not run" >&2
+		return
+	fi
+	# A native jq under Git Bash writes CRLF.
+	printf '#!/bin/bash\nset -o pipefail\n"%s" "$@" | tr -d "\\r"\n' "$(command -v jq)" > "$tmp/status-bin/jq"
+	chmod +x "$tmp/status-bin/jq"
+	job="$tmp/status-result"
+	status_case "$job" success "Each job passed or was skipped." "guard success" "linux success"
+	status_case "$job" success "Each job passed or was skipped." "guard success" "linux skipped"
+	status_case "$job" failure "Not passed: linux" "guard success" "linux failure" "wasm skipped"
+	status_case "$job" failure "Not passed: linux" "guard success" "linux cancelled"
+	status_case "$job" failure "Not passed: wasm, linux" "wasm cancelled" "guard success" "linux failure"
+	RUN_CANCELLED=true status_case "$job" failure "The run was cancelled." "guard success" "linux skipped"
+	RUN_CANCELLED=true status_case "$job" failure "Not passed: linux" "guard success" "linux cancelled"
+	want="Not passed: job-1"
+	set -- "job-1 failure"
+	for line in {2..30}; do
+		want+=", job-$line"
+		set -- "$@" "job-$line failure"
+	done
+	status_case "$job" failure "${want:0:140}" "$@"
 }
 
 check_ci_runs() {
@@ -81,9 +235,8 @@ check_ci_runs() {
 	tmp="$(mktemp -d "${TMPDIR:-/tmp}/ci-runs.XXXXXX")" || fail "cannot make a folder"
 	trap 'rm -rf "$tmp"' EXIT
 	mkdir "$tmp/bin" || fail "cannot make a folder"
-	job_step "$(workflow_job check_tests "$NIGHTLY_WORKFLOW")" \
-		"Read the Test Release result for this commit" \
-		| awk 'run { sub(/^          /, ""); print } /^        run: \|$/ { run = 1 }' > "$tmp/gate"
+	step_script "$(workflow_job check_tests "$NIGHTLY_WORKFLOW")" \
+		"Read the Test Release result for this commit" > "$tmp/gate"
 	[ -s "$tmp/gate" ] || fail "no nightly gate in $NIGHTLY_WORKFLOW"
 	# Without jq, the fake prints the lines that the query must give.
 	cat > "$tmp/bin/gh" <<'EOF'
@@ -117,6 +270,7 @@ EOF
 	gate_case "no run" stop
 	: > "$tmp/fault"
 	gate_case "a fault of gh" stop "push completed success"
+	check_manual_status
 	echo "release-workflow self-check: the CI runs passed" >&2
 	exit 0
 }

@@ -24,6 +24,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # GitHub shows the jobs of a run by hand on no pull request. It shows a
+  # commit status there, so this job and status-result write one.
+  status-start:
+    name: Setup · commit status
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Write the pending status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api --silent "repos/${REPOSITORY}/statuses/${SHA}" -f state=pending \
+            -f context="Test Release (by hand)" -f target_url="$RUN_URL" \
+            -f description="The run started."
+
   # The pusher's permission gates every publish step. GitHub checks the
   # pusher, not the commit author, so the guard reads the triggering actor.
   # A pull request never publishes, even when its author has write access.
@@ -839,3 +860,59 @@ jobs:
             --cache-from type=gha,scope=parser-wasm-build
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # A job that is not in this list can fail with a green status.
+  status-result:
+    name: Result · commit status
+    needs:
+      - status-start
+      - guard
+      - linux-resolve
+      - linux
+      - linux-arm64-resolve
+      - linux-arm64
+      - macos-x86_64-store
+      - macos-x86_64
+      - macos-arm64-store
+      - macos-arm64
+      - windows-msvc-store
+      - windows-msvc
+      - windows-arm64-msvc-store
+      - windows-arm64-msvc
+      - wasm-deps
+      - wasm-node
+      - wasm-browser
+    if: always() && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      # A cancel between two jobs can leave each other job skipped, so the
+      # results alone can give success.
+      - name: Note a cancel of the run
+        if: cancelled()
+        run: echo "RUN_CANCELLED=true" >> "$GITHUB_ENV"
+      - name: Write the result status
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          failed="$(jq -r 'to_entries | map(select(.value.result != "success" and .value.result != "skipped").key) | join(", ")' <<< "$RESULTS")"
+          state=success
+          description="Each job passed or was skipped."
+          if [ -n "$failed" ]; then
+            state=failure
+            description="Not passed: ${failed}"
+          elif [ "${RUN_CANCELLED:-}" = true ]; then
+            state=failure
+            description="The run was cancelled."
+          fi
+          # GitHub refuses a description of more than 140 characters.
+          gh api --silent "repos/${REPOSITORY}/statuses/${SHA}" -f state="$state" \
+            -f context="Test Release (by hand)" -f target_url="$RUN_URL" \
+            -f description="${description:0:140}"
