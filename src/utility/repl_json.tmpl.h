@@ -182,13 +182,24 @@ inline bool json_read_line(std::istream& in, std::string& line,
 		std::streambuf::int_type ci = sb->sbumpc();
 		if (ci == std::streambuf::traits_type::eof()) {
 			in.setstate(std::ios::eofbit);
+			// A CR at the limit with no LF after it is a lone CR,
+			// so it is one byte too many.
+			if (line.size() > max_line) {
+				line.pop_back();
+				too_long = true;
+			}
 			return !line.empty() || too_long;
 		}
 		char c = static_cast<char>(ci);
-		if (c == '\n') return true;
-		if (line.size() >= max_line) {
+		if (c == '\n') {
+			if (!line.empty() && line.back() == '\r') line.pop_back();
+			return true;
+		}
+		if (too_long) continue;
+		if (!line_byte_fits(line.size(), max_line, c)) {
 			// The bytes past the limit are dropped, so a long
 			// line never sits whole in memory.
+			if (line.size() > max_line) line.pop_back();
 			too_long = true;
 			continue;
 		}
