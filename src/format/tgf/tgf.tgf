@@ -15,7 +15,8 @@
 	string  : terminal_string, terminal_char, icase;
 	comment : comment;
 	number  : escaped_s, escaped_c, terminal_hex;
-        keyword : dir_sym, dir_alias > ("as");
+        keyword : dir_sym, dir_alias > ("as"), use_as > ("as"),
+                  use_with > ("with");
 	variable: sym;
 	delimiter: production > ('.'), directive > ('.').
 
@@ -54,7 +55,9 @@ terminal               => terminal_char [icase] | terminal_string [icase]
 icase                  => "/i".
 terminal_range         => terminal_char ".." terminal_char.
 terminal_hex           => '0' 'x' (xdigit | (xdigit xdigit)+):hex_bytes.
-sym                    => (alpha | '_') (alnum | '_')*.
+# x::word names the rule word of the file used as x
+sym                    => (alpha | '_') (alnum | '_')*
+                          ("::" (alpha | '_') (alnum | '_')*)*.
 terminal_char          => "'" (unescaped_c | escaped_c) "'".
 unescaped_c            => printable & ~( "'" | '\\').
 escaped_c              => '\\' ("'" | escape_char).
@@ -76,13 +79,21 @@ dir_pair               => dir_list [ _ ':' _ dir_list ].
 dir_list               => dir_arg (_ ',' _ dir_arg)*.
 # the negation keeps a run of words and strings out of dir_arg, so the words
 # stay directive_cmd and a string stays a separate argument
-dir_arg                => dir_alias | tree_path | dir_sym | terminal_string
+dir_arg                => use_file | dir_alias | tree_path | dir_sym
+                        | terminal_string
                         | treemr_pattern & ~(pat_word (pat_space+ pat_word)+).
+# a used file with its prefix: @use "a.tgf" as a with s as S, t as T.
+# The loader checks the order of the parts.
+use_file               => terminal_string (__ (use_as | use_with))+.
+use_as                 => "as" __ dir_sym.
+use_with               => "with" __ dir_alias.
 # a local name for a character class: @use char class unicode_alpha as alpha.
 dir_alias              => dir_sym __ "as" __ dir_sym.
 pat_word               => dir_sym | terminal_string.
 tree_path              => dir_sym _ '>' _ dir_sym (_ '>' _ dir_sym)*.
-dir_sym                => (alpha | '_' | '*') (alnum | '_' | '*')*.
+# a directive names x::word of a used file as a body does
+dir_sym                => (alpha | '_' | '*') (alnum | '_' | '*')*
+                          ("::" (alpha | '_') (alnum | '_')*)*.
 treemr_pattern         => pat_unit (pat_space* pat_unit)*.
 pat_unit               => terminal_string | terminal_char | pat_char.
 pat_char               => printable & ~(space | ',' | '.' | ':' | ';' | '#' | '"' | '\'').

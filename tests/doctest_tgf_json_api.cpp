@@ -2304,6 +2304,21 @@ TEST_SUITE("tgf json api: load from source") {
 		CHECK(member(result_of(r.responses[4]), "tree") != nullptr);
 	}
 
+	TEST_CASE("a load with sources and a prefix gives the prefixed names") {
+		auto r = run_repl_no_grammar({
+			load_bundle_request(1, "g.tgf",
+				"@use \"lib/d.tgf\" as d.\nstart => d::digit+.\n",
+				{ { "lib/d.tgf", "digit => '0'..'9'.\n" } }),
+			R"({"id":2,"cmd":"parse","input":"123"})",
+			R"({"id":3,"cmd":"parse","input":"1a"})" });
+		REQUIRE(r.responses.size() == 3);
+		CHECK(member(r.responses[0], "status")->get_string() == "ok");
+		CHECK(member(r.responses[1], "status")->get_string() == "ok");
+		CHECK(member(result_of(r.responses[1]), "tree") != nullptr);
+		CHECK(r.raw.find("d::digit") != std::string::npos);
+		CHECK(member(result_of(r.responses[2]), "tree") == nullptr);
+	}
+
 	TEST_CASE("a used file with no member in sources is an error with its name") {
 		auto r = run_repl_no_grammar({
 			load_bundle_request(1, "g.tgf", bundle_main,

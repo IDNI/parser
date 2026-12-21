@@ -2893,3 +2893,941 @@ TEST_SUITE("tgf: @use \"PATH\"") {
 		}
 	}
 }
+
+TEST_SUITE("tgf: @use \"PATH\" as x") {
+
+	using parser_strings::label;
+	using messages = parser_strings::messages;
+	namespace sfs = std::filesystem;
+
+	struct grammar_files {
+		sfs::path dir;
+		grammar_files(const string& name,
+			const std::vector<pair<string, string>>& files)
+		{
+			std::error_code ec;
+			auto folder = idni::fs::temp_folder(name);
+			REQUIRE(folder.has_value());
+			dir = sfs::path(folder.value());
+			for (const auto& [file, text] : files) {
+				const sfs::path p = dir / file;
+				sfs::create_directories(p.parent_path(), ec);
+				ofstream(p, ios::binary) << text;
+			}
+		}
+		~grammar_files() { std::error_code ec; sfs::remove_all(dir, ec); }
+		string path(const string& file) const { return (dir / file).string(); }
+	};
+
+	static diagnostics::result<grammar<char>> load_file(
+		nonterminals<char>& nts, const string& path, bool presplit)
+	{
+		return presplit ? tgf<char>::from_file_presplit(nts, path)
+			: tgf<char>::from_file(nts, path);
+	}
+
+	static bool accepts(grammar<char>& g, const string& input) {
+		parser<char> p(g);
+		return p.parse(input.c_str(), input.size()).found;
+	}
+
+	static set<string> heads(const grammar<char>& g) {
+		set<string> r;
+		for (size_t i = 0; i != g.size(); ++i)
+			r.insert(g(i).to_std_string());
+		return r;
+	}
+
+	// the main file is main.tgf, and each load is a whole-file load and a
+	// presplit load
+	static void each_load(const std::vector<pair<string, string>>& files,
+		const std::function<void(diagnostics::result<grammar<char>>&,
+			nonterminals<char>&)>& check)
+	{
+		grammar_files f("tgf_use_as", files);
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			check(gr, nts);
+		}
+	}
+
+	static void check_error(diagnostics::result<grammar<char>>& gr,
+		std::string_view msg, size_t line, size_t col,
+		std::optional<string> name = {})
+	{
+		REQUIRE_FALSE(gr.has_value());
+		const auto& r = gr.report();
+		CHECK(r.first_error_message() == msg);
+		CHECK(r.error_attr(label::line) == line);
+		CHECK(r.error_attr(label::col) == col);
+		if (name) CHECK(r.error_text_attr(label::name) == *name);
+	}
+
+	TEST_CASE("each rule of a file used as x is x::name") {
+		each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n"
+				"start => x::word.\n" },
+			{ "a.tgf", "word => 'a' tail.\ntail => 'b'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				const auto h = heads(g);
+				CHECK(h.contains("x::word"));
+				CHECK(h.contains("x::tail"));
+				CHECK_FALSE(h.contains("word"));
+				CHECK_FALSE(h.contains("tail"));
+				CHECK(accepts(g, "ab"));
+				CHECK_FALSE(accepts(g, "a"));
+			});
+	}
+
+	TEST_CASE("a rule head of two files with two prefixes keeps two rules") {
+		each_load({ { "main.tgf", "@use \"a.tgf\" as a.\n"
+				"@use \"b.tgf\" as b.\nstart => a::w b::w.\n" },
+			{ "a.tgf", "w => 'a'.\n" }, { "b.tgf", "w => 'b'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("a::w"));
+				CHECK(heads(g).contains("b::w"));
+				CHECK(accepts(g, "ab"));
+				CHECK_FALSE(accepts(g, "ba"));
+				CHECK_FALSE(accepts(g, "aa"));
+			});
+		// a head of the root does not join the head of a prefixed file
+		each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n"
+				"start => w.\nw => 'r'.\n" },
+			{ "a.tgf", "w => 'a'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(accepts(g, "r"));
+				CHECK_FALSE(accepts(g, "a"));
+			});
+		// with no prefix, the heads join as before
+		each_load({ { "main.tgf", "@use \"a.tgf\".\n"
+				"start => w.\nw => 'r'.\n" },
+			{ "a.tgf", "w => 'a'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(accepts(g, "r"));
+				CHECK(accepts(g, "a"));
+			});
+	}
+
+	TEST_CASE("one file with two prefixes gives two copies, with one gives one") {
+		each_load({ { "main.tgf", "@use \"a.tgf\" as p.\n"
+				"@use \"a.tgf\" as q.\nstart => p::w q::w.\n" },
+			{ "a.tgf", "w => 'a' | 'b'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("p::w"));
+				CHECK(heads(g).contains("q::w"));
+				CHECK(accepts(g, "ab"));
+			});
+		size_t once = 0;
+		each_load({ { "main.tgf", "@use \"a.tgf\" as p.\n"
+				"start => p::w.\n" },
+			{ "a.tgf", "w => 'a' | 'b'.\n" } },
+			[&once](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				once = gr.value().size();
+			});
+		each_load({ { "main.tgf", "@use \"a.tgf\" as p.\n"
+				"@use \"a.tgf\" as p.\nstart => p::w.\n" },
+			{ "a.tgf", "w => 'a' | 'b'.\n" } },
+			[&once](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				CHECK(gr.value().size() == once);
+			});
+		// the second use with the same prefix and the same with list
+		// loads nothing
+		each_load({ { "main.tgf", "@use \"a.tgf\" as p with w as W.\n"
+				"@use \"a.tgf\" as p with w as W.\nstart => W.\n" },
+			{ "a.tgf", "w => 'a' | 'b'.\n" } },
+			[&once](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				CHECK(gr.value().size() == once);
+			});
+	}
+
+	TEST_CASE("a second use with the same prefix needs the first with list") {
+		for (const string uses : {
+			"@use \"a.tgf\" as p.\n@use \"a.tgf\" as p with w as W.\n",
+			"@use \"a.tgf\" as p with w as W.\n@use \"a.tgf\" as p.\n",
+			"@use \"a.tgf\" as p with w as W.\n"
+				"@use \"a.tgf\" as p with w as V.\n" })
+		{
+			CAPTURE(uses);
+			each_load({ { "main.tgf", uses + "start => 'z'.\n" },
+				{ "a.tgf", "w => 'a' | 'b'.\n" } },
+				[](auto& gr, auto&) {
+					check_error(gr, messages::use_with_again, 2, 1,
+						"a.tgf");
+				});
+		}
+		// two files that use one file with the same prefix and list
+		each_load({ { "main.tgf", "@use \"b.tgf\".\n@use \"c.tgf\".\n"
+				"start => W bw cw.\n" },
+			{ "b.tgf", "@use \"a.tgf\" as p with w as W.\nbw => W.\n" },
+			{ "c.tgf", "@use \"a.tgf\" as p with w as W.\ncw => W.\n" },
+			{ "a.tgf", "w => 'a'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(accepts(g, "aaa"));
+			});
+	}
+
+	TEST_CASE("a second use with the same prefixes needs the names of the first copy") {
+		// p.tgf and q.tgf use c.tgf with one prefix chain and one list,
+		// but only the outer list of p.tgf renames w2
+		struct row { string p, q, c; };
+		for (const auto& [p, q, c] : std::vector<row>{
+			{ "@use \"c.tgf\" as z with w as w2.\n",
+				"@use \"c.tgf\" as z with w as w2.\nr => w2.\n",
+				"w => 'c'.\n" },
+			// a use with no prefix is part of the file that uses it
+			{ "@use \"c.tgf\".\n", "@use \"c.tgf\".\nr => w2.\n",
+				"w2 => 'c'.\n" },
+			// the head of the copy comes from a file that c.tgf uses
+			{ "@use \"c.tgf\" as z with w as w2.\n",
+				"@use \"c.tgf\" as z with w as w2.\nr => w2.\n",
+				"@use \"d.tgf\".\n" },
+			// the head of the copy comes from a prefixed use in c.tgf
+			{ "@use \"c.tgf\".\n", "@use \"c.tgf\".\nr => w2.\n",
+				"@use \"d.tgf\" as y with w as w2.\n" } })
+		{
+			CAPTURE(p);
+			CAPTURE(c);
+			each_load({ { "main.tgf", "@use \"p.tgf\" as x with w2 as W.\n"
+					"@use \"q.tgf\" as x.\nstart => W x::r.\n" },
+				{ "p.tgf", p }, { "q.tgf", q }, { "c.tgf", c },
+				{ "d.tgf", "w => 'c'.\n" } },
+				[](auto& gr, auto&) {
+					check_error(gr, messages::use_with_again, 1, 1,
+						"c.tgf");
+					const auto path = gr.report().error_text_attr(
+						label::path);
+					REQUIRE(path.has_value());
+					CHECK(string(*path).ends_with("q.tgf"));
+				});
+		}
+		// the outer lists differ, but the names of the copy are equal
+		each_load({ { "main.tgf", "@use \"p.tgf\" as x with v as V.\n"
+				"@use \"q.tgf\" as x.\nstart => V x::r.\n" },
+			{ "p.tgf", "@use \"c.tgf\" as z with w as w2.\nv => 'p'.\n" },
+			{ "q.tgf", "@use \"c.tgf\" as z with w as w2.\nr => w2.\n" },
+			{ "c.tgf", "w => 'c'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("x::w2"));
+				CHECK(accepts(g, "pc"));
+				CHECK_FALSE(accepts(g, "p"));
+			});
+		// the same with the heads from a prefixed use in c.tgf; the list
+		// of main renames v of p.tgf, not y::v of d.tgf
+		each_load({ { "main.tgf", "@use \"p.tgf\" as x with v as V.\n"
+				"@use \"q.tgf\" as x.\nstart => V x::r.\n" },
+			{ "p.tgf", "@use \"c.tgf\".\nv => 'p'.\n" },
+			{ "q.tgf", "@use \"c.tgf\".\nr => w2.\n" },
+			{ "c.tgf", "@use \"d.tgf\" as y with w as w2.\n" },
+			{ "d.tgf", "w => 'c'.\nv => 'd'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("x::w2"));
+				CHECK(heads(g).contains("x::y::v"));
+				CHECK_FALSE(heads(g).contains("x::y::w"));
+				CHECK(accepts(g, "pc"));
+				CHECK_FALSE(accepts(g, "p"));
+			});
+	}
+
+	TEST_CASE("a used file with no prefix in a prefixed file gets the prefix") {
+		each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n"
+				"start => x::w x::u.\n" },
+			{ "a.tgf", "@use \"b.tgf\".\nw => u.\n" },
+			{ "b.tgf", "u => 'u'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("x::u"));
+				CHECK_FALSE(heads(g).contains("u"));
+				CHECK(accepts(g, "uu"));
+			});
+	}
+
+	TEST_CASE("a cycle through a prefixed use is a cycle") {
+		for (const auto& files : std::vector<
+			std::vector<pair<string, string>>>{
+			{ { "main.tgf", "@use \"main.tgf\" as x.\nstart => 'a'.\n" } },
+			{ { "main.tgf", "@use \"b.tgf\" as y.\nstart => 'a'.\n" },
+				{ "b.tgf", "@use \"main.tgf\".\n" } },
+			{ { "main.tgf", "@use \"b.tgf\" as y.\nstart => 'a'.\n" },
+				{ "b.tgf", "@use \"main.tgf\" as z.\n" } } })
+		{
+			CAPTURE(files.size());
+			each_load(files, [](auto& gr, auto&) {
+				check_error(gr, messages::file_import_cycle, 1, 1);
+			});
+		}
+	}
+
+	// the text of the option @p name after the load of @p files
+	static string option_text(
+		const std::vector<pair<string, string>>& files, string_view name)
+	{
+		string r;
+		grammar_files f("tgf_use_as_option", files);
+		for (bool presplit : { false, true }) {
+			CAPTURE(presplit);
+			options_repository repo;
+			options_scope scope(repo);
+			nonterminals<char> nts;
+			auto gr = load_file(nts, f.path("main.tgf"), presplit);
+			REQUIRE(gr.has_value());
+			grammar<char> g = std::move(gr).value();
+			REQUIRE(g.bind_options().has_value());
+			parser<char> p(g);
+			const string t = text_of(repo, name);
+			if (presplit) CHECK(t == r);
+			r = t;
+		}
+		return r;
+	}
+
+	TEST_CASE("each directive that names a rule of a prefixed file") {
+		struct row { string dir, option, prefixed, plain; };
+		for (const auto& [dir, option, prefixed, plain] : std::vector<row>{
+			{ "@trim v, w.", "trim", "x::w", "w" },
+			{ "@trim children v, w.", "trim-children", "x::w", "w" },
+			{ "@trim all terminals except children of v, w.",
+				"dont-trim-terminals-of", "x::w", "w" },
+			{ "@inline v, w.", "inline", "x::w", "w" },
+			{ "@inline w > v.", "inline", "x::w > x::v", "w > v" },
+			{ "@regular v, w.", "regular", "x::w", "w" },
+			{ "@regular except v, w.", "regular-except", "x::w", "w" },
+			{ "@ambiguous v, w.", "nodisambig-list", "x::w", "w" },
+			{ "@dynamic v.", "dynamic", "x::v=", "v=" },
+			{ "@highlight keyword: v, w.", "highlight",
+				"keyword: x::w", "keyword: w" },
+			{ "@highlight variant: w, v.", "highlight-variant",
+				"x::w", "w" },
+			{ "@api v.", "api", "x::v", "v" },
+			{ "@api w :string.", "api", "x::w: string", "w: string" } })
+		{
+			CAPTURE(dir);
+			const string a = dir + "\nw => 'a' v.\nv => 'b'.\n";
+			const string t = option_text({ { "main.tgf",
+					"@use \"a.tgf\" as x.\nstart => x::w.\n" },
+				{ "a.tgf", a } }, option);
+			CAPTURE(t);
+			CHECK(t.find(prefixed) != string::npos);
+			// the same file with no prefix names its rules
+			const string c = option_text({ { "main.tgf",
+					"@use \"a.tgf\".\nstart => w.\n" },
+				{ "a.tgf", a } }, option);
+			CAPTURE(c);
+			CHECK(c.find(plain) != string::npos);
+			CHECK(c.find("x::") == string::npos);
+		}
+	}
+
+	TEST_CASE("a directive name of a prefixed file follows the rule of a body name") {
+		// the head space of lib.tgf hides the class space of main.tgf
+		const string t = option_text({ { "main.tgf",
+				"@use char class space.\n@use \"lib.tgf\" as l.\n"
+				"start => l::w space.\n" },
+			{ "lib.tgf", "@trim space.\nw => 'a' space.\n"
+				"space => '_'.\n" } }, "trim");
+		CAPTURE(t);
+		CHECK(t.find("l::space") != string::npos);
+		// with no head space, the directive names the class
+		const string c = option_text({ { "main.tgf",
+				"@use char class space.\n@use \"lib.tgf\" as l.\n"
+				"start => l::w space.\n" },
+			{ "lib.tgf", "@trim space.\nw => 'a' space.\n" } }, "trim");
+		CAPTURE(c);
+		CHECK(c.find("space") != string::npos);
+		CHECK(c.find("l::") == string::npos);
+	}
+
+	TEST_CASE("a directive names x::name of a used file") {
+		struct row { string main, option; std::vector<string> want; };
+		for (const auto& [main, option, want] : std::vector<row>{
+			{ "@trim x::v, x::w.\n", "trim", { "x::v", "x::w" } },
+			{ "@inline x::w > x::v.\n", "inline", { "x::w > x::v" } },
+			{ "@regular x::v, x::w.\n", "regular", { "x::v", "x::w" } } })
+		{
+			CAPTURE(main);
+			const string t = option_text({ { "main.tgf",
+					"@use \"a.tgf\" as x.\n" + main
+					+ "start => x::w.\n" },
+				{ "a.tgf", "w => 'a' v.\nv => 'b'.\n" } }, option);
+			CAPTURE(t);
+			for (const auto& w : want) CHECK(t.find(w) != string::npos);
+		}
+		// in a prefixed file, the name gets the prefix of the file
+		const string t = option_text({ { "main.tgf",
+				"@use \"a.tgf\" as x.\nstart => x::w.\n" },
+			{ "a.tgf", "@use \"b.tgf\" as y.\n@trim y::u, w.\n"
+				"w => y::u.\n" },
+			{ "b.tgf", "u => 'u'.\n" } }, "trim");
+		CHECK(t.find("x::y::u") != string::npos);
+	}
+
+	TEST_CASE("nested uses join the prefixes") {
+		each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n"
+				"start => x::v x::y::word.\n" },
+			{ "a.tgf", "@use \"b.tgf\" as y.\nv => y::word.\n" },
+			{ "b.tgf", "word => 'w'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("x::v"));
+				CHECK(heads(g).contains("x::y::word"));
+				CHECK_FALSE(heads(g).contains("y::word"));
+				CHECK(accepts(g, "ww"));
+			});
+	}
+
+	TEST_CASE("the directives of a prefixed file name its rules") {
+		each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n"
+				"start => x::s.\n" },
+			{ "a.tgf", "@trim sp.\ns => 'a' sp.\nsp => ' '.\n" } },
+			[](auto& gr, auto& nts) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				auto sp = nts.find("x::sp");
+				REQUIRE(sp.has_value());
+				CHECK(g.opt().shaping.to_trim.contains(*sp));
+				CHECK_FALSE(nts.find("sp").has_value());
+			});
+		// each file shares the char classes, so a class has no prefix
+		each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n"
+				"start => x::d.\n" },
+			{ "a.tgf", "@use char class digit.\nd => digit.\n" } },
+			[](auto& gr, auto& nts) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(accepts(g, "5"));
+				CHECK_FALSE(nts.find("x::digit").has_value());
+			});
+	}
+
+	TEST_CASE("a class name in a body does not depend on the order") {
+		struct row { string main, a; };
+		for (const auto& [main, a] : std::vector<row>{
+			{ "@use \"a.tgf\" as x.\n@use char class digit.\n",
+				"d => digit.\n" },
+			{ "@use char class digit.\n@use \"a.tgf\" as x.\n",
+				"d => digit.\n" },
+			{ "@use \"a.tgf\" as x.\n",
+				"d => digit.\n@use char class digit.\n" },
+			{ "@use \"a.tgf\" as x.\n",
+				"@use char class digit.\nd => digit.\n" } })
+		{
+			CAPTURE(main);
+			CAPTURE(a);
+			each_load({ { "main.tgf", main + "start => x::d.\n" },
+				{ "a.tgf", a } },
+				[](auto& gr, auto& nts) {
+					REQUIRE(gr.has_value());
+					grammar<char> g = std::move(gr).value();
+					CHECK(accepts(g, "5"));
+					CHECK_FALSE(nts.find("x::digit").has_value());
+				});
+		}
+		// with no class, digit is a rule of the file
+		each_load({ { "main.tgf", "@use \"a.tgf\" as x.\nstart => x::d.\n" },
+			{ "a.tgf", "d => digit.\ndigit => '7'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("x::digit"));
+				CHECK(accepts(g, "7"));
+				CHECK_FALSE(accepts(g, "5"));
+			});
+	}
+
+	TEST_CASE("a char class alias of another file names the class") {
+		const string alias = "@use char class digit as dg.\n";
+		struct use { string line, start; };
+		for (const auto& [line, start] : std::vector<use>{
+			{ "@use \"a.tgf\".\n", "start => d.\n" },
+			{ "@use \"a.tgf\" as x.\n", "start => x::d.\n" } })
+		for (const bool alias_first : { true, false })
+		{
+			CAPTURE(line);
+			CAPTURE(alias_first);
+			const string main = (alias_first ? alias + line : line + alias)
+				+ start;
+			each_load({ { "main.tgf", main }, { "a.tgf", "d => dg.\n" } },
+				[](auto& gr, auto& nts) {
+					CHECK(gr.has_value());
+					if (!gr.has_value()) return;
+					grammar<char> g = std::move(gr).value();
+					CHECK(accepts(g, "5"));
+					CHECK_FALSE(accepts(g, "a"));
+					CHECK_FALSE(heads(g).contains("dg"));
+					CHECK_FALSE(nts.find("x::dg").has_value());
+				});
+		}
+		// a statement after the alias in one file
+		each_load({ { "main.tgf", alias + "start => dg.\n" } },
+			[](auto& gr, auto&) {
+				CHECK(gr.has_value());
+				if (!gr.has_value()) return;
+				grammar<char> g = std::move(gr).value();
+				CHECK(accepts(g, "5"));
+			});
+		// a head dg of the prefixed file hides the alias
+		for (const bool alias_first : { true, false }) {
+			CAPTURE(alias_first);
+			const string use = "@use \"a.tgf\" as x.\n";
+			each_load({ { "main.tgf", (alias_first ? alias + use
+					: use + alias) + "start => x::d.\n" },
+				{ "a.tgf", "d => dg.\ndg => '7'.\n" } },
+				[](auto& gr, auto&) {
+					CHECK(gr.has_value());
+					if (!gr.has_value()) return;
+					grammar<char> g = std::move(gr).value();
+					CHECK(heads(g).contains("x::dg"));
+					CHECK(accepts(g, "7"));
+					CHECK_FALSE(accepts(g, "5"));
+				});
+		}
+		// a class renamed again, or listed beside its rename, gives one
+		// error in both loads
+		for (const string& again : { alias, string("@use char class digit.\n"),
+			string("@use char class digit as dh.\n") })
+		{
+			CAPTURE(again);
+			each_load({ { "main.tgf", alias + again + "start => dg.\n" } },
+				[](auto& gr, auto&) {
+					REQUIRE_FALSE(gr.has_value());
+					const auto& r = gr.report();
+					CHECK(r.first_error_message()
+						== messages::char_class_listed_again);
+					CHECK(r.error_text_attr(label::name) == "digit");
+					std::ostringstream os;
+					os << r;
+					const string text = os.str();
+					const string msg(messages::char_class_listed_again);
+					size_t n = 0;
+					for (size_t at = text.find(msg); at != string::npos;
+						at = text.find(msg, at + 1)) ++n;
+					CHECK(n == 1);
+				});
+		}
+	}
+
+	TEST_CASE("a head of a prefixed file with a class name gets the prefix") {
+		for (const string uses : {
+			"@use char class space.\n@use \"lib.tgf\" as l.\n",
+			"@use \"lib.tgf\" as l.\n@use char class space.\n" })
+		for (const string lib : {
+			"w => 'a' space 'b'.\nspace => '_'.\n",
+			"space => '_'.\nw => 'a' space 'b'.\n" })
+		{
+			CAPTURE(uses);
+			CAPTURE(lib);
+			each_load({ { "main.tgf", uses + "start => l::w space.\n" },
+				{ "lib.tgf", lib } },
+				[](auto& gr, auto&) {
+					REQUIRE(gr.has_value());
+					grammar<char> g = std::move(gr).value();
+					CHECK(heads(g).contains("l::space"));
+					CHECK_FALSE(heads(g).contains("space"));
+					// l::w names its own rule l::space, not the class
+					CHECK(accepts(g, "a_b "));
+					CHECK_FALSE(accepts(g, "a b "));
+					// the class space does not take the rule of lib.tgf
+					CHECK_FALSE(accepts(g, "a_b_"));
+				});
+		}
+	}
+
+	TEST_CASE("a body name of a prefixed file that is no head of it names the class") {
+		for (const string uses : {
+			"@use char class space.\n@use \"lib.tgf\" as l.\n",
+			"@use \"lib.tgf\" as l.\n@use char class space.\n" })
+		{
+			CAPTURE(uses);
+			each_load({ { "main.tgf", uses + "start => l::w.\n" },
+				{ "lib.tgf", "w => 'a' space 'b'.\n"
+					"# space => '_'.\n" } },
+				[](auto& gr, auto&) {
+					REQUIRE(gr.has_value());
+					grammar<char> g = std::move(gr).value();
+					CHECK_FALSE(heads(g).contains("l::space"));
+					CHECK(accepts(g, "a b"));
+					CHECK_FALSE(accepts(g, "a_b"));
+				});
+		}
+	}
+
+	TEST_CASE("a body name of a prefixed file that is a label of it names the label") {
+		for (const string uses : {
+			"@use char class space.\n@use \"lib.tgf\" as l.\n",
+			"@use \"lib.tgf\" as l.\n@use char class space.\n" })
+		for (const string lib : {
+			"w => 'a' space 'b'.\nv => ('_'):space.\n",
+			"v => ('_'):space.\nw => 'a' space 'b'.\n" })
+		{
+			CAPTURE(uses);
+			CAPTURE(lib);
+			each_load({ { "main.tgf", uses + "start => l::w space.\n" },
+				{ "lib.tgf", lib } },
+				[](auto& gr, auto&) {
+					REQUIRE(gr.has_value());
+					grammar<char> g = std::move(gr).value();
+					CHECK(heads(g).contains("l::space"));
+					CHECK_FALSE(heads(g).contains("space"));
+					CHECK(accepts(g, "a_b "));
+					CHECK_FALSE(accepts(g, "a b "));
+				});
+		}
+	}
+
+	TEST_CASE("a body name names a head of a file that its file uses with no as") {
+		struct row { string a, b, c; };
+		for (const auto& [a, b, c] : std::vector<row>{
+			{ "@use \"b.tgf\".\nw => 'a' space 'b'.\n",
+				"space => '_'.\n", "" },
+			{ "w => 'a' space 'b'.\n@use \"b.tgf\".\n",
+				"space => '_'.\n", "" },
+			{ "@use \"b.tgf\".\nspace => '_'.\n",
+				"w => 'a' space 'b'.\n", "" },
+			{ "@use \"b.tgf\".\nw => 'a' space 'b'.\n",
+				"@use \"c.tgf\".\n", "space => '_'.\n" } })
+		for (const string uses : {
+			"@use char class space.\n@use \"a.tgf\" as x.\n",
+			"@use \"a.tgf\" as x.\n@use char class space.\n" })
+		{
+			CAPTURE(a);
+			CAPTURE(b);
+			CAPTURE(uses);
+			each_load({ { "main.tgf", uses + "start => x::w space.\n" },
+				{ "a.tgf", a }, { "b.tgf", b }, { "c.tgf", c } },
+				[](auto& gr, auto&) {
+					REQUIRE(gr.has_value());
+					grammar<char> g = std::move(gr).value();
+					CHECK(heads(g).contains("x::space"));
+					CHECK_FALSE(heads(g).contains("space"));
+					CHECK(accepts(g, "a_b "));
+					CHECK_FALSE(accepts(g, "a b "));
+				});
+		}
+		// a head of a file used with as has another prefix
+		each_load({ { "main.tgf", "@use char class space.\n"
+				"@use \"a.tgf\" as x.\nstart => x::w.\n" },
+			{ "a.tgf", "@use \"b.tgf\" as y.\nw => 'a' space 'b'.\n" },
+			{ "b.tgf", "space => '_'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("x::y::space"));
+				CHECK_FALSE(heads(g).contains("x::space"));
+				CHECK(accepts(g, "a b"));
+				CHECK_FALSE(accepts(g, "a_b"));
+			});
+	}
+
+	TEST_CASE("a body name names a head of a sibling file with the same prefix") {
+		for (const string b : { "space => '_'.\nv => '-'.\n",
+			"# space => '_'.\nv => '-'.\n" })
+		for (const string uses : {
+			"@use \"a.tgf\" as x.\n@use \"b.tgf\" as x.\n",
+			"@use \"b.tgf\" as x.\n@use \"a.tgf\" as x.\n" })
+		for (const string cc : { "@use char class space.\n", "" }) {
+			CAPTURE(b);
+			CAPTURE(uses);
+			CAPTURE(cc);
+			const string main = cc.empty()
+				? uses + "@use char class space.\n" : cc + uses;
+			each_load({ { "main.tgf", main + "start => x::w space.\n" },
+				{ "a.tgf", "w => 'a' space v 'b'.\n" }, { "b.tgf", b } },
+				[&b](auto& gr, auto&) {
+					REQUIRE(gr.has_value());
+					grammar<char> g = std::move(gr).value();
+					CHECK(heads(g).contains("x::v"));
+					CHECK_FALSE(heads(g).contains("space"));
+					if (b[0] == '#') {
+						// no file of the load has the head x::space
+						CHECK_FALSE(heads(g).contains("x::space"));
+						CHECK(accepts(g, "a -b "));
+						CHECK_FALSE(accepts(g, "a_-b "));
+						return;
+					}
+					CHECK(heads(g).contains("x::space"));
+					CHECK(accepts(g, "a_-b "));
+					CHECK_FALSE(accepts(g, "a -b "));
+				});
+		}
+		// the with list gives the name of the head and of the body
+		each_load({ { "main.tgf", "@use char class space.\n"
+				"@use \"lib.tgf\" as l with space as S.\n"
+				"start => l::w space.\n" },
+			{ "lib.tgf", "w => 'a' space 'b'.\nspace => '_'.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("S"));
+				CHECK_FALSE(heads(g).contains("l::space"));
+				CHECK(accepts(g, "a_b "));
+				CHECK_FALSE(accepts(g, "a b "));
+			});
+	}
+
+	TEST_CASE("an outer with list does not hide the name clash of an inner one") {
+		for (const string head : { "T", "U" }) {
+			CAPTURE(head);
+			each_load({ { "main.tgf",
+					"@use \"a.tgf\" as x with " + head + " as TT.\n"
+					"start => TT.\n" },
+				{ "a.tgf", "@use \"b.tgf\" as y with t as T.\n"
+					+ head + " => 'a'.\n" },
+				{ "b.tgf", "t => 'b'.\n" } },
+				[&head](auto& gr, auto&) {
+					if (head == "U") {
+						REQUIRE(gr.has_value());
+						grammar<char> g = std::move(gr).value();
+						CHECK(accepts(g, "a"));
+						CHECK_FALSE(accepts(g, "b"));
+						return;
+					}
+					check_error(gr, messages::use_with_name_taken, 1, 24,
+						"T");
+					const auto path = gr.report().error_text_attr(
+						label::path);
+					REQUIRE(path.has_value());
+					CHECK(string(*path).ends_with("a.tgf"));
+				});
+		}
+		// two sibling lists give T, and the outer list renames it: the
+		// error is at the entry of the later use
+		each_load({ { "main.tgf", "@use \"a.tgf\" as x with T as TT.\n"
+				"start => TT.\n" },
+			{ "a.tgf", "@use \"b.tgf\" as y with t as T.\n"
+				"@use \"c.tgf\" as z with u as T.\n" },
+			{ "b.tgf", "t => 'b'.\n" }, { "c.tgf", "u => 'c'.\n" } },
+			[](auto& gr, auto&) {
+				check_error(gr, messages::use_with_name_taken, 2, 24, "T");
+				const auto path = gr.report().error_text_attr(label::path);
+				REQUIRE(path.has_value());
+				CHECK(string(*path).ends_with("a.tgf"));
+			});
+	}
+
+	TEST_CASE("two files with the same prefix and the same head are an error") {
+		for (const string b : { "w => 'b'.\n", "v => 'b'.\n" }) {
+			CAPTURE(b);
+			each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n"
+					"@use \"b.tgf\" as x.\nstart => x::w.\n" },
+				{ "a.tgf", "w => 'a'.\n" }, { "b.tgf", b } },
+				[&b](auto& gr, auto&) {
+					if (b[0] == 'v') {
+						REQUIRE(gr.has_value());
+						grammar<char> g = std::move(gr).value();
+						CHECK(heads(g).contains("x::v"));
+						CHECK(accepts(g, "a"));
+						CHECK_FALSE(accepts(g, "b"));
+						return;
+					}
+					check_error(gr, messages::use_prefix_name_taken, 2, 1,
+						"x::w");
+				});
+		}
+	}
+
+	TEST_CASE("a quoted path with as is an error in another directive") {
+		struct row { string dir; size_t col; };
+		for (const auto& [dir, col] : std::vector<row>{
+			{ "@trim \"w\" as x.", 7 }, { "@inline w, \"v\" as x.", 12 } })
+		{
+			CAPTURE(dir);
+			each_load({ { "main.tgf", "start => w v.\n" + dir
+					+ "\nw => 'a'.\nv => 'b'.\n" } },
+				[col](auto& gr, auto&) {
+					check_error(gr, messages::use_file_elsewhere, 2, col);
+				});
+		}
+		each_load({ { "main.tgf", "start => w v.\n@inline w, v.\n"
+				"w => 'a'.\nv => 'b'.\n" } },
+			[](auto& gr, auto&) { CHECK(gr.has_value()); });
+	}
+
+	TEST_CASE("a rule head or a label with :: is an error at its place") {
+		for (const string bad : { "x::w => 'b'.\n",
+			"v => ('b'):x::l.\n" })
+		{
+			CAPTURE(bad);
+			each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n" + bad
+					+ "start => x::w.\n" },
+				{ "a.tgf", "w => 'a'.\n" } },
+				[&bad](auto& gr, auto&) {
+					check_error(gr, messages::rule_head_prefix, 2,
+						bad[0] == 'x' ? 1 : 12);
+				});
+		}
+		// a reference with :: in a body loads
+		each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n"
+				"v => ('b'):l.\nstart => x::w v.\n" },
+			{ "a.tgf", "w => 'a'.\n" } },
+			[](auto& gr, auto&) { CHECK(gr.has_value()); });
+	}
+
+	TEST_CASE("a name of the with list is the name of the rule") {
+		each_load({ { "main.tgf",
+				"@use \"a.tgf\" as x with start as Sx, sp as space1.\n"
+				"start => Sx Sx.\n" },
+			{ "a.tgf", "start => 'a' sp.\nsp => ' '.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				const auto h = heads(g);
+				CHECK(h.contains("Sx"));
+				CHECK(h.contains("space1"));
+				CHECK_FALSE(h.contains("x::start"));
+				CHECK_FALSE(h.contains("x::sp"));
+				CHECK(accepts(g, "a a "));
+				CHECK_FALSE(accepts(g, "a "));
+				parser<char> p(g);
+				const string in = "a a ";
+				auto r = p.parse(in.c_str(), in.size());
+				REQUIRE(r.found);
+				ostringstream os;
+				parser<char>::tree::get(r.get_shaped_tree2()).print(os);
+				CHECK(os.str().find("Sx") != string::npos);
+				CHECK(os.str().find("x::start") == string::npos);
+			});
+		// a name that the with list does not give stays x::name
+		each_load({ { "main.tgf",
+				"@use \"a.tgf\" as x with start as Sx.\n"
+				"start => Sx x::sp.\n" },
+			{ "a.tgf", "start => 'a'.\nsp => ' '.\n" } },
+			[](auto& gr, auto&) {
+				REQUIRE(gr.has_value());
+				grammar<char> g = std::move(gr).value();
+				CHECK(heads(g).contains("x::sp"));
+				CHECK(accepts(g, "a "));
+			});
+	}
+
+	TEST_CASE("a bad form of @use as and with is an error at its place") {
+		for (const string bad : {
+			"@use \"a.tgf\" with a as A.",
+			"@use \"a.tgf\" as x as y.",
+			"@use \"a.tgf\" as x with a as A with a as B.",
+			"@use \"a.tgf\" as x, a as A.",
+			"@use \"a.tgf\" as x with a as A, a as B.",
+			"@use \"a.tgf\" as x with a as A, \"b.tgf\".",
+			"@use \"a.tgf\" as x*.",
+			"@use \"a.tgf\" as x with a as A*.",
+			"@use \"a.tgf\" as x::y.",
+			"@use \"a.tgf\" as x with a as y::A.",
+			"@use \"a.tgf\" as x with y::a as A.",
+			"@use \"\" as x." })
+		{
+			CAPTURE(bad);
+			each_load({ { "main.tgf", "start => 'a'.\n" + bad + "\n" },
+				{ "a.tgf", "a => 'a'.\n" } },
+				[](auto& gr, auto&) {
+					check_error(gr, messages::invalid_file_import, 2, 1);
+				});
+		}
+		each_load({ { "main.tgf",
+				"start => A.\n@use \"a.tgf\" as x with a as A.\n" },
+			{ "a.tgf", "a => 'a'.\n" } },
+			[](auto& gr, auto&) { CHECK(gr.has_value()); });
+	}
+
+	TEST_CASE("a with entry that names no rule is an error at its place") {
+		struct row { string use; size_t col; };
+		for (const auto& [use, col] : std::vector<row>{
+			{ "@use \"a.tgf\" as x with nope as N.", 24 },
+			{ "@use \"a.tgf\" as x with a as A, nope as N.", 32 } })
+		{
+			CAPTURE(use);
+			each_load({ { "main.tgf", "start => x::a.\n" + use + "\n" },
+				{ "a.tgf", "a => 'a'.\n" } },
+				[col](auto& gr, auto&) {
+					check_error(gr, messages::use_with_no_rule, 2, col,
+						"nope");
+				});
+		}
+		each_load({ { "main.tgf",
+				"start => A.\n@use \"a.tgf\" as x with a as A.\n" },
+			{ "a.tgf", "a => 'a'.\n" } },
+			[](auto& gr, auto&) { CHECK(gr.has_value()); });
+	}
+
+	TEST_CASE("a with name equal to a rule head of the user is an error") {
+		for (const string head : { "S", "S2" }) {
+			CAPTURE(head);
+			each_load({ { "main.tgf",
+					"@use \"a.tgf\" as x with a as S.\nstart => S.\n"
+					+ head + " => 'z'.\n" },
+				{ "a.tgf", "a => 'a'.\n" } },
+				[&head](auto& gr, auto&) {
+					if (head == "S2") CHECK(gr.has_value());
+					else check_error(gr, messages::use_with_name_taken,
+						1, 24, "S");
+				});
+		}
+	}
+
+	TEST_CASE("an unknown x::name is an unknown rule") {
+		for (const string ref : { "x::nope", "nope", "x::a" }) {
+			CAPTURE(ref);
+			each_load({ { "main.tgf", "@use \"a.tgf\" as x.\n"
+					"start => " + ref + " | 'b'.\n" },
+				{ "a.tgf", "a => 'a'.\n" } },
+				[&ref](auto& gr, auto&) {
+					REQUIRE(gr.has_value());
+					ostringstream printed;
+					gr.report().print(printed);
+					CHECK((printed.str().find(
+						"name=" + ref) != string::npos)
+						== (ref != "x::a"));
+					CHECK((printed.str().find(messages
+						::unproductive_nonterminal) != string::npos)
+						== (ref != "x::a"));
+				});
+		}
+	}
+
+	TEST_CASE("a source bundle load gives the names of the file load") {
+		const string main_tgf = "@use \"a.tgf\" as x with v as V.\n"
+			"@use \"b.tgf\" as z.\nstart => V x::y::word z::word.\n";
+		const string a_tgf = "@use \"b.tgf\" as y.\nv => y::word.\n";
+		const string b_tgf = "word => 'w'.\n";
+		grammar_files f("tgf_use_as_bundle", { { "main.tgf", main_tgf },
+			{ "a.tgf", a_tgf }, { "b.tgf", b_tgf } });
+		nonterminals<char> fnts, snts;
+		tgf<char>::source_bundle loaded;
+		auto fr = tgf<char>::from_file(fnts, f.path("main.tgf"), false,
+			&loaded);
+		REQUIRE(fr.has_value());
+		CHECK(loaded.used == tgf<char>::source_map{
+			{ "a.tgf", a_tgf }, { "b.tgf", b_tgf } });
+		auto c = tgf<char>::collect_file(f.path("main.tgf"));
+		REQUIRE(c.has_value());
+		CHECK(c.value().used == loaded.used);
+		auto sr = tgf<char>::from_string(snts, loaded.main, loaded.used);
+		REQUIRE(sr.has_value());
+		const auto h = heads(fr.value());
+		CHECK(h == heads(sr.value()));
+		CHECK(h.contains("V"));
+		CHECK(h.contains("x::y::word"));
+		CHECK(h.contains("z::word"));
+		grammar<char> g = std::move(sr).value();
+		CHECK(accepts(g, "www"));
+	}
+}

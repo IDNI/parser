@@ -536,6 +536,14 @@ inline std::string api_entry(const std::string& target, const api_override& o)
 	return entry;
 }
 
+// the :: of x::word, a rule of a file used as x, is part of the target
+inline size_t api_entry_colon(std::string_view entry) {
+	for (size_t i = entry.find(':'); i != std::string_view::npos;
+		i = entry.find(':', i + 2))
+		if (i + 1 == entry.size() || entry[i + 1] != ':') return i;
+	return std::string_view::npos;
+}
+
 template <typename C, typename T>
 option_value api_codec<C, T>::to_value(const overrides& m) const {
 	option_list out;
@@ -554,7 +562,7 @@ diagnostics::result<typename api_codec<C, T>::overrides>
 	if (!entries) return r;
 	overrides out;
 	for (const std::string& entry : *entries) {
-		const size_t colon = entry.find(':');
+		const size_t colon = api_entry_colon(entry);
 		const std::string_view text(entry);
 		std::string target = option_trim(text.substr(0, colon));
 		std::vector<std::string> words;

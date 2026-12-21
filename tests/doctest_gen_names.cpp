@@ -185,6 +185,38 @@ TEST_SUITE("parser_gen: C++ names of nonterminals") {
 				!= string::npos);
 	}
 
+	TEST_CASE("x::word of a used file is the enumerator x__word") {
+		namespace fs = std::filesystem;
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, string(
+			"@use \"a.tgf\" as x.\n@use \"a.tgf\" as y.\n"
+			"start => x::word y::word y__word.\ny__word => 'b'.\n"),
+			tgf<char>::source_map{ { "a.tgf", "word => 'a'.\n" } });
+		REQUIRE(gr.has_value());
+		grammar<char> g = std::move(gr).value();
+		parser_gen_options gopt;
+		gopt.output_dir = fs::temp_directory_path().string() + "/";
+		gopt.output = "gen_names_prefix.generated.h";
+		gopt.name = "gen_names_prefix_parser";
+		auto r = generate_parser_cpp<char>("gen_names_prefix.tgf", g, gopt);
+		REQUIRE(r.has_value());
+		const string header = read_file(gopt.output_dir + gopt.output);
+		fs::remove(gopt.output_dir + gopt.output);
+		const set<string> names = enum_names(header);
+		CHECK(names.contains("x__word"));
+		// the plain rule keeps its name, and the prefixed one is renamed
+		CHECK(names.contains("y__word"));
+		CHECK(names.contains("y__word_"));
+		CHECK(header.find("\"x::word\"") != string::npos);
+		CHECK(header.find("\"y::word\"") != string::npos);
+		ostringstream printed;
+		r.report().print(printed);
+		CHECK(printed.str().find(parser_strings::messages
+			::nonterminal_prefix_id_taken) != string::npos);
+		CHECK(printed.str().find("y__word_") != string::npos);
+		CHECK(printed.str().find("x__word") == string::npos);
+	}
+
 	TEST_CASE("a grammar without a reserved name gives no warning") {
 		generated g = generate("start => a.\na => 'a'.\n");
 		CHECK(g.report.find(

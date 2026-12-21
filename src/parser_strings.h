@@ -238,7 +238,23 @@ struct messages {
 	static constexpr sv cannot_resolve_path         = "Cannot resolve the path";
 	static constexpr sv import_source_missing       = "Imported source is missing";
 	static constexpr sv invalid_file_import         =
-		"Use one nonempty quoted path with @use \"PATH\"";
+		"Use one nonempty quoted path with @use \"PATH\" "
+		"[as NAME [with RULE as NAME, ...]]";
+	static constexpr sv use_with_no_rule            =
+		"A name of the with list of @use names no rule of the used file";
+	static constexpr sv use_with_name_taken         =
+		"A name of the with list of @use is a rule head of the grammar "
+		"that uses the file";
+	static constexpr sv use_prefix_name_taken       =
+		"Two used files with the same prefix have a rule head with the "
+		"same name";
+	static constexpr sv use_file_elsewhere          =
+		"Only @use takes a quoted path with as";
+	static constexpr sv use_with_again              =
+		"A second @use of a file with the same prefix needs the with "
+		"list of the first @use";
+	static constexpr sv rule_head_prefix            =
+		"A rule head or a label cannot have a prefix with ::";
 	static constexpr sv file_import_cycle           = "A file import makes a cycle";
 	static constexpr sv file_import_name_taken      =
 		"Two used files have the same logical name";
@@ -249,6 +265,9 @@ struct messages {
 	static constexpr sv unproductive_nonterminal = "Unproductive nonterminal";
 	static constexpr sv nonterminal_cpp_keyword =
 		"A nonterminal is a C++ keyword, so the generated code renames it";
+	static constexpr sv nonterminal_prefix_id_taken =
+		"The C++ name of a nonterminal with :: is the name of another "
+		"nonterminal, so the generated code renames it";
 	static constexpr sv nonterminal_generator_name =
 		"A nonterminal name is used by the generated code, so the "
 		"generated code renames it";
