@@ -703,6 +703,7 @@ A nonterminal of @regular is not regular (name=p value=self-embedding: p in the 
 This directive sets the public API of one rule for the generated AST views.
 It writes the grammar option `api`, with one entry for each directive.
 It does not change the parser, the shaping or the guards.
+`tgf gen --ast` reads it. See [format AST views](format_ast.md) for the accessors of each shape and for the errors of the generator.
 
 `@api <name>.` removes the rule from the public API. The entry is `name`.
 `@api <name> :<shape>, <key>=<value>, ... .` gives the rule a shape and its options. The entry is `name: shape key=value ...`, with the options in key order.

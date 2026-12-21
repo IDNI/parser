@@ -1,0 +1,6 @@
+# A path inline that matches only in some trees.
+@inline a > b.
+start => a.
+a     => b | c.
+b     => "bb".
+c     => "cc".

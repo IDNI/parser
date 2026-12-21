@@ -1350,6 +1350,7 @@ tgf_tool::tgf_tool() {
 	bind("header-only", gen.header_only);
 	bind("treemr", gen.treemr);
 	bind("builders", gen.builders);
+	bind("ast", gen.ast);
 	bind("decoder", gen.decoder);
 	bind("encoder", gen.encoder);
 #ifdef TAU_PARSER_BUILD_SERVE
@@ -1505,7 +1506,8 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 		nonterminals<char, T> nts;
 		// the texts of the load, so gen reads no file
 		auto lg = [&] {
-			describe_rules_scope describe(tool.gen.builders);
+			describe_rules_scope describe(tool.gen.builders
+				|| tool.gen.ast);
 			return tgf<char, T>::from_string(nts, re.source(),
 				re.grammar_sources());
 		}();

@@ -1,0 +1,16 @@
+# The accessor forms of the AST views: required, optional, repeat, tuple,
+# label, choice, text, a recursive rule and a field with no bounds.
+@use char classes digit, alpha.
+@trim _.
+start  => stmt+.
+stmt   => name _ '=' _ expr [_ note] [_ attrs] _ ';' _.
+name   => alpha+.
+note   => '#' alpha*.
+attrs  => '[' (key ':' val _)* ']'.
+key    => alpha+.
+val    => digit+.
+expr   => (expr _ '+' _ term):add | term.
+term   => digit+ | '(' _ expr _ ')'.
+block  => '{' stmt* '}'.
+twice  => val* val*.
+_      => ' '*.

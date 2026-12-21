@@ -854,6 +854,139 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
+# doctest_decimal with the stream path as parse_double(), as a library with
+# no std::from_chars for a double builds it. No object of tauparser goes in,
+# so the program has one definition of parse_double().
+if(TARGET doctest_decimal AND NOT EMSCRIPTEN)
+	set(N doctest_decimal_stream)
+	add_executable(${N} doctest_decimal.cpp)
+	tauparser_setup(${N} PRIVATE "")
+	target_compile_definitions(${N} PRIVATE IDNI_NO_FROM_CHARS_DOUBLE)
+	target_link_libraries(${N} PRIVATE doctest)
+	target_include_directories(${N} PRIVATE "${PROJECT_SOURCE_DIR}/src"
+		$<TARGET_PROPERTY:tauparser,INTERFACE_INCLUDE_DIRECTORIES>)
+	target_compile_definitions(${N} PRIVATE
+		$<TARGET_PROPERTY:tauparser,INTERFACE_COMPILE_DEFINITIONS>)
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
+# The typed read views of tgf gen --ast. Each AST header compiles alone, in
+# header-only and companion modes, with and without builders.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_format_ast)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/format_ast")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	set(_forms "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_forms.tgf")
+	set(_names "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_names.tgf")
+	set(_json "${PROJECT_SOURCE_DIR}/src/format/json/json.tgf")
+	set(_literal "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_literal.tgf")
+	set(_paths "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_paths.tgf")
+	set(_root "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_root.tgf")
+	set(_mutual "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_mutual.tgf")
+	set(_amb "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_amb.tgf")
+	set(_alts "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_alts.tgf")
+	set(_api "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ast_api.tgf")
+	# a comma separates the options, because a semicolon splits the list
+	set(_ast_runs
+		"ast_forms_parser|${_forms}|--builders"
+		"ast_names_parser|${_names}|--namespace,names"
+		"json_ast_parser|${_json}|--utf8"
+		"ast_comp_b_parser|${_forms}|--builders,--header-only,false"
+		"ast_comp_parser|${_forms}|--header-only,false"
+		"ast_literal_parser|${_literal}|"
+		"ast_paths_parser|${_paths}|"
+		"ast_root_parser|${_root}|"
+		"ast_mutual_parser|${_mutual}|"
+		"ast_amb_parser|${_amb}|"
+		"ast_alts_parser|${_alts}|"
+		"ast_api_parser|${_api}|")
+	set(_gen_srcs "")
+	foreach(_run IN LISTS _ast_runs)
+		string(REPLACE "|" ";" _parts "${_run}")
+		string(REPLACE "," ";" _parts "${_parts}")
+		list(GET _parts 0 _name)
+		list(GET _parts 1 _tgf)
+		list(SUBLIST _parts 2 -1 _opts)
+		set(_outs "${_gen_dir}/${_name}.generated.h"
+			"${_gen_dir}/${_name}_ast.generated.h")
+		if("--builders" IN_LIST _opts)
+			list(APPEND _outs "${_gen_dir}/${_name}_builders.generated.h")
+		endif()
+		set(_cpp "")
+		if("--header-only" IN_LIST _opts)
+			set(_cpp "${_gen_dir}/${_name}.generated.cpp")
+			# a header-only build resolves productions() inline instead
+			if(NOT TAU_PARSER_BUILD_HEADER_ONLY)
+				list(APPEND _gen_srcs "${_cpp}")
+				set_source_files_properties("${_cpp}" PROPERTIES
+					COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+			endif()
+		endif()
+		add_custom_command(
+			OUTPUT  ${_outs} ${_cpp}
+			COMMAND $<TARGET_FILE:tgf> "${_tgf}" gen --ast ${_opts}
+				--name ${_name} --output-dir "${_gen_dir}"
+			DEPENDS "${_tgf}" tgf
+			VERBATIM)
+		# a unit that includes only the AST header
+		set(_alone "${_gen_dir}/alone_${_name}.cpp")
+		file(CONFIGURE OUTPUT "${_alone}"
+			CONTENT "#include \"${_name}_ast.generated.h\"\n")
+		list(APPEND _gen_srcs ${_outs} "${_alone}")
+	endforeach()
+	list(REMOVE_DUPLICATES _gen_srcs)
+	add_executable(${N} "${N}.cpp" ${_gen_srcs})
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	target_compile_definitions(${N} PRIVATE
+		FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
+# The AST views of the JSON grammar give the values of format::json::tree.
+# json_ast_api.tgf is json.tgf with the @api lines of the JSON policy, so no
+# second copy of the JSON rules exists.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(N doctest_format_ast_json)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/format_ast_json")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	set(_json "${PROJECT_SOURCE_DIR}/src/format/json/json.tgf")
+	set(_policy "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/json_ast_policy.tgf")
+	set(_api_tgf "${_gen_dir}/json_ast_api.tgf")
+	add_custom_command(
+		OUTPUT "${_api_tgf}"
+		COMMAND ${CMAKE_COMMAND} "-DINPUTS=${_json}|${_policy}"
+			"-DOUTPUT=${_api_tgf}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/concat_files.cmake"
+		DEPENDS "${_json}" "${_policy}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/concat_files.cmake"
+		VERBATIM)
+	set(_gen_srcs "")
+	foreach(_run IN ITEMS "json_ast_parser|${_api_tgf}"
+			"json_auto_parser|${_json}")
+		string(REPLACE "|" ";" _parts "${_run}")
+		list(GET _parts 0 _name)
+		list(GET _parts 1 _tgf)
+		set(_outs "${_gen_dir}/${_name}.generated.h"
+			"${_gen_dir}/${_name}_ast.generated.h")
+		add_custom_command(
+			OUTPUT  ${_outs}
+			COMMAND $<TARGET_FILE:tgf> "${_tgf}" gen --ast --utf8
+				--name ${_name} --output-dir "${_gen_dir}"
+			DEPENDS "${_tgf}" tgf
+			VERBATIM)
+		list(APPEND _gen_srcs ${_outs})
+	endforeach()
+	add_executable(${N} "${N}.cpp" ${_gen_srcs})
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # A generated parser of a grammar with lookarounds gives the results of the
 # runtime grammar.
 if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
