@@ -8,11 +8,11 @@
 # With the argument tool-cache, check the Docker layer caches of the workflows.
 
 # With the argument host-tgf, check that the host tgf job and the cl test job
-# resolve the same host tgf package. Check also that only the cl test job
-# builds the SDK of sdk_consumer_no_net with the measures.
+# resolve the same host tgf package. Check also that only the cl test job and
+# its script job turn on the measures in the SDK of sdk_consumer_no_net.
 
 # With the arguments script-job <ctest> <build folder>, check that each test
-# runs in exactly one of the two Windows arm64 jobs with the cl preset.
+# runs in exactly one of the two jobs with the cl preset, on x86_64 and arm64.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -433,7 +433,8 @@ preset_inherits() {
 }
 
 # The default SDK has no measures, so each other native job must build it so.
-# The preset of the cl job also serves the arm64 job.
+# The preset of the cl job also serves the arm64 job. The script job has no such
+# SDK, but the option decides which job runs its test.
 check_sdk_measure() {
 	local option=TAU_PARSER_TEST_SDK_MEASURE test_run file count uses line
 	for file in "$MAIN_CMAKE" "$DOCKERFILE"; do
@@ -442,9 +443,11 @@ check_sdk_measure() {
 	grep -qE "^option\($option[[:space:]].*[[:space:]]OFF\)[[:space:]]*\$" "$MAIN_CMAKE" \
 		|| fail "the option $option has not the default OFF"
 	test_run="$(job_step "$(workflow_job "$TEST_JOB")" "Build and test")"
-	line="-D$option=\${{ matrix.compiler == 'cl' && 'ON' || 'OFF' }}"
+	line="-D$option=\${{ matrix.compiler == 'cl' && 'ON' || 'OFF' }} \\"
 	grep -qxF "            $line" <<<"$test_run" \
-		|| fail "the last line of the step 'Build and test' of $TEST_JOB must be: $line"
+		|| fail "the step 'Build and test' of $TEST_JOB must have the line: $line"
+	grep -qF -- " -D$option=ON" <<<"$(job_step "$(workflow_job windows-msvc-scripts)" "Build and test")" \
+		|| fail "windows-msvc-scripts does not set $option=ON as $TEST_JOB does"
 	# Each line that names the argument, with the line before and after it.
 	uses="$(awk '
 		/^[[:space:]]*(#.*)?$/ { next }
@@ -460,8 +463,8 @@ check_sdk_measure() {
 	[ "$count" -eq 1 ] || fail "$TEST_JOB has $count legs with cl, expected 1"
 	uses="$(grep -hF "$option" "${SCRIPT_DIR}"/../.github/workflows/*.yml \
 		"$PRESETS" "$DOCKERFILE")"
-	[ "$(grep -c . <<<"$uses")" -eq 1 ] \
-		|| fail "more than one job, preset or image sets $option:"$'\n'"$uses"
+	[ "$(grep -c . <<<"$uses")" -eq 2 ] \
+		|| fail "a job other than $TEST_JOB and its script job, a preset or an image sets $option:"$'\n'"$uses"
 }
 
 # The cl test job resolves the host tgf package in its target
@@ -594,8 +597,6 @@ check_host_tgf() {
 	exit 0
 }
 
-SCRIPT_JOB=windows-arm64-msvc-scripts
-CL_JOB=windows-arm64-msvc
 SCRIPT_LABEL=script_job
 
 # Prints the names of the tests that ctest lists in the build folder $2 with
@@ -607,80 +608,116 @@ ctest_names() {
 		| sed -n 's/^ *Test *#[0-9]*: *//p' | LC_ALL=C sort
 }
 
+# Prints the -D arguments of the step 'Build and test' $1 for cl, sorted.
+cl_arguments() {
+	sed "s/\${{ matrix\.compiler == 'cl' && '\([^']*\)' || '[^']*' }}/\1/g" <<<"$1" \
+		| grep -oE -- '-D[A-Z_0-9]+=(\$\{\{[^}]*\}\}|[^[:space:]]+)' | LC_ALL=C sort
+}
+
+# GitHub shows a skipped job as passed, so no condition can stand before the
+# tests of the job $1 with the text $2.
+check_job_always_tests() {
+	local lines
+	lines="$(grep -E '^    (if|continue-on-error):' <<<"$2")"
+	[ -z "$lines" ] || fail "the job $1 can pass with no test run:"$'\n'"$lines"
+	lines="$(job_step "$2" "Build and test" | grep -E '^        (if|continue-on-error):')"
+	[ -z "$lines" ] || fail "the step 'Build and test' of $1 can pass with no test run:"$'\n'"$lines"
+}
+
 # The script job runs the tests with the label, and the cl job runs the rest.
-# Both use one regex for the label, so ctest divides the tests.
-check_script_job() {
-	local ctest="$1" build="$2" script cl script_run cl_run step line file uses count
-	local all with without twice prefix other_prefix
-	for file in "$TEST_WORKFLOW" "$DOCKERFILE" "$PRESETS"; do
-		[ -f "$file" ] || fail "missing $file"
-	done
-	script="$(workflow_job "$SCRIPT_JOB")"
-	cl="$(workflow_job "$CL_JOB")"
-	[ -n "$script" ] || fail "no job $SCRIPT_JOB in $TEST_WORKFLOW"
-	[ -n "$cl" ] || fail "no job $CL_JOB in $TEST_WORKFLOW"
+# $1 script job, $2 cl job, $3 start of the cache prefixes, $4 last line of the
+# step 'Build and test' of the cl job, $5 options of the script job.
+check_script_pair() {
+	local script_job="$1" cl_job="$2" caches="$3" last="$4" options="$5"
+	local script cl script_run cl_run step line prefix other_prefix
+	script="$(workflow_job "$script_job")"
+	cl="$(workflow_job "$cl_job")"
+	[ -n "$script" ] || fail "no job $script_job in $TEST_WORKFLOW"
+	[ -n "$cl" ] || fail "no job $cl_job in $TEST_WORKFLOW"
 
-	# The commands that select the tests.
+	check_job_always_tests "$script_job" "$script"
+	check_job_always_tests "$cl_job" "$cl"
+
+	# The commands that select the tests. One more line in the script step can
+	# end it before ctest, so the whole step must be equal.
 	script_run="$(job_step "$script" "Build and test")"
-	line="          ctest --preset \${{ env.PRESET }} -j \${{ env.TAU_BUILD_JOBS }} --output-on-failure -L $SCRIPT_LABEL"
-	[ "$(tail -n 1 <<<"$script_run")" = "$line" ] \
-		|| fail "the last line of the step 'Build and test' of $SCRIPT_JOB must be:$line"
-	[ "$(grep -cE 'ctest|\./dev' <<<"$script_run")" -eq 2 ] \
-		&& grep -qF './dev preset ${{ env.PRESET }} --configure-only ' <<<"$script_run" \
-		|| fail "$SCRIPT_JOB does not configure one time and run ctest one time"
+	line="      - name: Build and test"$'\n'"        run: |"$'\n'
+	line+="          ./dev preset \${{ env.PRESET }} --configure-only -DTAU_BUILD_JOBS=\${{ env.TAU_BUILD_JOBS }} \\"$'\n'
+	line+="            $options"$'\n'
+	line+="          ctest --preset \${{ env.PRESET }} -j \${{ env.TAU_BUILD_JOBS }} --output-on-failure -L $SCRIPT_LABEL"
+	[ "$script_run" = "$line" ] \
+		|| fail "the step 'Build and test' of $script_job is not as expected."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$script_run"
 	cl_run="$(job_step "$cl" "Build and test")"
-	line="            -DTAU_PARSER_DEPS_FROM_STORE=ON \${{ matrix.compiler == 'cl' && '-- -LE $SCRIPT_LABEL' || '' }}"
-	[ "$(tail -n 1 <<<"$cl_run")" = "$line" ] \
-		|| fail "the last line of the step 'Build and test' of $CL_JOB must be:$line"
-	grep -qxF "          - compiler: cl" <<<"$cl" || fail "$CL_JOB has no leg with cl"
-
-	# Another job that selects by a label, or a filter in a preset, can leave
-	# tests out.
-	uses="$(grep -hE -- "$SCRIPT_LABEL|[[:space:]'\"](-LE|-E|--label-exclude|--exclude-regex)([[:space:]=]|\$)" \
-		"${SCRIPT_DIR}"/../.github/workflows/*.yml "$DOCKERFILE" "$PRESETS" \
-		| grep -vE '^[[:space:]]*#|grep -E')"
-	count="$(grep -c . <<<"$uses")"
-	[ "$count" -eq 2 ] \
-		|| fail "expected 2 lines that use the label $SCRIPT_LABEL or exclude tests, found $count:"$'\n'"$uses"
-	! grep -qE '"exclude"[[:space:]]*:' "$PRESETS" || fail "a preset excludes tests"
+	[ "$(tail -n 1 <<<"$cl_run")" = "$last" ] \
+		|| fail "the last line of the step 'Build and test' of $cl_job must be:$last"
+	grep -qxF "          - compiler: cl" <<<"$cl" || fail "$cl_job has no leg with cl"
+	# An option can decide which tests exist and which ones have the label.
+	[ "$(cl_arguments "$script_run")" = "$(cl_arguments "$cl_run")" ] \
+		|| fail "$script_job and $cl_job configure with other options:"$'\n'"$(cl_arguments "$script_run")"$'\n'"and"$'\n'"$(cl_arguments "$cl_run")"
 
 	# The script job runs as the cl leg of the other job does.
 	grep -qxF '      PRESET: release-msvc-cl-all-ci-tests' <<<"$script" \
-		|| fail "$SCRIPT_JOB has another preset than release-msvc-cl-all-ci-tests"
+		|| fail "$script_job has another preset than release-msvc-cl-all-ci-tests"
 	grep -qxF "      PRESET: \${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-ci-tests-clang-cl' || 'release-msvc-cl-all-ci-tests' }}" \
-		<<<"$cl" || fail "$CL_JOB maps matrix.compiler to other presets"
+		<<<"$cl" || fail "$cl_job maps matrix.compiler to other presets"
 	for line in needs runs-on; do
 		[ "$(grep -E "^    $line:" <<<"$script")" = "$(grep -E "^    $line:" <<<"$cl")" ] \
-			|| fail "$SCRIPT_JOB and $CL_JOB have other values of $line"
+			|| fail "$script_job and $cl_job have other values of $line"
 	done
 	[ "$(job_permissions "$script")" = "$(job_permissions "$cl")" ] \
-		|| fail "$SCRIPT_JOB and $CL_JOB have other permissions"
+		|| fail "$script_job and $cl_job have other permissions"
 	grep -qE '^    timeout-minutes: [0-9]+[[:space:]]*$' <<<"$script" \
-		|| fail "$SCRIPT_JOB has no timeout-minutes"
+		|| fail "$script_job has no timeout-minutes"
 	[ "$(job_env "$script" | grep -vE '^(PRESET|CACHE_PREFIX)=')" \
 		= "$(job_env "$cl" | grep -vE '^(PRESET|CACHE_PREFIX)=')" ] \
-		|| fail "$SCRIPT_JOB and $CL_JOB set other job variables"
+		|| fail "$script_job and $cl_job set other job variables"
 	for step in "Setup Ninja" "Setup MSVC environment" \
 			"Put the Visual Studio clang-cl first on PATH" \
 			"Restore the dependency store (~/.tau/store)" "Install ccache" \
 			"Keep one ccache entry" "Restore ccache" "Save ccache" \
 			"Install oras for the dependency store" "Log in to the dependency store"; do
-		[ -n "$(job_step "$script" "$step")" ] || fail "$SCRIPT_JOB has no step '$step'"
+		[ -n "$(job_step "$script" "$step")" ] || fail "$script_job has no step '$step'"
 		[ "$(job_step "$script" "$step")" = "$(job_step "$cl" "$step")" ] \
-			|| fail "the step '$step' differs between $SCRIPT_JOB and $CL_JOB"
+			|| fail "the step '$step' differs between $script_job and $cl_job"
 	done
 	! grep -qF 'Save the dependency store' <<<"$script" \
-		|| fail "$SCRIPT_JOB saves the store, so the other arm64 jobs cannot save their packages"
+		|| fail "$script_job saves the store, so the other jobs of its runner cannot save their packages"
 
 	# GitHub restores an entry by its prefix, so no prefix starts another one.
 	prefix="$(job_env "$script" | sed -n 's/^CACHE_PREFIX=//p')"
-	[ -n "$prefix" ] || fail "$SCRIPT_JOB has no CACHE_PREFIX"
-	for other_prefix in ccache-windows-arm64-cl- ccache-windows-arm64-clang-cl-; do
-		case "$prefix" in "$other_prefix"*) fail "$SCRIPT_JOB uses the compiler cache $other_prefix" ;; esac
+	[ -n "$prefix" ] || fail "$script_job has no CACHE_PREFIX"
+	for other_prefix in "${caches}cl-" "${caches}clang-cl-"; do
+		case "$prefix" in "$other_prefix"*) fail "$script_job uses the compiler cache $other_prefix" ;; esac
 		case "$other_prefix" in "$prefix"*) fail "the prefix $prefix also reads $other_prefix" ;; esac
 	done
 	[ "$(grep -cxF "      CACHE_PREFIX: $prefix" "$TEST_WORKFLOW")" -eq 1 ] \
 		|| fail "another job has the cache prefix $prefix"
+}
+
+# Both jobs of a pair use one regex for the label and one set of options, so
+# ctest divides the tests.
+check_script_job() {
+	local ctest="$1" build="$2" file uses count exclude all with without twice sdk
+	for file in "$TEST_WORKFLOW" "$DOCKERFILE" "$PRESETS" "$build/CMakeCache.txt"; do
+		[ -f "$file" ] || fail "missing $file"
+	done
+	exclude="\${{ matrix.compiler == 'cl' && '-- -LE $SCRIPT_LABEL' || '' }}"
+	check_script_pair windows-msvc-scripts windows-msvc ccache-windows-x86_64- \
+		"            $exclude" \
+		"-DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_SDK_MEASURE=ON"
+	check_script_pair windows-arm64-msvc-scripts windows-arm64-msvc ccache-windows-arm64- \
+		"            -DTAU_PARSER_DEPS_FROM_STORE=ON $exclude" \
+		"-DTAU_PARSER_DEPS_FROM_STORE=ON"
+
+	# Another job that selects or excludes tests, or a filter in a preset, can
+	# leave tests out. The wasm browser stage selects its tests by name.
+	uses="$(grep -hE -- "$SCRIPT_LABEL|[[:space:]'\"](-LE|-E|-L|-R|-I|--label-exclude|--exclude-regex|--label-regex|--tests-regex|--tests-information)([[:space:]=]|\$)" \
+		"${SCRIPT_DIR}"/../.github/workflows/*.yml "$DOCKERFILE" "$PRESETS" \
+		| grep -vE '^[[:space:]]*#|grep -E')"
+	count="$(grep -c . <<<"$uses")"
+	[ "$count" -eq 5 ] \
+		|| fail "expected 5 lines that select or exclude tests, found $count:"$'\n'"$uses"
+	! grep -qE '"exclude"[[:space:]]*:' "$PRESETS" || fail "a preset excludes tests"
 
 	# The lists that ctest makes of the configured tests.
 	all="$(ctest_names "$ctest" "$build")"
@@ -693,6 +730,15 @@ check_script_job() {
 	[ -z "$twice" ] || fail "these tests run in both jobs: $(echo $twice)"
 	[ "$(printf '%s\n%s\n' "$with" "$without" | LC_ALL=C sort)" = "$all" ] \
 		|| fail "the tests of both jobs are not all tests"
+	# This test reads objects of the main build only when it has the measures.
+	sdk=sdk_consumer_no_net
+	if grep -qxF "$sdk" <<<"$all"; then
+		if grep -qE '^TAU_PARSER_TEST_SDK_MEASURE:[A-Z]+=ON[[:space:]]*$' "$build/CMakeCache.txt"; then
+			grep -qxF "$sdk" <<<"$without" || fail "$sdk has the measures, but the script job runs it"
+		else
+			grep -qxF "$sdk" <<<"$with" || fail "$sdk has no measures, but the cl job runs it"
+		fi
+	fi
 	echo "release-workflow self-check: the script job runs $(grep -c . <<<"$with") of $(grep -c . <<<"$all") tests" >&2
 	exit 0
 }

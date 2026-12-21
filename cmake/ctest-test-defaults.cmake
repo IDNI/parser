@@ -24,8 +24,8 @@ function(tau_set_subproject_tests)
 		TIMEOUT "${_arg_TIMEOUT}")
 endfunction()
 
-# The Windows arm64 cl job takes too long with these tests, so one more job runs
-# them. That job builds no target, so a test here reads no output of the build.
+# The Windows cl jobs take too long with these tests, so one more job for each
+# architecture runs them. It builds no target, so a test here reads none.
 function(tau_set_script_job_tests)
 	set_property(TEST ${ARGN} APPEND PROPERTY LABELS script_job)
 endfunction()

@@ -220,10 +220,13 @@ programs also link with `-O1`. The libraries, the programs that ship and
 `TAU_PARSER_TEST_SDK_MEASURE` (default `OFF`) builds the SDK of the test
 `sdk_consumer_no_net` with `TAU_PARSER_MEASURE=ON`. The compiler cache then
 reuses the library objects of the main build. `OFF` tests the SDK as a user
-of the library gets it. Only the job `Windows x86_64 · tests (cl)` sets it
-`ON`, because this job is near 40 minutes with an empty cache. On arm64, the
-job `Windows arm64 · tests (scripts)` runs the test with `OFF`. The option
-does not change the library of the main build or the store id of a package.
+of the library gets it. Only the job `Windows x86_64 · tests (cl)` runs the
+test with `ON`, because this job is near 40 minutes with an empty cache. On
+arm64, the job `Windows arm64 · tests (scripts)` runs the test with `OFF`.
+With `ON`, the test has no ctest label `script_job`. So the job
+`Windows x86_64 · tests (scripts)` also sets the option, and both x86_64 jobs
+have the same test list. The option does not change the library of the main
+build or the store id of a package.
 
 `TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
 benchmark with the tests. No test runs it. The `-ci-tests` presets set it
@@ -901,24 +904,28 @@ closed PR workflow, and the test gate of the nightly. It compares the name of
 each job with its step `Build and test`, so a new kind of job name fails it.
 It also counts the calls of one lookup, so a change that adds a call fails it.
 
-## The script tests of Windows arm64
+## The script tests of Windows
 
-Two jobs of `test-release.yml` run the tests of the arm64 cl build:
+Two jobs of `test-release.yml` run the tests of each Windows cl build:
 
-| Job | Tests |
-|---|---|
-| `Windows arm64 · tests (scripts)` | each test with the ctest label `script_job` |
-| `Windows arm64 · tests (cl)` | each other test |
+| x86_64 job | arm64 job | Tests |
+|---|---|---|
+| `Windows x86_64 · tests (scripts)` | `Windows arm64 · tests (scripts)` | each test with the ctest label `script_job` |
+| `Windows x86_64 · tests (cl)` | `Windows arm64 · tests (cl)` | each other test |
 
 The tests with the label take long and need no output of the main build. They
-are scripts for the store, the dependencies, the presets and the CI, and
-`sdk_consumer_no_net`, which builds its own library. The script job only
-configures the preset, then it runs `ctest -L script_job`. Both jobs start
-after `Windows arm64 · environment`. Each other job runs all tests.
+are scripts for the store, the dependencies, the presets and the CI. On arm64,
+`sdk_consumer_no_net` also has the label, because it builds its own library.
+On x86_64, that test reuses the objects of the main build, so it has no label
+and stays in the cl job. The option `TAU_PARSER_TEST_SDK_MEASURE` decides this.
 
-The script job has its own compiler cache. It reads the store entry of the
-arm64 jobs and never saves one. It ends first, so its entry would hold no
-package of the other jobs.
+A script job only configures the preset, then it runs `ctest -L script_job`.
+Both jobs of a pair configure with the same options and start after the
+environment job of their architecture. Each other job runs all tests.
+
+Each script job has its own compiler cache. It reads the store entry of its
+runner and never saves one. It ends first, so its entry would hold no package
+of the other jobs.
 
 A new test has no label, so it runs in the cl job. To add a test to the group:
 
@@ -931,8 +938,10 @@ A new test has no label, so it runs in the cl job. To add a test to the group:
 
 The test `test_workflow_script_job` runs
 `tests/release-workflow-self-check.sh script-job <ctest> <build folder>`. It
-checks that each test runs in exactly one of the two jobs, that the group is
-not empty, and that no other job excludes tests.
+checks for each architecture that each test runs in exactly one of the two
+jobs, and that both jobs have the same setup and the same options. It also
+checks that the group is not empty, that no condition can skip the tests of
+the two jobs, and that no new job selects or excludes tests.
 
 ## Testing
 

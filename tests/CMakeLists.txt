@@ -1334,7 +1334,11 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 		version_license_stale)
 	set_tests_properties(header_only_include_consumer PROPERTIES COST 35)
 	set_tests_properties(sdk_generate_parser_consumer PROPERTIES COST 29)
-	tau_set_script_job_tests(sdk_consumer_no_net)
+	# With the measures, the test reuses the objects of the main build, so it
+	# stays in the job that makes them.
+	if(NOT TAU_PARSER_TEST_SDK_MEASURE)
+		tau_set_script_job_tests(sdk_consumer_no_net)
+	endif()
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 	add_test(NAME sdk_consumer_wasm_net
