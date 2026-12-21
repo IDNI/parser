@@ -212,6 +212,35 @@ TEST_SUITE("diagnostics: a number label holds any integer exactly") {
 	}
 }
 
+TEST_SUITE("diagnostics: code::stopped and label::stopped") {
+
+	using idni::parser_strings::label;
+
+	TEST_CASE("code::stopped is error number 25 with the name Stopped.") {
+		static_assert(static_cast<uint16_t>(code::stopped) == 25);
+		static_assert(is_error(code::stopped));
+		static_assert(!is_warning(code::stopped) && !is_info(code::stopped));
+		CHECK(std::string_view(code_name(code::stopped)) == "Stopped.");
+		result<void> empty;
+		result<void> r = std::move(empty).with_error(code::stopped);
+		CHECK(r.report().first_error_code() == code::stopped);
+		CHECK(message_and_print(r.report()).find("Stopped.")
+			!= std::string::npos);
+	}
+
+	TEST_CASE("label::stopped prints as stopped, beside timeout") {
+		CHECK(idni::parser_strings::str(label::stopped) == "stopped");
+		CHECK(label::stopped == label::timeout + 1);
+		CHECK(idni::parser_strings::label_of("stopped") == label::stopped);
+		report r;
+		r.error(code::runtime_error, "child ended",
+			{ { label::stopped, 1 }, { label::exit_code, -1 } });
+		const std::string text = message_and_print(r);
+		CHECK(text.find("stopped=1") != std::string::npos);
+		CHECK(text.find("timeout=") == std::string::npos);
+	}
+}
+
 TEST_SUITE("diagnostics: an attr carries its own kind") {
 
 	using idni::parser_strings::label;

@@ -9,7 +9,8 @@ const {spawn, spawnSync} = require('node:child_process');
 const modes = [
     'echo', 'binary', 'early', 'immediate-close', 'queued-limits',
     'exact', 'oversize', 'utf8-limit', 'timeout', 'refused',
-    'upgrade-refusal', 'close-no-answer', 'delayed', 'wss-refusal', 'canned'
+    'upgrade-refusal', 'close-no-answer', 'delayed', 'wss-refusal', 'canned',
+    'stop', 'stop-timeout'
 ];
 const children = new Set();
 

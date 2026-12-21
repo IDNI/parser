@@ -327,6 +327,25 @@ TEST_SUITE("json: report to nested JSON") {
 		CHECK((a1 | tt::member("value") | tt::number) == -1);
 	}
 
+	TEST_CASE("code::stopped and label::stopped in the JSON form") {
+		report r;
+		r.error(code::stopped, "stopped by the caller", 0,
+			{ { label::stopped, 1 } });
+		auto nodes = tt(jt::build_report(r, true)) | tt::member("nodes");
+		REQUIRE(nodes.value_tree().children_size() == 1);
+		tt n(nodes.value_tree()[0]);
+		CHECK((n | tt::member("tag") | tt::number) == 25);
+		CHECK((n | tt::member("message") | tt::string) == "Stopped.");
+		auto attrs = n | tt::member("attrs");
+		REQUIRE(attrs.has_value());
+		REQUIRE(attrs.value_tree().children_size() == 1);
+		tt a(attrs.value_tree()[0]);
+		CHECK((a | tt::member("key") | tt::string) == "stopped");
+		CHECK((a | tt::member("value") | tt::number) == 1);
+		auto back = report_of(jt::build_report(r, true));
+		CHECK(back.first_error_code() == code::stopped);
+	}
+
 	TEST_CASE("the report print is one line") {
 		report r;
 		r.error(code::parse_error, "bad");
