@@ -6,7 +6,17 @@
 #include <cstddef>
 #include <type_traits>
 #include "charclasses.h"
-#include "charclasses_unicode.generated.h"
+
+#ifndef TAU_PARSER_UNICODE_VERSION
+#define TAU_PARSER_UNICODE_VERSION 170000
+#endif
+#if TAU_PARSER_UNICODE_VERSION == 170000
+#include "unicode/17.0.0/charclasses_unicode.generated.h"
+#elif TAU_PARSER_UNICODE_VERSION == 160000
+#include "unicode/16.0.0/charclasses_unicode.generated.h"
+#else
+#error "TAU_PARSER_UNICODE_VERSION must be 170000 or 160000"
+#endif
 
 namespace idni::charclasses {
 

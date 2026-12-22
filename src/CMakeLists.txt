@@ -33,7 +33,17 @@ set(TAU_PARSER_HEADERS
 	utility/charclasses.h
 	utility/charclasses.impl.h
 	utility/unicode_properties.h
-	utility/unicode_properties.generated.h
+	utility/unicode_normalization.h
+	utility/unicode_normalization.tmpl.h
+	utility/bidi_class.h
+	utility/unicode/17.0.0/charclasses_unicode.generated.h
+	utility/unicode/17.0.0/unicode_properties.generated.h
+	utility/unicode/17.0.0/bidi_class.generated.h
+	utility/unicode/17.0.0/normalization.generated.h
+	utility/unicode/16.0.0/charclasses_unicode.generated.h
+	utility/unicode/16.0.0/unicode_properties.generated.h
+	utility/unicode/16.0.0/bidi_class.generated.h
+	utility/unicode/16.0.0/normalization.generated.h
 	utility/python_charclasses.h
 	utility/decimal.h
 	utility/decimal.tmpl.h
@@ -260,6 +270,7 @@ set(TAU_PARSER_CONFIG_HAS_NET OFF)
 if(TARGET tauparser_net)
 	set(TAU_PARSER_CONFIG_HAS_NET ON)
 endif()
+set(TAU_PARSER_CONFIG_UNICODE_VERSION "${TAU_PARSER_UNICODE_VERSION}")
 write_basic_package_version_file(
 	"${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
 	VERSION "${version}"

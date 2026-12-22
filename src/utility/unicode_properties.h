@@ -11,12 +11,19 @@
 #include <string>
 #include <string_view>
 
-#include "unicode_properties.generated.h"
+#ifndef TAU_PARSER_UNICODE_VERSION
+#define TAU_PARSER_UNICODE_VERSION 170000
+#endif
+#if TAU_PARSER_UNICODE_VERSION == 170000
+#include "unicode/17.0.0/unicode_properties.generated.h"
+#elif TAU_PARSER_UNICODE_VERSION == 160000
+#include "unicode/16.0.0/unicode_properties.generated.h"
+#else
+#error "TAU_PARSER_UNICODE_VERSION must be 170000 or 160000"
+#endif
 
-// Unicode properties of one code point, from the tables of Unicode
-// 17.0.0 in unicode_properties.generated.h. A program that must match
-// another Unicode version can differ for the code points that are new or
-// changed after that version. A value above U+10FFFF has no property.
+// Unicode properties of one code point from the selected Unicode tables.
+// A value above U+10FFFF has no property.
 namespace idni::charclasses::unicode {
 
 inline uint16_t property_word(char32_t cp) {
