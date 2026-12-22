@@ -1552,3 +1552,101 @@ TEST_CASE("the generated parser of a range grammar takes the same text") {
 }
 
 #endif // PROJECT_SOURCE_DIR
+
+// The kind table copies the class maps, so both must agree on every
+// nonterminal, also past the end of the table.
+template <typename T>
+static void check_nt_kinds(const grammar<char, T>& g) {
+	const auto& cc = grammar_inspector<char, T>(g).cc_fns();
+	for (size_t n = 0; n != g.get_nts().size() + 2; ++n) {
+		const auto k = static_cast<uint8_t>(
+			(cc.is_fn(n) ? g.cc_kind : 0)
+			| (cc.is_lookahead_fn(n) ? g.lookahead_kind : 0)
+			| (cc.is_eof_fn(n) ? g.eof_kind : 0));
+		INFO("nonterminal ", n);
+		CHECK(g.nt_kinds(n) == k);
+		CHECK(g.is_cc_fn(n) == cc.is_fn(n));
+		CHECK(g.is_lookahead_fn(n) == cc.is_lookahead_fn(n));
+	}
+}
+
+TEST_SUITE("nonterminal kinds") {
+	static const std::string kinds_grammar =
+		"@use char class digit, eof.\n"
+		"@variants va: g; vb: h.\n"
+		"start => A >'x' 'x' eof | B eof.\n"
+		"A => 'a'.\n"
+		"A[g] => \"bb\".\n"
+		"B => digit.\n"
+		"B[h] => 'c'.\n";
+
+	TEST_CASE("the kinds follow a guard change") {
+		loaded L = load_tgf(kinds_grammar);
+		REQUIRE(L.g.has_value());
+		const size_t a = L.g->nt("A").n();
+		check_nt_kinds(*L.g);
+		L.g->productions_disable("g");
+		check_nt_kinds(*L.g);
+		CHECK(L.g->is_cc_fn(a));
+		L.g->productions_enable("g");
+		check_nt_kinds(*L.g);
+		CHECK_FALSE(L.g->is_cc_fn(a));
+		L.g->productions_disable("g");
+		check_nt_kinds(*L.g);
+		CHECK(L.g->is_cc_fn(a));
+	}
+
+	TEST_CASE("the kinds follow a variant change") {
+		loaded L = load_tgf(kinds_grammar);
+		REQUIRE(L.g.has_value());
+		const size_t a = L.g->nt("A").n();
+		REQUIRE_FALSE(L.g->set_variant("va").has_error());
+		check_nt_kinds(*L.g);
+		CHECK_FALSE(L.g->is_cc_fn(a));
+		REQUIRE_FALSE(L.g->set_variant("vb").has_error());
+		check_nt_kinds(*L.g);
+		CHECK(L.g->is_cc_fn(a));
+		REQUIRE_FALSE(L.g->set_variant("vb").has_error());
+		check_nt_kinds(*L.g);
+	}
+
+	TEST_CASE("the kinds stay right after a runtime class production") {
+		loaded L = load_tgf(kinds_grammar);
+		REQUIRE(L.g.has_value());
+		const size_t before = grammar_inspector<char, char>(*L.g).G().size();
+		parser<char> p(*L.g);
+		REQUIRE_FALSE(L.g->set_variant("vb").has_error());
+		CHECK(p.parse("7", 1).found);
+		CHECK(p.parse("ax", 2).found);
+		CHECK_FALSE(p.parse("ay", 2).found);
+		CHECK(grammar_inspector<char, char>(*L.g).G().size() > before);
+		check_nt_kinds(*L.g);
+		const size_t eof = L.g->nt("eof").n();
+		CHECK(L.g->nt_kinds(eof) == (L.g->cc_kind | L.g->eof_kind));
+		CHECK(L.g->is_eof_fn(eof));
+	}
+
+	TEST_CASE("the kinds mark a lookahead as a class") {
+		loaded L = load_tgf(kinds_grammar);
+		REQUIRE(L.g.has_value());
+		check_nt_kinds(*L.g);
+		const auto& cc = grammar_inspector<char, char>(*L.g).cc_fns();
+		REQUIRE_FALSE(cc.lookaheads.empty());
+		for (const auto& [n, k] : cc.lookaheads)
+			CHECK(L.g->nt_kinds(n)
+				== (L.g->cc_kind | L.g->lookahead_kind));
+	}
+
+	TEST_CASE("a grammar without derived classes keeps its kinds") {
+		loaded L = load_tgf(kinds_grammar);
+		REQUIRE(L.g.has_value());
+		REQUIRE_FALSE(L.g->set_variant("vb").has_error());
+		const size_t a = L.g->nt("A").n();
+		L.g->derive_char_classes(false);
+		check_nt_kinds(*L.g);
+		CHECK_FALSE(L.g->is_cc_fn(a));
+		L.g->derive_char_classes(true);
+		check_nt_kinds(*L.g);
+		CHECK(L.g->is_cc_fn(a));
+	}
+}
