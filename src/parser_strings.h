@@ -307,7 +307,19 @@ struct messages {
 	static constexpr sv xml_encoding_not_utf8     =
 		"The XML declaration names an encoding other than UTF-8";
 	static constexpr sv xml_duplicate_entity      =
-		"The internal subset declares the same entity twice";
+		"The internal subset declares the same entity twice. The first declaration wins";
+	static constexpr sv xml_undeclared_entity     =
+		"An entity reference names no declared entity";
+	static constexpr sv xml_entity_cycle          =
+		"An entity refers to itself through its replacement text";
+	static constexpr sv xml_entity_expansion_too_long =
+		"The entity references include more bytes than the limit";
+	static constexpr sv xml_lt_in_attribute_entity =
+		"An entity in an attribute value has a '<' in its replacement text";
+	static constexpr sv xml_entity_markup         =
+		"An entity in content has markup in its replacement text, and the reader reads text only";
+	static constexpr sv xml_entity_bad_reference  =
+		"The replacement text of an entity has an '&' that does not start a reference";
 	static constexpr sv xml_too_deep              =
 		"An XML element nests deeper than the limit";
 	static constexpr sv xml_invalid_char_ref      =
