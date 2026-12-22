@@ -1244,7 +1244,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 					fromS[x.from].insert(x.set);
 				}
 			}
-			t.clear();
+			// A sparse round must not zero the largest bucket array.
+			// Erase from the back to avoid moves of the other items.
+			if (t.size() < t.bucket_count() / 8) {
+				while (!t.empty()) t.erase(t.end() - 1);
+			} else t.clear();
 			// A round processes new items of S[n] plus revisit_, the completed
 			// empty-span items that predictions at n may wait on. GC erase,
 			// grammar growth and span merges bump reprocess_epoch_ (full pass).
