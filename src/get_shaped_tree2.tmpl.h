@@ -49,7 +49,8 @@ tref parser<C, T>::result::inline_bintree_nodes(tref ref,
 {
 	if (!ref) return nullptr;
 	const lit<C, T> amb = amb_node;
-	auto inliner = [&opts, &amb](tref n) {
+	inline_table<C, T> to_inline(opts);
+	auto inliner = [&to_inline, &amb](tref n) {
 		const auto& t = tree::get(n);
 		// AMB protects children
 		if (t.value.first.nt() && t.value.first == amb) return n;
@@ -57,7 +58,7 @@ tref parser<C, T>::result::inline_bintree_nodes(tref ref,
 		bool changed = false;
 		for (tref c : t.children()) {
 			const auto& ct = tree::get(c);
-			if (node_to_inline<C, T>(ct.value, opts)) {
+			if (to_inline(ct.value)) {
 				for (auto cc : ct.children()) ch.push_back(cc);
 				changed = true;
 			} else ch.push_back(c);
@@ -78,10 +79,13 @@ tref parser<C, T>::result::inline_bintree_paths(tref ref,
 	const shaping_options& opts) const
 {
 	if (!ref || tree::get(ref).is_null()) return nullptr;
+	std::vector<const std::vector<size_t>*> paths;
+	for (const auto& tp : opts.to_inline)
+		if (tp.size() > 1) paths.push_back(&tp);
 	// The end of the first tree path of to_inline that starts at n.
-	auto path_end = [&opts](tref n) -> tref {
-		for (auto& tp : opts.to_inline) {
-			if (tp.size() < 2) continue;
+	auto path_end = [&paths](tref n) -> tref {
+		for (const auto* path : paths) {
+			const auto& tp = *path;
 			// a child goes above its right sibling, so the walk is pre order
 			std::vector<std::pair<tref, size_t>> todo{ { n, 0 } };
 			while (!todo.empty()) {
@@ -193,6 +197,7 @@ tref parser<C, T>::result::get_shaped_bintree(tref t)
 }
 template <typename C, typename T>
 tref parser<C, T>::result::get_shaped_bintree(const shaping_options& opts) {
+	if (shaped_by == &opts) return get_bintree();
 	return shape_tree2_impl(get_bintree(), opts);
 }
 template <typename C, typename T>

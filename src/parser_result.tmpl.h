@@ -56,7 +56,10 @@ parser<C, T>::result::result(parser<C, T>& p, std::unique_ptr<input> in_,
 {
 	if (!fnd && p.po.report_syntax_error)
 		report_parse_error<C, T>(diag_report, err, p.po.error_verbosity);
-	if (!froot || !p.bintree_amb_) return;
+	if (!froot) return;
+	if (const shaping_options* s = p.po.build_shaping;
+		s && !s->has_inline_path()) shaped_by = s;
+	if (!p.bintree_amb_) return;
 	const lit<C, T> amb = p.get_grammar().ambiguity_nt();
 	if (tree::get(froot->get()).find_top([&](tref n) {
 		return tree::get(n).value.first == amb;
@@ -285,6 +288,19 @@ bool node_to_inline(const typename parser<C, T>::pnode& n,
 	for (const auto& i : opts.to_inline)
 		if (i.size() == 1 && i[0] == n.first.n()) return true;
 	return false;
+}
+
+template <typename C, typename T>
+bool inline_table<C, T>::operator()(const typename parser<C, T>::pnode& n)
+{
+	if (!n.first.nt()) return false;
+	constexpr size_t base = grammar<C, T>::runtime_nt_base;
+	const bool runtime = n.first.n() >= base;
+	const size_t id = runtime ? n.first.n() - base : n.first.n();
+	auto& table = runtime ? known_runtime : known;
+	if (id >= table.size()) table.resize(id + 1, -1);
+	if (table[id] < 0) table[id] = node_to_inline<C, T>(n, opts) ? 1 : 0;
+	return table[id] == 1;
 }
 
 template <typename C, typename T>
