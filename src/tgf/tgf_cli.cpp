@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <fstream>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <sstream>
@@ -68,12 +69,11 @@ static void print_bintree_process_totals() {
 	size_t distinct_hashes = 0, largest_group_size = 0;
 	std::array<size_t, 5> top_group_sizes{}, top_group_triples{};
 	size_t distinct_values = 0, distinct_child_pairs = 0, leaf_count = 0;
-	std::vector<tree_t::hash_group_sample> samples;
 	size_t stale_hash_count = 0, largest_group_stale_count = 0;
 	std::uint64_t largest_group_hash = 0;
 	tree_t::hash_group_stats(distinct_hashes, largest_group_size,
 		top_group_sizes, top_group_triples, distinct_values,
-		distinct_child_pairs, leaf_count, samples,
+		distinct_child_pairs, leaf_count,
 		stale_hash_count, largest_group_hash,
 		largest_group_stale_count);
 	cout << "bintree M() hash groups: distinct hashes: " << distinct_hashes
@@ -87,14 +87,6 @@ static void print_bintree_process_totals() {
 		<< distinct_values << ", distinct child pairs: "
 		<< distinct_child_pairs << ", leaf count: " << leaf_count
 		<< "\n";
-	cout << "bintree M() largest hash group sample values:";
-	for (const auto& s : samples)
-		cout << " [" << s.value
-			<< " (l=" << (s.left == nullptr ? "null" : "set")
-			<< ", r=" << (s.right == nullptr ? "null" : "set")
-			<< ") stored hash=" << s.stored_hash
-			<< " recomputed hash=" << s.recomputed_hash << "]";
-	cout << "\n";
 	cout << "bintree M() stale hash check: stale_hash_count (whole map): "
 		<< stale_hash_count << ", largest_group_hash: "
 		<< largest_group_hash << ", largest_group_stale_count: "
@@ -109,12 +101,11 @@ static tref bintree_process_totals_value() {
 	size_t distinct_hashes = 0, largest_group_size = 0;
 	std::array<size_t, 5> top_group_sizes{}, top_group_triples{};
 	size_t distinct_values = 0, distinct_child_pairs = 0, leaf_count = 0;
-	std::vector<tree_t::hash_group_sample> samples;
 	size_t stale_hash_count = 0, largest_group_stale_count = 0;
 	std::uint64_t largest_group_hash = 0;
 	tree_t::hash_group_stats(distinct_hashes, largest_group_size,
 		top_group_sizes, top_group_triples, distinct_values,
-		distinct_child_pairs, leaf_count, samples,
+		distinct_child_pairs, leaf_count,
 		stale_hash_count, largest_group_hash,
 		largest_group_stale_count);
 	auto n = [](size_t x) { return jt::build_number(
@@ -127,20 +118,6 @@ static tref bintree_process_totals_value() {
 		top_groups.push_back(jt::build_object({
 			jt::build_pair("size", n(top_group_sizes[i])),
 			jt::build_pair("triples", n(top_group_triples[i])) }));
-	trefs sample_arr;
-	for (const auto& s : samples)
-		sample_arr.push_back(jt::build_object({
-			jt::build_pair("value", jt::build_string(
-				s.value.first.to_std_string())),
-			jt::build_pair("range", jt::build_array({
-				n(s.value.second[0]), n(s.value.second[1]) })),
-			jt::build_pair("left", s.left == nullptr ? jt::_null()
-				: h(tree_t::get(s.left).hash)),
-			jt::build_pair("right", s.right == nullptr
-				? jt::_null() : h(tree_t::get(s.right).hash)),
-			jt::build_pair("stored_hash", h(s.stored_hash)),
-			jt::build_pair("recomputed_hash",
-				h(s.recomputed_hash)) }));
 	return jt::build_object({
 		jt::build_pair("get_hits", n(tree_t::get_hits())),
 		jt::build_pair("get_misses", n(tree_t::get_misses())),
@@ -161,9 +138,8 @@ static tref bintree_process_totals_value() {
 		jt::build_pair("largest_group_hash", h(largest_group_hash)),
 		jt::build_pair("largest_group_stale_count",
 			n(largest_group_stale_count)),
-		jt::build_pair("top_hash_groups", jt::build_array(top_groups)),
-		jt::build_pair("largest_group_samples",
-			jt::build_array(sample_arr)) });
+		jt::build_pair("top_hash_groups",
+			jt::build_array(top_groups)) });
 }
 
 const std::string& tgf_repl_evaluator::filename() const noexcept {
@@ -349,12 +325,47 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 		jt::build_string(res.get_input())));
 	if (opt.print_ambiguity) {
 		trefs nodes;
-		for (const auto& [n, alts] : res.ambiguous_nodes()) {
+		const auto ambiguous = res.sorted_ambiguous_nodes();
+		using pnode = parser_type::pnode;
+		// the forest path keeps the alternatives of a nested __AMB__ in the
+		// hash order, which changes with the hash function
+		const auto& amb = res.ambiguity_literal();
+		auto member = [&amb](tref m) -> const pnode& {
+			const auto& t = tree::get(m);
+			return t.value.first == amb ? tree::get(t.first()).value
+				: t.value;
+		};
+		auto same = [](const pnode& x) -> const pnode& { return x; };
+		auto in_content_order = [&](tref n) -> tref {
+			const auto& t = tree::get(n);
+			if (t.value.first != amb) return n;
+			trefs alts;
+			std::vector<std::vector<pnode>> packs;
+			for (tref a : t.children()) {
+				alts.push_back(a);
+				packs.emplace_back();
+				for (tref m : tree::get(a).children())
+					packs.back().push_back(member(m));
+			}
+			std::vector<size_t> order(alts.size());
+			std::iota(order.begin(), order.end(), 0);
+			std::stable_sort(order.begin(), order.end(),
+				[&](size_t i, size_t j) {
+					return pnode::pack_content_less(
+						packs[i], packs[j], same);
+				});
+			trefs sorted;
+			for (size_t i : order) sorted.push_back(alts[i]);
+			return tree::get(t.value, sorted);
+		};
+		for (const auto& [n, alts] : ambiguous) {
 			trefs alts_arr;
 			for (const auto& ns : alts) {
 				trefs children;
 				for (const auto& child : ns) {
 					tref t = res.get_tree2(child);
+					if (t && amb.nt()) t = post_order<pnode>(t)
+						.apply_unique(in_content_order);
 					if (t) children.push_back(
 						format::ast_json::
 							node_to_tree<tree>(t));
@@ -408,26 +419,44 @@ tref tgf_repl_evaluator::parsed(parser_type::result& res) {
 tref tgf_repl_evaluator::parse(const char* input, size_t size) {
 	if (!require_grammar()) return jt::build_object({});
 	if (!good()) return jt::build_object({});
-	auto res = p().parse(input, size);
+	auto res = p().parse(input, size, build_parse_options());
 	return parsed(res);
 }
 
 tref tgf_repl_evaluator::parse(std::istream& instream) {
 	if (!require_grammar()) return jt::build_object({});
 	if (!good()) return jt::build_object({});
-	auto res = p().parse(instream);
+	auto res = p().parse(instream, build_parse_options());
 	return parsed(res);
 }
 
 tref tgf_repl_evaluator::parse(const std::string& infile) {
 	if (!require_grammar()) return jt::build_object({});
 	if (!good()) return jt::build_object({});
-	auto res = p().parse(infile);
+	auto res = p().parse(infile, build_parse_options());
 	return parsed(res);
 }
 
-shaping_options tgf_repl_evaluator::shaping() {
+// parsed() reads the tree of the build through this same object, so a
+// build that shapes the tree gives it at once.
+const shaping_options& tgf_repl_evaluator::shaping() const {
 	return g().opt().shaping;
+}
+
+// The build shapes the tree when no output reads the raw tree. A grammar
+// that disambiguates each node makes no __AMB__ node, so the ambiguity
+// print reads the same from the shaped tree.
+tgf_repl_evaluator::parser_type::parse_options
+	tgf_repl_evaluator::build_parse_options() const
+{
+	auto po = p().default_parse_options();
+	const auto& go = g().opt();
+	if (po.build_shaping == nullptr
+		&& !idni::options().given("build-shaping")
+		&& !opt.tml_rules && !opt.tml_facts
+		&& go.auto_disambiguate && go.nodisambig_list.empty())
+		po.build_shaping = &go.shaping;
+	return po;
 }
 
 std::string tgf_repl_evaluator::production_string(size_t p) const {

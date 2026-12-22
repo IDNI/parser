@@ -98,6 +98,7 @@
 		},
 		"option_name": {
 			"enum": [
+				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",
 				"trim-terminals",
@@ -140,6 +141,7 @@
 		},
 		"bool_option_name": {
 			"enum": [
+				"build-shaping",
 				"auto-disambiguate",
 				"trim-terminals",
 				"inline-char-classes",
@@ -181,6 +183,9 @@
 		"options": {
 			"type": "object",
 			"properties": {
+				"build-shaping": {
+					"type": "boolean"
+				},
 				"auto-disambiguate": {
 					"type": "boolean"
 				},
@@ -304,6 +309,7 @@
 				}
 			},
 			"required": [
+				"build-shaping",
 				"auto-disambiguate",
 				"nodisambig-list",
 				"trim-terminals",
@@ -472,44 +478,6 @@
 			],
 			"additionalProperties": false
 		},
-		"hash_group_sample": {
-			"type": "object",
-			"properties": {
-				"value": {
-					"type": "string"
-				},
-				"range": {
-					"$ref": "#/$defs/range"
-				},
-				"left": {
-					"type": [
-						"string",
-						"null"
-					]
-				},
-				"right": {
-					"type": [
-						"string",
-						"null"
-					]
-				},
-				"stored_hash": {
-					"type": "string"
-				},
-				"recomputed_hash": {
-					"type": "string"
-				}
-			},
-			"required": [
-				"value",
-				"range",
-				"left",
-				"right",
-				"stored_hash",
-				"recomputed_hash"
-			],
-			"additionalProperties": false
-		},
 		"bintree_totals": {
 			"type": "object",
 			"properties": {
@@ -605,12 +573,6 @@
 						],
 						"additionalProperties": false
 					}
-				},
-				"largest_group_samples": {
-					"type": "array",
-					"items": {
-						"$ref": "#/$defs/hash_group_sample"
-					}
 				}
 			},
 			"required": [
@@ -631,8 +593,7 @@
 				"stale_hash_count",
 				"largest_group_hash",
 				"largest_group_stale_count",
-				"top_hash_groups",
-				"largest_group_samples"
+				"top_hash_groups"
 			],
 			"additionalProperties": false
 		},

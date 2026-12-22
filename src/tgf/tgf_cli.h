@@ -155,7 +155,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	bool option_of_kind(std::string_view name,
 		std::optional<option_kind> kind);
 
-	shaping_options shaping();
+	const shaping_options& shaping() const;
+	/// The parse options of a parse of the loaded grammar.
+	parser_type::parse_options build_parse_options() const;
 
 	/// Bind the loaded grammar to options(), with no value of the grammar
 	/// loaded before it.

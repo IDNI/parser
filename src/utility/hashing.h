@@ -8,6 +8,7 @@
 #include <tuple>
 #include <utility>
 #include <array>
+#include <concepts>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -17,11 +18,9 @@ namespace idni {
 
 static inline constexpr std::uint64_t grcprime = 0x9e3779b97f4a7c15ull;
 
-// Hashing is done in uint64_t regardless of the platform's size_t width, so
-// the mixing below is identical on 32-bit targets (e.g. wasm32) and 64-bit
-// ones. A string leaf uses portable_string_hash, an integral or enum leaf its
-// own value, a leaf with a uint64_t hash member that member, and every other
-// leaf std::hash<T>.
+// The mixing runs in uint64_t, so wasm32 gives the hash of a 64-bit target.
+// A leaf hashes by portable_string_hash, by its integral value, by its
+// uint64_t hash or hashit(), or else by std::hash<T>.
 template<typename> inline constexpr bool is_hashable_seq = false;
 template<typename T, typename A>
 inline constexpr bool is_hashable_seq<std::vector<T, A>> = true;
@@ -115,6 +114,10 @@ constexpr std::uint64_t portable_hash(const T& v) {
 		// A value that caches a 64-bit hash, such as a tree node. std::hash
 		// returns size_t and keeps only 32 bits of it on wasm32.
 		return v.hash;
+	} else if constexpr (requires { { v.hashit() }
+			-> std::same_as<std::uint64_t>; }) {
+		// A value with a 64-bit hash function, such as a literal.
+		return v.hashit();
 	}
 	else return std::hash<T>{}(v);
 }

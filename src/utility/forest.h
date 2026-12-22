@@ -51,7 +51,7 @@ private:
 		/// Points to pnode
 		const NodeT *id;
 	public:
-		size_t hash;
+		std::uint64_t hash;
 	private:
 		/**
 		 * Maintains a refcount for # of id pointers to NodeT obj in NodeT::nid
@@ -101,7 +101,7 @@ private:
 			//return id < rhs.id;
 		}
 		std::size_t operator()(const nptr_t& _n) const {
-			return _n.hash;
+			return static_cast<size_t>(_n.hash);
 		}
 
 		inline bool operator==(const nptr_t& rhs) const {

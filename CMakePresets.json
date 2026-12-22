@@ -88,6 +88,11 @@
 			"binaryDir": "${sourceDir}/build/release"
 		},
 		{
+			"name": "_build_dir-release-tsan",
+			"hidden": true,
+			"binaryDir": "${sourceDir}/build/release-tsan"
+		},
+		{
 			"name": "_build_dir-debug",
 			"hidden": true,
 			"binaryDir": "${sourceDir}/build/debug"
@@ -344,6 +349,13 @@
 			"hidden": true,
 			"cacheVariables": {
 				"TAU_PARSER_ADDRESS_SANITIZER": "ON"
+			}
+		},
+		{
+			"name": "_sanitize-thread",
+			"hidden": true,
+			"cacheVariables": {
+				"TAU_PARSER_THREAD_SANITIZER": "ON"
 			}
 		},
 		{
@@ -1179,6 +1191,14 @@
 			]
 		},
 		{
+			"name": "release-tsan",
+			"inherits": [
+				"_build_dir-release-tsan",
+				"release-tests",
+				"_sanitize-thread"
+			]
+		},
+		{
 			"name": "debug-asan",
 			"inherits": [
 				"debug",
@@ -1861,6 +1881,10 @@
 			"configurePreset": "release-asan"
 		},
 		{
+			"name": "release-tsan",
+			"configurePreset": "release-tsan"
+		},
+		{
 			"name": "debug-asan",
 			"configurePreset": "debug-asan"
 		},
@@ -2025,6 +2049,10 @@
 		{
 			"name": "release-tests",
 			"configurePreset": "release-tests"
+		},
+		{
+			"name": "release-tsan",
+			"configurePreset": "release-tsan"
 		},
 		{
 			"name": "devel-tests",

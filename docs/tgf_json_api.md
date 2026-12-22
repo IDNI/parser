@@ -206,6 +206,9 @@ byte, on every platform.
 `trees` is the number of parse trees, the count the text prints as
 `# n trees:`. `symbol`, `id` and `range` name the ambiguous nonterminal.
 Each alternative holds its child AST nodes, in the text's order.
+The nodes, the alternatives and the children of each `__AMB__` node in
+a child AST node follow the order of `pnode::content_less`. So each
+process gives the same JSON for the same grammar and text.
 
 ### `production_ids`
 
@@ -320,11 +323,10 @@ A null node is skipped. The schema is
 
   Before the first node, `chunks`, `capacity` and `free` are `0`.
   The totals also have `top_hash_groups`
-  (`[{"size":n,"triples":n}]`) and `largest_group_samples`
-  (`[{"value":"...","range":[s,e],"left":...,"right":...,
-  "stored_hash":"...","recomputed_hash":"..."}]`). A 64-bit hash is a
-  string, because a JSON number cannot hold it exactly; `left` and
-  `right` are a child hash or `null`.
+  (`[{"size":n,"triples":n}]`). The largest hash group gives only its
+  counts and no sample node, because a node of the store can belong to
+  a grammar that is freed. A 64-bit hash, such as `largest_group_hash`,
+  is a string, because a JSON number cannot hold it exactly.
 - `grammar --json` data is
   `{"start":"...","productions":["..."],"production_ids":[{...}],
   "nullable":[{"symbol":..,"id":..,"index":..,"production":..}]}`.

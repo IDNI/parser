@@ -244,12 +244,20 @@ Returns `true` if the parse forest is not ambiguous (contains only a single tree
 
 ### std::set<std::pair<pnode, pnodes_set>> ambiguous_nodes() const;
 
-Returns ambiguous nodes.
+Returns ambiguous nodes. The set order follows the node hashes, so it can
+change when the hash function changes.
+
+
+### std::vector<std::pair<pnode, std::vector<pnodes>>> sorted_ambiguous_nodes() const;
+
+Returns the ambiguous nodes and their alternatives in a fixed order. The order
+is `pnode::content_less`: the nonterminal name or the terminal, then the range.
+The same grammar and input give the same order in each process.
 
 
 ### std::ostream& print_ambiguous_nodes(std::ostream& os) const;
 
-Prints ambiguous nodes.
+Prints ambiguous nodes in the order of `sorted_ambiguous_nodes()`.
 
 
 ### nodes_and_edges get_nodes_and_edges() const;
