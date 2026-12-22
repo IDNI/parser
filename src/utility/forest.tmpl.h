@@ -81,7 +81,10 @@ typename htree::sp forest<NodeT>::graph::_extract_tree2(
 		if (!root->first.nt()) // leaf terminal
 			return bintree<NodeT>::get(root, 0, rchd);
 		auto it = this->find(root);
-		if (it == this->end()) return tref(nullptr);
+		// a node without children has no entry, and a null here would
+		// drop the node and each right sibling
+		if (it == this->end())
+			return bintree<NodeT>::get(root, nullptr, rchd);
 		const nodes_set& pack = it->second;
 		//DBG( assert(! (pack.size()>1) ));
 		if (pack.size() >= 1) {
