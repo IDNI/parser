@@ -65,7 +65,7 @@ string text(tref t) {
 template<typename Tt = char>
 void compare(const string& src, const vector<string>& inputs, tally& t,
 	bool build_shaping = false, const string& variant = "",
-	const string& start = "")
+	const string& start = "", const option_list& except = {})
 {
 	options_repository repo;
 	options_scope scope(repo);
@@ -78,6 +78,8 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 	grammar<char, Tt> g(std::move(gr).value());
 	if (!variant.empty()) REQUIRE_FALSE(g.set_variant(variant).has_error());
 	REQUIRE(g.bind_options().has_value());
+	if (!except.empty()) REQUIRE(repo.set("regular-except",
+		option_value(except)).has_value());
 	typename parser<char, Tt>::options popt{};
 	if constexpr (std::is_same_v<Tt, char32_t>)
 		popt = default_parser_options<char, char32_t>();
@@ -517,6 +519,11 @@ TEST_SUITE("regular scan: the complement guard") {
 struct longest_proof {
 	set<string> proven;
 	map<string, string> reasons;
+	// empty for a proven nonterminal, so a check of it does not stop the test
+	string reason(const string& n) const {
+		auto it = reasons.find(n);
+		return it == reasons.end() ? string() : it->second;
+	}
 };
 static longest_proof prove(const string& src, const string& from = "") {
 	nonterminals<char> nts;
@@ -558,11 +565,12 @@ TEST_SUITE("regular scan: the longest end") {
 
 	// the count of inputs that the parse with the scan off finds
 	static size_t same_trees(const string& g, const vector<string>& inputs,
-		const string& start = "")
+		const string& start = "", const option_list& except = {})
 	{
+		INFO("regular-except has ", except.size(), " names");
 		tally t, ts;
-		compare(g, inputs, t, false, "", start);
-		compare(g, inputs, ts, true, "", start);
+		compare(g, inputs, t, false, "", start, except);
+		compare(g, inputs, ts, true, "", start, except);
 		check(t, false);
 		check(ts, false);
 		return t.found;
@@ -642,6 +650,90 @@ TEST_SUITE("regular scan: the longest end") {
 		REQUIRE(r.reasons.contains("w"));
 		CHECK(r.reasons.at("w").find("complement") != string::npos);
 		same_trees(g, words("a", 4));
+	}
+
+	// start, the negation __N_0 and its prefix test __P_0 are out of the
+	// scan, so a regular rule above r does not hide the ends of r
+	static const option_list out_of_scan{ "start", "__N_0", "__P_0" };
+
+	// The free tail of a prefix test puts the character after its end
+	// inside the span, so a lookahead there does not limit the follow.
+	TEST_CASE("a lookahead at the end of a prefix test keeps all ends") {
+		const string g = "@use char class any.\n"
+			"start => any_run & ~(r >x any_run).\n"
+			"any_run => any_run any | null.\n"
+			"r => 'a' | 'a' 'b'.\n"
+			"x => 'b'.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("r"));
+		CHECK(r.reason("r") == "a complement can end after it in start");
+		// r ends before b, so the prefix test holds
+		CHECK(same_trees(g, { "ab" }) == 0);
+		CHECK(same_trees(g, { "ab" }, "", out_of_scan) == 0);
+		same_trees(g, words("ab", 4));
+		same_trees(g, words("ab", 4), "", out_of_scan);
+	}
+
+	TEST_CASE("a long lookahead at the end of a prefix test keeps all ends") {
+		const string g = "@use char class any.\n"
+			"start => any_run & ~(r >x any_run).\n"
+			"any_run => any_run any | null.\n"
+			"r => 'a' 'b' | 'a' 'b' 'a' 'b'.\n"
+			"x => 'a' 'b'.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("r"));
+		CHECK(r.reason("r") == "a complement can end after it in start");
+		CHECK(same_trees(g, { "abab" }) == 0);
+		CHECK(same_trees(g, { "abab" }, "", out_of_scan) == 0);
+		same_trees(g, words("ab", 5));
+		same_trees(g, words("ab", 5), "", out_of_scan);
+	}
+
+	TEST_CASE("a lookahead below a rule of a prefix test keeps all ends") {
+		// the brackets make h recursive, so h is not a regular rule
+		const string g = "@use char class any.\n"
+			"start => any_run & ~(h any_run).\n"
+			"any_run => any_run any | null.\n"
+			"h => r >x | '(' h ')'.\n"
+			"r => 'a' | 'a' 'b'.\n"
+			"x => 'b'.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("r"));
+		CHECK(r.reason("r") == "a complement can end after it in start");
+		CHECK(same_trees(g, { "ab" }) == 0);
+		CHECK(same_trees(g, { "ab" }, "", out_of_scan) == 0);
+		same_trees(g, words("ab(", 4));
+		same_trees(g, words("ab(", 4), "", out_of_scan);
+	}
+
+	TEST_CASE("a lookbehind in a prefix test keeps the follow of the rest") {
+		const string g = "@use char class any.\n"
+			"start => any_run & ~(r <y z q any_run).\n"
+			"any_run => any_run any | null.\n"
+			"q => '(' q ')' | null.\n"
+			"r => 'a' | 'a' 'b'.\n"
+			"y => 'a'.\n"
+			"z => 'b'.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("r"));
+		// z puts b after r, and the lookbehind does not limit it
+		CHECK(r.reason("r")
+			== "a character that continues it can follow it: U+62");
+		CHECK(same_trees(g, { "ab" }) == 0);
+		same_trees(g, words("ab(", 4));
+	}
+
+	// r ends before b in ab, so no input that starts with ab is in start
+	TEST_CASE("a prefix test with a lookahead below a rule rejects ab") {
+		const string g = "@use char classes any.\n"
+			"@start start.\n"
+			"any_run => any_run any | null.\n"
+			"start => any_run & ~(h any_run).\n"
+			"h => r >x | '(' h ')'.\n"
+			"r => 'a' | 'a' 'b'.\n"
+			"x => 'b'.\n";
+		CHECK(same_trees(g, { "ab" }) == 0);
+		CHECK(same_trees(g, { "ab" }, "", out_of_scan) == 0);
 	}
 
 	TEST_CASE("a use after another parse start keeps all ends") {
