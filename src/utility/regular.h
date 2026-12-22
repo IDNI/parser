@@ -217,6 +217,10 @@ public:
 	std::size_t memory() const;
 	/// Builds every state that a start can reach and gives the count.
 	std::size_t complete();
+	/// The characters that continue a match: those on which a state that
+	/// accepts steps to a live state. Each new transition and each new
+	/// accept test takes one of steps, and nullopt tells that they ran out.
+	std::optional<char_set> continuations(std::size_t& steps);
 
 private:
 	struct state {

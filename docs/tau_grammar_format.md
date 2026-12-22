@@ -466,3 +466,24 @@ Usage:
 ```
 @trim children terminals statement, directive.
 ```
+
+
+#### `@regular`
+
+A regular nonterminal has rules that a finite automaton can match. The parser scans each regular nonterminal with its automaton (DFA) and gives the ends of the match to Earley. The parse start, a character class and a rule with complements only stay with Earley. A rule also goes to Earley when its scan reaches a state that accepts every continuation.
+
+A rule is not regular when it embeds itself in the middle of a sequence, or when it is recursive through `&` or `~`. More than one recursive reference in one sequence, and left and right recursion in one cycle, also make a rule not regular. A `@dynamic` rule, a lookaround over more than one character, recursion inside a lookaround and a reference to a rule that is not regular also make a rule not regular.
+
+The directive has three forms:
+- `@regular a, b.` writes the grammar option `regular`. The load fails when a named nonterminal is not regular. The error gives the reason.
+- `@regular except a, b.` writes the grammar option `regular-except`. The scan skips the named nonterminals, and Earley parses them.
+- `@regular off.` sets the grammar option `regular-scan` to `false`. Then the parser scans no nonterminal.
+
+Usage:
+```
+@regular identifier, number.
+@regular except comment.
+@regular off.
+```
+
+The `tgf` command `regular` shows the result of the test for a grammar (see [tgf tool](tgf_tool.md#regular)).
