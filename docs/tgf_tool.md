@@ -243,6 +243,26 @@ tgf <tgf file> test [ <options> ]
 
 See [`TGF test files`](tgf.test.md) for the `.tgf.test` file format that this command runs.
 
+## Negation cycles
+
+The tool checks the negation cycles of the grammar once for each load. It uses the variant of the command, so `--variant` and `--enabled-productions` decide which productions it checks. See [conjunctions](conjs.md) for the rules of a cycle.
+
+- A cycle over a span of the input is a warning. The warning does not change the exit code. A parse that reaches the cycle fails with an error.
+- A cycle on the empty string is an error. The commands `grammar`, `parse`, `test` and `gen` print the error and stop with exit code `1`. The parser gives no answer for any input of such a grammar.
+
+The tool prints the warnings and the errors on stderr, after the output of the command. With `--json`, they are in the `report` member of the response. For `test --json`, load warnings and errors appear in the `report` member of the final `test_summary` line. Reports with only info nodes are not included. A `load` or `reload` in the REPL or in a `tgf serve` session checks the cycles of the new grammar with the same rules.
+
+```
+$ tgf cycle.tgf grammar -g false
+Negations can form a cycle on one span (name=a, b)
+$ echo $?
+0
+$ tgf empty_cycle.tgf parse -e q
+Negations form a cycle on the empty string (name=a)
+$ echo $?
+1
+```
+
 ## REPL commands
 
 When running `tgf` tool without any command or with command `repl` it will run REPL UI.

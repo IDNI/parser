@@ -1494,10 +1494,8 @@ TEST_SUITE("boolean grammar: literature") {
 		ps(D, (a + D + b) | eps);      // D = {a^k b^k}
 		grammar<char> g(nts, ps, start, {}, make_grammar_options());
 
-		// allow_ambiguity=true: the construction generates multiple
-		// valid parse trees in the forest (different ways the matched
-		// {a^k b^k c^k} structure can be split between AB and DC),
-		// which is fine - what matters for membership is r.found.
+		// AB, the first positive conjunct, gives the one tree, so only
+		// membership is checked
 		expect_parses(g, "", true);
 		expect_parses(g, "abc", true);
 		expect_parses(g, "aabbcc", true);

@@ -66,6 +66,11 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// Report "no grammar loaded" and return false when no grammar is
 	/// loaded. Commands that need productions call this first.
 	bool require_grammar();
+	/// Add the negation cycles of the grammar, with its current variant,
+	/// to the report.
+	void report_negation_cycles();
+	/// True when the grammar has a negation cycle on the empty string.
+	[[nodiscard]] bool has_negation_cycle_error() const;
 
 	parser_type& p() { return *p_; }
 	const parser_type& p() const { return *p_; }
@@ -206,6 +211,8 @@ private:
 	parser_type* p_ = nullptr;
 	/// The option values that argv gave, in argv order.
 	std::vector<std::pair<std::string, option_value>> argv_values;
+	/// True once argv is written, so a load knows its variant.
+	bool argv_written = false;
 
 	/// Load a grammar file and adopt it, without printing. On success
 	/// tgf_filename names @p filename.

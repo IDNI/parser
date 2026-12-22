@@ -559,3 +559,88 @@ TEST_CASE("G12 two-symbol body: rejects 'xyz' (too long - three chars)") {
 }
 
 } // TEST_SUITE
+
+// ---------------------------------------------------------------------------
+// A reading completed by two conjunct groups over different spans
+// ---------------------------------------------------------------------------
+
+// The right operand of + is no sum and that of * no product. In a+b+c*d*e the
+// conjunct e & ~add ends over b+c*d*e and over c*d*e at one position: only
+// the first fails, so the sum over the whole input must stay.
+static const char* G14 =
+	"start => e.\n"
+	"e => (e '+' (e & ~add)) :add | (e '*' (e & ~mul)) :mul\n"
+	"   | 'a' | 'b' | 'c' | 'd' | 'e'.\n";
+
+// The terminals of the tree under `n`, each add and mul in parentheses.
+static string grouped(tref n, size_t add, size_t mul) {
+	if (!n) return {};
+	const auto& t = parser<char>::tree::get(n);
+	const auto& l = t.value.first;
+	string s;
+	if (!l.nt()) { if (char c = l.t()) s += c; }
+	for (tref c : t.children()) s += grouped(c, add, mul);
+	return l.nt() && (l.n() == add || l.n() == mul) ? "(" + s + ")" : s;
+}
+
+// Asserts: `input` parses under G14 with the grouping `expected`, on both
+// tree paths, with the chart collected one position behind and uncollected.
+static void groups_as(const string& input, const string& expected) {
+	nonterminals<char> nts;
+	auto gr = tgf<char>::from_string(nts, string(G14));
+	REQUIRE(gr.has_value());
+	grammar<char> g = std::move(gr).value();
+	const size_t add = nts("add").n(), mul = nts("mul").n();
+	for (bool gc : { false, true })
+	for (auto tree_path : { parse_tree_path::bintree_path,
+			parse_tree_path::forest_path })
+	{
+		const bool forest = tree_path == parse_tree_path::forest_path;
+		parser<char> p(g);
+		auto r = p.parse(input.data(), input.size(),
+			{ .tree_path = tree_path, .enable_gc = gc, .gc_lag = 1 });
+		REQUIRE_MESSAGE(r.found, "gc " << gc << ", forest " << forest);
+		CHECK_MESSAGE(grouped(r.get_shaped_tree2(), add, mul) == expected,
+			"gc " << gc << ", forest " << forest);
+	}
+}
+
+TEST_SUITE("negated conjuncts in operator chains") {
+
+TEST_CASE("G14: two sums, then two products") {
+	groups_as("a+b+c*d*e", "((a+b)+((c*d)*e))");
+}
+
+TEST_CASE("G14: three sums, then two products") {
+	groups_as("a+b+c+d*e*a", "(((a+b)+c)+((d*e)*a))");
+}
+
+TEST_CASE("G14: two products between sums") {
+	groups_as("a+b+c*d*e+a", "(((a+b)+((c*d)*e))+a)");
+}
+
+TEST_CASE("G14: two sums, then three products") {
+	groups_as("a+b+c*d*e*a", "((a+b)+(((c*d)*e)*a))");
+}
+
+TEST_CASE("G14: a product, a sum, then two products") {
+	groups_as("a+b*c+d*e*a", "((a+(b*c))+((d*e)*a))");
+}
+
+TEST_CASE("G14: a product first, then a sum and two products") {
+	groups_as("a*b+c+d*e*a", "(((a*b)+c)+((d*e)*a))");
+}
+
+TEST_CASE("G14: products first, then sums") {
+	groups_as("a*b*c+d+e", "((((a*b)*c)+d)+e)");
+}
+
+TEST_CASE("G14: a product on each side of a sum") {
+	groups_as("a*b+c*d", "((a*b)+(c*d))");
+}
+
+TEST_CASE("G14: one sum") {
+	groups_as("a+b", "(a+b)");
+}
+
+} // TEST_SUITE

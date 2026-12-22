@@ -13,4 +13,3 @@ start > ng : "short".
 ~start > ng : "long".
 start > hu : "off".
 ~start > hu : "on".
-~start > cy : "x".

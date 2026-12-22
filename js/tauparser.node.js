@@ -20,6 +20,17 @@ tauparserModule().then((tauparser) => {
 	const version = tauparser.version();
 	check(version.startsWith('tauparser-js '), 'version: ' + version);
 
+	const cycleGrammar = "start => a | 'q'. a => d & ~b. b => d & ~a. d => \"x\".";
+	const grammarObject = new tauparser.grammar();
+	check(grammarObject.from_tgf_string(cycleGrammar), 'grammar loads with a cycle');
+	check(grammarObject.negation_cycles().includes('Negations can form a cycle'),
+		'grammar reports negation cycles');
+
+	const cycleParser = new tauparser.parser();
+	check(cycleParser.from_tgf_string(cycleGrammar), 'parser loads with a cycle');
+	check(cycleParser.negation_cycles().includes('Negations can form a cycle'),
+		'parser reports negation cycles');
+
 	const parser = new tauparser.parser();
 	check(parser.from_tgf_string(grammar), 'the grammar loads');
 	const ok = parser.parse('42');
