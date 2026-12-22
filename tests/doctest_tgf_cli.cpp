@@ -917,6 +917,7 @@ TEST_SUITE("tgf cli: tgf_command") {
 			{ tgf_command::serve, "serve" },
 			{ tgf_command::connect, "connect" },
 			{ tgf_command::test, "test" },
+			{ tgf_command::regular, "regular" },
 		};
 		CHECK(tgf_option_set().commands.size() == std::size(names));
 		for (const auto& [c, name] : names) {

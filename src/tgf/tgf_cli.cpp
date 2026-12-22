@@ -12,6 +12,7 @@
 #include <ranges>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 
 #include "parser.h"
 #include "parser_gen.h"
@@ -1374,6 +1375,60 @@ static int show_command(tgf_repl_evaluator& re) {
 	return 0;
 }
 
+// Print the regular nonterminals that Earley predicts and the reasons of the
+// others, or the expression of each named nonterminal.
+static int regular_command(const parsed_args& args, tgf_repl_evaluator& re) {
+	if (!re.require_grammar()) return re.flush_report(), 1;
+	const auto& g = re.g();
+	auto& ri = g.regular();
+	auto name = [&](size_t n) { return to_std_string(g.get_nts().get(n)); };
+	cout << "reachable " << ri.reachable.size() << ", regular "
+		<< ri.exprs.size() << ", not regular " << ri.reasons.size()
+		<< ", predicted " << ri.predicted.size() << "\n";
+	if (args.inputs.empty()) {
+		// size, DFA states, referencing nonterminals, name
+		vector<tuple<size_t, size_t, size_t, string>> rows;
+		for (const auto& [n, users] : ri.predicted) {
+			const auto e = ri.exprs.at(n);
+			rows.emplace_back(ri.store.count(e),
+				ri.store.automaton(e).complete(), users.size(), name(n));
+		}
+		sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+			return get<0>(a) != get<0>(b) ? get<0>(a) > get<0>(b)
+				: get<3>(a) < get<3>(b);
+		});
+		cout << "predicted (size, DFA states, references, name):\n";
+		for (const auto& [sz, st, refs, n] : rows)
+			cout << "\t" << sz << "\t" << st << "\t" << refs << "\t"
+				<< n << "\n";
+		vector<pair<string, string>> fails;
+		for (const auto& [n, why] : ri.reasons)
+			fails.emplace_back(name(n), why);
+		sort(fails.begin(), fails.end());
+		cout << "not regular (name: reason):\n";
+		for (const auto& [n, why] : fails)
+			cout << "\t" << n << ": " << why << "\n";
+	}
+	for (const auto& s : args.inputs) {
+		auto it = find_if(ri.reachable.begin(), ri.reachable.end(),
+			[&](size_t n) { return name(n) == s; });
+		if (it == ri.reachable.end()) {
+			cout << s << ": not reachable\n";
+			continue;
+		}
+		if (auto r = ri.reasons.find(*it); r != ri.reasons.end()) {
+			cout << s << ": not regular: " << r->second << "\n";
+			continue;
+		}
+		const auto e = ri.exprs.at(*it);
+		cout << s << " (size " << ri.store.count(e) << ", DFA states "
+			<< ri.store.automaton(e).complete() << ") =\n\t"
+			<< ri.store.show(e) << "\n";
+	}
+	re.flush_report();
+	return 0;
+}
+
 static int serve_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 #ifndef TAU_PARSER_BUILD_SERVE
 	(void)tool;
@@ -1513,6 +1568,8 @@ static int run_command(const parsed_args& args, tgf_tool& tool,
 	if (is(tgf_command::grammar)) return show_command(re);
 
 	if (is(tgf_command::highlight)) return highlight_command(re);
+
+	if (is(tgf_command::regular)) return regular_command(args, re);
 
 	if (is(tgf_command::serve)) return serve_command(tool, re);
 

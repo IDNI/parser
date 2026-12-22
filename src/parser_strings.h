@@ -252,6 +252,8 @@ struct messages {
 		"A lookahead must be the one conjunct of its own production";
 	static constexpr sv lookahead_argument =
 		"A lookahead argument must match exactly one character";
+	static constexpr sv not_regular =
+		"A nonterminal of @regular is not regular";
 	static constexpr sv lookahead_negated =
 		"A negation of a lookahead is not allowed";
 	static constexpr sv lookahead_no_effect =
