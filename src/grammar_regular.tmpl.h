@@ -40,11 +40,24 @@ idni::diagnostics::result<void> grammar<C, T>::check_regular() const {
 }
 
 template <typename C, typename T>
+size_t grammar<C, T>::regular_leaf_production(size_t nt) {
+	auto [it, fresh] = regular_leaf_prods_.try_emplace(nt, G.size());
+	if (fresh) {
+		G.emplace_back(lit<C, T>(nt, &nts),
+			std::vector<lits<C, T>>{ lits<C, T>{ { lit<C, T>(T()) } } });
+		regular_leaf_prod_ids_.insert(it->second);
+	}
+	return it->second;
+}
+
+template <typename C, typename T>
 void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 	using regular::expr;
 	auto& rs = ri.store;
 	auto name = [this](size_t n) { return to_std_string(nts.get(n)); };
 	auto prods_of = [this](size_t n) -> const std::set<size_t>* {
+		// Cached class matches do not define the language of the class.
+		if (cc_fns.is_fn(n) && !cc_fns.is_derived(n)) return nullptr;
 		return n < ntsm_by_nt.size() && !ntsm_by_nt[n].empty()
 			? &ntsm_by_nt[n] : nullptr;
 	};
@@ -94,12 +107,20 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 	std::set<size_t> dynamic;
 	for (const auto& [n, values] : opt_.dynamic)
 		if (auto id = nts.find(n)) dynamic.insert(*id);
+	for (const auto& [p, entry] : dynamic_)
+		if (entry.l.nt()) dynamic.insert(entry.l.n());
 
 	std::map<size_t, regular::char_set> class_sets;
-	// a class is a predicate, so its set comes from each character
+	// a range class gives its bounds, another class is a predicate
 	auto chars_of = [&](size_t n) -> const regular::char_set& {
 		auto [it, fresh] = class_sets.try_emplace(n);
 		if (!fresh) return it->second;
+		if (auto r = cc_fns.ranges.find(n); r != cc_fns.ranges.end()) {
+			it->second = regular::char_set::range(
+				regular::store<T>::to_code(r->second.first),
+				regular::store<T>::to_code(r->second.second));
+			return it->second;
+		}
 		const auto& fn = cc_fns.fns.at(n);
 		constexpr regular::code top = std::min(regular::store<T>::max_code,
 			sizeof(T) == 1 ? regular::code(0xff)
@@ -123,8 +144,13 @@ void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
 			regular::store<T>::to_code(l.t())));
 		const size_t n = l.n();
 		if (is_look(n)) {
-			const lookahead k = lookahead_prods_.at(n).first;
-			regular::char_set s = chars_of(n);
+			const auto& [k, lp] = lookahead_prods_.at(n);
+			const lit<C, T>& a = G[lp].second[0][0];
+			// many lookarounds share an argument, so its set is made once
+			regular::char_set s = !a.nt() ? regular::char_set::of(
+					regular::store<T>::to_code(a.t()))
+				: cc_fns.is_fn(a.n()) && !is_look(a.n())
+					? chars_of(a.n()) : chars_of(n);
 			if (k == lookahead::not_ahead || k == lookahead::not_behind)
 				s = s.complement(regular::store<T>::max_code);
 			return k == lookahead::ahead || k == lookahead::not_ahead

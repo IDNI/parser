@@ -492,7 +492,7 @@ A list option can be additionally updated by `add` and `del` commands.
   char-classes              character classes, an entry is a class, class as name or range as name        list
   regular                   nonterminals that must be regular                                             list
   regular-except            regular nonterminals that the DFA scan skips                                  list
-  regular-scan              scan the regular nonterminals with a DFA                                      flag
+  regular-scan              scan the regular nonterminals with their DFA                                  flag
   highlight-auto            highlight by name and content heuristics                                      flag
   highlight                 highlight types, each entry written as type: nonterminal                      list
   dynamic                   default values for a @dynamic nonterminal, each entry written as name=value   list

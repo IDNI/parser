@@ -130,6 +130,7 @@ set(DOCTESTS
 	hash_lt
 	regular
 	regular_grammar
+	regular_scan
 	input
 	json
 	xml
@@ -295,7 +296,8 @@ foreach(X IN LISTS DOCTESTS)
 			OR N STREQUAL "doctest_first_sets"
 			OR N STREQUAL "doctest_json_tree"
 			OR N STREQUAL "doctest_tgf_cli"
-			OR N STREQUAL "doctest_xml") AND NOT EMSCRIPTEN)
+			OR N STREQUAL "doctest_xml"
+			OR N STREQUAL "doctest_regular_scan") AND NOT EMSCRIPTEN)
 		target_compile_definitions(${N} PRIVATE
 			PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 	endif()
