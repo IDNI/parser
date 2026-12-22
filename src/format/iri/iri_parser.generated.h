@@ -111,6 +111,12 @@ inline ::idni::grammar<char_type, terminal_type>::options
 			{ 109 }
 		},
 		.inline_char_classes = false
+	},
+	.highlights = {
+		{ "type", { "scheme" } },
+		{ "variable", { "ihost", "port" } },
+		{ "string", { "ipath_abempty", "ipath_absolute", "ipath_noscheme", "ipath_rootless" } },
+		{ "number", { "ipv4address", "ipv6address", "ipvfuture" } }
 	}
 };
 }

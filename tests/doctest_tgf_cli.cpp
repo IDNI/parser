@@ -743,6 +743,122 @@ TEST_SUITE("tgf cli: parse exit code") {
 	}
 }
 
+// Each case has its own repository, so no value of an earlier run stays.
+TEST_SUITE("tgf cli: highlight") {
+
+	// The output lines of a run that writes errors to their own stream.
+	static std::vector<string> lines_of(const string& out) {
+		std::vector<string> v;
+		std::istringstream is(out);
+		for (string l; std::getline(is, l); ) v.push_back(l);
+		return v;
+	}
+
+	TEST_CASE("-e gives one JSON line for each token, in bytes") {
+		options_repository mine;
+		options_scope scope(mine);
+		auto r = capture_tgf_run({ "tgf", json_path(), "highlight", "-e",
+			"{\"\xc3\xa9\":1}" }, "", false);
+		CHECK(r.code == 0);
+		CHECK(r.err.empty());
+		CHECK(lines_of(r.out) == std::vector<string>{
+			"{\"start\":0,\"end\":1,\"line\":0,\"col\":0,\"type\":\"type\"}",
+			"{\"start\":1,\"end\":5,\"line\":0,\"col\":1,"
+				"\"type\":\"string\"}",
+			"{\"start\":5,\"end\":6,\"line\":0,\"col\":5,\"type\":\"type\"}",
+			"{\"start\":6,\"end\":7,\"line\":0,\"col\":6,"
+				"\"type\":\"number\"}",
+			"{\"start\":7,\"end\":8,\"line\":0,\"col\":7,\"type\":\"type\"}" });
+	}
+
+	TEST_CASE("-i - reads stdin and gives the tokens of -e") {
+		options_repository mine;
+		options_scope scope(mine);
+		const string text = "{\"k\":[1,true,null],\n\"b\":\"x\"}";
+		auto e = capture_tgf_run({ "tgf", json_path(), "highlight", "-e",
+			text }, "", false);
+		auto i = capture_tgf_run({ "tgf", json_path(), "highlight", "-i",
+			"-" }, text, false);
+		CHECK(e.code == 0);
+		CHECK(i.code == 0);
+		CHECK(i.out == e.out);
+		// the second line starts at byte 20
+		CHECK(i.out.find("{\"start\":20,\"end\":23,\"line\":1,\"col\":0,")
+			!= string::npos);
+	}
+
+	TEST_CASE("--colors prints the input in colors") {
+		options_repository mine;
+		options_scope scope(mine);
+		const string text = "[1,true]";
+		auto r = capture_tgf_run({ "tgf", json_path(), "highlight", "-e",
+			text, "--colors" }, "", false);
+		CHECK(r.code == 0);
+		CHECK(r.out.find("\x1b[") != string::npos);
+		string plain;
+		for (size_t k = 0; k < r.out.size(); ++k) {
+			if (r.out[k] == '\x1b') {
+				while (k < r.out.size() && r.out[k] != 'm') ++k;
+				continue;
+			}
+			plain += r.out[k];
+		}
+		CHECK(plain == text);
+	}
+
+	TEST_CASE("an input that does not parse still gives tokens and 0") {
+		options_repository mine;
+		options_scope scope(mine);
+		auto r = capture_tgf_run({ "tgf", json_path(), "highlight", "-e",
+			"{\"k\":[1," }, "", false);
+		CHECK(r.code == 0);
+		const auto lines = lines_of(r.out);
+		REQUIRE(lines.size() >= 3);
+		CHECK(lines.front().starts_with("{\"start\":0,"));
+	}
+
+	TEST_CASE("colors has the default false on highlight only") {
+		options_repository mine;
+		options_scope scope(mine);
+		const string help = capture_tgf_run({ "tgf", "highlight", "-h" }).out;
+		const auto at = help.find("\t--colors");
+		REQUIRE(at != string::npos);
+		const string line = help.substr(at, help.find('\n', at) - at);
+		CHECK(line.find("(default: false)") != string::npos);
+		const string parse = capture_tgf_run({ "tgf", "parse", "-h" }).out;
+		const auto p = parse.find("\t--colors");
+		REQUIRE(p != string::npos);
+		CHECK(parse.substr(p, parse.find('\n', p) - p)
+			.find("(default: true)") != string::npos);
+		auto run_in_own = [](std::vector<string> args) {
+			options_repository own;
+			options_scope own_scope(own);
+			return capture_tgf_run(args, "", false);
+		};
+		auto off = run_in_own({ "tgf", json_path(), "highlight", "-e", "[1]",
+			"-c", "false" });
+		auto plain = run_in_own({ "tgf", json_path(), "highlight", "-e",
+			"[1]" });
+		CHECK(plain.out == off.out);
+		CHECK(plain.out.find("\x1b[") == string::npos);
+	}
+
+	TEST_CASE("a grammar that does not load gives 1") {
+		options_repository mine;
+		options_scope scope(mine);
+		namespace fs = std::filesystem;
+		const string bad = (fs::temp_directory_path()
+			/ "tgf_cli_highlight_bad.tgf").string();
+		ofstream(bad) << "start => .\n";
+		auto r = capture_tgf_run({ "tgf", bad, "highlight", "-e", "x" },
+			"", false);
+		CHECK(r.code == 1);
+		CHECK(r.out.find("{\"start\"") == string::npos);
+		CHECK_FALSE(r.err.empty());
+		fs::remove(bad);
+	}
+}
+
 TEST_SUITE("tgf cli: trim keeps the root") {
 
 	TEST_CASE("parse --trim start prints the tree with the root") {
@@ -795,6 +911,7 @@ TEST_SUITE("tgf cli: tgf_command") {
 		const std::pair<tgf_command, string> names[] = {
 			{ tgf_command::grammar, "grammar" },
 			{ tgf_command::parse, "parse" },
+			{ tgf_command::highlight, "highlight" },
 			{ tgf_command::gen, "gen" },
 			{ tgf_command::repl, "repl" },
 			{ tgf_command::serve, "serve" },

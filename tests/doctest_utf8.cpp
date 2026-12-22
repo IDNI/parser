@@ -351,3 +351,24 @@ TEST_SUITE("win_utf8_main") {
 	}
 }
 #endif // _WIN32
+
+TEST_SUITE("utf8_sequence_length") {
+	TEST_CASE("the lead byte gives the length") {
+		using idni::utf8_sequence_length;
+		CHECK(utf8_sequence_length(0x00) == 1);
+		CHECK(utf8_sequence_length(0x7F) == 1);
+		// a continuation byte and an overlong lead start no sequence
+		CHECK(utf8_sequence_length(0x80) == 1);
+		CHECK(utf8_sequence_length(0xBF) == 1);
+		CHECK(utf8_sequence_length(0xC0) == 1);
+		CHECK(utf8_sequence_length(0xC1) == 1);
+		CHECK(utf8_sequence_length(0xC2) == 2);
+		CHECK(utf8_sequence_length(0xDF) == 2);
+		CHECK(utf8_sequence_length(0xE0) == 3);
+		CHECK(utf8_sequence_length(0xEF) == 3);
+		CHECK(utf8_sequence_length(0xF0) == 4);
+		CHECK(utf8_sequence_length(0xF4) == 4);
+		CHECK(utf8_sequence_length(0xF5) == 1);
+		CHECK(utf8_sequence_length(0xFF) == 1);
+	}
+}
