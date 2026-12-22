@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "xml.h"
+#include "../iri/iri.h"
 #include "../../utility/characters.h"
 
 namespace idni::format::xml {
@@ -306,6 +307,96 @@ inline diagnostics::result<std::string> expand_xml_refs(
 	return std::move(R).with_value(std::move(out));
 }
 
+inline constexpr std::string_view xml_namespace =
+	"http://www.w3.org/XML/1998/namespace";
+inline constexpr std::string_view xmlns_namespace =
+	"http://www.w3.org/2000/xmlns/";
+inline constexpr size_t no_iri = SIZE_MAX;
+
+// Section 4 of Namespaces in XML: no colon, or one colon between a prefix and
+// a local part that starts as a name starts.
+inline bool is_qname(std::string_view n) {
+	const size_t c = n.find(':');
+	if (c == std::string_view::npos) return true;
+	if (c == 0 || c + 1 == n.size()) return false;
+	if (n.find(':', c + 1) != std::string_view::npos) return false;
+	const std::u32string local = to_u32string(std::string(n.substr(c + 1)));
+	return !local.empty() && is_xml_name_start(local[0]);
+}
+
+inline std::string_view qname_prefix(std::string_view n) {
+	const size_t c = n.find(':');
+	return c == std::string_view::npos ? std::string_view{} : n.substr(0, c);
+}
+
+inline std::string_view qname_local(std::string_view n) {
+	const size_t c = n.find(':');
+	return c == std::string_view::npos ? n : n.substr(c + 1);
+}
+
+// The namespace bindings and the base IRIs of the open elements. Each element
+// adds only its own declarations and removes them at its end, so no element
+// copies the scope (section 6.1 of Namespaces in XML).
+struct name_scope {
+	struct frame {
+		std::string qname;
+		std::vector<std::string> bound;
+		size_t base = no_iri;  // index in bases
+		size_t language = no_iri;  // index in iris
+		trefs attrs;
+		tref info = nullptr;
+	};
+	// A base IRI, and its components when it is absolute, so a child
+	// resolves against it with no new parse.
+	struct base_entry {
+		std::string text;
+		std::optional<iri::base_components> components;
+	};
+	std::vector<frame> frames;
+	std::unordered_map<std::string, std::vector<size_t>, string_hash,
+		std::equal_to<>> bindings;
+	std::vector<std::string> iris;
+	std::unordered_map<std::string, size_t, string_hash, std::equal_to<>>
+		iri_index;
+	std::vector<base_entry> bases;
+	size_t document_base = no_iri;
+	size_t base_bytes = 0;
+	size_t base_limit = 0;
+
+	size_t intern(std::string_view iri) {
+		if (auto it = iri_index.find(iri); it != iri_index.end())
+			return it->second;
+		iris.emplace_back(iri);
+		iri_index.emplace(iris.back(), iris.size() - 1);
+		return iris.size() - 1;
+	}
+	// The binding in scope, or no_iri. "" is the default namespace.
+	size_t lookup(std::string_view prefix) const {
+		const auto it = bindings.find(prefix);
+		return it == bindings.end() || it->second.empty() ? no_iri
+			: it->second.back();
+	}
+	void bind(frame& f, std::string_view prefix, size_t iri) {
+		auto it = bindings.find(prefix);
+		if (it == bindings.end())
+			it = bindings.emplace(std::string(prefix),
+				std::vector<size_t>{}).first;
+		it->second.push_back(iri);
+		f.bound.emplace_back(prefix);
+	}
+	size_t parent_base() const {
+		return frames.empty() ? document_base : frames.back().base;
+	}
+	size_t parent_language() const {
+		return frames.empty() ? no_iri : frames.back().language;
+	}
+	void close() {
+		for (const std::string& p : frames.back().bound)
+			bindings.find(p)->second.pop_back();
+		frames.pop_back();
+	}
+};
+
 inline bool has_adjacent_hyphens(std::string_view s) {
 	return s.find("--") != std::string_view::npos;
 }
@@ -464,6 +555,9 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 	std::unordered_map<tref, size_t> depth;
 	detail::entity_table entities;
 	entities.limit = o.max_entity_expansion;
+	detail::name_scope scope;
+	scope.base_limit = o.max_base_bytes;
+	bool failed = false;
 	// The report of an expansion can hold warnings, so it joins R also on
 	// success.
 	auto expanded = [&](diagnostics::result<std::string>&& r)
@@ -541,6 +635,13 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 			if (auto tg = parse_tree::traverser(p) | nt(xml_parser::pi_target);
 					tg)
 				target = detail::name_text(tg.value());
+			if (target.find(':') != std::string::npos) {
+				const auto tg = parse_tree::traverser(p) | nt(xml_parser::pi_target);
+				err_pos(code::parse_error,
+					parser_strings::messages::xml_name_not_qname,
+					detail::start_of(tg ? tg.value() : p));
+				return false;
+			}
 			if (detail::name_is_xml_pi_target(target)) {
 				err_pos(code::parse_error,
 					parser_strings::messages::xml_pi_target_xml,
@@ -558,6 +659,14 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 		}
 		case xml_parser::entity_decl: {
 			const std::string en = detail::name_text(p);
+			if (en.find(':') != std::string::npos) {
+				const auto n = parse_tree::traverser(p)
+					| nt(xml_parser::nonterminal::name);
+				err_pos(code::parse_error,
+					parser_strings::messages::xml_name_not_qname,
+					detail::start_of(n ? n.value() : p));
+				return false;
+			}
 			// Section 4.2: the first declaration of an entity is binding.
 			if (entities.index.contains(en)) {
 				const auto pa = source.pos(detail::start_of(p));
@@ -618,59 +727,17 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 			x = get(node(xml_parser::xml_decl, 0, version));
 			break;
 		}
-		case xml_parser::empty_tag:
 		case xml_parser::element: {
-			tref tag = nullptr;
-			bool empty = false;
-			if (pt.is(xml_parser::empty_tag)) {
-				tag = p;
-				empty = true;
-			} else if (auto et = parse_tree::traverser(p)
-					| nt(xml_parser::empty_tag); et) {
-				tag = et.value();
-				empty = true;
-			} else if (auto tg = parse_tree::traverser(p)
-					| nt(xml_parser::tag); tg) {
-				tag = tg.value();
-			} else
-				return true;
-			if (!empty) {
-				auto eg = parse_tree::traverser(p) | nt(xml_parser::end_tag);
-				if (!eg) return true;
-				tref end = eg.value();
-				if (detail::name_text(tag) != detail::name_text(end)) {
-					err_pos(code::parse_error,
-						parser_strings::messages::xml_mismatched_tag,
-						detail::start_of(end));
-					return false;
-				}
-			}
+			if (scope.frames.empty()) return true;
+			detail::name_scope::frame& f = scope.frames.back();
 			trefs kids;
-			std::unordered_set<std::string> seen;
-			for (tref a : (parse_tree::traverser(tag)
-					|| nt(xml_parser::attr)).values()) {
-				const std::string an = detail::name_text(a);
-				if (!seen.insert(an).second) {
-					const auto n = parse_tree::traverser(a)
-						| nt(xml_parser::nonterminal::name);
-					err_pos(code::parse_error,
-						parser_strings::messages::xml_duplicate_attribute,
-						detail::start_of(n ? n.value() : a));
-					return false;
-				}
-				auto av = parse_tree::traverser(a) | nt(xml_parser::att_value);
-				if (!av) continue;
-				const auto val = expanded(
-					detail::att_value_text(av.value(), source, entities));
-				if (!val) return false;
-				kids.push_back(build_attr(an, build_text(*val)));
-			}
-			if (!empty) {
-				if (auto ct = parse_tree::traverser(p)
-						| nt(xml_parser::content); ct)
-					detail::append_content_children(ct.value(), kids, m);
-			}
-			x = build_element(detail::name_text(tag), kids);
+			kids.reserve(1 + f.attrs.size());
+			kids.push_back(f.info);
+			kids.insert(kids.end(), f.attrs.begin(), f.attrs.end());
+			if (auto ct = parse_tree::traverser(p) | nt(xml_parser::content); ct)
+				detail::append_content_children(ct.value(), kids, m);
+			x = build_element(f.qname, kids);
+			scope.close();
 			if (!nest(p, x, kids)) return false;
 			break;
 		}
@@ -714,7 +781,208 @@ inline diagnostics::result<tref> tree::from_parse(const parse_tree& t,
 		if (x != nullptr) m.emplace(p, x);
 		return true;
 	};
-	post_order<pnode>(t.get()).search_unique(transform);
+	// An element with its attributes opens a scope before its content.
+	auto open_element = [&](tref p) -> bool {
+		const auto et = parse_tree::traverser(p) | nt(xml_parser::empty_tag);
+		const bool empty = et.has_value();
+		const auto tg = empty ? et : parse_tree::traverser(p) | nt(xml_parser::tag);
+		if (!tg) return true;
+		const tref tag = tg.value();
+		const auto name_node = parse_tree::traverser(tag)
+			| nt(xml_parser::nonterminal::name);
+		const std::string qname = detail::name_text(tag);
+		const size_t name_at = detail::start_of(name_node ? name_node.value() : tag);
+		if (!empty) {
+			auto eg = parse_tree::traverser(p) | nt(xml_parser::end_tag);
+			if (eg && qname != detail::name_text(eg.value())) {
+				err_pos(code::parse_error,
+					parser_strings::messages::xml_mismatched_tag,
+					detail::start_of(eg.value()));
+				return false;
+			}
+		}
+		struct source_attr {
+			std::string qname, value;
+			size_t name_at, value_at;
+		};
+		std::vector<source_attr> attrs;
+		std::unordered_set<std::string> seen;
+		for (tref a : (parse_tree::traverser(tag)
+				|| nt(xml_parser::attr)).values()) {
+			std::string an = detail::name_text(a);
+			const auto n = parse_tree::traverser(a)
+				| nt(xml_parser::nonterminal::name);
+			const size_t at = detail::start_of(n ? n.value() : a);
+			if (!seen.insert(an).second) {
+				err_pos(code::parse_error,
+					parser_strings::messages::xml_duplicate_attribute, at);
+				return false;
+			}
+			auto av = parse_tree::traverser(a) | nt(xml_parser::att_value);
+			if (!av) continue;
+			auto val = expanded(
+				detail::att_value_text(av.value(), source, entities));
+			if (!val) return false;
+			attrs.push_back({ std::move(an), std::move(*val), at,
+				detail::start_of(av.value()) + 1 });
+		}
+		auto name_error = [&](std::string_view msg, size_t at,
+			std::string_view name, code c = code::parse_error)
+		{
+			const auto pa = source.pos(at);
+			R.error(c, msg, { pa[0], pa[1], pa[2], { label::name, name } });
+			return false;
+		};
+		detail::name_scope::frame f;
+		f.qname = qname;
+		for (const source_attr& a : attrs) {
+			if (!detail::is_qname(a.qname)) return name_error(
+				parser_strings::messages::xml_name_not_qname, a.name_at, a.qname);
+			const bool is_default = a.qname == "xmlns";
+			if (!is_default && detail::qname_prefix(a.qname) != "xmlns") continue;
+			const std::string_view bound = is_default ? std::string_view{}
+				: detail::qname_local(a.qname);
+			// Section 3, "Reserved Prefixes and Namespace Names".
+			if (bound == "xmlns" || (bound == "xml") != (a.value == detail::xml_namespace)
+					|| a.value == detail::xmlns_namespace)
+				return name_error(parser_strings::messages::xml_reserved_namespace,
+					a.name_at, bound);
+			if (!is_default && a.value.empty()) return name_error(
+				parser_strings::messages::xml_empty_prefix_binding, a.name_at, bound);
+			scope.bind(f, bound, a.value.empty() ? detail::no_iri
+				: scope.intern(a.value));
+		}
+		if (!detail::is_qname(qname)) return name_error(
+			parser_strings::messages::xml_name_not_qname, name_at, qname);
+		const std::string_view pre = detail::qname_prefix(qname);
+		size_t ns = detail::no_iri;
+		if (pre == "xmlns") return name_error(
+			parser_strings::messages::xml_reserved_namespace, name_at, pre);
+		if (pre == "xml") ns = scope.intern(detail::xml_namespace);
+		else {
+			ns = scope.lookup(pre);
+			if (!pre.empty() && ns == detail::no_iri) return name_error(
+				parser_strings::messages::xml_unbound_prefix, name_at, pre,
+				code::not_found);
+		}
+		// Section 6.3: one expanded name for each attribute of an element.
+		std::unordered_set<std::string> expanded_names;
+		for (const source_attr& a : attrs) {
+			const std::string_view ap = detail::qname_prefix(a.qname);
+			size_t ans = detail::no_iri;
+			if (a.qname == "xmlns" || ap == "xmlns")
+				ans = scope.intern(detail::xmlns_namespace);
+			else if (ap == "xml") ans = scope.intern(detail::xml_namespace);
+			else if (!ap.empty()) {
+				ans = scope.lookup(ap);
+				if (ans == detail::no_iri) return name_error(
+					parser_strings::messages::xml_unbound_prefix, a.name_at, ap,
+					code::not_found);
+			}
+			tref info = nullptr;
+			if (ans != detail::no_iri) {
+				std::string key = std::to_string(ans);
+				key += ' ';
+				key += detail::qname_local(a.qname);
+				if (!expanded_names.insert(std::move(key)).second)
+					return name_error(parser_strings::messages::
+						xml_duplicate_expanded_attribute, a.name_at, a.qname);
+				info = build_name_info(scope.iris[ans], std::nullopt);
+			}
+			f.attrs.push_back(build_attr(a.qname, build_text(a.value), info));
+		}
+		// XML Base section 4.2: the base of the parent, or xml:base resolved
+		// against it.
+		f.base = scope.parent_base();
+		for (const source_attr& a : attrs) {
+			if (a.qname != "xml:base") continue;
+			const std::string v = iri::leiri_to_iri(a.value);
+			// The report of the IRI library follows the error of the reader.
+			auto invalid = [&](diagnostics::report* cause = nullptr) {
+				const auto pa = source.pos(a.value_at);
+				R.error(code::parse_error,
+					parser_strings::messages::xml_invalid_base,
+					{ pa[0], pa[1], pa[2], { label::value, a.value } });
+				if (cause != nullptr) R.append(std::move(*cause));
+				return false;
+			};
+			if (!iri::is_iri_reference(v)) return invalid();
+			detail::name_scope::base_entry b;
+			const auto* parent = f.base == detail::no_iri ? nullptr
+				: &scope.bases[f.base];
+			if (parent != nullptr && parent->components) {
+				auto r = iri::resolve(*parent->components, v);
+				if (!r.has_value()) return invalid(&r.report());
+				b.text = std::move(r.value().text);
+				b.components = std::move(r.value().components);
+			} else if (iri::is_iri(v)) {
+				auto c = iri::parse_base(v);
+				if (!c.has_value()) return invalid(&c.report());
+				// RFC 3986 section 5.2.2 removes the dot segments of an
+				// absolute reference too, so it resolves against itself.
+				auto r = iri::resolve(c.value(), v);
+				if (!r.has_value()) return invalid(&r.report());
+				b.text = std::move(r.value().text);
+				b.components = std::move(r.value().components);
+			} else {
+				const auto pa = source.pos(a.value_at);
+				R.report().warning(parser_strings::messages::xml_relative_base,
+					{ pa[0], pa[1], pa[2], { label::value, a.value } });
+				b.text = v;
+			}
+			scope.base_bytes += b.text.size();
+			if (scope.base_limit != 0 && scope.base_bytes > scope.base_limit) {
+				const auto pa = source.pos(a.value_at);
+				R.error(code::out_of_range,
+					parser_strings::messages::xml_base_too_long,
+					{ pa[0], pa[1], pa[2], { label::limit, scope.base_limit } });
+				return false;
+			}
+			scope.bases.push_back(std::move(b));
+			f.base = scope.bases.size() - 1;
+		}
+		// XML 1.0 section 2.12: xml:lang applies to the content, and an
+		// empty value means no language.
+		f.language = scope.parent_language();
+		for (const source_attr& a : attrs)
+			if (a.qname == "xml:lang")
+				f.language = a.value.empty() ? detail::no_iri
+					: scope.intern(a.value);
+		f.info = build_name_info(
+			ns == detail::no_iri ? std::string_view{}
+				: std::string_view(scope.iris[ns]),
+			f.base == detail::no_iri ? std::optional<std::string_view>{}
+				: std::optional<std::string_view>(scope.bases[f.base].text),
+			f.language == detail::no_iri ? std::optional<std::string_view>{}
+				: std::optional<std::string_view>(scope.iris[f.language]));
+		scope.frames.push_back(std::move(f));
+		return true;
+	};
+	if (!o.base_iri.empty()) {
+		auto c = iri::parse_base(o.base_iri);
+		if (!c.has_value()) {
+			const auto pa = source.pos(0);
+			R.error(code::parse_error,
+				parser_strings::messages::xml_invalid_base,
+				{ pa[0], pa[1], pa[2], { label::value, o.base_iri } });
+			R.append(std::move(c).report());
+			return R;
+		}
+		scope.bases.push_back({ o.base_iri, std::move(c.value()) });
+		scope.document_base = 0;
+	}
+	auto enter = [&](tref p) {
+		if (failed) return false;
+		const parse_tree& pt = parse_tree::get(p);
+		if (pt.is_nt() && pt.is(nt(xml_parser::element)) && !open_element(p))
+			failed = true;
+		return !failed;
+	};
+	auto all = [](tref) { return true; };
+	auto up = [&](tref p) {
+		if (!failed && !transform(p)) failed = true;
+	};
+	pre_order<pnode>(t.get()).search(enter, all, up);
 	if (R.has_error()) return R;
 	tref root = mapped(t.get());
 	if (root == nullptr) {

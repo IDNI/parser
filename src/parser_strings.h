@@ -330,6 +330,22 @@ struct messages {
 		"The XML input is longer than the limit";
 	static constexpr sv xml_pi_target_xml         =
 		"A processing instruction must not use the xml target name";
+	static constexpr sv xml_unbound_prefix        =
+		"A name uses a namespace prefix that no declaration in scope binds";
+	static constexpr sv xml_reserved_namespace    =
+		"A name or a declaration uses a reserved namespace prefix or namespace name wrongly";
+	static constexpr sv xml_empty_prefix_binding  =
+		"A namespace declaration binds a prefix to an empty namespace name";
+	static constexpr sv xml_name_not_qname        =
+		"A name breaks the rules of namespaces for the place of the name";
+	static constexpr sv xml_duplicate_expanded_attribute =
+		"Two attributes of one element have the same namespace name and local name";
+	static constexpr sv xml_invalid_base          =
+		"A base IRI is not an IRI reference";
+	static constexpr sv xml_relative_base         =
+		"An xml:base value is relative, and no absolute base IRI is in scope";
+	static constexpr sv xml_base_too_long         =
+		"The base IRIs of the document have more bytes than the limit";
 	// decimal integer text errors
 	static constexpr sv decimal_text            =
 		"The text is no decimal integer";

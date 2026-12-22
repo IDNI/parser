@@ -8,6 +8,7 @@
 #include "parser_strings.h"
 #include "utility/options.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -484,8 +485,7 @@ TEST_SUITE("xml reader: slice 1") {
 	}
 
 	TEST_CASE("xml-max-depth from options repository") {
-		// reset_option() keeps given() true, and a given 0 would remove
-		// the max_depth of the later tests. So the test uses its own repository.
+		// An own repository keeps the value away from the later tests.
 		options_repository own;
 		options_scope scope(own);
 		REQUIRE(ensure_xml_options_declared().has_value());
@@ -519,8 +519,9 @@ TEST_SUITE("xml reader: slice 1") {
 		auto r = parsed("<r>x<a/>y<b/>z<c/></r>");
 		REQUIRE(r.has_value());
 		std::vector<std::string> parts;
-		for (tref c : root_element(r.value()).children())
+		for_each_content(root_element(r.value()).get(), [&](tref c) {
 			parts.push_back(tree::get(c).get_string());
+		});
 		CHECK(parts == std::vector<std::string>{
 			"x", "a", "y", "b", "z", "c" });
 	}
@@ -829,6 +830,7 @@ TEST_SUITE("xml reader: slice 1") {
 						got.push_back(child_text(d));
 			for (tref c : root_element(r.value()).children()) {
 				const tree& ch = tree::get(c);
+				if (ch.is(xml_parser::nonterminal::name)) continue;
 				if (ch.is(xml_parser::attr) || ch.is(xml_parser::pi))
 					got.push_back(child_text(c));
 				else got.push_back(ch.get_string());
@@ -1009,8 +1011,9 @@ TEST_SUITE("xml reader: slice 2") {
 		const auto w = warning_index(r.report(),
 			parser_strings::messages::xml_undeclared_entity);
 		REQUIRE(w);
+		// The attribute expands before the content, so its warning comes first.
 		CHECK(r.report().num_attr(*w, label::line) == 2);
-		CHECK(r.report().num_attr(*w, label::col) == 15);
+		CHECK(r.report().num_attr(*w, label::col) == 7);
 		auto s = parsed("<?xml version=\"1.0\" standalone=\"yes\"?>"
 			"<!DOCTYPE r SYSTEM \"r.dtd\">\n<r>&x;</r>");
 		REQUIRE_FALSE(s.has_value());
@@ -1060,8 +1063,9 @@ TEST_SUITE("xml reader: slice 2") {
 		auto r = parsed(xml, { .max_entity_expansion = 250 });
 		REQUIRE_FALSE(r.has_value());
 		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
-		// The attribute of r expands after the two text nodes, so it goes over.
-		CHECK(error_attr(r.report(), label::col) == 7);
+		// The attribute of r expands before the content, so the second text
+		// reference goes over.
+		CHECK(error_attr(r.report(), label::col) == 19);
 		options_repository own;
 		options_scope scope(own);
 		REQUIRE(ensure_xml_options_declared().has_value());
@@ -1117,5 +1121,366 @@ TEST_SUITE("xml reader: slice 2") {
 		auto u = parsed(big, { .max_entity_expansion = 0 });
 		REQUIRE(u.has_value());
 		CHECK(text_of(u.value()).size() == 30000000);
+	}
+}
+
+namespace {
+
+constexpr std::string_view xml_ns = "http://www.w3.org/XML/1998/namespace";
+constexpr std::string_view xmlns_ns = "http://www.w3.org/2000/xmlns/";
+
+tref root_of(const document& d) { return root_element(d).get(); }
+
+// The element children of @p el, in source order.
+std::vector<tref> elements_of(tref el) {
+	std::vector<tref> v;
+	for_each_content(el, [&](tref c) {
+		if (is(c, xml_parser::element)) v.push_back(c);
+	});
+	return v;
+}
+
+tref attribute_of(tref el, std::string_view qname) {
+	tref found = nullptr;
+	for_each_attribute(el, [&](tref a) {
+		if (tree::get(a).get_string() == qname) found = a;
+	});
+	return found;
+}
+
+// @p n nested elements, each with its own prefix, and xml:base="a/" on each.
+std::string deep_document(int n, bool bases) {
+	std::string xml;
+	for (int i = 0; i < n; ++i)
+		xml += "<p" + std::to_string(i) + ":e xmlns:p" + std::to_string(i)
+			+ "=\"u" + std::to_string(i) + "\"" + (bases ? " xml:base=\"a/\"" : "")
+			+ ">";
+	for (int i = n - 1; i >= 0; --i) xml += "</p" + std::to_string(i) + ":e>";
+	return xml;
+}
+
+std::string base_of(tref el) {
+	const auto b = base_iri(el);
+	return b ? std::string(*b) : std::string("none");
+}
+
+} // namespace
+
+TEST_SUITE("xml reader: slice 3") {
+	TEST_CASE("element names and their namespaces") {
+		auto d = parsed("<r xmlns=\"u\"><a/></r>");
+		REQUIRE(d.has_value());
+		const tref r = root_of(d.value());
+		CHECK(namespace_iri(r) == "u");
+		CHECK(prefix(r) == "");
+		CHECK(local_name(r) == "r");
+		CHECK(namespace_iri(elements_of(r)[0]) == "u");
+		auto p = parsed("<p:r xmlns:p=\"u\"><p:a/></p:r>");
+		REQUIRE(p.has_value());
+		const tref pr = root_of(p.value());
+		CHECK(namespace_iri(pr) == "u");
+		CHECK(prefix(pr) == "p");
+		CHECK(local_name(pr) == "r");
+		CHECK(namespace_iri(elements_of(pr)[0]) == "u");
+		CHECK(local_name(elements_of(pr)[0]) == "a");
+	}
+
+	TEST_CASE("the scope of a declaration") {
+		auto o = parsed("<r xmlns:p=\"u\"><a xmlns:p=\"v\"><p:b/></a><p:c/></r>");
+		REQUIRE(o.has_value());
+		const auto kids = elements_of(root_of(o.value()));
+		CHECK(namespace_iri(elements_of(kids[0])[0]) == "v");
+		CHECK(namespace_iri(kids[1]) == "u");
+		auto e = parsed("<r xmlns=\"u\"><a xmlns=\"\"><b/></a></r>");
+		REQUIRE(e.has_value());
+		const tref a = elements_of(root_of(e.value()))[0];
+		CHECK(namespace_iri(a) == "");
+		CHECK(namespace_iri(elements_of(a)[0]) == "");
+		auto rel = parsed("<r xmlns=\"rel/ns\"/>");
+		REQUIRE(rel.has_value());
+		CHECK(namespace_iri(root_of(rel.value())) == "rel/ns");
+	}
+
+	TEST_CASE("attribute names and their namespaces") {
+		auto d = parsed("<r xmlns=\"u\" xmlns:p=\"v\" x=\"1\" p:y=\"2\""
+			" xml:lang=\"en\"/>");
+		REQUIRE(d.has_value());
+		const tref r = root_of(d.value());
+		CHECK(namespace_iri(attribute_of(r, "x")) == "");
+		CHECK(namespace_iri(attribute_of(r, "p:y")) == "v");
+		CHECK(local_name(attribute_of(r, "p:y")) == "y");
+		CHECK(namespace_iri(attribute_of(r, "xml:lang")) == xml_ns);
+		CHECK(namespace_iri(attribute_of(r, "xmlns")) == xmlns_ns);
+		CHECK(namespace_iri(attribute_of(r, "xmlns:p")) == xmlns_ns);
+		CHECK(child_text(attribute_of(r, "p:y")) == "2");
+		CHECK(parsed("<r xmlns:xml=\"http://www.w3.org/XML/1998/namespace\"/>")
+			.has_value());
+		CHECK(parsed("<r xmlns=\"u\" x=\"1\" p:x=\"2\" xmlns:p=\"u\"/>")
+			.has_value());
+	}
+
+	TEST_CASE("namespace errors") {
+		struct ns_case {
+			std::string xml;
+			std::string_view msg;
+			diagnostics::code code;
+			std::string at;
+			std::string name;
+		};
+		using diagnostics::code;
+		using m = parser_strings::messages;
+		const std::vector<ns_case> cases = {
+			{ "<r>\n<a xmlns:p=\"u\"/><p:b/></r>", m::xml_unbound_prefix,
+				code::not_found, "p:b", "p" },
+			{ "<r q:x=\"1\"/>", m::xml_unbound_prefix, code::not_found,
+				"q:x", "q" },
+			{ "<r xmlns:xml=\"u\"/>", m::xml_reserved_namespace,
+				code::parse_error, "xmlns:xml", "xml" },
+			{ "<r xmlns:xmlns=\"http://www.w3.org/2000/xmlns/\"/>",
+				m::xml_reserved_namespace, code::parse_error, "xmlns:xmlns",
+				"xmlns" },
+			{ "<r xmlns:p=\"http://www.w3.org/XML/1998/namespace\"/>",
+				m::xml_reserved_namespace, code::parse_error, "xmlns:p", "p" },
+			{ "<r xmlns:p=\"http://www.w3.org/2000/xmlns/\"/>",
+				m::xml_reserved_namespace, code::parse_error, "xmlns:p", "p" },
+			{ "<r xmlns=\"http://www.w3.org/2000/xmlns/\"/>",
+				m::xml_reserved_namespace, code::parse_error, "xmlns", "" },
+			{ "<r xmlns=\"http://www.w3.org/XML/1998/namespace\"/>",
+				m::xml_reserved_namespace, code::parse_error, "xmlns", "" },
+			{ "<xmlns:a/>", m::xml_reserved_namespace, code::parse_error,
+				"xmlns:a", "xmlns" },
+			{ "<r xmlns:p=\"\"/>", m::xml_empty_prefix_binding,
+				code::parse_error, "xmlns:p", "p" },
+			{ "<a:b:c/>", m::xml_name_not_qname, code::parse_error, "a:b:c",
+				"a:b:c" },
+			{ "<:a/>", m::xml_name_not_qname, code::parse_error, ":a", ":a" },
+			{ "<a:/>", m::xml_name_not_qname, code::parse_error, "a:", "a:" },
+			{ "<a:1/>", m::xml_name_not_qname, code::parse_error, "a:1", "a:1" },
+			{ "<r a:b:c=\"1\"/>", m::xml_name_not_qname, code::parse_error,
+				"a:b:c", "a:b:c" },
+			{ "<r xmlns:p=\"u\" xmlns:q=\"u\" p:x=\"1\" q:x=\"2\"/>",
+				m::xml_duplicate_expanded_attribute, code::parse_error, "q:x",
+				"q:x" },
+		};
+		for (const auto& c : cases) {
+			CAPTURE(c.xml);
+			auto r = parsed(c.xml);
+			REQUIRE_FALSE(r.has_value());
+			CHECK(r.report().first_error_message() == c.msg);
+			CHECK(r.report().first_error_code() == c.code);
+			const size_t at = c.xml.find(c.at);
+			const size_t line_start = c.xml.rfind('\n', at);
+			const int64_t line = 1 + std::count(c.xml.begin(),
+				c.xml.begin() + static_cast<std::ptrdiff_t>(at), '\n');
+			const int64_t col = static_cast<int64_t>(line_start
+				== std::string::npos ? at + 1 : at - line_start);
+			CHECK(error_attr(r.report(), label::line) == line);
+			CHECK(error_attr(r.report(), label::col) == col);
+			CHECK(r.report().error_text_attr(label::name) == c.name);
+		}
+	}
+
+	TEST_CASE("no colon in an entity name or a pi target") {
+		const std::string e = "<!DOCTYPE r [<!ENTITY a:b \"x\">]><r/>";
+		auto r = parsed(e);
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_name_not_qname);
+		CHECK(error_attr(r.report(), label::col)
+			== static_cast<int64_t>(e.find("a:b") + 1));
+		auto p = parsed("<?a:b x?><r/>");
+		REQUIRE_FALSE(p.has_value());
+		CHECK(p.report().first_error_message()
+			== parser_strings::messages::xml_name_not_qname);
+		CHECK(error_attr(p.report(), label::col) == 3);
+	}
+
+	TEST_CASE("the rdf fixture resolves its names") {
+		const std::string path = TAU_XML_RDF_MINI_FILE;
+		REQUIRE_FALSE(path.empty());
+		std::ifstream in(path, std::ios::binary);
+		REQUIRE(in.good());
+		std::ostringstream ss;
+		ss << in.rdbuf();
+		auto r = parsed(ss.str(), { .base_iri = "http://example.org/onto" });
+		REQUIRE(r.has_value());
+		const tref root = root_of(r.value());
+		CHECK(namespace_iri(root) == "http://www.w3.org/1999/02/22-rdf-syntax-ns#");
+		CHECK(local_name(root) == "RDF");
+		const tref onto = elements_of(root)[0];
+		CHECK(namespace_iri(onto) == "http://www.w3.org/2002/07/owl#");
+		CHECK(local_name(onto) == "Ontology");
+		CHECK(base_of(onto) == "http://example.org/onto");
+		const tref about = attribute_of(onto, "rdf:about");
+		CHECK(namespace_iri(about) == "http://www.w3.org/1999/02/22-rdf-syntax-ns#");
+		CHECK(child_text(about) == "");
+	}
+
+	TEST_CASE("xml:base") {
+		struct base_case {
+			std::string document_base, xml, root, child;
+		};
+		const std::vector<base_case> cases = {
+			{ "http://e/d/f", "<r><a/></r>", "http://e/d/f", "http://e/d/f" },
+			{ "http://e/d/f", "<r xml:base=\"x/\"><a xml:base=\"y\"/></r>",
+				"http://e/d/x/", "http://e/d/x/y" },
+			{ "", "<r xml:base=\"http://e/\"><a/></r>", "http://e/",
+				"http://e/" },
+			{ "http://e/d#f", "<r xml:base=\"\"><a/></r>", "http://e/d",
+				"http://e/d" },
+			{ "http://e/a/b/c", "<r xml:base=\"../x\"><a/></r>", "http://e/a/x",
+				"http://e/a/x" },
+			{ "http://e/", "<r xml:base=\"a b/\"><a xml:base=\"c\"/></r>",
+				"http://e/a%20b/", "http://e/a%20b/c" },
+			{ "", "<r><a/></r>", "none", "none" },
+		};
+		for (const auto& c : cases) {
+			CAPTURE(c.xml);
+			auto r = parsed(c.xml, { .base_iri = c.document_base });
+			REQUIRE(r.has_value());
+			const tref root = root_of(r.value());
+			CHECK(base_of(root) == c.root);
+			CHECK(base_of(elements_of(root)[0]) == c.child);
+		}
+	}
+
+	TEST_CASE("an absolute xml:base loses its dot segments") {
+		auto r = parsed("<r xml:base=\"http://e/a/./../b/\">"
+			"<a xml:base=\"c/../d\"/></r>");
+		REQUIRE(r.has_value());
+		const tref root = root_of(r.value());
+		CHECK(base_of(root) == "http://e/b/");
+		CHECK(base_of(elements_of(root)[0]) == "http://e/b/d");
+	}
+
+	TEST_CASE("xml:lang is inherited") {
+		auto r = parsed("<r xml:lang=\"en\"><a/><b xml:lang=\"fr\"><c/></b>"
+			"<d xml:lang=\"\"><e/></d></r>", { .base_iri = "http://e/" });
+		REQUIRE(r.has_value());
+		auto lang_of = [](tref el) {
+			const auto l = language(el);
+			return l ? std::string(*l) : std::string("none");
+		};
+		const tref root = root_of(r.value());
+		const auto kids = elements_of(root);
+		CHECK(lang_of(root) == "en");
+		CHECK(lang_of(kids[0]) == "en");
+		CHECK(lang_of(kids[1]) == "fr");
+		CHECK(lang_of(elements_of(kids[1])[0]) == "fr");
+		CHECK(lang_of(kids[2]) == "none");
+		CHECK(lang_of(elements_of(kids[2])[0]) == "none");
+		CHECK(base_of(kids[1]) == "http://e/");
+		auto n = parsed("<r><a/></r>");
+		REQUIRE(n.has_value());
+		CHECK(lang_of(root_of(n.value())) == "none");
+	}
+
+	TEST_CASE("a relative xml:base with no absolute base") {
+		const std::string xml = "<r>\n<a xml:base=\"x/\"><b/></a></r>";
+		auto r = parsed(xml);
+		REQUIRE(r.has_value());
+		const tref a = elements_of(root_of(r.value()))[0];
+		CHECK(base_of(a) == "x/");
+		CHECK(base_of(elements_of(a)[0]) == "x/");
+		const auto w = warning_index(r.report(),
+			parser_strings::messages::xml_relative_base);
+		REQUIRE(w);
+		CHECK(r.report().num_attr(*w, label::line) == 2);
+		CHECK(r.report().num_attr(*w, label::col) == 14);
+	}
+
+	TEST_CASE("an invalid base") {
+		const std::string xml = "<r xml:base=\"http://e/%zz\"/>";
+		auto r = parsed(xml);
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_invalid_base);
+		CHECK(error_attr(r.report(), label::col) == 14);
+		auto rel = parsed("<r xml:base=\"%zz\"/>", { .base_iri = "http://e/" });
+		REQUIRE_FALSE(rel.has_value());
+		CHECK(rel.report().first_error_message()
+			== parser_strings::messages::xml_invalid_base);
+		auto doc_base = parsed("<r/>", { .base_iri = "not an iri" });
+		REQUIRE_FALSE(doc_base.has_value());
+		CHECK(doc_base.report().first_error_message()
+			== parser_strings::messages::xml_invalid_base);
+	}
+
+	TEST_CASE("the limit on the bytes of the bases") {
+		std::string xml;
+		for (int i = 0; i < 100; ++i) xml += "<a xml:base=\"a/\">";
+		for (int i = 0; i < 100; ++i) xml += "</a>";
+		auto ok = parsed(xml, { .base_iri = "http://e/" });
+		REQUIRE(ok.has_value());
+		tref el = root_of(ok.value());
+		for (int i = 1; i < 100; ++i) el = elements_of(el)[0];
+		std::string expect = "http://e/";
+		for (int i = 0; i < 100; ++i) expect += "a/";
+		CHECK(base_of(el) == expect);
+		auto r = parsed(xml, { .max_base_bytes = 5000, .base_iri = "http://e/" });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
+		CHECK(r.report().first_error_message()
+			== parser_strings::messages::xml_base_too_long);
+		CHECK(error_attr(r.report(), label::limit) == 5000);
+		CHECK(read_options{}.max_base_bytes == 16777216);
+	}
+
+	TEST_CASE("elements in one namespace share one name node") {
+		const std::string iri = "http://e/" + std::string(10000, 'n');
+		std::string xml = "<p:r xmlns:p=\"" + iri + "\">";
+		for (int i = 0; i < 2000; ++i) xml += "<p:a/>";
+		xml += "</p:r>";
+		auto r = parsed(xml);
+		REQUIRE(r.has_value());
+		const auto kids = elements_of(root_of(r.value()));
+		REQUIRE(kids.size() == 2000);
+		const tref first = tree::get(kids[0]).left_child();
+		bool shared = true;
+		for (tref k : kids) shared = shared && tree::get(k).left_child() == first;
+		CHECK(shared);
+		CHECK(namespace_iri(kids[1999]) == iri);
+	}
+
+	TEST_CASE("a deep document with many declarations") {
+		const int n = 500;
+		auto r = parsed(deep_document(n, true), { .base_iri = "http://e/" });
+		REQUIRE(r.has_value());
+		tref el = root_of(r.value());
+		bool names = true;
+		for (int i = 0; i < n; ++i) {
+			names = names && namespace_iri(el) == "u" + std::to_string(i);
+			if (i + 1 < n) el = elements_of(el)[0];
+		}
+		CHECK(names);
+		CHECK(base_of(el).size() == std::string("http://e/").size() + 2 * n);
+		std::string same;
+		for (int i = 0; i < n; ++i)
+			same += "<p:e xmlns:p=\"u" + std::to_string(i) + "\">";
+		for (int i = 0; i < n; ++i) same += "</p:e>";
+		auto s = parsed(same);
+		REQUIRE(s.has_value());
+		tref e = root_of(s.value());
+		for (int i = 1; i < n; ++i) e = elements_of(e)[0];
+		CHECK(namespace_iri(e) == "u" + std::to_string(n - 1));
+	}
+
+	TEST_CASE("measure: 10000 levels with declarations" * doctest::skip()) {
+		auto r = parsed(deep_document(10000, false));
+		REQUIRE(r.has_value());
+	}
+
+	TEST_CASE("measure: 10000 levels with declarations and bases, no limit"
+			* doctest::skip()) {
+		auto r = parsed(deep_document(10000, true),
+			{ .max_base_bytes = 0, .base_iri = "http://e/" });
+		REQUIRE(r.has_value());
+	}
+
+	TEST_CASE("measure: 10000 levels with bases and the default limit"
+			* doctest::skip()) {
+		auto r = parsed(deep_document(10000, true), { .base_iri = "http://e/" });
+		REQUIRE_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
 	}
 }
