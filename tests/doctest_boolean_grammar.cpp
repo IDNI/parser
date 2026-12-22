@@ -10,6 +10,9 @@
 #include "testing.h"
 #include "recoders.h"
 
+#include <functional>
+#include <sstream>
+
 using namespace std;
 using namespace idni;
 
@@ -1896,3 +1899,60 @@ TEST_SUITE("boolean grammar: fuzz") {
 	}
 }
 
+
+// ---------------------------------------------------------------------------
+// TEST SUITE: the place of a negation
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("boolean grammar: the place of a negation") {
+
+	// The printed report of a grammar with the production start => body.
+	static string start_report(
+		const std::function<prods<char>(prods<char>, prods<char>,
+			prods<char>)>& body, bool& error)
+	{
+		nonterminals<char> nts;
+		prods<char> ps, start(nts("start")), a('a'), b('b'), c('c');
+		ps(start, body(a, b, c));
+		diagnostics::report rep;
+		grammar<char> g(nts, ps, start, {}, make_grammar_options(), &rep);
+		error = rep.has_error();
+		ostringstream printed;
+		rep.print(printed);
+		return printed.str();
+	}
+
+	TEST_CASE("a negation inside a sequence is an error") {
+		using P = prods<char>;
+		const std::vector<std::function<P(P, P, P)>> bodies{
+			[](P a, P b, P) { return a + ~b; },
+			[](P a, P b, P) { return ~a + b; },
+			[](P a, P b, P c) { return a + ~(b + c); },
+			[](P a, P b, P c) { return (a + ~b) + c; },
+			[](P a, P b, P c) { return c & (a + ~b); },
+			[](P a, P b, P c) { return ~(a + ~b) & c; } };
+		for (size_t i = 0; i != bodies.size(); ++i) {
+			CAPTURE(i);
+			bool error = false;
+			const string r = start_report(bodies[i], error);
+			CHECK(error);
+			CHECK(r.find(parser_strings::messages::negation_in_sequence)
+				!= string::npos);
+			CHECK(r.find("name=start") != string::npos);
+		}
+	}
+
+	TEST_CASE("a negation of a whole sequence or a conjunct loads") {
+		using P = prods<char>;
+		const std::vector<std::function<P(P, P, P)>> bodies{
+			[](P a, P b, P) { return a & ~b; },
+			[](P a, P b, P c) { return (a + c) & ~(b + c); },
+			[](P a, P b, P c) { return a + b + c; } };
+		for (size_t i = 0; i != bodies.size(); ++i) {
+			CAPTURE(i);
+			bool error = true;
+			start_report(bodies[i], error);
+			CHECK_FALSE(error);
+		}
+	}
+}

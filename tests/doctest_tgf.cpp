@@ -1714,6 +1714,81 @@ TEST_SUITE("tgf: case-insensitive literals") {
 	}
 }
 
+
+// ---------------------------------------------------------------------------
+// TEST SUITE: the place of a negation
+// ---------------------------------------------------------------------------
+
+TEST_SUITE("tgf: the place of a negation") {
+
+	struct placed { string src; int64_t line, col; };
+
+	TEST_CASE("a negation inside a sequence is a load error with its place") {
+		const std::vector<placed> cases{
+			{ "start => 'a' ~'b'.\n", 1, 14 },
+			{ "start => x.\nx => ~'a' 'b'.\n", 2, 6 },
+			{ "start => ('a' ~\"bc\" | 'd').\n", 1, 15 } };
+		for (const auto& [src, line, col] : cases) {
+			for (bool presplit : { false, true }) {
+				CAPTURE(src);
+				CAPTURE(presplit);
+				nonterminals<char> nts;
+				auto gr = presplit
+					? tgf<char>::from_string_presplit(nts, src)
+					: tgf<char>::from_string(nts, src);
+				CHECK_FALSE(gr.has_value());
+				const auto& r = gr.report();
+				CHECK(r.error_attr(parser_strings::label::line)
+					== line);
+				CHECK(r.error_attr(parser_strings::label::col)
+					== col);
+				ostringstream printed;
+				r.print(printed);
+				CHECK(printed.str().find(parser_strings::messages
+					::negation_in_sequence) != string::npos);
+			}
+		}
+	}
+
+	TEST_CASE("a negation in its own production or group loads") {
+		for (const string src : {
+			"start => 'a' x.\nx => 'b' & ~'c'.\n",
+			"start => 'a' ('b' & ~'c').\n",
+			"start => 'a' & ~('b' 'c') | ~'a' & 'b'.\n" })
+		{
+			CAPTURE(src);
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, src);
+			CHECK(gr.has_value());
+			ostringstream printed;
+			gr.report().print(printed);
+			CHECK(printed.str().find(parser_strings::messages
+				::negation_only) == string::npos);
+		}
+	}
+
+	TEST_CASE("a production with negations only warns with its place") {
+		const std::vector<placed> cases{
+			{ "start => 'a' w.\nw => ~'b' & ~'c'.\n", 2, 6 },
+			{ "start => 'a' w.\nw => 'b' | ~'c'.\n", 2, 12 },
+			{ "start => 'a' (~'b').\n", 1, 15 } };
+		for (const auto& [src, line, col] : cases) {
+			CAPTURE(src);
+			nonterminals<char> nts;
+			auto gr = tgf<char>::from_string(nts, src);
+			CHECK(gr.has_value());
+			ostringstream printed;
+			gr.report().print(printed);
+			const string p = printed.str();
+			INFO(p);
+			CHECK(p.find(parser_strings::messages::negation_only)
+				!= string::npos);
+			CHECK(p.find("line=" + to_string(line)) != string::npos);
+			CHECK(p.find("col=" + to_string(col)) != string::npos);
+		}
+	}
+}
+
 TEST_SUITE("tgf: the load builds the shaped tree") {
 	// A load with no shaping in the build makes the raw tree and a shaped
 	// copy, as a parse and a shaping of a text of the same form do.
