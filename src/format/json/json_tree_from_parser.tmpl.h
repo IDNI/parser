@@ -258,36 +258,49 @@ inline diagnostics::result<tref> tree::get(std::string_view text,
 	const read_options& o)
 {
 	return diagnostics::guarded<tref>([&] {
-		parser<char, char32_t>& p = o.nonfinite
-			? detail::nonfinite_parser() : json_parser::instance();
+		diagnostics::result<tref> R;
+		parser<char, char32_t>* p = &json_parser::instance();
+		if (o.nonfinite) {
+			auto np = R.merge_take(detail::nonfinite_parser());
+			if (!np) return R;
+			p = *np;
+		}
 		parser<char, char32_t>::parse_options po{
 			.start = json_parser::start };
-		auto r = p.parse(text.data(), text.size(), po);
-		return get(r, o);
+		auto r = p->parse(text.data(), text.size(), po);
+		auto v = R.merge_take(get(r, o));
+		if (!v) return R;
+		return std::move(R).with_value(*v);
 	}, code::internal_error, diagnostics::code_name(code::internal_error));
 }
 
 namespace detail {
 
-inline grammar<char, char32_t>& nonfinite_grammar() {
-	static grammar<char, char32_t>& g = []() -> grammar<char, char32_t>& {
-		static grammar<char, char32_t> v(json_parser_data::nts(),
-			json_parser_data::productions(),
-			json_parser_data::start_symbol(),
-			json_parser_data::char_classes(),
-			json_parser_data::grammar_options());
-		auto r = v.set_variant("nonfinite");
-		DBG(assert(r.has_value());)
-		(void)r;
-		return v;
-	}();
-	return g;
+inline variant_parser::variant_parser(const std::string& variant)
+	: g(json_parser_data::nts(), json_parser_data::productions(),
+		json_parser_data::start_symbol(), json_parser_data::char_classes(),
+		json_parser_data::grammar_options()),
+	switched(g.set_variant(variant).report()),
+	p(g, json_parser_data::make_parser_options()) {}
+
+inline diagnostics::result<parser<char, char32_t>*> variant_parser::get() {
+	diagnostics::result<parser<char, char32_t>*> R;
+	R.report().append(switched);
+	if (R.has_error()) return R;
+	return std::move(R).with_value(&p);
 }
 
-inline parser<char, char32_t>& nonfinite_parser() {
-	static parser<char, char32_t> p(nonfinite_grammar(),
-		json_parser_data::make_parser_options());
-	return p;
+inline variant_parser& nonfinite_variant() {
+	static variant_parser v("nonfinite");
+	return v;
+}
+
+inline grammar<char, char32_t>& nonfinite_grammar() {
+	return nonfinite_variant().g;
+}
+
+inline diagnostics::result<parser<char, char32_t>*> nonfinite_parser() {
+	return nonfinite_variant().get();
 }
 
 } // namespace detail
