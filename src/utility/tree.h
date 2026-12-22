@@ -23,6 +23,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <atomic>
+#include <thread>
 #include "ankerl/unordered_dense.h"
 #include "../defs.h"
 #include "tree_types.h"
@@ -181,6 +182,16 @@ private:
 /// A program turns it on at its start, before a second thread.
 inline bool tree_store_lock = false;
 
+/// True on the first thread that calls it. True on each other thread
+/// only while tree_store_lock is on, because two threads share the tree store.
+inline bool thread_use_ok() {
+	static std::atomic<std::thread::id> first{};
+	const std::thread::id self = std::this_thread::get_id();
+	std::thread::id seen{};
+	if (first.compare_exchange_strong(seen, self)) return true;
+	return seen == self || tree_store_lock;
+}
+
 /**
  * @brief Binary tree (each node has left and right child)
  * @tparam T The type of the tree node stored as a value
@@ -265,7 +276,8 @@ struct bintree {
 	 */
 	struct gc_pause {
 		gc_pause();
-		~gc_pause() { gc_pause_depth.fetch_sub(1, std::memory_order_relaxed); }
+		// release: the paused reads happen before the erase of the next gc
+		~gc_pause() { gc_pause_depth.fetch_sub(1, std::memory_order_release); }
 		gc_pause(const gc_pause&) = delete;
 		gc_pause& operator=(const gc_pause&) = delete;
 	};
@@ -340,7 +352,7 @@ struct bintree {
 
 	// Public so parser code can snapshot/read these around a parse; counted
 	// in get() beside M(), guarded by MC() so they cost nothing when off.
-	// Never reset, so they also serve as whole-process totals.
+	// Never reset, so they also serve as the totals of the calling thread.
 	static size_t& get_hits();
 	static size_t& get_misses();
 	static size_t& geth_calls();
