@@ -1,0 +1,490 @@
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// The LR(0) automaton of Aycock and Horspool, and the recognizer with its
+// states: it accepts the same inputs as the item engine, and the parse with
+// the option gives the same tree.
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "quiet_doctest.h"
+#include "parser.h"
+#include "recoders.h"
+
+#include <algorithm>
+#include <fstream>
+#include <regex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace std;
+using namespace idni;
+
+namespace {
+
+using automaton = lr0_automaton<char>;
+using kind = automaton::kind;
+
+grammar<char> load(nonterminals<char>& nts, const string& src) {
+	auto gr = tgf<char>::from_string(nts, src);
+	ostringstream rep;
+	gr.report().print(rep);
+	INFO(rep.str());
+	REQUIRE(gr.has_value());
+	return std::move(gr).value();
+}
+
+vector<string> sorted(vector<string> v) {
+	sort(v.begin(), v.end());
+	return v;
+}
+
+vector<string> items_of(const automaton& a, uint32_t s) {
+	REQUIRE(s != automaton::none);
+	return sorted(a.state_text(s));
+}
+
+vector<string> done_of(grammar<char>& g, const automaton& a, uint32_t s) {
+	vector<string> r;
+	for (uint32_t h : a[s].done) r.push_back(g.nt(h).to_std_string());
+	return sorted(r);
+}
+
+// The value of a counter in the printed report of a parse.
+size_t counter(const diagnostics::report& rep, const string& name) {
+	ostringstream os;
+	rep.print(os);
+	const string text = os.str();
+	smatch m;
+	const regex re(name + R"re(:\s+(\d+))re");
+	return regex_search(text, m, re) ? stoul(m[1]) : 0;
+}
+
+template <typename T = char>
+string text(tref t) {
+	return t ? parser<char, T>::tree::get(t).print_to_str() : string();
+}
+
+struct tally {
+	size_t inputs = 0, found = 0, bad = 0, runs = 0, fallback = 0;
+	string first;
+};
+
+// Parses each input with the option off and on, with the regular scan on
+// and off, and compares the accept, the tree and the report.
+template <typename T = char>
+void compare(const string& src, const vector<string>& inputs, tally& t,
+	const string& variant = "")
+{
+	options_repository repo;
+	options_scope scope(repo);
+	nonterminals<char, T> nts;
+	auto gr = tgf<char, T>::from_string(nts, src);
+	ostringstream rep;
+	gr.report().print(rep);
+	INFO(rep.str());
+	REQUIRE(gr.has_value());
+	grammar<char, T> g(std::move(gr).value());
+	if (!variant.empty()) REQUIRE_FALSE(g.set_variant(variant).has_error());
+	REQUIRE(g.bind_options().has_value());
+	typename parser<char, T>::options popt{};
+	if constexpr (std::is_same_v<T, char32_t>)
+		popt = default_parser_options<char, char32_t>();
+	parser<char, T> p(g, popt);
+	REQUIRE(p.bind_options().has_value());
+	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
+	for (const auto& in : inputs)
+	for (bool scan : { true, false }) {
+		++t.inputs;
+		REQUIRE(repo.set("regular-scan", option_value(scan)).has_value());
+		REQUIRE(repo.set("lr0-states", option_value(false)).has_value());
+		// a tref of one parse is not valid after the next parse
+		auto off = p.parse(in.data(), in.size());
+		const string off_tree = text<T>(off.found ? off.get_bintree()
+			: nullptr);
+		REQUIRE(repo.set("lr0-states", option_value(true)).has_value());
+		auto on = p.parse(in.data(), in.size());
+		const string on_tree = text<T>(on.found ? on.get_bintree()
+			: nullptr);
+		const size_t runs = counter(on.report(), "lr0 runs");
+		const size_t accepts = counter(on.report(), "lr0 accepts");
+		t.runs += runs, t.found += off.found;
+		t.fallback += counter(on.report(), "lr0 fallback items");
+		if ((off.found != on.found || off_tree != on_tree || runs != 1
+			|| accepts != (off.found ? 1u : 0u) || on.has_error()
+				!= off.has_error()) && !t.bad++)
+		{
+			ostringstream detail;
+			detail << '"' << in << "\" in " << src.substr(0, 80)
+				<< "\nscan " << scan << ", off found " << off.found
+				<< ", on found " << on.found << ", lr0 runs " << runs
+				<< ", lr0 accepts " << accepts
+				<< "\noff tree:\n" << off_tree << "\non tree:\n" << on_tree;
+			on.report().print(detail);
+			t.first = detail.str();
+		}
+	}
+	REQUIRE(repo.set("lr0-states", option_value(false)).has_value());
+	p.unbind_options();
+	g.unbind_options();
+}
+
+void check(const tally& t) {
+	ostringstream os;
+	os << "inputs " << t.inputs << ", parsed " << t.found << ", lr0 runs "
+		<< t.runs << ", fallback items " << t.fallback
+		<< ", first difference " << t.first;
+	MESSAGE(os.str());
+	CHECK(t.bad == 0);
+	CHECK(t.runs == t.inputs);
+}
+
+vector<string> words(const string& alphabet, size_t max_len) {
+	vector<string> out{ "" };
+	for (size_t b = 0, e = 1, len = 0; len < max_len; ++len) {
+		for (size_t i = b; i != e; ++i)
+			for (char c : alphabet) out.push_back(out[i] + c);
+		b = e, e = out.size();
+	}
+	return out;
+}
+
+#ifdef PROJECT_SOURCE_DIR
+string read_file(const string& rel) {
+	ifstream f(string(PROJECT_SOURCE_DIR) + "/" + rel);
+	stringstream ss;
+	ss << f.rdbuf();
+	return ss.str();
+}
+
+// The inputs of each row of a .tgf.test file: each text in quotes after
+// the colon.
+vector<string> test_inputs(const string& rel) {
+	vector<string> out;
+	istringstream lines(read_file(rel));
+	const regex quoted(R"re("((?:[^"\\]|\\.)*)")re");
+	for (string line; getline(lines, line); ) {
+		const size_t colon = line.find(": \"");
+		if (line.starts_with("#") || colon == string::npos) continue;
+		const string rest = line.substr(colon);
+		for (sregex_iterator it(rest.begin(), rest.end(), quoted), end;
+			it != end; ++it)
+		{
+			string s;
+			const string q = (*it)[1];
+			for (size_t i = 0; i < q.size(); ++i) {
+				if (q[i] != '\\' || i + 1 == q.size()) {
+					s += q[i];
+					continue;
+				}
+				const char c = q[++i];
+				s += c == 'n' ? '\n' : c == 't' ? '\t'
+					: c == 'r' ? '\r' : c;
+			}
+			out.push_back(s);
+		}
+	}
+	return out;
+}
+#endif // PROJECT_SOURCE_DIR
+
+} // namespace
+
+TEST_SUITE("lr0 automaton") {
+
+	TEST_CASE("the start state holds the closure and the nullable rule") {
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, "start => a 'c'.\n"
+			"a => 'x' a | b.\n"
+			"b => null.\n");
+		automaton a(g);
+		const uint32_t s0 = a.start(g.nt("start").n());
+		CHECK(items_of(a, s0) == sorted({
+			"start => . a 'c'", "start => a . 'c'",
+			"a => . 'x' a", "a => . b", "a => b .",
+			"b => . null", "b => null ." }));
+		CHECK(done_of(g, a, s0) == sorted({ "a", "b" }));
+		// the closure is its own predicted part
+		CHECK(a.predicted(s0) == automaton::none);
+		vector<string> steps;
+		for (const auto& y : a[s0].steps)
+			steps.push_back(y.k == kind::null ? "null" : string(1, y.l.t()));
+		CHECK(sorted(steps) == sorted({ "c", "x", "null" }));
+		CHECK(a.size() == 1);
+	}
+
+	TEST_CASE("a transition keeps the kernel and splits the predictions") {
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, "start => a 'c'.\n"
+			"a => 'x' a | b.\n"
+			"b => null.\n");
+		automaton a(g);
+		const uint32_t s0 = a.start(g.nt("start").n());
+		// the item engine does not skip a nullable literal after a scan
+		const uint32_t sx = a.go(s0, automaton::key_of(lit<char>('x')));
+		CHECK(items_of(a, sx) == sorted({ "a => 'x' . a" }));
+		CHECK(a[sx].done.empty());
+		const uint32_t sxa = a.go(sx, automaton::key_of(g.nt("a")));
+		CHECK(items_of(a, sxa) == sorted({ "a => 'x' a ." }));
+		CHECK(done_of(g, a, sxa) == sorted({ "a" }));
+		const uint32_t px = a.predicted(sx);
+		CHECK(items_of(a, px) == sorted({ "a => . 'x' a", "a => . b",
+			"a => b .", "b => . null", "b => null ." }));
+		CHECK(a.predicted(px) == automaton::none);
+		const uint32_t sa = a.go(s0, automaton::key_of(g.nt("a")));
+		CHECK(items_of(a, sa) == sorted({ "start => a . 'c'" }));
+		// the nullable rule lets 'c' step from the start state too
+		const uint32_t sc = a.go(s0, automaton::key_of(lit<char>('c')));
+		CHECK(items_of(a, sc) == sorted({ "start => a 'c' ." }));
+		CHECK(a.go(sa, automaton::key_of(lit<char>('c'))) == sc);
+		CHECK(a.go(sx, automaton::key_of(lit<char>('x')))
+			== automaton::none);
+		// the predicted part of 'x' a reaches the kernel of 'x' again
+		CHECK(a.go(px, automaton::key_of(lit<char>('x'))) == sx);
+		CHECK(a.size() == 6);
+		CHECK(a.transitions() == 6);
+		const size_t before = a.size();
+		CHECK(a.go(s0, automaton::key_of(lit<char>('x'))) == sx);
+		CHECK(a.size() == before);
+	}
+
+	TEST_CASE("the kinds of the literals") {
+		nonterminals<char> nts;
+		// two terminals keep a rule out of the derived classes
+		grammar<char> g = load(nts, "@use char classes digit, eof.\n"
+			"start => p q m n digit eof.\n"
+			"p => 'a' 'a'.\n"
+			"q => r & ~s.\n"
+			"r => 'b' 'b'.\n"
+			"s => 'c' 'c'.\n"
+			"m => 'd' 'd' | r & ~s.\n"
+			"n => !>'b' 'e' 'e'.\n");
+		automaton a(g, [&g](size_t x) { return x == g.nt("r").n(); });
+		CHECK(a.nt_kind(g.nt("p").n()) == kind::states);
+		CHECK(a.nt_kind(g.nt("q").n()) == kind::items);
+		CHECK(a.nt_kind(g.nt("m").n()) == kind::mixed);
+		CHECK(a.nt_kind(g.nt("r").n()) == kind::scanned);
+		CHECK(a.nt_kind(g.nt("digit").n()) == kind::char_class);
+		CHECK(a.nt_kind(g.nt("eof").n()) == kind::eof);
+		CHECK(a.kind_of(lit<char>('a')) == kind::terminal);
+		const auto& n_prods = g.prod_ids_of_literal(g.nt("n"));
+		REQUIRE(n_prods.size() == 1);
+		CHECK(a.kind_of(g[*n_prods.begin()][0][0]) == kind::lookaround);
+		// a state holds only the plain production of a mixed nonterminal
+		CHECK(items_of(a, a.start(g.nt("m").n()))
+			== sorted({ "m => . 'd' 'd'" }));
+		const uint32_t s0 = a.start(g.nt("start").n());
+		CHECK(items_of(a, s0) == sorted({ "start => . p q m n digit eof",
+			"p => . 'a' 'a'" }));
+	}
+}
+
+TEST_SUITE("lr0 states: the cases") {
+
+	TEST_CASE("nullable literals and empty completions") {
+		tally t;
+		compare("start => a b a.\n"
+			"a => 'x'? b.\n"
+			"b => 'y'* | null.\n", words("xy", 4), t);
+		check(t);
+	}
+
+	TEST_CASE("left and right recursion") {
+		tally t;
+		compare("start => l ';' r.\n"
+			"l => l 'a' | 'a'.\n"
+			"r => 'b' r | 'b'.\n", words("ab;", 5), t);
+		check(t);
+	}
+
+	TEST_CASE("an ambiguous grammar") {
+		tally t;
+		compare("start => e.\n"
+			"e => e '+' e | 'a'.\n", words("a+", 5), t);
+		check(t);
+	}
+
+	TEST_CASE("a conjunction and a negation") {
+		tally t;
+		compare("@trim children w, kw.\n"
+			"start => w & ~kw.\n"
+			"w => 'a'+ 'b'*.\n"
+			"kw => \"ab\".\n", words("ab", 4), t);
+		compare("start => x & ~w.\n"
+			"x => ('a' | 'b')+.\n"
+			"w => 'a'+.\n", words("ab", 4), t);
+		check(t);
+		CHECK(t.fallback > 0);
+	}
+
+	TEST_CASE("a mixed nonterminal") {
+		tally t;
+		compare("start => m (' ' m)*.\n"
+			"m => 'c' | id & ~kw.\n"
+			"id => ('a' | 'b' | 'c')+.\n"
+			"kw => \"ab\" | 'c'.\n", words("abc ", 4), t);
+		check(t);
+	}
+
+	TEST_CASE("a conjunct that completes another group at its origin") {
+		tally t;
+		compare("start => r.\n"
+			"r => s & ~u.\n"
+			"s => ('a' | 'b')* & ~v.\n"
+			"v => 'b'+.\n"
+			"u => 'a'.\n", words("ab", 4), t);
+		check(t);
+	}
+
+	TEST_CASE("an empty group") {
+		tally t;
+		compare("start => 'a' e 'b'.\n"
+			"e => x & ~y | 'c'.\n"
+			"x => 'd'*.\n"
+			"y => 'd'.\n", words("abcd", 4), t);
+		check(t);
+	}
+
+	TEST_CASE("a lookahead and a lookbehind") {
+		tally t;
+		compare("start => w ('b' | 'c')?.\n"
+			"w => 'a'+ !>'b'.\n", words("abc", 4), t);
+		compare("start => 'b'? w.\n"
+			"w => <!'b' 'a'+.\n", words("ab", 4), t);
+		check(t);
+	}
+
+	TEST_CASE("the end of the input") {
+		tally t;
+		compare("@use char classes eof.\n"
+			"start => w 'b'?.\n"
+			"w => 'a'+ eof | 'a'.\n", words("ab", 4), t);
+		check(t);
+	}
+
+	TEST_CASE("a nonterminal that accepts every continuation") {
+		tally t;
+		compare("start => x ' ' w | x.\n"
+			"x => 'a'+.\n"
+			"w => ~'b'.\n", words("ab ", 4), t);
+		check(t);
+	}
+
+	TEST_CASE("unbounded complements keep the Earley span context") {
+		tally t;
+		auto inputs = words("abc|", 4);
+		inputs.push_back("a|bxx");
+		inputs.push_back("a|bc");
+		compare("start => x '|' w.\n"
+			"x => 'a'.\n"
+			"w => 'a' | 'b' nc.\n"
+			"nc => ~'c'.\n", inputs, t);
+		check(t);
+	}
+
+	TEST_CASE("character classes and nested lists") {
+		tally t;
+		compare("@use char classes alpha, any.\n"
+			"start => (id & ew) \"+\".\n"
+			"id => alpha+.\n"
+			"ew => any* alpha.\n", { "ab+", "if+", "a1+", "+" }, t);
+		compare("@use char class digit, space.\n"
+			"start => list.\n"
+			"list => item (_ ',' _ item)*.\n"
+			"item => digit+ | '(' _ list _ ')'.\n"
+			"_ => space*.\n",
+			{ "1", "1,2", "12 , (3, 4), 5", "((1))", "(1", "1,,2" }, t);
+		check(t);
+	}
+
+	TEST_CASE("a scanned nonterminal inside another") {
+		tally t;
+		compare("start => x (' ' x)*.\n"
+			"x => w ('-' w)?.\n"
+			"w => 'a'+ !>'b' | 'b'.\n", words("ab -", 4), t);
+		check(t);
+	}
+
+	TEST_CASE("a stream and the forest path keep the item engine alone") {
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, "start => 'a'+.\n");
+		REQUIRE(g.bind_options().has_value());
+		parser<char> p(g);
+		REQUIRE(p.bind_options().has_value());
+		REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
+		REQUIRE(repo.set("lr0-states", option_value(true)).has_value());
+		auto ptr = p.parse("aaa", 3);
+		CHECK(ptr.found);
+		CHECK(counter(ptr.report(), "lr0 runs") == 1);
+		istringstream input("aaa");
+		auto stream = p.parse(input);
+		CHECK(stream.found);
+		CHECK(counter(stream.report(), "lr0 runs") == 0);
+		REQUIRE(repo.set("tree-path", option_value(string("forest")))
+			.has_value());
+		auto forest = p.parse("aaa", 3);
+		CHECK(forest.found);
+		CHECK(counter(forest.report(), "lr0 runs") == 0);
+		p.unbind_options();
+		g.unbind_options();
+	}
+}
+
+#ifdef PROJECT_SOURCE_DIR
+TEST_SUITE("lr0 states: the grammar test files") {
+
+	TEST_CASE("the recognizer accepts the same inputs as the item engine") {
+		struct suite { string grammar, tests, variant; };
+		const suite files[] = {
+			{ "tests/fixtures/conj.tgf", "tests/conj.tgf.test", "" },
+			{ "tests/fixtures/lookahead.tgf", "tests/lookahead.tgf.test", "" },
+			{ "tests/fixtures/ambig_bc.tgf", "tests/ambig_bc.tgf.test", "" },
+			{ "src/format/tgf.test/tgf.test.tgf", "tests/tgf.test.tgf.test",
+				"" },
+			{ "src/format/treemr/treemr.tgf",
+				"src/format/treemr/treemr.tgf.test", "" },
+			{ "src/format/json/json.tgf", "tests/format/json/json.tgf.test",
+				"" },
+			{ "src/format/json/json.tgf",
+				"tests/format/json/json-nonfinite.tgf.test", "nonfinite" },
+			{ "src/format/csv/csv.tgf", "tests/format/csv/csv.tgf.test", "" },
+			{ "src/format/csv/csv.tgf", "tests/format/csv/csv-tab.tgf.test",
+				"tab" },
+			{ "src/format/csv/csv.tgf", "tests/format/csv/csv-lf.tgf.test",
+				"lf" },
+			{ "src/format/csv/csv.tgf",
+				"tests/format/csv/csv-tab-lf.tgf.test", "tab_lf" },
+			{ "src/format/csv/csv.tgf",
+				"tests/format/csv/csv-header.tgf.test", "header" },
+		};
+		tally t;
+		for (const auto& f : files) {
+			const auto inputs = test_inputs(f.tests);
+			CAPTURE(f.tests);
+			CHECK(!inputs.empty());
+			const string src = read_file(f.grammar);
+			if (f.grammar == string("tests/fixtures/lookahead.tgf"))
+				compare<char32_t>(src, inputs, t, f.variant);
+			else
+				compare<char>(src, inputs, t, f.variant);
+		}
+		// A range above a byte needs code point terminals.
+		const auto ranges = test_inputs("tests/range.tgf.test");
+		CHECK(!ranges.empty());
+		compare<char32_t>(read_file("tests/fixtures/range.tgf"), ranges, t);
+		check(t);
+	}
+
+	TEST_CASE("the grammar of tgf parses its own grammar files") {
+		tally t;
+		compare(read_file("src/format/tgf/tgf.tgf"), {
+			read_file("src/format/tgf/tgf.tgf"),
+			read_file("src/format/json/json.tgf"),
+			read_file("src/format/csv/csv.tgf"),
+			read_file("tests/fixtures/conj.tgf") }, t);
+		check(t);
+	}
+}
+#endif // PROJECT_SOURCE_DIR

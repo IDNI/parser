@@ -12,6 +12,7 @@ set(TAU_PARSER_HEADERS
 	parser_options.h
 	parser_options.tmpl.h
 	parser.tmpl.h
+	parser_lr0.tmpl.h
 	parser_result.tmpl.h
 	parser_strings.h
 	parser_strings.tmpl.h
@@ -91,6 +92,7 @@ set(TAU_PARSER_HEADERS
 	utility/process_hardening.tmpl.h
 	utility/secret_prompt.h
 	utility/secret_prompt.tmpl.h
+	utility/string_out.h
 	utility/temp_file.h
 	utility/temp_file.tmpl.h
 	utility/term.h
