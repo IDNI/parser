@@ -414,7 +414,11 @@ protected:
 	 */
 	struct storage {
 		static constexpr size_t block_nodes = 4096;
-		index_t index;
+		// a pointer, because the move of the index allocates in noexcept
+		std::unique_ptr<index_t> index = std::make_unique<index_t>();
+		// the nodes of a marked index, which holds no value until its rebuild
+		typename index_t::value_container_type pending;
+		bool index_marked = false;
 		std::vector<bintree*> blocks;
 		std::vector<bintree*> free_slots;
 		size_t used_in_last = block_nodes;
@@ -426,6 +430,14 @@ protected:
 		const bintree* make(const bintree& n);
 		// destroys the node at p and recycles its slot
 		void destroy(const bintree* p);
+		// inserts p into the index, and keeps the index valid when this throws
+		std::pair<typename index_t::iterator, bool> insert(const bintree* p);
+		// rebuilds the buckets after a failed growth of the index for p
+		void recover_index(const bintree* p) noexcept;
+		// a write calls it under the write lock before it uses the index
+		void rebuild_marked_index();
+		// the node count, also while the index is marked
+		size_t node_count() const { return index->size() + pending.size(); }
 	};
 	static storage& S();
 

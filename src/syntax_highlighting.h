@@ -19,6 +19,7 @@
 #include "format/treemr/treemr.h"
 #include "utility/diagnostics.h"
 #include "utility/term_colors.h"
+#include "utility/text_position.h"
 
 namespace idni {
 
@@ -192,10 +193,6 @@ private:
 	// The one walk of both token forms: the runs of src in bytes, split
 	// at each line end and merged, in the order of the source.
 	std::vector<highlight_token> collect(const std::string& src);
-
-	// Build a line-start offset table (byte offsets) over the source.
-	static void build_line_offsets(const std::string& src,
-		std::vector<size_t>& offsets);
 
 	// The byte offset of each terminal of src, and the size of src at
 	// the end. Empty for char terminals, which are the bytes.
