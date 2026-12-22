@@ -386,6 +386,23 @@ TEST_SUITE("input: binarize (char -> bool)") {
 			parser<char, bool>::error::info_lvl::INFO_BASIC);
 		CHECK(msg.find("UTF-8") == std::string::npos);
 	}
+
+	TEST_CASE("the error context of a bool parser shows the bits as 1 and 0") {
+		nonterminals<char, bool> nts;
+		auto start = nts("start");
+		prods<char, bool> ps, s(start), zero(lit<char, bool>(false));
+		ps(start, zero + s | zero);
+		grammar<char, bool> g(nts, ps, start, {});
+		parser<char, bool>::options o;
+		o.codec.decode = bconv;
+		parser<char, bool> p(g, o);
+		const std::string src = "\x20";
+		auto r = p.parse(src.c_str(), src.size());
+		REQUIRE_FALSE(r.found);
+		CHECK(r.parse_error.to_str(
+			parser<char, bool>::error::info_lvl::INFO_BASIC)
+			== "Syntax Error: Unexpected end of file at 1:3 (3): 001");
+	}
 }
 
 // ---------------------------------------------------------------------------

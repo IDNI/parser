@@ -127,6 +127,7 @@ set(DOCTESTS
 	escapes
 	graph
 	hashing
+	hash_lt
 	input
 	json
 	xml
