@@ -295,6 +295,12 @@ def run_api(tgf, fixture, api_path, report_path, ast_path):
             ("load source", {"id": 29, "cmd": "load",
                 "name": "g.tgf", "source": fixture_source}, True),
             ("reload source", {"id": 30, "cmd": "reload"}, True),
+            ("first sets off", {"id": 34, "cmd": "set",
+                "option": "first-sets", "value": False}, True),
+            ("parse legacy", {"id": 35, "cmd": "parse",
+                "input": "12"}, True),
+            ("first sets on", {"id": 36, "cmd": "set",
+                "option": "first-sets", "value": True}, True),
             ("error before command", {"id": 22, "cmd": "bogus"},
                 False),
             ("old name parse file", {"id": 31, "cmd": "parse file",
@@ -350,6 +356,9 @@ def run_api(tgf, fixture, api_path, report_path, ast_path):
 
         ok &= run_oneshot(tgf, validator,
             [fixture, "parse", "--json", "-e", "12"], "parse")
+        ok &= run_oneshot(tgf, validator,
+            [fixture, "parse", "--json", "--first-sets", "false", "-e", "12"],
+            "parse --first-sets false")
         ok &= run_oneshot(tgf, validator,
             [fixture, "parse", "--json", "--grammar", "--measure",
              "-e", "12"], "parse --grammar --measure")

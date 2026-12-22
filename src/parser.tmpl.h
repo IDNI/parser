@@ -380,6 +380,7 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	auto& f = o.parse_opts;
 	// parse() reads po, and po holds o.parse_opts between parses
 	auto sync = [this] { po = o.parse_opts; };
+	r.merge(repo.bind("first-sets", f.first_sets, sync));
 	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
 		o.parse_opts.build_shaping = build_grammar_shaping
 			? &g.opt().shaping : nullptr;
@@ -790,6 +791,7 @@ void parser<C, T>::possible_sets(size_t from) {
 // decided first, and a group never changes its value after it.
 template <typename C, typename T>
 void parser<C, T>::decide_spans(container_t& t) {
+	bool drop_cycle = false;
 	for (;;) {
 		size_t from = SIZE_MAX;
 		for (const auto& [key, grp] : groups_)
@@ -804,7 +806,10 @@ void parser<C, T>::decide_spans(container_t& t) {
 			if (key.second != from || grp.value != conj_value::unknown)
 				continue;
 			conj_value v = group_value(key.first, from, &grp);
-			if (v == conj_value::unknown) continue;
+			if (v == conj_value::unknown) {
+				if (!drop_cycle) continue;
+				v = conj_value::no;
+			}
 			grp.value = v, changed = true;
 			if (v == conj_value::yes) {
 				for (const item& x : grp.items) t.insert(x);
@@ -816,7 +821,11 @@ void parser<C, T>::decide_spans(container_t& t) {
 			grp.items.clear();
 		}
 		if (accepted) return;
+		drop_cycle = false;
 		if (changed) continue;
+		// The parse is rejected already, and its error report reads each
+		// row, so a cycle of the report run only rejects its groups.
+		if (error_replay_) { drop_cycle = true; continue; }
 		cycle_ = { true, from, pos_, cycle_members(from) };
 		return;
 	}
@@ -978,15 +987,39 @@ bool parser<C, T>::first_can_match(size_t p, size_t c, size_t pos, T ch,
 	bool at_end) const
 {
 	const auto& conj = g[p][c];
-	if (conj.size() == 0) return true;
-	const lit<C, T>& l = conj[0];
-	if (l.is_null()) return true;
-	if (!l.nt()) return !at_end && l.t() == ch;
-	if (!g.is_cc_fn(l.n())) return true;
-	if (g.is_eof_fn(l.n())) return at_end;
-	if (g.is_lookahead_fn(l.n()))
-		return look_holds(l.n(), pos, ch, at_end);
-	return !at_end && !g.char_class_check(l, ch);
+	// A grow hook can change later predictions through its side effects.
+	if (!po.first_sets || (o.on_dynamic_grow && !o.dynamic_grow_nts.empty())) {
+		if (conj.empty()) return true;
+		const lit<C, T>& l = conj[0];
+		if (l.is_null()) return true;
+		if (!l.nt()) return !at_end && l.t() == ch;
+		if (!g.is_cc_fn(l.n())) return true;
+		if (g.is_eof_fn(l.n())) return at_end;
+		if (g.is_lookahead_fn(l.n()))
+			return look_holds(l.n(), pos, ch, at_end);
+		return !at_end && !g.char_class_check(l, ch);
+	}
+	for (const lit<C, T>& l : conj) {
+		if (l.is_null()) continue;
+		if (!l.nt()) return !at_end && l.t() == ch;
+		if (g.is_lookahead_fn(l.n())) {
+			if (!look_holds(l.n(), pos, ch, at_end)) return false;
+			continue;
+		}
+		if (g.is_eof_fn(l.n())) {
+			if (!at_end) return false;
+			continue;
+		}
+		if (g.is_cc_fn(l.n()))
+			return !at_end && !g.char_class_check(l, ch);
+		if (l.n() >= g.first_sets_.size()) return true;
+		const auto& s = g.first_sets_[l.n()];
+		const size_t k = g.first_char_index(ch);
+		if (s.unknown || (!at_end && (k == SIZE_MAX || s.chars[k])))
+			return true;
+		if (!s.can_be_empty) return false;
+	}
+	return true;
 }
 template <typename C, typename T>
 void parser<C, T>::predict(const item& i, container_t& t, T ch,
@@ -1029,13 +1062,7 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch,
 				cache_insert(parl.n(), i.set, i);
 				waiting = true;
 			}
-			// One-character lookahead: a conjunct that starts with a
-			// terminal or a character class the current character
-			// cannot satisfy would only be scanned and dropped at
-			// this same position; skip creating it. A conjunct that
-			// is never predicted never completes, which is exactly
-			// what its scan failure would have produced, for
-			// positive and negated conjuncts alike.
+			// A rejected prefix cannot complete this conjunct.
 			if (!first_can_match(p, c, i.set, ch, at_end)) {
 				MC(count(cnt.predict_lookahead_skips);)
 				continue;
@@ -1332,8 +1359,12 @@ parser<C, T>::result parser<C, T>::_parse() {
 
 	lit<C, T> start_lit;
 	bool too_long = false;
+	// A stream can lack a seek position, so replay keeps its terminals.
+	std::vector<T> replay_chars;
+	const bool cache_replay = po.first_sets && in_->isstream()
+		&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty());
 	auto run_earley = [&]() {
-	size_t n = 0;
+	size_t n = 0, replay_pos = 0;
 	// fromS is only read by GC drain, so GC off skips every write.
 	need_fromS = po.enable_gc;
 	S.clear(), snapshot_.clear(), fromS.clear(),
@@ -1374,8 +1405,13 @@ parser<C, T>::result parser<C, T>::_parse() {
 	DBGP(print(std::cout << "\ninitial t:\n", t);)
 	do {
 		if ((new_pos = (cn != in_->pos()))) cn = in_->pos();
-		ch = in_->tcur(), n = in_->tpos();
-		const bool at_end = in_->teof();
+		n = error_replay_ ? replay_pos : in_->tpos();
+		ch = error_replay_ ? (n < in_->tpos()
+			? (cache_replay ? static_cast<T>(replay_chars[n]) : in_->tat(n))
+			: T{}) : in_->tcur();
+		const bool at_end = error_replay_ ? n == in_->tpos() : in_->teof();
+		if (cache_replay && !error_replay_ && !at_end)
+			replay_chars.push_back(ch);
 		if (n > max_item_pos) { too_long = true; break; }
 		ensure_chart_rows(n + 1);
 		if (debug && debug_at.second > 0) debug =
@@ -1532,9 +1568,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 		}
 		//DBGP(print_S(std::cout << "\n") << "\n";)
 
-	} while (in_->tnext());
+	} while (error_replay_ ? replay_pos++ < in_->tpos() : in_->tnext());
 	};
 
+	// a failed allocation of an earlier replay leaves the flag set
+	error_replay_ = false;
 	{
 		auto _ = report_.open_if(po.measure_scopes, label::parsing);
 		#ifdef TAU_PARSER_MEASURE_COUNTERS
@@ -1585,7 +1623,19 @@ parser<C, T>::result parser<C, T>::_parse() {
 	if (debug) debug = false;
 
 	bool fnd = found(po.start);
-	error err = fnd ? error{} : get_error();
+	error err;
+	if (!fnd && po.first_sets
+		&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty())) {
+		// A failed conjunction can hide a longer partial prefix.
+		const auto saved = po;
+		po.first_sets = po.measure_counters = po.measure_scopes
+			= po.measure_each_pos = false;
+		error_replay_ = true;
+		run_earley();
+		err = get_error();
+		error_replay_ = false;
+		po = saved;
+	} else if (!fnd) err = get_error();
 	// progress past a child is strong evidence, not proof the parent
 	// completes, so a confirmed grow only survives a successful parse;
 	// this runs regardless of dynamic_grow_nts, so a hook added outside
