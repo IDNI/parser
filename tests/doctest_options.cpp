@@ -484,6 +484,35 @@ TEST_CASE("reset_option writes the default into a bound field") {
 	f.repo.unbind("force");
 }
 
+TEST_CASE("reset_option makes an option not given") {
+	fixture f;
+	bool force = true;
+	REQUIRE(f.repo.bind("force", force).has_value());
+	REQUIRE(f.repo.set_text("force", "true").has_value());
+	REQUIRE(f.repo.set_text("count", "5").has_value());
+	REQUIRE(f.repo.given("force"));
+	REQUIRE(f.repo.given("count"));
+	REQUIRE(f.repo.reset_option("force").has_value());
+	REQUIRE(f.repo.reset_option("count").has_value());
+	CHECK_FALSE(f.repo.given("force"));
+	CHECK_FALSE(f.repo.given("count"));
+	f.repo.unbind("force");
+}
+
+TEST_CASE("reset makes the options of one owner not given") {
+	fixture f;
+	bool force = true;
+	REQUIRE(f.repo.bind("force", force).has_value());
+	REQUIRE(f.repo.set_text("force", "true").has_value());
+	REQUIRE(f.repo.set_text("count", "5").has_value());
+	REQUIRE(f.repo.given("force"));
+	REQUIRE(f.repo.given("count"));
+	f.repo.reset("run");
+	CHECK_FALSE(f.repo.given("force"));
+	CHECK_FALSE(f.repo.given("count"));
+	f.repo.unbind("force");
+}
+
 TEST_CASE("reset_option of an unknown name is an error") {
 	fixture f;
 	auto r = f.repo.reset_option("nope");
@@ -851,7 +880,7 @@ TEST_CASE("load_env reads the variables and reports a bad value") {
 	CHECK(f.repo.get<string>("input").empty());
 }
 
-TEST_CASE("load_env names the variable before a codec error") {
+TEST_CASE("load_env gives one error with the reason of a codec error") {
 	fixture f;
 	size_t even = 0;
 	REQUIRE(f.repo.bind("count", even, even_count_codec{}).has_value());
@@ -861,24 +890,27 @@ TEST_CASE("load_env names the variable before a codec error") {
 	f.repo.unbind("count");
 	CHECK(r.has_error());
 	const auto lines = message_lines(r.report());
-	REQUIRE(lines.size() == 2);
+	REQUIRE(lines.size() == 1);
 	CHECK(contains(lines[0], "environment variable"));
 	CHECK(contains(lines[0], "name=OPTTEST_COUNT"));
-	CHECK(contains(lines[1], "name=count"));
+	CHECK(contains(lines[0], "option=count"));
+	CHECK(contains(lines[0], "value=3"));
+	CHECK(contains(lines[0], "reason=The option does not take the value"));
 	CHECK(even == 0u);
 }
 
-TEST_CASE("load_env names the variable before a kind error") {
+TEST_CASE("load_env gives one error for a value of another kind") {
 	fixture f;
 	test_setenv("OPTTEST_COUNT", "x");
 	auto r = f.repo.load_env("OPTTEST_");
 	test_unsetenv("OPTTEST_COUNT");
 	CHECK(r.has_error());
 	const auto lines = message_lines(r.report());
-	REQUIRE(lines.size() == 2);
+	REQUIRE(lines.size() == 1);
 	CHECK(contains(lines[0], "environment variable"));
 	CHECK(contains(lines[0], "name=OPTTEST_COUNT"));
-	CHECK(contains(lines[1], "name=count"));
+	CHECK(contains(lines[0], "option=count"));
+	CHECK(contains(lines[0], "value=x"));
 }
 
 TEST_CASE("load_env reports a bad quoted string with its detail") {
@@ -891,6 +923,83 @@ TEST_CASE("load_env reports a bad quoted string with its detail") {
 	CHECK(contains(msg, "OPTTEST_NAME"));
 	CHECK(contains(msg, "Unknown escape"));
 	CHECK(f.repo.get<string>("name") == "x");
+}
+
+// "bin" reads OWNTEST_BIN, "off" reads no variable, "plain" the prefix form.
+option_set env_name_set() {
+	return option_set{ .options = {
+		{ .name = "bin", .owner = "run", .fallback = string("b"),
+			.help = "the binary", .env_name = "OWNTEST_BIN" },
+		{ .name = "off", .owner = "run", .fallback = string("o"),
+			.help = "no variable", .from_env = false,
+			.env_name = "OWNTEST_OFF" },
+		{ "plain", "run", string("p"), "a plain option" },
+	} };
+}
+
+TEST_CASE("load_env reads the own variable name of an option") {
+	options_repository repo;
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	test_setenv("OWNTEST_BIN", "own");
+	test_setenv("OPTTEST_BIN", "prefixed");
+	test_setenv("OPTTEST_PLAIN", "plain value");
+	auto r = repo.load_env("OPTTEST_");
+	test_unsetenv("OWNTEST_BIN");
+	test_unsetenv("OPTTEST_BIN");
+	test_unsetenv("OPTTEST_PLAIN");
+	REQUIRE(r.has_value());
+	CHECK(repo.get<string>("bin") == "own");
+	CHECK(repo.given("bin"));
+	CHECK(repo.get<string>("plain") == "plain value");
+}
+
+TEST_CASE("load_env ignores the prefix name of an option with an own name") {
+	options_repository repo;
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	test_setenv("OPTTEST_BIN", "prefixed");
+	auto r = repo.load_env("OPTTEST_");
+	test_unsetenv("OPTTEST_BIN");
+	REQUIRE(r.has_value());
+	CHECK(repo.get<string>("bin") == "b");
+	CHECK_FALSE(repo.given("bin"));
+}
+
+TEST_CASE("load_env reads no own variable when from_env is false") {
+	options_repository repo;
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	test_setenv("OWNTEST_OFF", "given");
+	test_setenv("OPTTEST_OFF", "given");
+	auto r = repo.load_env("OPTTEST_");
+	test_unsetenv("OWNTEST_OFF");
+	test_unsetenv("OPTTEST_OFF");
+	REQUIRE(r.has_value());
+	CHECK(repo.get<string>("off") == "o");
+}
+
+TEST_CASE("load_env names the own variable in an error") {
+	options_repository repo;
+	REQUIRE(repo.declare(option_set{ .options = {
+		{ .name = "count", .owner = "run", .fallback = size_t{ 1 },
+			.help = "how many", .env_name = "OWNTEST_COUNT" },
+	} }).has_value());
+	test_setenv("OWNTEST_COUNT", "x");
+	auto r = repo.load_env("OPTTEST_");
+	test_unsetenv("OWNTEST_COUNT");
+	CHECK(r.has_error());
+	const auto lines = message_lines(r.report());
+	REQUIRE(lines.size() == 1);
+	CHECK(contains(lines[0], "name=OWNTEST_COUNT"));
+	CHECK(contains(lines[0], "option=count"));
+}
+
+TEST_CASE("declare refuses the same option with another own variable") {
+	options_repository repo;
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	REQUIRE(repo.declare(env_name_set()).has_value());
+	auto other = repo.declare(option_set{ .options = {
+		{ .name = "bin", .owner = "run", .fallback = string("b"),
+			.help = "the binary", .env_name = "OTHER_BIN" } } });
+	CHECK(other.has_error());
 }
 
 } // TEST_SUITE
@@ -1243,6 +1352,78 @@ TEST_CASE("args_config free_inputs takes a word before the command as an input")
 	CHECK(r.value().inputs == vector<string>{ "no such word" });
 	CHECK_FALSE(f.repo.parse_args(a.argc(), a.argv(), tool_config())
 		.has_value());
+}
+
+} // TEST_SUITE
+
+TEST_SUITE("options after --") {
+
+TEST_CASE("without keep_after_options the words after -- are inputs") {
+	fixture f;
+	argv_of a{ "tool", "run", "-", "--", "5", "-v" };
+	auto r = f.repo.parse_args(a.argc(), a.argv(), tool_config());
+	REQUIRE(r.has_value());
+	CHECK(r.value().inputs == vector<string>{ "-", "5", "-v" });
+	CHECK(r.value().after_options.empty());
+	CHECK_FALSE(f.repo.get<bool>("verbose"));
+}
+
+TEST_CASE("keep_after_options keeps the words after -- apart") {
+	fixture f;
+	args_config cfg = tool_config();
+	cfg.keep_after_options = true;
+	argv_of a{ "tool", "run", "-", "--", "5", "-v" };
+	auto r = f.repo.parse_args(a.argc(), a.argv(), cfg);
+	REQUIRE(r.has_value());
+	CHECK(r.value().command == "run");
+	CHECK(r.value().inputs == vector<string>{ "-" });
+	CHECK(r.value().after_options == vector<string>{ "5", "-v" });
+	CHECK_FALSE(f.repo.get<bool>("verbose"));
+}
+
+TEST_CASE("keep_after_options with no word after --") {
+	fixture f;
+	args_config cfg = tool_config();
+	cfg.keep_after_options = true;
+	argv_of a{ "tool", "run", "-", "--" };
+	auto r = f.repo.parse_args(a.argc(), a.argv(), cfg);
+	REQUIRE(r.has_value());
+	CHECK(r.value().inputs == vector<string>{ "-" });
+	CHECK(r.value().after_options.empty());
+}
+
+TEST_CASE("keep_after_options takes a second -- as a word") {
+	fixture f;
+	args_config cfg = tool_config();
+	cfg.keep_after_options = true;
+	argv_of a{ "tool", "run", "--", "a", "--", "b" };
+	auto r = f.repo.parse_args(a.argc(), a.argv(), cfg);
+	REQUIRE(r.has_value());
+	CHECK(r.value().inputs.empty());
+	CHECK(r.value().after_options == vector<string>{ "a", "--", "b" });
+}
+
+TEST_CASE("the words after -- choose the default command with inputs") {
+	for (bool keep : { false, true }) {
+		CAPTURE(keep);
+		fixture f;
+		args_config cfg = tool_config();
+		cfg.default_command = "run";
+		cfg.default_command_when_inputs = "show";
+		cfg.keep_after_options = keep;
+		argv_of a{ "tool", "--", "x" };
+		auto r = f.repo.parse_args(a.argc(), a.argv(), cfg);
+		REQUIRE(r.has_value());
+		CHECK(r.value().command == "show");
+		CHECK_FALSE(r.value().command_given);
+		if (keep) {
+			CHECK(r.value().inputs.empty());
+			CHECK(r.value().after_options == vector<string>{ "x" });
+		} else {
+			CHECK(r.value().inputs == vector<string>{ "x" });
+			CHECK(r.value().after_options.empty());
+		}
+	}
 }
 
 } // TEST_SUITE

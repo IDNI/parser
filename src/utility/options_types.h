@@ -42,6 +42,9 @@ struct option_spec {
 	bool from_env = true;
 	/// The text as given: no quotes and no trim.
 	bool raw = false;
+	/// The environment variable that load_env() reads in place of the
+	/// prefix and the name. An empty name keeps the prefix form.
+	std::string env_name = {};
 	bool operator==(const option_spec&) const = default;
 };
 
@@ -84,6 +87,11 @@ std::optional<std::string> option_unquote(std::string_view quoted,
 /// entry. A bare entry is trimmed and dropped when it is empty.
 std::optional<option_list> option_list_entries(std::string_view s,
 	diagnostics::report& rep);
+
+/// The value of @p text, as parse_value() reads it, or nullopt for a bad
+/// text. @p rep gets only the detail of a bad TGF string.
+std::optional<option_value> read_value(option_kind kind,
+	std::string_view text, diagnostics::report& rep);
 
 /// The value of @p text without the spaces around it. A text or a list
 /// entry may be a TGF string in double quotes. @p name labels an error.

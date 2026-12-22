@@ -65,6 +65,7 @@ struct option_spec {
 	std::vector<option_surface> surfaces = {};
 	bool from_env = true;
 	bool raw = false;
+	std::string env_name = {};
 };
 ```
 
@@ -77,6 +78,7 @@ One option. The fields are:
 - `surfaces` - where the option shows on the command line. An option with no surface is not on the command line.
 - `from_env` - `load_env()` reads the option only when this is true.
 - `raw` - a text option keeps the text as given: no quotes and no trim.
+- `env_name` - the environment variable of the option. `load_env()` reads this name in place of the prefix and the name. An empty name keeps the prefix form.
 
 
 ## option_surface
@@ -270,10 +272,12 @@ The declared option `name`, or null when no option has the name. The spec stays 
 Writes each option from its environment variable. The variable is the prefix as given plus the name in upper case, with `-` as `_`. A caller passes a prefix such as `TGF_`, so the option `max-line` reads `TGF_MAX_LINE`.
 
 - An option with `from_env` false is not read.
+- An option with an `env_name` reads only that variable. The prefix does not apply to it.
 - An option with no variable keeps its value.
-- A bad value is an error. The error names the variable first, then the detail. The other variables are still read.
+- A bad value is one error. The error names the variable, the option and the value. The other variables are still read.
+- A bad TGF string adds the escape error after it. A codec error becomes its `reason`, with the code of the codec error.
 
-Errors: `option_env_bad_value`, followed by `option_bad_value` or the error of the codec.
+Errors: `option_env_bad_value`.
 
 
 ### diagnostics::result\<parsed_args\> parse_args(int argc, char\*\* argv, const args_config& cfg = {});
@@ -293,6 +297,7 @@ The command line has this form:
 - A list given again appends. Every other kind keeps the last value.
 - The options before the command use the surface `cfg.global_surface`. The options after the command use the surface of the command.
 - An input is `-`, a file that exists, or a URL. A URL is `<scheme>://<rest>`, or `<host>:<port>` with a numeric port.
+- The first `--` ends the options. Each later word is taken as it is, also a second `--`. These words are inputs, or `after_options` when `cfg.keep_after_options` is true.
 - With no command, the command is `cfg.default_command`, or `cfg.default_command_when_inputs` when argv names inputs.
 - An unknown option before the command goes to the default command. With no default command, it is an error.
 
@@ -313,6 +318,8 @@ struct args_config {
 	std::string default_command;
 	std::string default_command_when_inputs;
 	std::string global_surface;
+	bool free_inputs = false;
+	bool keep_after_options = false;
 };
 ```
 
@@ -322,8 +329,10 @@ The program data that `parse_args()` and `help()` need.
 - `help_header` - the first word of the help. When it is empty, the help uses `name`.
 - `description` - the line under the header of the program help.
 - `default_command` - the command when argv names no command.
-- `default_command_when_inputs` - the command when argv names inputs: files or URLs.
+- `default_command_when_inputs` - the command when argv names inputs: files or URLs. The words after the first `--` count as inputs here.
 - `global_surface` - the surface of the options given before the command.
+- `free_inputs` - true takes each positional argument before the command as it is, also one that names no file and looks like no URL.
+- `keep_after_options` - true keeps the words after the first `--` out of `inputs` and puts them into `after_options`.
 
 
 ### parsed_args
@@ -333,6 +342,7 @@ struct parsed_args {
 	std::string command;
 	bool command_given = false;
 	std::vector<std::string> inputs;
+	std::vector<std::string> after_options;
 	std::vector<std::pair<std::string, option_value>> values;
 };
 ```
@@ -341,7 +351,8 @@ What one command line gave that is no option, and the options it gave.
 
 - `command` - the command, given or default. Empty when no command applies.
 - `command_given` - true when argv named the command.
-- `inputs` - the positional arguments: `-`, the files and the URLs.
+- `inputs` - the positional arguments: `-`, the files and the URLs, and the words that `free_inputs` takes. The words after the first `--` follow, unless `keep_after_options` is true.
+- `after_options` - the words after the first `--`, when `keep_after_options` is true. Otherwise it is empty.
 - `values` - the options argv gave, with their values. There is one entry per option, at the place of its first use, with its final value. A program writes them again after it loads a grammar, so a directive of the grammar does not undo a value of the user.
 
 
@@ -473,11 +484,11 @@ Each error is a message of `parser_strings::messages` in `src/parser_strings.h`.
 | `option_value_kind` | The value has another kind than the option | `type_error` | `set()` of an `option_value` |
 | `option_not_found` | Unknown option | `not_found` | `add_surface()`, `set()`, `set_text()`, `get_text()`, `reset_option()` |
 | `option_not_found` | Unknown option | `invalid_argument` | `parse_args()`: an option that the surface does not have |
-| `option_bad_value` | The option does not take the value | `invalid_argument` | `set_text()`, `load_env()`, `parse_args()`: a text that does not read as the kind. A bad TGF string adds the escape error |
-| `option_env_bad_value` | The option does not take the value of the environment variable | `invalid_argument` | `load_env()`: names the variable, before the detail of the bad value or the codec error |
+| `option_bad_value` | The option does not take the value | `invalid_argument` | `set_text()`, `parse_args()`: a text that does not read as the kind. A bad TGF string adds the escape error |
+| `option_env_bad_value` | The option does not take the value of the environment variable | `invalid_argument`, or the code of the codec error | `load_env()`: `label::name` names the variable, `label::option` the option and `label::value` the value. A codec error gives its message in `label::reason`. A bad TGF string adds the escape error |
 | `option_missing_argument` | Missing argument for option | `invalid_argument` | `parse_args()`: an option with no value after it, or a short letter that needs a value inside a group |
 | `option_unknown_command` | Unknown command | `invalid_argument` | `parse_args()`: a default command that is not declared |
 | `option_second_command` | Only one command is allowed | `invalid_argument` | `parse_args()`: a second command after the first |
 | `option_no_such_input` | Invalid command, or no such file or URL | `invalid_argument` | `parse_args()`: a word that is no command, no file and no URL |
 
-A codec gives its own errors. `parse_args()` and `load_env()` keep them in the report.
+A codec gives its own errors. `parse_args()` keeps them in the report. `load_env()` puts the message of the first one into its own error.

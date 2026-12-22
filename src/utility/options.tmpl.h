@@ -137,17 +137,28 @@ inline bool same_spec_without_surfaces(const option_spec& a,
 {
 	return a.name == b.name && a.owner == b.owner
 		&& a.fallback == b.fallback && a.help == b.help
-		&& a.from_env == b.from_env && a.raw == b.raw;
+		&& a.from_env == b.from_env && a.raw == b.raw
+		&& a.env_name == b.env_name;
 }
 
 // A raw text keeps its bytes: no quotes, no escapes, no trim.
+inline bool reads_raw(const option_spec& o) {
+	return o.raw && kind_of(o) == option_kind::text;
+}
+
 inline diagnostics::result<option_value> parse_value(const option_spec& o,
 	std::string_view text)
 {
-	if (!o.raw || kind_of(o) != option_kind::text)
-		return parse_value(kind_of(o), text, o.name);
+	if (!reads_raw(o)) return parse_value(kind_of(o), text, o.name);
 	diagnostics::result<option_value> r;
 	return r.with_value(option_value(std::string(text)));
+}
+
+inline std::optional<option_value> read_value(const option_spec& o,
+	std::string_view text, diagnostics::report& rep)
+{
+	if (!reads_raw(o)) return read_value(kind_of(o), text, rep);
+	return option_value(std::string(text));
 }
 
 /// Report in @p r when @p sf does not fit the option @p o of @p cat: a
@@ -442,6 +453,7 @@ inline void options_repository::unbind(std::string_view name) {
 }
 
 inline void options_repository::reset_at(std::size_t i) {
+	given_[i] = false;
 	if (!bindings_[i]) {
 		DBG(assert_owner_thread();)
 		values_[i].reset();
@@ -527,26 +539,31 @@ inline diagnostics::result<void> options_repository::load_env(
 	for (std::size_t i = 0; i < cat_->specs.size(); ++i) {
 		const option_spec& o = cat_->specs[i];
 		if (!o.from_env) continue;
-		const std::string var = detail::option_env_name(prefix, o.name);
+		const std::string var = o.env_name.empty()
+			? detail::option_env_name(prefix, o.name) : o.env_name;
 		auto text = r.merge_take(env_value(var));
 		if (!text || !*text) continue;
-		auto v = detail::parse_value(o, **text);
-		if (!v.has_value()) {
-			r.error(diagnostics::code::invalid_argument,
-				ps::messages::option_env_bad_value,
-				{ { ps::label::name, var },
-				  { ps::label::value, **text } });
-			r.merge(std::move(v));
-			continue;
-		}
-		// a codec error names only the option, so the variable goes first
-		auto stored = store_given(i, std::move(v.value()));
-		if (stored.has_error())
-			r.error(diagnostics::code::invalid_argument,
-				ps::messages::option_env_bad_value,
-				{ { ps::label::name, var },
-				  { ps::label::value, **text } });
-		r.merge(std::move(stored));
+		diagnostics::report details;
+		auto v = detail::read_value(o, **text, details);
+		if (!v) r.error(diagnostics::code::invalid_argument,
+			ps::messages::option_env_bad_value,
+			{ { ps::label::name, var }, { ps::label::option, o.name },
+			  { ps::label::value, **text } });
+		r.append(std::move(details));
+		auto stored = v ? store_given(i, std::move(*v))
+			: diagnostics::result<void>{};
+		if (stored.has_error()) {
+			// a codec error names only the option, so its message moves
+			// into the one error that names the variable
+			const auto& rep = stored.report();
+			const diagnostics::code c = rep.first_error_code();
+			const std::string_view why = rep.first_error_message();
+			r.error(c, ps::messages::option_env_bad_value,
+				{ { ps::label::name, var }, { ps::label::option, o.name },
+				  { ps::label::value, **text },
+				  { ps::label::reason, why.empty()
+					? std::string_view(diagnostics::code_name(c)) : why } });
+		} else r.merge(std::move(stored));
 	}
 	return r;
 }
@@ -562,7 +579,7 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 	const detail::options_catalog& cat = *cat_;
 	std::vector<std::string> args;
 	for (int i = 0; i < argc; ++i) args.emplace_back(argv[i]);
-	// the first "--" ends the options: each later word is an input as it is
+	// the first "--" ends the options: each later word is taken as it is
 	std::vector<std::string> after_options;
 	if (auto dd = std::find(args.begin() + (args.empty() ? 0 : 1),
 		args.end(), "--"); dd != args.end())
@@ -761,7 +778,8 @@ inline diagnostics::result<parsed_args> options_repository::parse_args(
 		}
 		out.command = cmd;
 	}
-	out.inputs.insert(out.inputs.end(),
+	if (cfg.keep_after_options) out.after_options = std::move(after_options);
+	else out.inputs.insert(out.inputs.end(),
 		std::make_move_iterator(after_options.begin()),
 		std::make_move_iterator(after_options.end()));
 	// a field takes no value until every value of argv fits its field
