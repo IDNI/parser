@@ -21,7 +21,7 @@ inline const std::vector<std::string>& symbol_names() {
 	"object", "nonfinite", "__E_number_3", "integral", "fractional", "__E_number_4", "exponent", "__E_number_5", "zero", "nonzerodigit", 
 	"nzintegral", "ascii_digit", "__E_nzintegral_6", "__E_fractional_7", "__E_exponent_8", "__E_exponent_9", "__E_exponent_10", "str", "__E_q_str_11", "unescaped", 
 	"escaped", "__E_q_str_12", "__E_unescaped_13", "esc", "__E_escaped_14", "uni_cp", "ascii_xdigit", "__E_arr_15", "values", "__E_values_16", 
-	"__E_values_17", "__E_object_18", "object_pair", "__E___E_object_18_19", "__E___E_object_18_20", "__N_0", "__N_1", "__N_2", 
+	"__E_values_17", "__E_object_18", "object_pair", "__E___E_object_18_19", "__E___E_object_18_20", "__N_0", "__N_1", "__N_2", "__AMB__", 
 };
 	return v;
 }
@@ -334,6 +334,14 @@ inline ::idni::grammar<char_type, terminal_type>& grammar() {
 	return v;
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_grammar()
+{
+	return std::make_shared<::idni::grammar<char_type,
+		terminal_type>>(nts(), productions(), start_symbol(),
+		char_classes(), grammar_options());
+}
+
 } // namespace json_parser_data
 
 struct json_parser_nonterminals {
@@ -343,7 +351,7 @@ struct json_parser_nonterminals {
 		object, nonfinite, __E_number_3, integral, fractional, __E_number_4, exponent, __E_number_5, zero, nonzerodigit, 
 		nzintegral, ascii_digit, __E_nzintegral_6, __E_fractional_7, __E_exponent_8, __E_exponent_9, __E_exponent_10, str, __E_q_str_11, unescaped, 
 		escaped, __E_q_str_12, __E_unescaped_13, esc, __E_escaped_14, uni_cp, ascii_xdigit, __E_arr_15, values, __E_values_16, 
-		__E_values_17, __E_object_18, object_pair, __E___E_object_18_19, __E___E_object_18_20, __N_0, __N_1, __N_2, 
+		__E_values_17, __E_object_18, object_pair, __E___E_object_18_19, __E___E_object_18_20, __N_0, __N_1, __N_2, __AMB__, 
 	};
 };
 
@@ -357,15 +365,20 @@ struct json_parser : public idni::parser<char, char32_t>, public json_parser_non
 		static json_parser inst;
 		return inst;
 	}
-	// not safe for a grammar with dynamic grow: all objects share the grammar
+	// each thread owns its grammar, because a parse writes into it
 	static json_parser& thread_instance() {
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
-		thread_local json_parser inst;
+		thread_local json_parser inst(
+			json_parser_data::make_grammar());
 		return inst;
 	}
 	json_parser() : idni::parser<char_type, terminal_type>(
 		json_parser_data::grammar(),
+		json_parser_data::make_parser_options()) {}
+	explicit json_parser(std::shared_ptr<
+		::idni::grammar<char_type, terminal_type>> g)
+		: idni::parser<char_type, terminal_type>(std::move(g),
 		json_parser_data::make_parser_options()) {}
 	size_t id(const std::basic_string<char_type>& name) {
 		return json_parser_data::nts().get(name);

@@ -364,6 +364,30 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 	}
 }
 
+TEST_CASE("each failed allocation of a JSON syntax error gives out_of_memory") {
+	using format::json::tree;
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		bool escaped = false;
+		code first = code::unknown;
+		std::size_t calls = 0;
+		try {
+			allocation_scope allocations(nth);
+			auto r = tree::get(R"({"key":[42,tru]})");
+			calls = new_calls;
+			first = r.report().first_error_code();
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			CHECK(first == code::parse_error);
+			break;
+		}
+		REQUIRE(first == code::out_of_memory);
+	}
+}
+
 TEST_CASE("the destructor of a closed map survives operator new failure") {
 	case_line("the destructor of a closed map survives operator new failure");
 	fail_on_new = true;

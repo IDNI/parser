@@ -24,7 +24,7 @@ inline const std::vector<std::string>& symbol_names() {
 	"m_unit", "__E_matcher_21", "m_space", "__E___E_matcher_21_22", "__E_matcher_23", "char_lit", "m_char", "__E_m_char_24", "__E_name_25", "__E_name_26", 
 	"__E_name_27", "char_lit_char", "unescaped_c", "escaped_c", "__E_unescaped_c_28", "__E_unescaped_c_29", "__E_escaped_c_30", "escape_char", "quoted_string_char", "__E_quoted_string_31", 
 	"unescaped_s", "escaped_s", "__E_unescaped_s_32", "__E_unescaped_s_33", "__E_escaped_s_34", "esc_hex", "esc_u4", "esc_U8", "__E_esc_hex_35", "__E___36", 
-	"__E____37", "comment", "__E_comment_38", "__E_comment_39", "__E_comment_40", "__N_0", "__N_1", "__N_2", 
+	"__E____37", "comment", "__E_comment_38", "__E_comment_39", "__E_comment_40", "__N_0", "__N_1", "__N_2", "__AMB__", 
 };
 	return v;
 }
@@ -422,6 +422,14 @@ inline ::idni::grammar<char_type, terminal_type>& grammar() {
 	return v;
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_grammar()
+{
+	return std::make_shared<::idni::grammar<char_type,
+		terminal_type>>(nts(), productions(), start_symbol(),
+		char_classes(), grammar_options());
+}
+
 } // namespace tgf_test_parser_data
 
 struct tgf_test_parser_nonterminals {
@@ -434,7 +442,7 @@ struct tgf_test_parser_nonterminals {
 		m_unit, __E_matcher_21, m_space, __E___E_matcher_21_22, __E_matcher_23, char_lit, m_char, __E_m_char_24, __E_name_25, __E_name_26, 
 		__E_name_27, char_lit_char, unescaped_c, escaped_c, __E_unescaped_c_28, __E_unescaped_c_29, __E_escaped_c_30, escape_char, quoted_string_char, __E_quoted_string_31, 
 		unescaped_s, escaped_s, __E_unescaped_s_32, __E_unescaped_s_33, __E_escaped_s_34, esc_hex, esc_u4, esc_U8, __E_esc_hex_35, __E___36, 
-		__E____37, comment, __E_comment_38, __E_comment_39, __E_comment_40, __N_0, __N_1, __N_2, 
+		__E____37, comment, __E_comment_38, __E_comment_39, __E_comment_40, __N_0, __N_1, __N_2, __AMB__, 
 	};
 };
 
@@ -448,15 +456,20 @@ struct tgf_test_parser : public idni::parser<char, char32_t>, public tgf_test_pa
 		static tgf_test_parser inst;
 		return inst;
 	}
-	// not safe for a grammar with dynamic grow: all objects share the grammar
+	// each thread owns its grammar, because a parse writes into it
 	static tgf_test_parser& thread_instance() {
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
-		thread_local tgf_test_parser inst;
+		thread_local tgf_test_parser inst(
+			tgf_test_parser_data::make_grammar());
 		return inst;
 	}
 	tgf_test_parser() : idni::parser<char_type, terminal_type>(
 		tgf_test_parser_data::grammar(),
+		tgf_test_parser_data::make_parser_options()) {}
+	explicit tgf_test_parser(std::shared_ptr<
+		::idni::grammar<char_type, terminal_type>> g)
+		: idni::parser<char_type, terminal_type>(std::move(g),
 		tgf_test_parser_data::make_parser_options()) {}
 	size_t id(const std::basic_string<char_type>& name) {
 		return tgf_test_parser_data::nts().get(name);

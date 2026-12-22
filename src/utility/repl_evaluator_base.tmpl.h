@@ -118,7 +118,8 @@ eval_result repl_evaluator_base<repl_parser_t, statement_nt, options_t>::run_sta
 	const std::function<cmd_result(const trv&)>& step)
 {
 	eval_result er;
-	auto res = repl_parser_t::instance().parse(src.c_str(), src.size());
+	// Each thread parses into its own parser, so two threads can eval at once.
+	auto res = repl_parser_t::thread_instance().parse(src.c_str(), src.size());
 	if (!res.found) {
 		if (opt.continue_on_eof && res.parse_error.at_eof()) {
 			er.status = cmd_status::incomplete;
