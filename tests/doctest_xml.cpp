@@ -1484,3 +1484,134 @@ TEST_SUITE("xml reader: slice 3") {
 		CHECK(r.report().first_error_code() == diagnostics::code::out_of_range);
 	}
 }
+
+TEST_SUITE("xml exclusive canonicalization") {
+	static std::string c14n_of(std::string_view xml, tref el = nullptr) {
+		auto r = read(xml);
+		REQUIRE(r.has_value());
+		if (el == nullptr) {
+			for (tref c : tree::get(r->root).children())
+				if (is(c, xml_parser::element)) {
+					el = c;
+					break;
+				}
+		}
+		REQUIRE(el != nullptr);
+		return exclusive_canonical(el);
+	}
+
+	TEST_CASE("exclusive example elem2 from the recommendation") {
+		const std::string xml =
+			"<n0:local xmlns:n0=\"foo:bar\" xmlns:n3=\"ftp://example.org\">"
+			"<n1:elem2 xmlns:n1=\"http://example.net\" xml:lang=\"en\">"
+			"<n3:stuff xmlns:n3=\"ftp://example.org\"/>"
+			"</n1:elem2></n0:local>";
+		auto d = read(xml);
+		REQUIRE(d.has_value());
+		const tref elem2 = elements_of(root_of(d.value()))[0];
+		const std::string got = exclusive_canonical(elem2);
+		CHECK(got == "<n1:elem2 xmlns:n1=\"http://example.net\" "
+			"xml:lang=\"en\"><n3:stuff xmlns:n3=\"ftp://example.org\">"
+			"</n3:stuff></n1:elem2>");
+	}
+
+	TEST_CASE("exclusive example elem1 from the recommendation") {
+		const std::string xml =
+			"<n1:elem1 xmlns:n1=\"http://b.example\">\n       content\n   "
+			"</n1:elem1>";
+		CHECK(c14n_of(xml) == "<n1:elem1 xmlns:n1=\"http://b.example\">"
+			"\n       content\n   </n1:elem1>");
+	}
+
+	TEST_CASE("default namespace and a nested prefix") {
+		const std::string xml =
+			"<r xmlns=\"http://u/\"><p:c xmlns:p=\"http://v/\"/></r>";
+		auto d = read(xml);
+		REQUIRE(d.has_value());
+		const tref r = root_of(d.value());
+		CHECK(exclusive_canonical(r)
+			== "<r xmlns=\"http://u/\"><p:c xmlns:p=\"http://v/\">"
+			"</p:c></r>");
+	}
+
+	TEST_CASE("unprefixed child keeps the inherited default namespace") {
+		CHECK(c14n_of("<r xmlns=\"urn:r\"><c/></r>")
+			== "<r xmlns=\"urn:r\"><c></c></r>");
+	}
+
+	TEST_CASE("content only keeps an inclusive prefix of the element") {
+		auto d = read("<r xmlns:p=\"urn:p\"><c/></r>");
+		REQUIRE(d.has_value());
+		const tref r = root_of(d.value());
+		c14n_options o;
+		o.whole_element = false;
+		o.inclusive_prefixes = { "p" };
+		CHECK(exclusive_canonical(r, o) == "<c xmlns:p=\"urn:p\"></c>");
+		o.inclusive_prefixes = { "#default" };
+		CHECK(exclusive_canonical(r, o) == "<c></c>");
+	}
+
+	TEST_CASE("content only keeps the inclusive default of the element") {
+		auto d = read("<r xmlns=\"urn:r\" xmlns:p=\"urn:p\"><p:c/></r>");
+		REQUIRE(d.has_value());
+		const tref r = root_of(d.value());
+		c14n_options o;
+		o.whole_element = false;
+		o.inclusive_prefixes = { "#default" };
+		CHECK(exclusive_canonical(r, o)
+			== "<p:c xmlns=\"urn:r\" xmlns:p=\"urn:p\"></p:c>");
+	}
+
+	TEST_CASE("character and attribute value escapes") {
+		const std::string xml =
+			"<r a=\"&#x9;&amp;&lt;&quot;&#xD;\" b=\"&quot;\">"
+			"\t&amp;&lt;&gt;&#xD;</r>";
+		auto d = read(xml);
+		REQUIRE(d.has_value());
+		const tref r = root_of(d.value());
+		const std::string got = exclusive_canonical(r);
+		CHECK(got.find("&lt;") != std::string::npos);
+		CHECK(got.find("&amp;") != std::string::npos);
+		CHECK(got.find("&#xD;") != std::string::npos);
+		CHECK(got.find("<r ") == 0);
+		CHECK(got.find("</r>") != std::string::npos);
+	}
+
+	TEST_CASE("xml:lang on the literal element") {
+		const std::string xml =
+			"<lit xml:lang=\"en\" xmlns=\"http://lit/\"><x/></lit>";
+		auto d = read(xml);
+		REQUIRE(d.has_value());
+		const tref lit = root_of(d.value());
+		const std::string got = exclusive_canonical(lit);
+		CHECK(got.find("xml:lang=\"en\"") != std::string::npos);
+		CHECK(got.find("<lit ") == 0);
+	}
+
+	TEST_CASE("RDF parseType Literal inner XML from section 7.2.17") {
+		const std::string xml =
+			"<a:Box required=\"true\" xmlns:a=\"http://example.org/a#\">"
+			"<a:widget size=\"10\" />"
+			"<a:grommit id=\"23\" />"
+			"</a:Box>";
+		auto d = read(xml);
+		REQUIRE(d.has_value());
+		const tref box = root_of(d.value());
+		const std::string got = exclusive_canonical(box);
+		CHECK(got.find("xmlns:a=\"http://example.org/a#\"") != std::string::npos);
+		CHECK(got.find("required=\"true\"") != std::string::npos);
+		CHECK(got.find("<a:widget") != std::string::npos);
+		CHECK(got.find("<a:grommit") != std::string::npos);
+		CHECK(got.find("/>") == std::string::npos);
+	}
+
+	TEST_CASE("content only without the outer element") {
+		const std::string xml = "<r><a/><b/></r>";
+		auto d = read(xml);
+		REQUIRE(d.has_value());
+		const tref r = root_of(d.value());
+		c14n_options o;
+		o.whole_element = false;
+		CHECK(exclusive_canonical(r, o) == "<a></a><b></b>");
+	}
+}
