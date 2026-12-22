@@ -90,13 +90,9 @@ result<size_t> size(const path& p);
  */
 result<bool> unlink(const path& p);
 
-/**
- * @brief Writes content to a file, creating or overwriting it.
- * @param p the path to the file.
- * @param content the bytes to write.
- * @return on success, true. On failure, an error with code::io_error
- * and the failing path in label::path.
- */
+/// Writes @p content to a file, creating or overwriting it. A failure is
+/// code::io_error with label::path. An open error also gives the system
+/// error number in label::error_number.
 result<bool> write(const path& p, std::string_view content);
 
 /**
@@ -118,6 +114,21 @@ result<bool> write(const path& p, std::string_view content);
  * and the failing path in label::path.
  */
 result<bool> replace(const path& p, std::string_view content);
+
+/// Replaces a file below a trusted folder, with no link in @p relative.
+/// docs/filesystem.md gives the refusals: code::invalid_argument,
+/// code::link_refused and code::io_error.
+result<bool> replace_below(const path& start, const path& relative,
+	std::string_view content);
+
+/// Reads a regular file below a trusted folder, with no link in
+/// @p relative. The refusals are those of replace_below().
+result<std::string> read_below(const path& start, const path& relative);
+
+/// Creates private folders below a trusted folder, with no link in
+/// @p relative. The refusals are those of replace_below(), and
+/// docs/filesystem.md gives the modes.
+result<bool> create_private_dirs_below(const path& start, const path& relative);
 
 /**
  * @brief Creates every missing folder of a path.
@@ -152,20 +163,14 @@ class file_ostream;
  */
 result<file_ostream> open_private_append(const path& p);
 
-/**
- * @brief Reads a whole file.
- * @param p the path to the file.
- * @return on success, the bytes of the file. On failure, an error with
- * code::io_error and the failing path in label::path.
- */
+/// The bytes of a whole file. A failure is code::io_error with label::path.
+/// An open error, and a read error when the system sets one, also gives
+/// the system error number in label::error_number.
 result<std::string> read(const path& p);
 
-/**
- * @brief Opens a C stream on a file.
- * @param p the path to the file.
- * @param mode the fopen mode, for example "rb" or "wb".
- * @return the stream, or null when the file does not open.
- */
+/// Opens a C stream with the fopen mode @p mode, for example "rb" or "wb".
+/// The stream is null when the file does not open. On null, errno holds
+/// the system error number.
 FILE* open_stream(const path& p, const char* mode);
 
 /**
@@ -282,6 +287,40 @@ private:
 	std::unique_ptr<file_outbuf> buf_;
 };
 
+/// An exclusive lock on a file, so only one writer uses a resource. It binds
+/// to the open file, not to the process, and the file stays after the
+/// release. docs/filesystem.md gives the rules and the limits.
+class file_lock {
+public:
+	file_lock() = default;
+	~file_lock();
+	file_lock(const file_lock&) = delete;
+	file_lock& operator=(const file_lock&) = delete;
+	file_lock(file_lock&& o) noexcept;
+	file_lock& operator=(file_lock&& o) noexcept;
+
+	/// Opens or creates @p p and takes an exclusive lock with no wait. A
+	/// lock that another open file holds is code::locked.
+	/// docs/filesystem.md gives the other errors.
+	static result<file_lock> try_lock(const path& p);
+
+	/// Releases the lock now when no other descriptor has the same open file,
+	/// also when the close fails. A lock that holds nothing does nothing. A
+	/// failure is code::io_error with label::path and label::error_number.
+	result<void> unlock();
+
+	/// True while the object holds the lock.
+	bool locked() const;
+
+private:
+	file_lock(file_handle f, path p);
+	// Zero or the system error, with no allocation, so the destructor and
+	// the move can call it.
+	int release() noexcept;
+	file_handle f_ = invalid_file_handle;
+	path p_;
+};
+
 /**
  * @brief The access mode for a mapped file.
  * The enumerators sit directly in idni::fs, not behind mmap_mode::,
@@ -305,6 +344,7 @@ struct mapping {
 	size_t size = 0;        ///< The mapped size, in bytes.
 #ifdef _WIN32
 	HANDLE mh = nullptr;    ///< The mapping object CreateFileMappingW returns.
+	bool read_only = false; ///< map made it with MMAP_READ.
 #endif
 };
 
