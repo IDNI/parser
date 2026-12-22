@@ -267,7 +267,8 @@ bool node_to_inline(const typename parser<C, T>::pnode& n,
 	auto matches_inline_prefix = [&name]() {
 		static const std::vector<std::string> prefixes = {
 			"__E_", // ebnf prefix
-			"__B_"  // binarization prefix
+			"__B_", // binarization prefix
+			"__L_"  // lookahead prefix: a node with no children
 		};
 		for (auto& prefix : prefixes)
 			if (name.find(prefix) != std::string::npos) return true;

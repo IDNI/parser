@@ -106,7 +106,7 @@ inline bool token_classifier::produces_digit_class(
 	for (const auto& pr : prods) {
 		if (!pr.first.nt() || pr.first.n() != nt_id) continue;
 		for (const auto& c : pr.second) {
-			if (c.neg) continue;
+			if (c.neg || c.la != lookahead::none) continue;
 			for (const auto& l : c) {
 				if (!l.nt()) continue;
 				if (digit_class_nts_.count(l.n())) return true;
@@ -136,7 +136,8 @@ inline char token_classifier::boundary_quote(
 	bool any = false;
 	for (const auto& pr : prods) {
 		if (!pr.first.nt() || pr.first.n() != l.n()) continue;
-		if (pr.second.size() != 1 || pr.second[0].neg) return 0;
+		if (pr.second.size() != 1 || pr.second[0].neg
+			|| pr.second[0].la != lookahead::none) return 0;
 		const auto& seq = pr.second[0];
 		if (seq.size() != 1) return 0;
 		const auto& t = seq[0];
@@ -171,7 +172,8 @@ inline uint32_t token_classifier::classify_by_content(
 		const auto& body = pr.second;   // vector<lits>, one per conjunct
 
 		// literal / quote detection on a single positive conjunct
-		if (body.size() == 1 && !body[0].neg) {
+		if (body.size() == 1 && !body[0].neg
+			&& body[0].la == lookahead::none) {
 			const auto& seq = body[0];
 			// A quote-delimited body's boundaries may be terminals or quote-only nts.
 			if (seq.size() >= 2) {
