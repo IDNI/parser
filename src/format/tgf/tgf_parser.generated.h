@@ -592,6 +592,20 @@ inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
 		char_classes(), grammar_options());
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_thread_grammar()
+{
+	static const std::shared_ptr<const ::idni::grammar<char_type,
+		terminal_type>> prototype = [] {
+		auto g = make_grammar();
+		if (g->opt().regular_scan) (void)g->regular();
+		return g;
+	}();
+	auto g = make_grammar();
+	g->adopt_regular(*prototype);
+	return g;
+}
+
 } // namespace tgf_parser_data
 
 struct tgf_parser_nonterminals {
@@ -628,7 +642,7 @@ struct tgf_parser : public idni::parser<char, char32_t>, public tgf_parser_nonte
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
 		thread_local tgf_parser inst(
-			tgf_parser_data::make_grammar());
+			tgf_parser_data::make_thread_grammar());
 		return inst;
 	}
 	tgf_parser() : idni::parser<char_type, terminal_type>(

@@ -805,6 +805,20 @@ inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
 		char_classes(), grammar_options());
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_thread_grammar()
+{
+	static const std::shared_ptr<const ::idni::grammar<char_type,
+		terminal_type>> prototype = [] {
+		auto g = make_grammar();
+		if (g->opt().regular_scan) (void)g->regular();
+		return g;
+	}();
+	auto g = make_grammar();
+	g->adopt_regular(*prototype);
+	return g;
+}
+
 } // namespace xml_parser_data
 
 struct xml_parser_nonterminals {
@@ -846,7 +860,7 @@ struct xml_parser : public idni::parser<char, char32_t>, public xml_parser_nonte
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
 		thread_local xml_parser inst(
-			xml_parser_data::make_grammar());
+			xml_parser_data::make_thread_grammar());
 		return inst;
 	}
 	xml_parser() : idni::parser<char_type, terminal_type>(

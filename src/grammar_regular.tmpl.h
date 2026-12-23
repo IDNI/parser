@@ -24,6 +24,12 @@ regular_info<T>& grammar<C, T>::regular() const {
 }
 
 template <typename C, typename T>
+void grammar<C, T>::adopt_regular(const grammar& prototype) {
+	if (prototype.regular_)
+		regular_ = std::make_unique<regular_info<T>>(*prototype.regular_);
+}
+
+template <typename C, typename T>
 idni::diagnostics::result<void> grammar<C, T>::check_regular() const {
 	namespace ps = idni::parser_strings;
 	idni::diagnostics::result<void> r;
@@ -69,6 +75,7 @@ size_t grammar<C, T>::regular_leaf_production(size_t nt) {
 
 template <typename C, typename T>
 void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
+	MC(++regular_analyses_;)
 	using regular::expr;
 	auto& rs = ri.store;
 	auto name = [this](size_t n) { return to_std_string(nts.get(n)); };

@@ -8,6 +8,7 @@
 #include "grammar_inspector.h"
 #include "utility/filesystem.h"
 #include "utility/memory_map.h"
+#include "fixtures/range_test_parser.generated.h"
 
 #include <atomic>
 #include <cstdio>
@@ -434,6 +435,70 @@ TEST_CASE("a failed allocation in a regular analysis keeps no partial analysis")
 	}
 }
 
+TEST_CASE("an adopted regular analysis equals the analysis of its prototype") {
+	case_line("an adopted regular analysis equals the analysis of its prototype");
+	auto prototype = json_parser_data::make_grammar();
+	const std::string clean = analysis_text(prototype->regular());
+	REQUIRE_FALSE(prototype->regular().exprs.empty());
+	auto g = json_parser_data::make_grammar();
+	g->adopt_regular(*prototype);
+	REQUIRE(grammar_inspector<char, char32_t>(*g).has_regular());
+	CHECK(analysis_text(g->regular()) == clean);
+	// the grammar of a thread adopts the analysis of the static prototype
+	auto t = json_parser_data::make_thread_grammar();
+	REQUIRE(grammar_inspector<char, char32_t>(*t).has_regular());
+	CHECK(analysis_text(t->regular()) == clean);
+}
+
+// A read of the range reader, so a failed allocation gives out_of_memory.
+diagnostics::result<bool> range_read() {
+	return diagnostics::guarded<bool>([] {
+		diagnostics::result<bool> R;
+		auto r = range_test_parser::thread_instance().parse("A", 1);
+		R.append(std::move(r.report()));
+		if (!r.found) return R;
+		return std::move(R).with_value(true);
+	}, code::internal_error, diagnostics::code_name(code::internal_error));
+}
+
+// No other case may use the range reader, so its prototype is cold here.
+TEST_CASE("each failed allocation in the first start of a reader gives out_of_memory") {
+	case_line("each failed allocation in the first start of a reader gives out_of_memory");
+	// the reader data is warm, so the count is that of the prototype
+	(void)range_test_parser_data::make_grammar()->regular();
+	std::size_t total = 0;
+	{
+		allocation_scope count(0);
+		auto g = range_test_parser_data::make_grammar();
+		(void)g->regular();
+		total = new_calls;
+	}
+	std::printf("range reader start: %zu allocations\n", total);
+	constexpr std::size_t points = 10;
+	REQUIRE(total > points);
+	// a read with no scope starts the prototype, so it comes after the points
+	for (std::size_t k = 1; k <= points; ++k) {
+		const std::size_t nth = total * k / (points + 1);
+		std::printf("range reader start: nth %zu of %zu\n", nth, total);
+		INFO((std::string("nth=") + std::to_string(nth) + " of "
+			+ std::to_string(total)));
+		bool escaped = false;
+		bool oom = false;
+		try {
+			allocation_scope allocations(nth);
+			oom = range_read().report().first_error_code()
+				== code::out_of_memory;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		CHECK(oom);
+	}
+	CHECK(range_read().has_value());
+	CHECK(grammar_inspector<char, char32_t>(
+		*range_test_parser_data::make_thread_grammar()).has_regular());
+}
+
 TEST_CASE("each failed allocation of a JSON syntax error gives out_of_memory") {
 	using format::json::tree;
 	for (std::size_t nth = 1; ; ++nth) {
@@ -525,6 +590,50 @@ TEST_CASE("each failed allocation of a JSON read on a new thread gives out_of_me
 		REQUIRE_FALSE(success);
 		REQUIRE(oom);
 	}
+}
+
+// The prototype is warm, so each step fails in the grammar of the thread,
+// in the copy of its analysis or in its parser. The sweep covers only this
+// build of the reader and stops before the first parse.
+TEST_CASE("each failed allocation of a first JSON read on a new thread gives out_of_memory") {
+	case_line("each failed allocation of a first JSON read on a new thread gives out_of_memory");
+	using format::json::tree;
+	const char* doc = "[1]";
+	REQUIRE(tree::get(doc).has_value());
+	std::size_t build = 0;
+	std::thread counter([&] {
+		allocation_scope count(0);
+		(void)json_parser::thread_instance();
+		build = new_calls;
+	});
+	counter.join();
+	REQUIRE(build > 0);
+	for (std::size_t nth = 1; nth <= build; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth) + " of "
+			+ std::to_string(build)));
+		bool escaped = false;
+		bool success = false;
+		bool oom = false;
+		bool next = false;
+		std::thread reader([&] {
+			try {
+				allocation_scope allocations(nth);
+				auto r = tree::get(doc);
+				success = r.has_value();
+				oom = r.report().first_error_code() == code::out_of_memory;
+			} catch (const std::bad_alloc&) {
+				escaped = true;
+			}
+			next = tree::get(doc).has_value();
+		});
+		reader.join();
+		REQUIRE_FALSE(escaped);
+		REQUIRE(next);
+		REQUIRE_FALSE(success);
+		REQUIRE(oom);
+	}
+	std::printf("first JSON read on a new thread: %zu failures in the build of the reader\n",
+		build);
 }
 #endif
 

@@ -19,7 +19,9 @@ static json_parser& thread_instance();  // one object for each thread
 - `instance()` gives the same object on each thread. Use it on one thread only, or set the options of the
   parser on it, for example `set_dynamic_grow`.
 - `thread_instance()` gives a `thread_local` object of the calling thread. Each object owns its grammar. The
-  generated function `make_grammar()` builds it from the static tables of the parser. All objects share the
+  generated function `make_thread_grammar()` builds it from the static tables of the parser. It also gives the
+  grammar a copy of the regular analysis of one prototype grammar, so each thread computes no analysis. The
+  copy has no DFA state, because a scan adds DFA states to it. All objects share the
   nonterminal table `nts()`, and a parse only reads this table. A call with a name that is not in the table,
   such as `add_dynamic` or the generated `id`, adds the name to `nts()`. Make this call before a second thread
   starts.

@@ -23,6 +23,7 @@ using id_t = idni::int_t;
 	X(predict_lookahead_skips,    "predict lookahead skips") \
 	X(scan_calls,                 "scan calls") \
 	X(scan_cc_calls,              "scan cc calls") \
+	X(regular_analyses,           "regular analyses") \
 	X(regular_scan_runs,          "regular scan runs") \
 	X(regular_scan_repeats,       "regular scan repeated predictions") \
 	X(regular_scan_ends,          "regular scan ends") \

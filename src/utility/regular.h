@@ -118,8 +118,9 @@ public:
 	static code to_code(C c) { return code_traits<C>::to_code(c); }
 
 	store();
-	// a DFA keeps a reference to its store
-	store(const store&) = delete;
+	/// The expressions and the char sets, with no DFA and no memo. A DFA
+	/// keeps a reference to its store, so a copy builds its own DFAs.
+	explicit store(const store& o);
 	store& operator=(const store&) = delete;
 
 	expr empty_set() const { return empty_; }

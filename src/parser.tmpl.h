@@ -1226,7 +1226,9 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 	if (!g.opt().regular_scan || !po.regular_scan
 		|| !o.dynamic_grow_nts.empty()
 		|| po.tree_path != parse_tree_path::bintree_path) return;
+	MC(const size_t analyses = g.regular_analyses();)
 	auto& ri = g.regular();
+	MC(count(cnt.regular_analyses, g.regular_analyses() - analyses);)
 	// Earley and the DFA give a rule with complements only other spans, so
 	// a rule that uses one, also in a group or a complement, stays with Earley.
 	std::vector<bool> fixed(g.nts.size());

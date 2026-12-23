@@ -540,6 +540,12 @@ template <typename C, typename T> struct lr0_recognizer;
 /// covers all enabled productions, so it holds for each parse start.
 template <typename T = char>
 struct regular_info {
+	regular_info() = default;
+	/// The same analysis with a store of its own, so the copy builds its
+	/// own DFA states.
+	explicit regular_info(const regular_info&) = default;
+	regular_info& operator=(const regular_info&) = delete;
+
 	regular::store<T> store;
 	/// Nonterminals with productions, other than lookarounds
 	std::set<size_t> rules = {};
@@ -828,6 +834,13 @@ public:
 	/// The regular test of the enabled productions, computed on first use
 	/// and kept until the productions change.
 	regular_info<T>& regular() const;
+	/// Takes the kept regular analysis of a grammar with the same
+	/// productions, so the first parse computes no analysis.
+	void adopt_regular(const grammar& prototype);
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+	/// The number of regular analyses that this grammar computed.
+	size_t regular_analyses() const { return regular_analyses_; }
+#endif
 	/// True when a scan of the regular nonterminal nt can give its longest
 	/// end only. The first call for a rule may walk its DFA.
 	bool regular_longest(size_t nt) const;
@@ -1133,6 +1146,9 @@ private:
 	idni::diagnostics::report cycle_report_ = {};
 	/// The result of regular(), null until its first use.
 	mutable std::unique_ptr<regular_info<T>> regular_ = {};
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+	mutable size_t regular_analyses_ = 0;
+#endif
 	void compute_regular(regular_info<T>& ri) const;
 	/// Proves the regular nonterminals whose scan can give the longest end
 	/// only, with the lookaround sets and the class sets of compute_regular.

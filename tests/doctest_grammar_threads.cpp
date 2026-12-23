@@ -6,11 +6,13 @@
 #include "parser.h"
 #include "recoders.h"
 #include "first_sets_testing.h"
+#include "format/json/json_parser.generated.h"
 
 #include <atomic>
 #include <cstddef>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -74,9 +76,69 @@ std::string utf8(char32_t c) {
 	return s;
 }
 
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+template <typename T>
+size_t regular_analyses(const typename parser<char, T>::result& r) {
+	std::ostringstream os;
+	r.report().print(os, term::colors(false));
+	std::string text = os.str(), key = "regular analyses:";
+	size_t at = text.find(key), count = 0;
+	if (at != std::string::npos) {
+		std::istringstream input(text.substr(at + key.size()));
+		input >> count;
+	}
+	return count;
+}
+#endif
+
 } // namespace
 
 TEST_SUITE("grammar threads") {
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+	TEST_CASE("the first read on a new thread computes no regular analysis") {
+		const std::string doc = R"({"a": [1, 2.5, "x", true, null]})";
+		auto first_read = [&](size_t& analyses) {
+			std::thread t([&] {
+				auto r = json_parser::thread_instance().parse(doc.data(),
+					doc.size(), { .measure_counters = true });
+				analyses = r.found ? regular_analyses<char32_t>(r)
+					: SIZE_MAX;
+			});
+			t.join();
+		};
+		size_t first = SIZE_MAX, next = SIZE_MAX;
+		first_read(first);
+		first_read(next);
+		CHECK(first == 0);
+		CHECK(next == 0);
+		// a grammar with no prototype computes the analysis itself
+		json_parser own(json_parser_data::make_grammar());
+		auto r = own.parse(doc.data(), doc.size(),
+			{ .measure_counters = true });
+		REQUIRE(r.found);
+		CHECK(regular_analyses<char32_t>(r) == 1);
+	}
+
+	TEST_CASE("a grammar adopts only a computed regular analysis") {
+		nonterminals<char> nts;
+		auto gs = load_grammars<char>(nts,
+			"start => word ' ' word. word => 'a' word | 'a'.", false);
+		const std::string text = "aa a";
+		auto analyses = [&](grammar<char>& g) {
+			parser<char> p(g);
+			auto r = p.parse(text.data(), text.size(),
+				{ .measure_counters = true });
+			REQUIRE(r.found);
+			return regular_analyses<char>(r);
+		};
+		gs[1]->adopt_regular(*gs[0]);
+		CHECK(analyses(*gs[1]) == 1);
+		(void)gs[0]->regular();
+		gs[2]->adopt_regular(*gs[0]);
+		CHECK(analyses(*gs[2]) == 0);
+	}
+#endif
+
 	TEST_CASE("binarized parses on threads make their own temporaries") {
 		nonterminals<char> nts;
 		auto gs = load_grammars<char>(nts,

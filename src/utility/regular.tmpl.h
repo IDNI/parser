@@ -120,6 +120,11 @@ store<C>::store() {
 }
 
 template <typename C>
+store<C>::store(const store& o)
+	: nodes_(o.nodes_), ids_(o.ids_), sets_(o.sets_), set_ids_(o.set_ids_),
+	  empty_(o.empty_), eps_(o.eps_), all_(o.all_), any_(o.any_) {}
+
+template <typename C>
 expr store<C>::make(kind k, std::uint32_t set, std::vector<expr> args) {
 	node n{ k, set, std::move(args), false, false, false };
 	// children exist before their parent, so the attributes need no walk
