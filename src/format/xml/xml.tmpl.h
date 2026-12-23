@@ -161,6 +161,18 @@ inline void report_too_deep(diagnostics::result<tref>& R,
 		{ { label::limit, max_depth }, pa[0], pa[1], pa[2] });
 }
 
+// The reader reads only the shaped tree, so the build makes no second tree.
+// The grammar of the parser outlives the result.
+inline xml_parser::parse_options read_parse_options(xml_parser& p,
+	const read_options& opts)
+{
+	xml_parser::parse_options po;
+	if (opts.max_input != 0) po.max_length = opts.max_input;
+	po.report_syntax_error = false;
+	po.build_shaping = &p.get_grammar().opt().shaping;
+	return po;
+}
+
 } // namespace detail
 
 inline read_options read_options::lenient(size_t max_depth,
@@ -235,10 +247,8 @@ inline diagnostics::result<tref> tree::get(std::string_view text,
 			parsed.text = normalized;
 		} else parsed.text = text;
 		auto& p = xml_parser::instance();
-		xml_parser::parse_options po;
-		if (opts.max_input != 0) po.max_length = opts.max_input;
-		po.report_syntax_error = false;
-		auto r = p.parse(parsed.text.data(), parsed.text.size(), po);
+		auto r = p.parse(parsed.text.data(), parsed.text.size(),
+			detail::read_parse_options(p, opts));
 		if (!r.found) {
 			if (!r.report().empty()) R.append(std::move(r.report()));
 			detail::xml_report_parse_error(R.report(), r.parse_error, parsed);
