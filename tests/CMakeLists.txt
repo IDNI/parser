@@ -567,6 +567,16 @@ if(TARGET tgf AND TAU_PARSER_BASH AND NOT CMAKE_CROSSCOMPILING)
 	add_test(NAME tgf_roundtrip_self_check
 		COMMAND "${TAU_PARSER_BASH}" "${PROJECT_SOURCE_DIR}/scripts/tgf-roundtrip-self-check.sh"
 			$<TARGET_FILE:tgf>)
+	set(_run_step_bash)
+	if(NOT WIN32)
+		set(_run_step_bash "-DBASH=${TAU_PARSER_BASH}"
+			"-DROUNDTRIP=${PROJECT_SOURCE_DIR}/scripts/tgf-roundtrip-self-check.sh")
+	endif()
+	add_test(NAME run_step
+		COMMAND "${CMAKE_COMMAND}"
+			"-DRUN_STEP=${PROJECT_SOURCE_DIR}/cmake/run-step.cmake"
+			${_run_step_bash}
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/run-step-self-check.cmake")
 endif()
 
 # The generated parser of a grammar with C++ keyword rule names must compile.

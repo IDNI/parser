@@ -118,18 +118,21 @@ tauparser_setup(tgf PRIVATE tgf_cli_core)
 get_filename_component(_tgf_build_root "${PROJECT_SOURCE_DIR}/build" REALPATH)
 get_filename_component(_tgf_binary_dir "${PROJECT_BINARY_DIR}" REALPATH)
 string(FIND "${_tgf_binary_dir}/" "${_tgf_build_root}/" _tgf_in_build_root)
+# A program can end with no text, so the step names its command and exit code.
+set(_tgf_step "${CMAKE_COMMAND}" -P
+	"${PROJECT_SOURCE_DIR}/cmake/run-step.cmake" --)
 if(NOT CMAKE_CROSSCOMPILING)
 	if(TAU_PARSER_BASH AND _tgf_in_build_root EQUAL 0)
 		add_custom_command(TARGET tgf POST_BUILD
-			COMMAND "${TAU_PARSER_BASH}"
+			COMMAND ${_tgf_step} "${TAU_PARSER_BASH}"
 				"${PROJECT_SOURCE_DIR}/scripts/tgf-roundtrip-self-check.sh" "$<TARGET_FILE:tgf>"
-			COMMAND "${TAU_PARSER_BASH}"
+			COMMAND ${_tgf_step} "${TAU_PARSER_BASH}"
 				"${PROJECT_SOURCE_DIR}/scripts/archive-tgf.sh" "$<TARGET_FILE:tgf>"
 			COMMENT "Round-trip self-check, then archiving the passing binary"
 		)
 	elseif(TAU_PARSER_BASH)
 		add_custom_command(TARGET tgf POST_BUILD
-			COMMAND "${TAU_PARSER_BASH}"
+			COMMAND ${_tgf_step} "${TAU_PARSER_BASH}"
 				"${PROJECT_SOURCE_DIR}/scripts/tgf-roundtrip-self-check.sh" "$<TARGET_FILE:tgf>"
 			COMMENT "Round-trip self-check"
 		)

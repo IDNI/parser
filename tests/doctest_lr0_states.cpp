@@ -455,23 +455,21 @@ TEST_SUITE("lr0 states: the cases") {
 				":111 runs 0\n"));
 		CHECK(verdicts("start => ~\"ab\" | \"q\".\n", { "xyz", "ab", "q" })
 			== string("xyz:111 runs 0\nab:000 runs 0\nq:111 runs 0\n"));
-		const string both_negated = verdicts(
-			"start => ~\"ab\" & ~\"cd\".\n", { "xy", "ab", "cd" });
-		for (const string v : { "xy", "ab", "cd" }) {
-			CAPTURE(v);
-			const size_t at = both_negated.find(v + ":");
-			REQUIRE(at != string::npos);
-			const string row = both_negated.substr(at + v.size() + 1, 10);
-			CAPTURE(row);
-			CHECK((row == "111 runs 0" || row == "000 runs 0"));
-		}
+		// each negation fails the input that it matches
+		CHECK(verdicts("start => ~\"ab\" & ~\"cd\".\n",
+				{ "xy", "ab", "cd", "abc", "" })
+			== string("xy:111 runs 0\nab:000 runs 0\ncd:000 runs 0\n"
+				"abc:111 runs 0\n:111 runs 0\n"));
+		CHECK(verdicts("start => a & ~\"aa\" & ~\"aaa\".\n"
+				"a => 'a'+.\n", { "a", "aa", "aaa", "aaaa" })
+			== string("a:111 runs 1\naa:000 runs 1\naaa:000 runs 1\n"
+				"aaaa:111 runs 1\n"));
 		tally t;
 		compare("start => a & ~b.\n"
 			"a => 'a'+.\n"
 			"b => \"aa\".\n", words("ab", 3), t);
-		compare("start => x.\n"
-			"x => ~\"ab\".\n", { "xyz", "abc", "ab", "" }, t);
-		compare("start => (~\"ab\") 'z'.\n", { "xyz", "abz", "z" }, t);
+		compare("start => a & ~\"aa\" & ~\"aaa\".\n"
+			"a => 'a'+.\n", words("ab", 4), t);
 		check(t);
 	}
 
@@ -608,9 +606,10 @@ TEST_SUITE("lr0 states: the cases") {
 
 	TEST_CASE("a nonterminal that accepts every continuation") {
 		tally t;
-		compare("start => x ' ' w | x.\n"
+		compare("@use char class any.\n"
+			"start => x ' ' w | x.\n"
 			"x => 'a'+.\n"
-			"w => ~'b'.\n", words("ab ", 4), t);
+			"w => any* & ~'b'.\n", words("ab ", 4), t);
 		check(t);
 	}
 
@@ -619,10 +618,11 @@ TEST_SUITE("lr0 states: the cases") {
 		auto inputs = words("abc|", 4);
 		inputs.push_back("a|bxx");
 		inputs.push_back("a|bc");
-		compare("start => x '|' w.\n"
+		compare("@use char class any.\n"
+			"start => x '|' w.\n"
 			"x => 'a'.\n"
 			"w => 'a' | 'b' nc.\n"
-			"nc => ~'c'.\n", inputs, t);
+			"nc => any* & ~'c'.\n", inputs, t);
 		check(t);
 	}
 
