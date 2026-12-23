@@ -31,6 +31,10 @@ struct grammar_inspector {
 		{ return g.options_repo_; }
 	/// True when the grammar keeps a regular analysis.
 	bool has_regular() const { return !g.regular_.empty(); }
+	/// Gives the long lookahead @p n the argument @p r with no load check.
+	/// A test uses it to reach a walk with no DFA match.
+	static void set_long_lookahead_argument(grammar<C, T>& g, size_t n,
+		size_t r) { g.long_lookaheads_[n] = r; }
 };
 
 } // namespace idni

@@ -170,11 +170,22 @@ TEST_SUITE("regular grammar: the test") {
 		CHECK(is_regular(L, "e"));
 	}
 
-	TEST_CASE("a lookaround over more characters fails the load") {
+	TEST_CASE("a rule with a long lookahead is not regular") {
 		auto L = load("start => 'a' !>ab.\n"
 			"ab => 'a' 'b'.\n");
+		INFO(L.report);
+		REQUIRE(L.g.has_value());
+		CHECK(is_regular(L, "ab"));
+		CHECK(reason(L, "start") == "a lookahead over a regular rule of "
+			"more than one character in start");
+	}
+
+	TEST_CASE("a lookbehind over more characters fails the load") {
+		auto L = load("start => <ab 'a'.\n"
+			"ab => 'a' 'b'.\n");
 		CHECK(!L.g.has_value());
-		CHECK(L.report.find("exactly one character") != string::npos);
+		CHECK(L.report.find(parser_strings::messages::lookahead_argument)
+			!= string::npos);
 	}
 
 	TEST_CASE("a @dynamic nonterminal") {
