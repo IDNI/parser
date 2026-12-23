@@ -720,10 +720,13 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 			G.emplace_back(l_nt, std::vector<lits<C, T>>{{ ot }});
 			new_conjs.push_back(nt);
 		} else new_conjs.push_back(l);
-		std::stable_sort(new_conjs.begin(), new_conjs.end(),
-			[](const lits<C, T>& a, const lits<C, T>& b) {
-				return a.ord < b.ord;
-			});
+		// stable_sort takes a nothrow buffer and hides its allocation failure.
+		// The conjuncts of one rule are few, so an insertion sort fits.
+		for (auto it = new_conjs.begin(); it != new_conjs.end(); ++it)
+			std::rotate(std::upper_bound(new_conjs.begin(), it, *it,
+				[](const lits<C, T>& a, const lits<C, T>& b) {
+					return a.ord < b.ord;
+				}), it, std::next(it));
 		G.emplace_back(p.first, new_conjs);
 		if (c.size() > 1) conjunctives.insert(G.size()-1);
 		if (p.guard) {

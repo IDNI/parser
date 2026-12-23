@@ -185,6 +185,41 @@ TEST_SUITE("parser: basic") {
 		expect_parses(g, "abc");
 	}
 
+	TEST_CASE("the grammar sorts conjuncts by their place and keeps equal places in order") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a');
+		std::vector<lits<char>> parts;
+		for (const char* name : { "A", "B", "C", "D" }) {
+			auto n = nts(name);
+			ps(n, a);
+			lits<char> l;
+			l.push_back(n);
+			parts.push_back(l);
+		}
+		// the set order, then places 1, 0, 1, 0, so the sort moves each one
+		std::sort(parts.begin(), parts.end());
+		conjs<char> c;
+		for (size_t i = 0; i != parts.size(); ++i)
+			parts[i].ord = i % 2 == 0 ? 1 : 0, c.insert(parts[i]);
+		ps.push_back({ start, { c }, {} });
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		const std::vector<lits<char>> want{ parts[1], parts[3], parts[0],
+			parts[2] };
+		bool found = false;
+		for (size_t p = 0; p != g.size(); ++p) {
+			if (g(p) != start) continue;
+			found = true;
+			REQUIRE(g[p].size() == want.size());
+			for (size_t i = 0; i != want.size(); ++i) {
+				CAPTURE(i);
+				CHECK(g[p][i] == want[i]);
+				CHECK(g[p][i].ord == want[i].ord);
+			}
+		}
+		CHECK(found);
+	}
+
 	TEST_CASE("constructor parse_opts are default for no-options parses") {
 		nonterminals<char> nts;
 		auto start = nts("start");
