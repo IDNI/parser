@@ -1222,12 +1222,13 @@ const std::vector<typename parser<C, T>::predict_entry>&
 template <typename C, typename T>
 void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 	regular_scan_.clear(), regular_done_.clear();
+	regular_start_ = start_lit;
 	// a grown rule changes the language, and the forest has no leaf rule
 	if (!g.opt().regular_scan || !po.regular_scan
 		|| !o.dynamic_grow_nts.empty()
 		|| po.tree_path != parse_tree_path::bintree_path) return;
 	MC(const size_t analyses = g.regular_analyses();)
-	auto& ri = g.regular();
+	auto& ri = g.regular(start_lit);
 	MC(count(cnt.regular_analyses, g.regular_analyses() - analyses);)
 	// Earley and the DFA give a rule with complements only other spans, so
 	// a rule that uses one, also in a group or a complement, stays with Earley.
@@ -1277,7 +1278,7 @@ void parser<C, T>::keep_longest_end(size_t nt, regular_scan_entry& r,
 	Ends& ends)
 {
 	if (!r.longest) {
-		r.longest = g.regular_longest(nt) ? 1 : 2;
+		r.longest = g.regular_longest(regular_start_, nt) ? 1 : 2;
 		MC(if (r.longest == 1) count(cnt.regular_longest_rules);)
 	}
 	if (r.longest == 1 && ends.size() > 1) {

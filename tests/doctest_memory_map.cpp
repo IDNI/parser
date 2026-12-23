@@ -383,7 +383,7 @@ std::string analysis_text(const regular_info<char32_t>& ri) {
 		os << (s.edge ? " edge" : "");
 	};
 	os << "nodes " << ri.store.size() << '\n';
-	for (size_t n : ri.rules) os << "rule " << n << '\n';
+	for (size_t n : ri.reachable) os << "reachable " << n << '\n';
 	for (const auto& [n, e] : ri.exprs)
 		os << "expr " << n << ' ' << ri.store.show(e) << '\n';
 	for (const auto& [n, r] : ri.reasons) os << "reason " << n << ' ' << r << '\n';

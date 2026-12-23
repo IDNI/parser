@@ -521,14 +521,16 @@ struct longest_proof {
 	set<string> proven;
 	map<string, string> reasons;
 };
-static longest_proof prove(const string& src) {
+static longest_proof prove(const string& src, const string& from = "") {
 	nonterminals<char> nts;
 	auto gr = tgf<char>::from_string(nts, src);
 	REQUIRE(gr.has_value());
 	grammar<char> g(std::move(gr).value());
 	longest_proof r;
-	const auto& ri = g.regular();
-	for (const auto& [n, e] : ri.exprs) g.regular_longest(n);
+	const auto& ri = from.empty() ? g.regular() : g.regular(g.nt(from));
+	for (const auto& [n, e] : ri.exprs)
+		if (from.empty()) g.regular_longest(n);
+		else g.regular_longest(g.nt(from), n);
 	for (size_t n : ri.longest) r.proven.insert(nts.get(n));
 	for (const auto& [n, why] : ri.all_ends) r.reasons[nts.get(n)] = why;
 	return r;
@@ -649,7 +651,9 @@ TEST_SUITE("regular scan: the longest end") {
 		const string g = "start => r.\n"
 			"s2 => r 'b'.\n"
 			"r => 'a' | 'a' 'b'.\n";
-		CHECK_FALSE(prove(g).proven.contains("r"));
+		// each parse start has its own proof
+		CHECK(prove(g).proven.contains("r"));
+		CHECK_FALSE(prove(g, "s2").proven.contains("r"));
 		CHECK(same_trees(g, { "ab" }, "s2") == 1);
 		same_trees(g, words("ab", 3), "s2");
 	}
@@ -661,18 +665,20 @@ TEST_SUITE("regular scan: the longest end") {
 			"pair => id '=' val.\n"
 			"val => id 'x' | id.\n"
 			"id => alpha+.\n";
-		CHECK_FALSE(prove(g).proven.contains("id"));
+		CHECK(prove(g).proven.contains("id"));
+		CHECK_FALSE(prove(g, "pair").proven.contains("id"));
 		CHECK(same_trees(g, { "a=bx", "ab=cdx" }, "pair") == 2);
 		same_trees(g, words("ax=", 4), "pair");
 	}
 
-	TEST_CASE("a rule that the start does not reach can keep all ends") {
+	TEST_CASE("a rule that the start does not reach does not stop the proof") {
 		const string g = "@use char class alpha.\n"
 			"start => id ';'.\n"
 			"dead => id 'x'.\n"
 			"id => alpha+.\n";
-		CHECK_FALSE(prove(g).proven.contains("id"));
-		CHECK(dropped_ends(g, "abc;", true) == 0);
+		CHECK(prove(g).proven.contains("id"));
+		CHECK_FALSE(prove(g, "dead").proven.contains("id"));
+		CHECK(dropped_ends(g, "abc;", true) > 0);
 		same_trees(g, words("ax;", 4));
 	}
 
@@ -980,5 +986,85 @@ TEST_SUITE("regular scan: the span parse") {
 		CHECK(root.value.first.n() == w);
 		CHECK(root.value.second[0] == 0);
 		CHECK(root.value.second[1] == 2);
+	}
+}
+
+// The scan of one parse from the start `from`: its counters and its tree.
+struct scan_run {
+	bool found = false, scans_id = false;
+	size_t runs = 0, ends = 0, longest = 0, dropped = 0;
+	string tree;
+	bool operator==(const scan_run&) const = default;
+};
+static scan_run scan_from(const string& src, const string& from,
+	const string& in, bool lr0)
+{
+	nonterminals<char> nts;
+	auto gr = tgf<char>::from_string(nts, src);
+	REQUIRE(gr.has_value());
+	grammar<char> g(std::move(gr).value());
+	parser<char> p(g);
+	parser<char>::parse_options po{};
+	po.start = g.nt(from).n();
+	po.measure_counters = true;
+	po.lr0_states = lr0;
+	auto r = p.parse(in.data(), in.size(), po);
+	const auto& rep = r.report();
+	return { r.found, p.regular_scans(g.nt("id").n()),
+		counter(rep, "regular scan runs"), counter(rep, "regular scan ends"),
+		counter(rep, "regular longest end rules"),
+		counter(rep, "regular longest end dropped ends"),
+		text(r.found ? r.get_bintree() : nullptr) };
+}
+
+TEST_SUITE("regular scan: the start of the parse") {
+
+	// A parse from doc scans as a parse of the grammar that starts at doc.
+	static void same_scan(const string& src, const vector<string>& inputs) {
+		const string at_doc = src + "@start doc.\n";
+		size_t runs = 0;
+		for (const auto& in : inputs) for (bool lr0 : { false, true }) {
+			INFO(in);
+			INFO(lr0);
+			const scan_run a = scan_from(src, "doc", in, lr0);
+			CHECK(a == scan_from(at_doc, "doc", in, lr0));
+			// a failed parse replays its error without the scan
+			CHECK((!a.found || a.scans_id));
+			runs += a.runs;
+		}
+		CHECK(runs > 0);
+	}
+
+	TEST_CASE("a parse scans a rule that only its own start reaches") {
+		const string src = "@use char class alpha.\n"
+			"start => 'x'.\n"
+			"doc => id (' ' id)* ';'.\n"
+			"id => alpha+.\n";
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		const size_t id = g.nt("id").n();
+		CHECK_FALSE(g.regular().reachable.contains(id));
+		CHECK(g.regular(g.nt("doc")).is_regular(id));
+		same_scan(src, { "ab;", "abc de;", "a b c;", "ab", "a  b;" });
+	}
+
+	TEST_CASE("the longest end proof reads the uses from the start of the parse") {
+		// after an id in start, an 'a' can continue the id
+		const string src = "@use char class alpha.\n"
+			"start => id 'a' | doc.\n"
+			"doc => id (' ' id)* ';'.\n"
+			"id => alpha+.\n";
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		const size_t id = g.nt("id").n();
+		CHECK_FALSE(g.regular_longest(id));
+		CHECK(g.regular_longest(g.nt("doc"), id));
+		CHECK(scan_from(src, "doc", "abc de;", false).dropped >= 2);
+		CHECK(scan_from(src, "start", "abca", false).dropped == 0);
+		same_scan(src, { "ab;", "abc de;", "a b c;", "abca" });
 	}
 }
