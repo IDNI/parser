@@ -639,6 +639,25 @@ void check_empty_again(const empty_again& c, parser<char>::options o,
 
 } // namespace
 
+TEST_CASE("an empty lookaround rule used again at one position") {
+	for (const auto& c : empty_again_cases) {
+		INFO(c.src);
+		check_empty_again(c, default_parser_options<char, char>(),
+			[&](parser<char>& p, parser<char>::parse_options po) {
+				for (unsigned m = 0; m != 32; ++m) {
+					INFO(m);
+					po.lr0_states = m & 1, po.enable_gc = m & 2;
+					po.first_sets = m & 4, po.regular_scan = m & 8;
+					po.stop_at_dead = m & 16;
+					const auto r = p.parse(c.in.data(), c.in.size(),
+						po);
+					CHECK(r.found == (c.trees != 0));
+					if (r.found) CHECK(r.count_trees() == c.trees);
+				}
+			});
+	}
+}
+
 TEST_CASE("an empty lookaround rule used again in a stream") {
 	for (const auto& c : empty_again_cases) {
 		INFO(c.src);

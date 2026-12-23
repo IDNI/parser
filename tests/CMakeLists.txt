@@ -134,6 +134,7 @@ set(DOCTESTS
 	regular_grammar
 	regular_scan
 	lr0_states
+	stop_at_dead
 	input
 	json
 	xml
