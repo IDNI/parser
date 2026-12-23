@@ -13,6 +13,7 @@ set(TAU_PARSER_HEADERS
 	parser_options.tmpl.h
 	parser.tmpl.h
 	parser_lr0.tmpl.h
+	parse_defaults.h
 	parser_result.tmpl.h
 	parser_strings.h
 	parser_strings.tmpl.h
@@ -57,6 +58,7 @@ set(TAU_PARSER_HEADERS
 	utility/python_charclasses.h
 	utility/decimal.h
 	utility/decimal.tmpl.h
+	utility/dense_map.h
 	utility/diagnostics.h
 	utility/diagnostics.tmpl.h
 	utility/environment.h

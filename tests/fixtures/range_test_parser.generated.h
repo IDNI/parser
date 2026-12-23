@@ -124,6 +124,20 @@ inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
 		char_classes(), grammar_options());
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_thread_grammar()
+{
+	static const std::shared_ptr<const ::idni::grammar<char_type,
+		terminal_type>> prototype = [] {
+		auto g = make_grammar();
+		if (g->opt().regular_scan) (void)g->regular();
+		return g;
+	}();
+	auto g = make_grammar();
+	g->adopt_regular(*prototype);
+	return g;
+}
+
 } // namespace range_test_parser_data
 
 struct range_test_parser_nonterminals {
@@ -147,7 +161,7 @@ struct range_test_parser : public idni::parser<char, char32_t>, public range_tes
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
 		thread_local range_test_parser inst(
-			range_test_parser_data::make_grammar());
+			range_test_parser_data::make_thread_grammar());
 		return inst;
 	}
 	range_test_parser() : idni::parser<char_type, terminal_type>(

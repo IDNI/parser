@@ -8,6 +8,9 @@
 #	include <stdio.h>
 #	include <termios.h>
 #	include <sys/ioctl.h>
+#	ifdef __EMSCRIPTEN__
+#		include <emscripten/em_asm.h>
+#	endif
 #else
 #	include <algorithm>
 #	include <io.h>
@@ -347,6 +350,17 @@ inline std::pair<unsigned short, unsigned short> get_termsize() {
 inline bool is_tty(std::FILE* f) {
 #ifdef _WIN32
 	return _isatty(_fileno(f)) != 0;
+#elif defined(__EMSCRIPTEN__)
+	// The Emscripten file system shows each standard stream as a terminal,
+	// also in a pipe. Under node, node knows the real stream.
+	const int fd = fileno(f);
+	const int node_tty = fd < 0 || fd > 2 ? -1 : MAIN_THREAD_EM_ASM_INT({
+		if (typeof ENVIRONMENT_IS_NODE === 'undefined'
+			|| !ENVIRONMENT_IS_NODE || typeof require === 'undefined')
+				return -1;
+		return require('tty').isatty($0) ? 1 : 0;
+	}, fd);
+	return node_tty < 0 ? isatty(fd) != 0 : node_tty == 1;
 #else
 	return isatty(fileno(f)) != 0;
 #endif

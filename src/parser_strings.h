@@ -23,6 +23,7 @@ using id_t = idni::int_t;
 	X(predict_lookahead_skips,    "predict lookahead skips") \
 	X(scan_calls,                 "scan calls") \
 	X(scan_cc_calls,              "scan cc calls") \
+	X(regular_analyses,           "regular analyses") \
 	X(regular_scan_runs,          "regular scan runs") \
 	X(regular_scan_repeats,       "regular scan repeated predictions") \
 	X(regular_scan_ends,          "regular scan ends") \
@@ -66,7 +67,10 @@ using id_t = idni::int_t;
 	X(lr0_items,                  "lr0 fallback items") \
 	X(lr0_states,                 "lr0 states") \
 	X(lr0_transitions,            "lr0 transitions") \
-	X(lr0_chart_kb,               "lr0 chart kb")
+	X(lr0_chart_kb,               "lr0 chart kb") \
+	X(lr0_chart_peak_kb,          "lr0 chart peak kb") \
+	X(lr0_dead_origins,           "lr0 dead origins") \
+	X(lr0_compactions,            "lr0 compactions")
 
 // Well-known diagnostic label strings. Positive ids are O(1) lookups via
 // str(label). Unknown/dynamic labels are stored per-report with negative ids.

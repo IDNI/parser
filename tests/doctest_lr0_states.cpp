@@ -11,14 +11,79 @@
 #include "recoders.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <fstream>
+#include <iomanip>
+#include <new>
 #include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "utility/diagnostics.h"
+
 using namespace std;
 using namespace idni;
+
+using code = diagnostics::code;
+
+namespace {
+
+namespace lr0_alloc {
+
+std::atomic<std::size_t> new_calls = 0;
+std::atomic<bool> count_new = false;
+std::atomic<std::size_t> fail_at = 0;
+
+struct allocation_scope {
+	explicit allocation_scope(std::size_t nth) {
+		new_calls = 0;
+		fail_at = nth;
+		count_new = true;
+	}
+	~allocation_scope() {
+		count_new = false;
+		fail_at = 0;
+	}
+};
+
+void* allocate(std::size_t n) noexcept {
+	if (count_new && ++new_calls == fail_at) return nullptr;
+	return std::malloc(n ? n : 1);
+}
+
+} // namespace lr0_alloc
+
+} // namespace
+
+void* operator new(std::size_t n) {
+	if (void* p = lr0_alloc::allocate(n)) return p;
+	throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) {
+	if (void* p = lr0_alloc::allocate(n)) return p;
+	throw std::bad_alloc();
+}
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
+	return lr0_alloc::allocate(n);
+}
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
+	return lr0_alloc::allocate(n);
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace {
 
@@ -65,16 +130,26 @@ string text(tref t) {
 	return t ? parser<char, T>::tree::get(t).print_to_str() : string();
 }
 
+// The error of a parse and the first error of its report.
+template <typename R>
+string error_text(const R& r) {
+	using info = typename remove_cvref_t<decltype(r.parse_error)>::info_lvl;
+	return r.parse_error.to_str(info::INFO_DETAILED) + "\n"
+		+ string(r.report().first_error_message());
+}
+
 struct tally {
-	size_t inputs = 0, found = 0, bad = 0, runs = 0, fallback = 0;
+	size_t inputs = 0, found = 0, failed = 0, bad = 0, runs = 0,
+		fallback = 0, other_failures = 0, dead = 0;
 	string first;
 };
 
-// Parses each input with the option off and on, with the regular scan on
-// and off, and compares the accept, the tree and the report.
+// Parses each input with the option off, on, and on in the check mode,
+// with the regular scan on and off. It compares the accept, the tree, the
+// error and the report.
 template <typename T = char>
 void compare(const string& src, const vector<string>& inputs, tally& t,
-	const string& variant = "")
+	const string& variant = "", bool first_sets = true)
 {
 	options_repository repo;
 	options_scope scope(repo);
@@ -93,6 +168,7 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 	parser<char, T> p(g, popt);
 	REQUIRE(p.bind_options().has_value());
 	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
+	REQUIRE(repo.set("first-sets", option_value(first_sets)).has_value());
 	for (const auto& in : inputs)
 	for (bool scan : { true, false }) {
 		++t.inputs;
@@ -102,24 +178,43 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 		auto off = p.parse(in.data(), in.size());
 		const string off_tree = text<T>(off.found ? off.get_bintree()
 			: nullptr);
+		const string off_error = error_text(off);
 		REQUIRE(repo.set("lr0-states", option_value(true)).has_value());
 		auto on = p.parse(in.data(), in.size());
 		const string on_tree = text<T>(on.found ? on.get_bintree()
 			: nullptr);
+		const string on_error = error_text(on);
 		const size_t runs = counter(on.report(), "lr0 runs");
 		const size_t accepts = counter(on.report(), "lr0 accepts");
-		t.runs += runs, t.found += off.found;
+		REQUIRE(repo.set("lr0-check", option_value(true)).has_value());
+		auto both = p.parse(in.data(), in.size());
+		const string both_tree = text<T>(both.found ? both.get_bintree()
+			: nullptr);
+		REQUIRE(repo.set("lr0-check", option_value(false)).has_value());
+		t.runs += runs, t.found += off.found, t.failed += !off.found;
 		t.fallback += counter(on.report(), "lr0 fallback items");
+		t.dead += counter(on.report(), "lr0 dead origins");
+		// a rejected input takes its error from the replay, which counts
+		// no group
+		t.other_failures += off.found
+			&& counter(on.report(), "conjunction failures")
+				!= counter(off.report(), "conjunction failures");
 		if ((off.found != on.found || off_tree != on_tree || runs != 1
 			|| accepts != (off.found ? 1u : 0u) || on.has_error()
-				!= off.has_error()) && !t.bad++)
+				!= off.has_error() || on_error != off_error
+			|| both.found != off.found || both_tree != off_tree
+			|| both.has_error() != off.has_error()) && !t.bad++)
 		{
 			ostringstream detail;
 			detail << '"' << in << "\" in " << src.substr(0, 80)
 				<< "\nscan " << scan << ", off found " << off.found
-				<< ", on found " << on.found << ", lr0 runs " << runs
+				<< ", on found " << on.found << ", check found "
+				<< both.found << ", lr0 runs " << runs
 				<< ", lr0 accepts " << accepts
-				<< "\noff tree:\n" << off_tree << "\non tree:\n" << on_tree;
+				<< "\noff tree:\n" << off_tree << "\non tree:\n" << on_tree
+				<< "\ncheck tree:\n" << both_tree
+				<< "\noff error:\n" << off_error << "\non error:\n"
+				<< on_error << "\n";
 			on.report().print(detail);
 			t.first = detail.str();
 		}
@@ -131,7 +226,8 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 
 void check(const tally& t) {
 	ostringstream os;
-	os << "inputs " << t.inputs << ", parsed " << t.found << ", lr0 runs "
+	os << "inputs " << t.inputs << ", parsed " << t.found << ", failed "
+		<< t.failed << ", lr0 runs "
 		<< t.runs << ", fallback items " << t.fallback
 		<< ", first difference " << t.first;
 	MESSAGE(os.str());
@@ -317,6 +413,68 @@ TEST_SUITE("lr0 states: the cases") {
 		CHECK(t.fallback > 0);
 	}
 
+	TEST_CASE("a start with only negated conjuncts keeps the item engine "
+		"alone")
+	{
+		// each verdict with the recognizer, in the check mode and with
+		// the item engine alone, and the runs of the recognizer
+		auto verdicts = [](const string& src, const vector<string>& inputs) {
+			options_repository repo;
+			options_scope scope(repo);
+			nonterminals<char> nts;
+			grammar<char> g = load(nts, src);
+			REQUIRE(g.bind_options().has_value());
+			parser<char> p(g);
+			REQUIRE(p.bind_options().has_value());
+			REQUIRE(repo.set("measure-counters", option_value(true))
+				.has_value());
+			string r;
+			for (const auto& in : inputs) {
+				REQUIRE(repo.set("lr0-states", option_value(true))
+					.has_value());
+				auto on = p.parse(in.data(), in.size());
+				const size_t runs = counter(on.report(), "lr0 runs");
+				REQUIRE(repo.set("lr0-check", option_value(true))
+					.has_value());
+				auto both = p.parse(in.data(), in.size());
+				REQUIRE(repo.set("lr0-check", option_value(false))
+					.has_value());
+				REQUIRE(repo.set("lr0-states", option_value(false))
+					.has_value());
+				auto off = p.parse(in.data(), in.size());
+				r += in + ":" + to_string(on.found) + to_string(both.found)
+					+ to_string(off.found) + " runs " + to_string(runs)
+					+ "\n";
+			}
+			p.unbind_options();
+			g.unbind_options();
+			return r;
+		};
+		CHECK(verdicts("start => ~\"ab\".\n", { "xyz", "abc", "ab", "" })
+			== string("xyz:111 runs 0\nabc:111 runs 0\nab:000 runs 0\n"
+				":111 runs 0\n"));
+		CHECK(verdicts("start => ~\"ab\" | \"q\".\n", { "xyz", "ab", "q" })
+			== string("xyz:111 runs 0\nab:000 runs 0\nq:111 runs 0\n"));
+		const string both_negated = verdicts(
+			"start => ~\"ab\" & ~\"cd\".\n", { "xy", "ab", "cd" });
+		for (const string v : { "xy", "ab", "cd" }) {
+			CAPTURE(v);
+			const size_t at = both_negated.find(v + ":");
+			REQUIRE(at != string::npos);
+			const string row = both_negated.substr(at + v.size() + 1, 10);
+			CAPTURE(row);
+			CHECK((row == "111 runs 0" || row == "000 runs 0"));
+		}
+		tally t;
+		compare("start => a & ~b.\n"
+			"a => 'a'+.\n"
+			"b => \"aa\".\n", words("ab", 3), t);
+		compare("start => x.\n"
+			"x => ~\"ab\".\n", { "xyz", "abc", "ab", "" }, t);
+		compare("start => (~\"ab\") 'z'.\n", { "xyz", "abz", "z" }, t);
+		check(t);
+	}
+
 	TEST_CASE("a mixed nonterminal") {
 		tally t;
 		compare("start => m (' ' m)*.\n"
@@ -324,6 +482,49 @@ TEST_SUITE("lr0 states: the cases") {
 			"id => ('a' | 'b' | 'c')+.\n"
 			"kw => \"ab\" | 'c'.\n", words("abc ", 4), t);
 		check(t);
+	}
+
+	TEST_CASE("a group starts only where the item engine predicts it") {
+		tally t;
+		// the first set of the prefix group holds only 'u', so the item
+		// engine predicts it only before a 'u'
+		compare("start => t (' ' t)*.\n"
+			"t => (id & q) '\"' | id | (id & q) id.\n"
+			"id => ('a' | 'b' | 'u')+.\n"
+			"q => 'u'.\n", words("abu\" ", 4), t);
+		check(t);
+		CHECK(t.other_failures == 0);
+	}
+
+	TEST_CASE("a state with more than 32767 steps keeps each step index") {
+		// one state steps over each of 33000 code point terminals
+		vector<char32_t> cps;
+		for (char32_t c = 0x3400; c <= 0x4DBF; ++c) cps.push_back(c);
+		for (char32_t c = 0x4E00; c <= 0x9FFF; ++c) cps.push_back(c);
+		for (char32_t c = 0xAC00; cps.size() != 33000; ++c) cps.push_back(c);
+		ostringstream src;
+		src << "start => x+.\nx => ";
+		for (size_t i = 0; i != cps.size(); ++i)
+			src << (i ? " | " : "") << "'\\U" << hex << setw(8)
+				<< setfill('0') << uint32_t(cps[i]) << "'";
+		src << ".\n";
+		tally t;
+		compare<char32_t>(src.str(), { to_std_string(cps[32995]),
+			to_std_string(cps[100]) }, t);
+		check(t);
+		CHECK(t.found == t.inputs);
+	}
+
+	TEST_CASE("the waiters of a dead origin go") {
+		tally t;
+		// a line completes all rules that start inside it
+		string text;
+		for (size_t k = 0; k != 300; ++k) text += "ab aabb\n";
+		compare("start => line*.\n"
+			"line => w (' ' w)* '\\n'.\n"
+			"w => 'a' 'b' | 'a' w 'b'.\n", { text, "ab a\n" }, t);
+		check(t);
+		CHECK(t.dead > text.size());
 	}
 
 	TEST_CASE("a conjunct that completes another group at its origin") {
@@ -405,7 +606,29 @@ TEST_SUITE("lr0 states: the cases") {
 		check(t);
 	}
 
-	TEST_CASE("a stream and the forest path keep the item engine alone") {
+	TEST_CASE("a rejected input gives the error of the item engine") {
+		tally t;
+		const string list = "@use char class digit.\n"
+			"start => item (',' item)*.\n"
+			"item => digit+ | '(' start ')'.\n";
+		const vector<string> bad{ "", ",", "1,", "1,,2", "(1", "12)",
+			"(1,(2)", "a" };
+		compare(list, bad, t);
+		// without the first sets and the scan, the parse has no replay
+		compare(list, bad, t, "", false);
+		// a cycle of negations on one span
+		compare("start => a | 'q'.\na => d & ~b.\nb => d & ~a.\n"
+			"d => \"x\".\n", { "x", "q", "y" }, t);
+		// a conjunction that cannot start here still reaches the cycle of a
+		compare("start => d.\na => 'y' & ~(a) & ~('x').\n"
+			"d => a & 'x' a.\n", { "y", "x", "yx" }, t);
+		check(t);
+		CHECK(t.failed > 0);
+	}
+
+	TEST_CASE("a stream, binarize and the forest path keep the item engine "
+		"alone")
+	{
 		options_repository repo;
 		options_scope scope(repo);
 		nonterminals<char> nts;
@@ -422,6 +645,13 @@ TEST_SUITE("lr0 states: the cases") {
 		auto stream = p.parse(input);
 		CHECK(stream.found);
 		CHECK(counter(stream.report(), "lr0 runs") == 0);
+		parser<char>::options bo;
+		bo.binarize = true;
+		parser<char> bp(g, bo);
+		auto bin = bp.parse("aaa", 3, { .measure_counters = true,
+			.lr0_states = true });
+		CHECK(bin.found);
+		CHECK(counter(bin.report(), "lr0 runs") == 0);
 		REQUIRE(repo.set("tree-path", option_value(string("forest")))
 			.has_value());
 		auto forest = p.parse("aaa", 3);
@@ -430,6 +660,124 @@ TEST_SUITE("lr0 states: the cases") {
 		p.unbind_options();
 		g.unbind_options();
 	}
+}
+
+namespace {
+
+const char* words_src =
+	"@use char classes alpha.\n"
+	"start => stmt ('.' stmt)*.\n"
+	"stmt => word.\n"
+	"word => alpha+.\n";
+const string words_input = "ex.ab.cd.exa.b.a.ex.b.ex.ab.cd.exa.b.a.ex.b";
+
+// Fails each allocation of a parse in turn, until a parse needs no more.
+void sweep(parser<char>& p, const string& in,
+	const parser<char>::parse_options& po, const string& tree)
+{
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		bool escaped = false;
+		bool success = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		string got;
+		try {
+			lr0_alloc::allocation_scope allocations(nth);
+			auto r = diagnostics::guarded<bool>([&] {
+				diagnostics::result<bool> R;
+				auto pr = p.parse(in.data(), in.size(), po);
+				R.append(std::move(pr.report()));
+				if (!pr.found) return R;
+				got = text(pr.get_bintree());
+				return std::move(R).with_value(true);
+			}, code::internal_error,
+				diagnostics::code_name(code::internal_error));
+			calls = lr0_alloc::new_calls;
+			success = r.has_value();
+			oom = r.report().first_error_code() == code::out_of_memory;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			REQUIRE(success);
+			CHECK(got == tree);
+			return;
+		}
+		REQUIRE_FALSE(success);
+		REQUIRE(oom);
+	}
+}
+
+void sweep_twice(const parser<char>::parse_options& po) {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, words_src);
+	parser<char> p(g);
+	string tree;
+	{
+		auto r = p.parse(words_input.data(), words_input.size(), po);
+		REQUIRE(r.found);
+		tree = text(r.get_bintree());
+	}
+	sweep(p, words_input, po, tree);
+	sweep(p, words_input, po, tree);
+}
+
+} // namespace
+
+TEST_SUITE("lr0 states: allocation failure") {
+
+TEST_CASE("each failed allocation gives out_of_memory and the next parse accepts") {
+	sweep_twice({ .lr0_states = true });
+}
+
+TEST_CASE("each failed allocation in a compaction gives out_of_memory") {
+	const parser<char>::parse_options po{ .regular_scan = false,
+		.lr0_states = true, .lr0_compact_min = 16 };
+	{
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, words_src);
+		parser<char> p(g);
+		auto measured = po;
+		measured.measure_counters = true;
+		auto r = p.parse(words_input.data(), words_input.size(), measured);
+		REQUIRE(r.found);
+		REQUIRE(counter(r.report(), "lr0 compactions") > 0);
+	}
+	sweep_twice(po);
+}
+
+// The sweep of a parse reaches the print only at some failures, and a stream
+// insert of the STL turns a failed allocation into a stream state.
+TEST_CASE("each failed allocation of the tree print escapes") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, words_src);
+	parser<char> p(g);
+	auto r = p.parse(words_input.data(), words_input.size(),
+		{ .lr0_states = true });
+	REQUIRE(r.found);
+	const tref t = r.get_bintree();
+	const string tree = text(t);
+	for (std::size_t nth = 1; ; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool escaped = false;
+		std::size_t calls = 0;
+		string got;
+		try {
+			lr0_alloc::allocation_scope allocations(nth);
+			got = text(t);
+			calls = lr0_alloc::new_calls;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		if (escaped) continue;
+		REQUIRE(calls < nth);
+		CHECK(got == tree);
+		return;
+	}
+}
+
 }
 
 #ifdef PROJECT_SOURCE_DIR

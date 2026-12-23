@@ -720,10 +720,13 @@ grammar<C, T>::grammar(std::shared_ptr<nonterminals<C, T>> nts_,
 			G.emplace_back(l_nt, std::vector<lits<C, T>>{{ ot }});
 			new_conjs.push_back(nt);
 		} else new_conjs.push_back(l);
-		std::stable_sort(new_conjs.begin(), new_conjs.end(),
-			[](const lits<C, T>& a, const lits<C, T>& b) {
-				return a.ord < b.ord;
-			});
+		// stable_sort takes a nothrow buffer and hides its allocation failure.
+		// The conjuncts of one rule are few, so an insertion sort fits.
+		for (auto it = new_conjs.begin(); it != new_conjs.end(); ++it)
+			std::rotate(std::upper_bound(new_conjs.begin(), it, *it,
+				[](const lits<C, T>& a, const lits<C, T>& b) {
+					return a.ord < b.ord;
+				}), it, std::next(it));
 		G.emplace_back(p.first, new_conjs);
 		if (c.size() > 1) conjunctives.insert(G.size()-1);
 		if (p.guard) {
@@ -1772,6 +1775,17 @@ const std::set<size_t>& grammar<C, T>::prod_ids_of_literal(const lit<C, T>& l)
 							: empty;
 	if (!ntsm.contains(l)) return empty;
 	return ntsm.at(l);
+}
+template <typename C, typename T>
+bool grammar<C, T>::start_has_negation_only(const lit<C, T>& start) const {
+	if (!start.nt()) return false;
+	for (size_t p : prod_ids_of_literal(start)) {
+		const auto& cs = G[p].second;
+		if (!cs.empty() && std::all_of(cs.begin(), cs.end(),
+			[](const lits<C, T>& c) { return c.neg; }))
+			return true;
+	}
+	return false;
 }
 template <typename C, typename T>
 const lit<C, T>& grammar<C, T>::start_literal() const { return start; }

@@ -484,6 +484,7 @@ idni::diagnostics::result<void> parser<C, T>::bind_to(
 	r.merge(repo.bind("regular-end-filter", f.regular_end_filter, sync));
 	r.merge(repo.bind("regular-longest-end", f.regular_longest_end, sync));
 	r.merge(repo.bind("lr0-states", f.lr0_states, sync));
+	r.merge(repo.bind("lr0-check", f.lr0_check, sync));
 	r.merge(repo.bind("build-shaping", build_grammar_shaping, [this] {
 		o.parse_opts.build_shaping = build_grammar_shaping
 			? &g.opt().shaping : nullptr;
@@ -1225,7 +1226,9 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 	if (!g.opt().regular_scan || !po.regular_scan
 		|| !o.dynamic_grow_nts.empty()
 		|| po.tree_path != parse_tree_path::bintree_path) return;
+	MC(const size_t analyses = g.regular_analyses();)
 	auto& ri = g.regular();
+	MC(count(cnt.regular_analyses, g.regular_analyses() - analyses);)
 	// Earley and the DFA give a rule with complements only other spans, so
 	// a rule that uses one, also in a group or a complement, stays with Earley.
 	std::vector<bool> fixed(g.nts.size());
@@ -1269,6 +1272,20 @@ void parser<C, T>::regular_scan_init(const lit<C, T>& start_lit) {
 }
 
 template <typename C, typename T>
+template <typename Ends>
+void parser<C, T>::keep_longest_end(size_t nt, regular_scan_entry& r,
+	Ends& ends)
+{
+	if (!r.longest) {
+		r.longest = g.regular_longest(nt) ? 1 : 2;
+		MC(if (r.longest == 1) count(cnt.regular_longest_rules);)
+	}
+	if (r.longest == 1 && ends.size() > 1) {
+		MC(count(cnt.regular_longest_dropped, ends.size() - 1);)
+		ends.erase(ends.begin(), ends.end() - 1);
+	}
+}
+template <typename C, typename T>
 bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	const lit<C, T> parl = get_lit(i);
 	if (!regular_leaf(parl.n())) return false;
@@ -1296,14 +1313,7 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 	// Earley handles every continuation without a scan of the whole suffix.
 	if (universal) { r.earley = true; return false; }
 	cache_insert(nt, n, i);
-	if (!r.longest) {
-		r.longest = g.regular_longest(nt) ? 1 : 2;
-		MC(if (r.longest == 1) count(cnt.regular_longest_rules);)
-	}
-	if (r.longest == 1 && ends.size() > 1) {
-		MC(count(cnt.regular_longest_dropped, ends.size() - 1);)
-		ends.erase(ends.begin(), ends.end() - 1);
-	}
+	keep_longest_end(nt, r, ends);
 	for (size_t k : ends) {
 		MC(count(cnt.regular_scan_ends);)
 		const item j(n + k, r.prod, 0, n, 1);
@@ -1983,15 +1993,29 @@ parser<C, T>::result parser<C, T>::_parse() {
 	} while (error_replay_ ? replay_pos++ < in_->tpos() : in_->tnext());
 	};
 
-	// The item engine still gives the result, the tree and the error.
+	// An accept of the recognizer gives the result and the tree. A reject
+	// replays the item engine for the error report.
 	std::optional<bool> lr0_found;
+	lr0_.reset();
 	// a failed allocation of an earlier replay leaves the flag set
 	error_replay_ = false;
 	if (lr0_applies()) {
 		auto _ = report_.open_if(po.measure_scopes, label::lr0_recognizer);
 		lr0_found = lr0_recognize();
 	}
-	{
+	const bool lr0_only = lr0_found && !po.lr0_check;
+	// the first run of the item engine gives the error of a cycle, and the
+	// error of a parse without a replay
+	const bool lr0_skip = lr0_only && (*lr0_found
+		|| ((po.first_sets || !regular_scan_.empty()) && !cycle_.hit));
+	if (lr0_skip) {
+		start_lit = po.start != SIZE_MAX ? g.nt(po.start)
+			: g.start_literal();
+		// the replay reads the input up to the end that the item engine
+		// reaches
+		if (!*lr0_found) while (in_->tnext()) {}
+		MC(if (po.measure_counters) flush_parsing_counters();)
+	} else {
 		auto _ = report_.open_if(po.measure_scopes, label::parsing);
 		#ifdef TAU_PARSER_MEASURE_COUNTERS
 		if (po.measure_counters) {
@@ -2041,8 +2065,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 
 	if (debug) debug = false;
 
-	bool fnd = found(po.start);
-	if (lr0_found && *lr0_found != fnd)
+	bool fnd = lr0_skip ? *lr0_found : found(po.start);
+	if (lr0_found && !lr0_only && *lr0_found != fnd)
 		report_.error(idni::diagnostics::code::internal_error,
 			messages::lr0_accept_differs,
 			{{ label::expected, std::string(fnd ? "accept" : "reject") },
@@ -2171,6 +2195,7 @@ void parser<C, T>::release_chart() {
 	auto drop = [](auto& c) { detail::drop_container(c); };
 	drop(S), drop(packed_), drop(bin_tnt), drop(sorted_citem),
 	drop(rsorted_citem);
+	lr0_.reset();
 }
 template <typename C, typename T>
 void parser<C, T>::pack_set(size_t n) {
@@ -2759,7 +2784,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 			derived_class_packs(nt, from, ad_allowed, packs);
 			return packs;
 		}
-		if (set >= S.size()) return packs;
+		if (!lr0_ && set >= S.size()) return packs;
 		auto matches = [&](const item& cur) {
 			return cur.from == from && completed(cur)
 				&& g(cur.prod).n() == nt;
@@ -2776,6 +2801,7 @@ tref parser<C, T>::build_bintree(const lit<C, T>& start_lit,
 				if (cur.set == set) bin_items.push_back(cur);
 		const std::span<const item> cands = temp
 			? std::span<const item>(bin_items)
+			: lr0_ ? lr0_->completed(set, nt, from, from)
 			: pack_chart_ ? packed_items(set, nt, from, from)
 			: std::span<const item>(S[set].values());
 		const auto leads = any_conj ? lead_conjuncts(cands, nt, from, set)
@@ -3111,6 +3137,9 @@ void parser<C, T>::sbl_chd_forest(const item& eitem,
 		if (use_citem_index) {
 			for (auto& v : citems(rsorted_citem, nxtlit.n(), xto))
 				try_item(v);
+		} else if (lr0_) {
+			for (const item& v : lr0_->completed(xto, nxtlit.n(),
+				eitem.from, SIZE_MAX)) try_item(v);
 		} else if (pack_chart_) {
 			for (const item& v : packed_items(xto, nxtlit.n(),
 				eitem.from, SIZE_MAX)) try_item(v);

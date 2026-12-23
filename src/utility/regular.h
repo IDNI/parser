@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "ankerl/unordered_dense.h"
+#include "utility/dense_map.h"
 
 // Regular expressions with intersection, complement and one-character
 // lookarounds, in a lazy DFA of derivatives (Brzozowski, JACM 11(4), 1964).
@@ -117,8 +118,9 @@ public:
 	static code to_code(C c) { return code_traits<C>::to_code(c); }
 
 	store();
-	// a DFA keeps a reference to its store
-	store(const store&) = delete;
+	/// The expressions and the char sets, with no DFA and no memo. A DFA
+	/// keeps a reference to its store, so a copy builds its own DFAs.
+	explicit store(const store& o);
 	store& operator=(const store&) = delete;
 
 	expr empty_set() const { return empty_; }
@@ -168,7 +170,10 @@ private:
 	ankerl::unordered_dense::map<char_set, std::uint32_t, char_set_hash>
 		set_ids_;
 	expr empty_, eps_, all_, any_;
-	ankerl::unordered_dense::map<expr, std::unique_ptr<dfa<C>>> dfas_;
+	// a pointer, so a new map can take the place of a full one
+	std::unique_ptr<ankerl::unordered_dense::map<expr,
+		std::unique_ptr<dfa<C>>>> dfas_ = std::make_unique<
+		ankerl::unordered_dense::map<expr, std::unique_ptr<dfa<C>>>>();
 
 	// memos of one nullable or deriv call, valid where the stamp is the gen
 	std::vector<std::uint32_t> null_stamp_, der_stamp_;

@@ -378,6 +378,20 @@ inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
 		char_classes(), grammar_options());
 }
 
+inline std::shared_ptr<::idni::grammar<char_type, terminal_type>>
+	make_thread_grammar()
+{
+	static const std::shared_ptr<const ::idni::grammar<char_type,
+		terminal_type>> prototype = [] {
+		auto g = make_grammar();
+		if (g->opt().regular_scan) (void)g->regular();
+		return g;
+	}();
+	auto g = make_grammar();
+	g->adopt_regular(*prototype);
+	return g;
+}
+
 } // namespace treemr_parser_data
 
 struct treemr_parser_nonterminals {
@@ -408,7 +422,7 @@ struct treemr_parser : public idni::parser<char, char32_t>, public treemr_parser
 		[[maybe_unused]] thread_local const bool checked =
 			(assert(::idni::thread_use_ok()), true);
 		thread_local treemr_parser inst(
-			treemr_parser_data::make_grammar());
+			treemr_parser_data::make_thread_grammar());
 		return inst;
 	}
 	treemr_parser() : idni::parser<char_type, terminal_type>(

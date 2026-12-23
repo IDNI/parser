@@ -17,7 +17,9 @@ if(EMSCRIPTEN)
 	# Tests are header-only; just need include paths + link flags.
 	set(TEST_LIBS)
 	macro(tauparser_emcc_setup target)
-		target_compile_definitions(${target} PRIVATE TAU_PARSER_BUILD_HEADER_ONLY)
+		# the definitions of tauparser_setup, so a test reads the counters
+		target_compile_definitions(${target} PRIVATE TAU_PARSER_BUILD_HEADER_ONLY
+			${TAU_PARSER_DEFINITIONS})
 		target_compile_features(${target} PRIVATE cxx_std_23)
 		target_include_directories(${target} PRIVATE
 			${PROJECT_SOURCE_DIR}/src
@@ -222,7 +224,8 @@ foreach(X IN LISTS DOCTESTS)
 		tauparser_emcc_setup(${N})
 		# emcc catches no exception by default, and a throw ends the program
 		if(X STREQUAL "guarded" OR X STREQUAL "memory_map"
-				OR X STREQUAL "unicode_normalization" OR X STREQUAL "tree")
+				OR X STREQUAL "unicode_normalization" OR X STREQUAL "tree"
+				OR X STREQUAL "lr0_states")
 			target_compile_options(${N} PRIVATE -fexceptions)
 			target_link_options(${N} PRIVATE -fexceptions)
 		endif()

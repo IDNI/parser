@@ -28,6 +28,7 @@
 #include "ankerl/unordered_dense.h"
 
 #include "defs.h"
+#include "parse_defaults.h"
 #include "utility/memory_map.h"
 #include "utility/string_out.h"
 #include "utility/characters.h"
@@ -46,6 +47,7 @@
 #define DEFAULT_INCR_GEN_FOREST false
 #define DEFAULT_ENABLE_GC false
 #define DEFAULT_GC_LAG 1
+#define DEFAULT_LR0_COMPACT_MIN 65536
 
 namespace idni {
 
@@ -538,6 +540,12 @@ template <typename C, typename T> struct lr0_recognizer;
 /// covers all enabled productions, so it holds for each parse start.
 template <typename T = char>
 struct regular_info {
+	regular_info() = default;
+	/// The same analysis with a store of its own, so the copy builds its
+	/// own DFA states.
+	explicit regular_info(const regular_info&) = default;
+	regular_info& operator=(const regular_info&) = delete;
+
 	regular::store<T> store;
 	/// Nonterminals with productions, other than lookarounds
 	std::set<size_t> rules = {};
@@ -778,6 +786,9 @@ public:
 	bool has_pending_dynamic() const { return !pending_.empty(); }
 	/// Returns indexes of all production rules for a nonterminal l.
 	const std::set<size_t>& prod_ids_of_literal(const lit<C, T>& l) const;
+	/// True when a production of @p start has only negated conjuncts. Such
+	/// a start accepts an input that no item of the chart reaches.
+	bool start_has_negation_only(const lit<C, T>& start) const;
 	/// Returns the starting nonterminal literal.
 	const lit<C, T>& start_literal() const;
 	/// Returns true if the production rule with index p is a character class function.
@@ -823,6 +834,13 @@ public:
 	/// The regular test of the enabled productions, computed on first use
 	/// and kept until the productions change.
 	regular_info<T>& regular() const;
+	/// Takes the kept regular analysis of a grammar with the same
+	/// productions, so the first parse computes no analysis.
+	void adopt_regular(const grammar& prototype);
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+	/// The number of regular analyses that this grammar computed.
+	size_t regular_analyses() const { return regular_analyses_; }
+#endif
 	/// True when a scan of the regular nonterminal nt can give its longest
 	/// end only. The first call for a rule may walk its DFA.
 	bool regular_longest(size_t nt) const;
@@ -1128,6 +1146,9 @@ private:
 	idni::diagnostics::report cycle_report_ = {};
 	/// The result of regular(), null until its first use.
 	mutable std::unique_ptr<regular_info<T>> regular_ = {};
+#ifdef TAU_PARSER_MEASURE_COUNTERS
+	mutable size_t regular_analyses_ = 0;
+#endif
 	void compute_regular(regular_info<T>& ri) const;
 	/// Proves the regular nonterminals whose scan can give the longest end
 	/// only, with the lookaround sets and the class sets of compute_regular.
@@ -1250,8 +1271,15 @@ struct lr0_automaton {
 	/// (states), both (mixed), or the items of the item engine (items).
 	enum class kind : uint8_t { terminal, null, char_class, eof, lookaround,
 		scanned, states, mixed, items, empty };
-	/// A symbol after a dot that a state steps over without a closure.
-	struct symbol { std::uint64_t key; lit<C, T> l; kind k; };
+	/// A symbol after a dot that a state steps over without a closure. In a
+	/// predicted state, the guards of a group step are the productions that
+	/// wait on it, and the item engine predicts the group only from them.
+	struct symbol {
+		std::uint64_t key;
+		lit<C, T> l;
+		kind k;
+		uint32_t guard_lo = 0, guard_n = 0;
+	};
 	/// An item of a state before a nonterminal.
 	struct wait { uint32_t nt, prod, dot; };
 	struct state {
@@ -1259,7 +1287,10 @@ struct lr0_automaton {
 		std::vector<std::uint64_t> items;
 		/// the heads of the completed items
 		std::vector<uint32_t> done;
+		/// the head and the production of each completed item
+		std::vector<std::pair<uint32_t, uint32_t>> ends;
 		std::vector<symbol> steps;
+		std::vector<uint32_t> guards;
 		/// sorted by the nonterminal
 		std::vector<wait> waits;
 		ankerl::unordered_dense::map<std::uint64_t, uint32_t> go = {};
@@ -1281,6 +1312,9 @@ struct lr0_automaton {
 	uint32_t predicted(uint32_t s);
 	bool waits_on(uint32_t s, size_t nt) const;
 	std::span<const wait> waits_of(uint32_t s, size_t nt) const;
+	std::span<const uint32_t> guards_of(uint32_t s, const symbol& y) const {
+		return { states[s].guards.data() + y.guard_lo, y.guard_n };
+	}
 	const state& operator[](uint32_t s) const { return states[s]; }
 	size_t size() const { return states.size(); }
 	size_t transitions() const { return n_transitions; }
@@ -1307,11 +1341,13 @@ private:
 	const lits<C, T>& body(std::uint64_t x) const { return g[prod_of(x)][0]; }
 	static bool closes(std::uint64_t key);
 	void close_nullable(std::vector<std::uint64_t>& v);
-	uint32_t intern(std::vector<std::uint64_t> v, bool close);
+	uint32_t intern(std::vector<std::uint64_t> v, bool close,
+		bool predicted = false);
 	uint32_t closure(std::vector<size_t> todo);
 	grammar<C, T>& g;
 	std::function<bool(size_t)> scanned;
-	std::vector<state> states;
+	// a growth moves no state, because a moved go map can fail in noexcept
+	std::deque<state> states;
 	ankerl::unordered_dense::map<std::vector<std::uint64_t>, uint32_t,
 		items_hash> ids;
 	ankerl::unordered_dense::map<size_t, uint32_t> starts;
@@ -1706,10 +1742,15 @@ public:
 		/// Give only the longest end of a scan whose grammar proves that
 		/// no complete parse uses a shorter one.
 		bool regular_longest_end = true;
-		/// Run the recognizer with LR(0) states before the item engine,
-		/// on the bintree path. The item engine still gives the result,
-		/// the tree and the error, and a different accept is an error.
-		bool lr0_states = false;
+		/// Recognize with LR(0) states on the bintree path, with no binarize.
+		/// A rejected input runs the item engine for the error. An accept has
+		/// no item chart: chart_set, packs_chart, live_item_count give nothing.
+		bool lr0_states = parse_defaults().lr0_states;
+		/// A test mode of lr0_states: the item engine also runs and gives
+		/// the result, and a different accept is an error.
+		bool lr0_check = false;
+		/// A test sets it lower, so a short input reaches the LR(0) compaction.
+		size_t lr0_compact_min = DEFAULT_LR0_COMPACT_MIN;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -2346,7 +2387,8 @@ private:
 	result _parse();
 	bool lr0_applies() const;
 	/// The accept of the recognizer with LR(0) states, null when it does
-	/// not run. The input moves back to its start.
+	/// not run. When it gives the tree, lr0_ keeps its chart. Else the
+	/// input moves back to its start.
 	std::optional<bool> lr0_recognize();
 	std::pair<container_iter, bool> add(container_t& t, const item& i);
 	bool nullable(const item& i) const;
@@ -2434,6 +2476,9 @@ private:
 	/// The (nonterminal, position) pairs that the scan ran for.
 	ankerl::unordered_dense::set<std::uint64_t> regular_done_ = {};
 	void regular_scan_init(const lit<C, T>& start_lit);
+	/// Drops the shorter ends of a scan that the grammar proves.
+	template <typename Ends>
+	void keep_longest_end(size_t nt, regular_scan_entry& r, Ends& ends);
 	/// Scans a predicted regular nonterminal, false when it has no scan.
 	bool regular_predict(const item& i, container_t& t);
 	bool regular_leaf(size_t nt) const {
@@ -2441,6 +2486,9 @@ private:
 	}
 	/// The parser of the span parses of the build, made on first use.
 	std::unique_ptr<parser> span_parser_ = {};
+	/// The chart of the recognizer with LR(0) states, which the build
+	/// reads in place of S.
+	std::unique_ptr<lr0_recognizer<C, T>> lr0_ = {};
 	/// A span parse keeps all trees of its root, so the root of a helper
 	/// gives its children.
 	bool span_root_ = false;

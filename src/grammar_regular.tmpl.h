@@ -15,10 +15,18 @@ namespace idni {
 template <typename C, typename T>
 regular_info<T>& grammar<C, T>::regular() const {
 	if (!regular_) {
-		regular_ = std::make_unique<regular_info<T>>();
-		compute_regular(*regular_);
+		// a failed allocation keeps no partial analysis
+		auto ri = std::make_unique<regular_info<T>>();
+		compute_regular(*ri);
+		regular_ = std::move(ri);
 	}
 	return *regular_;
+}
+
+template <typename C, typename T>
+void grammar<C, T>::adopt_regular(const grammar& prototype) {
+	if (prototype.regular_)
+		regular_ = std::make_unique<regular_info<T>>(*prototype.regular_);
 }
 
 template <typename C, typename T>
@@ -44,17 +52,30 @@ idni::diagnostics::result<void> grammar<C, T>::check_regular() const {
 
 template <typename C, typename T>
 size_t grammar<C, T>::regular_leaf_production(size_t nt) {
-	auto [it, fresh] = regular_leaf_prods_.try_emplace(nt, G.size());
-	if (fresh) {
-		G.emplace_back(lit<C, T>(nt, &nts),
-			std::vector<lits<C, T>>{ lits<C, T>{ { lit<C, T>(T()) } } });
-		regular_leaf_prod_ids_.insert(it->second);
+	if (auto it = regular_leaf_prods_.find(nt);
+		it != regular_leaf_prods_.end()) return it->second;
+	const size_t p = G.size();
+	G.emplace_back(lit<C, T>(nt, &nts),
+		std::vector<lits<C, T>>{ lits<C, T>{ { lit<C, T>(T()) } } });
+#ifdef __cpp_exceptions
+	// a failed allocation keeps no entry of a missing production
+	try {
+#endif
+		regular_leaf_prod_ids_.insert(p);
+		regular_leaf_prods_.emplace(nt, p);
+#ifdef __cpp_exceptions
+	} catch (...) {
+		regular_leaf_prod_ids_.erase(p);
+		G.pop_back();
+		throw;
 	}
-	return it->second;
+#endif
+	return p;
 }
 
 template <typename C, typename T>
 void grammar<C, T>::compute_regular(regular_info<T>& ri) const {
+	MC(++regular_analyses_;)
 	using regular::expr;
 	auto& rs = ri.store;
 	auto name = [this](size_t n) { return to_std_string(nts.get(n)); };

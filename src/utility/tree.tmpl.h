@@ -4,6 +4,7 @@
 #include <deque>
 #include <mutex>
 #include "tree.h"
+#include "string_out.h"
 
 namespace idni {
 
@@ -1146,7 +1147,8 @@ std::ostream& lcrs_tree<T>::print(std::ostream& os, size_t s) const {
 
 template <typename T>
 std::string lcrs_tree<T>::print_to_str(size_t s) const {
-	std::stringstream ss;
+	// a stringstream keeps a failed allocation as badbit and cuts the text
+	string_out ss;
 	return print(ss, s), ss.str();
 }
 

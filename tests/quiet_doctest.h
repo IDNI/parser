@@ -4,6 +4,13 @@
 #ifndef __IDNI__PARSER__TESTS__QUIET_DOCTEST_H__
 #define __IDNI__PARSER__TESTS__QUIET_DOCTEST_H__
 
+// A suite gets the main below, which reads the TGF_ variables as tgf does.
+#ifdef DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#	undef DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#	define DOCTEST_CONFIG_IMPLEMENT
+#	define IDNI_PARSER_TEST_MAIN
+#endif
+
 // doctest.h is a downloaded file, so the build reports none of its warnings
 #if defined(__clang__)
 #	pragma clang diagnostic push
@@ -17,5 +24,18 @@
 #elif defined(_MSC_VER)
 #	pragma warning(pop)
 #endif
+
+#ifdef IDNI_PARSER_TEST_MAIN
+#include <iostream>
+#include "parse_defaults.h"
+
+int main(int argc, char** argv) {
+	if (auto r = idni::load_parse_defaults("TGF_"); r.has_error()) {
+		r.report().print(std::cerr);
+		return 1;
+	}
+	return doctest::Context(argc, argv).run();
+}
+#endif // IDNI_PARSER_TEST_MAIN
 
 #endif // __IDNI__PARSER__TESTS__QUIET_DOCTEST_H__
