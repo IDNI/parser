@@ -235,6 +235,8 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  U(std::move(other.U)), snapshot_(std::move(other.snapshot_)),
 	  revisit_(std::move(other.revisit_)),
 	  reprocess_epoch_(other.reprocess_epoch_),
+	  predicted_(std::move(other.predicted_)),
+	  predict_round_(other.predict_round_),
 	  fromS(std::move(other.fromS)), need_fromS(other.need_fromS),
 	  cache(std::move(other.cache)), refi(std::move(other.refi)),
 	  gcready(std::move(other.gcready)),
@@ -630,9 +632,11 @@ void parser<C, T>::complete(const item& i, container_t& t, container_t& c,
 	// registered child, so an unused hook still costs nothing.
 	bool smbl_is_dyn_child = !o.dynamic_grow_nts.empty() && smbl.nt() &&
 		dyn_child_ids.count(smbl.n());
+	// nearly all waiting items of a position wait for something else
+	const size_t completed_nt = smbl.n();
 	for (size_t k = start_idx; k < cur_size; k++) {
 		const wait_entry& we = vec[k];
-		if (we.nt == dead_wait || we.nt != smbl.n()) continue;
+		if (we.nt != completed_nt || we.nt == dead_wait) continue;
 		const auto* it = &we.it;
 		if (n_literals(*it) <= it->dot) continue;
 		// Predictor may have been evicted from S; it can still drive
@@ -769,6 +773,18 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch) {
 			has_inherited = true;
 		}
 	}
+	// The items predicted for parl do not depend on i, so the first item
+	// that waits for parl at a position adds them for all. Trying again adds
+	// none: add() knows each, in the chart or in U. Two cases go through all
+	// productions each time: GC counts the references of each waiting item,
+	// and i has a span annotation of its own to hand on.
+	const size_t waited = parl.n();
+	if (!po.enable_gc && !has_inherited && waited < predicted_.size()
+		&& predicted_[waited] == predict_round_)
+	{
+		cache_insert(waited, i.set, i);
+		return;
+	}
 	// i waits for parl once, however many productions parl has; the
 	// insert sat in the production loop, and its duplicate check walked
 	// every waiter of the position once per production.
@@ -818,6 +834,9 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch) {
 			}
 		}
 	}
+	if (!waiting) return; // no production yet
+	if (predicted_.size() <= waited) predicted_.resize(waited + 1);
+	predicted_[waited] = predict_round_;
 }
 template <typename C, typename T>
 void parser<C, T>::scan(const item& i, size_t n, T ch) {
@@ -1156,6 +1175,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		}
 
 		MC(size_t pos_iters = 0;)
+		++predict_round_;
 		size_t done = 0, epoch = reprocess_epoch_;
 		revisit_.clear();
 		do {

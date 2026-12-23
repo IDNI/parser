@@ -1621,6 +1621,12 @@ private:
 	/// Bumped whenever an Earley set loses an item or the grammar or a
 	/// dynamic span annotation changes; see the position loop in _parse.
 	size_t reprocess_epoch_ = 0;
+	/// The value of predict_round_ when all productions of a nonterminal
+	/// (the index) were last predicted.
+	std::vector<size_t> predicted_ = {};
+	/// Bumped at each position and by a growth of the grammar, which can
+	/// add a production to a nonterminal predicted before.
+	size_t predict_round_ = 0;
 		///mapping from to position of end in S for items
 	ankerl::unordered_dense::map<size_t,
 		ankerl::unordered_dense::set<size_t>> fromS;
@@ -1746,7 +1752,7 @@ private:
 		size_t to)
 	{
 		if (!o.on_dynamic_grow) return;
-		++reprocess_epoch_;
+		++reprocess_epoch_, ++predict_round_;
 		auto prev = g.active_grow_;
 		g.active_grow_ = { parent_nt, child_nt };
 		o.on_dynamic_grow(*in_, child_nt, from, to);
