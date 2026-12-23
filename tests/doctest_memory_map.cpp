@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 #include "failing_new.h"
 #include "format/json/json.h"
+#include "grammar_inspector.h"
 #include "utility/filesystem.h"
 #include "utility/memory_map.h"
 
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <iostream>
 #include <new>
+#include <sstream>
 #include <string>
 
 // A WebAssembly build with no pthreads cannot start a std::thread.
@@ -325,6 +327,8 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 	// about four times the longest known sweep, so a loop fails with its counts
 	constexpr std::size_t bound = 24000;
 	std::size_t last_calls = 0;
+	// a cold read computes the regular analysis, so the sweep tests a warm read
+	REQUIRE(tree::get(R"({"key":[42,true,"value"]})").has_value());
 	sweep_line("JSON sweep start", 0, 0);
 	// doctest writes through std::cout, and unitbuf sends each write at once
 	std::cout << std::unitbuf;
@@ -367,6 +371,66 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 		}
 		REQUIRE_FALSE(success);
 		REQUIRE(oom);
+	}
+}
+
+// The text of a regular analysis, so two analyses compare as strings.
+std::string analysis_text(const regular_info<char32_t>& ri) {
+	std::ostringstream os;
+	auto sets = [&](const regular::char_set& s) {
+		for (const auto& [lo, hi] : s.ranges) os << ' ' << lo << '-' << hi;
+		os << (s.edge ? " edge" : "");
+	};
+	os << "nodes " << ri.store.size() << '\n';
+	for (size_t n : ri.rules) os << "rule " << n << '\n';
+	for (const auto& [n, e] : ri.exprs)
+		os << "expr " << n << ' ' << ri.store.show(e) << '\n';
+	for (const auto& [n, r] : ri.reasons) os << "reason " << n << ' ' << r << '\n';
+	for (const auto& [n, refs] : ri.predicted) {
+		os << "predicted " << n;
+		for (size_t m : refs) os << ' ' << m;
+		os << '\n';
+	}
+	for (size_t n : ri.longest) os << "longest " << n << '\n';
+	for (const auto& [n, r] : ri.all_ends) os << "all ends " << n << ' ' << r << '\n';
+	for (const auto& [n, s] : ri.undecided) {
+		os << "undecided " << n << " follow";
+		sets(s.first);
+		os << " both";
+		sets(s.second);
+		os << '\n';
+	}
+	return os.str();
+}
+
+TEST_CASE("a failed allocation in a regular analysis keeps no partial analysis") {
+	case_line("a failed allocation in a regular analysis keeps no partial analysis");
+	const std::string clean = analysis_text(
+		json_parser_data::make_grammar()->regular());
+	std::size_t total = 0;
+	{
+		auto g = json_parser_data::make_grammar();
+		allocation_scope count(0);
+		(void)g->regular();
+		total = new_calls;
+	}
+	constexpr std::size_t points = 10;
+	REQUIRE(total > points);
+	for (std::size_t k = 1; k <= points; ++k) {
+		const std::size_t nth = total * k / (points + 1);
+		INFO((std::string("nth=") + std::to_string(nth) + " of "
+			+ std::to_string(total)));
+		auto g = json_parser_data::make_grammar();
+		bool failed = false;
+		try {
+			allocation_scope allocations(nth);
+			(void)g->regular();
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		CHECK(failed);
+		CHECK_FALSE(grammar_inspector<char, char32_t>(*g).has_regular());
+		CHECK(analysis_text(g->regular()) == clean);
 	}
 }
 

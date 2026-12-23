@@ -15,8 +15,10 @@ namespace idni {
 template <typename C, typename T>
 regular_info<T>& grammar<C, T>::regular() const {
 	if (!regular_) {
-		regular_ = std::make_unique<regular_info<T>>();
-		compute_regular(*regular_);
+		// a failed allocation keeps no partial analysis
+		auto ri = std::make_unique<regular_info<T>>();
+		compute_regular(*ri);
+		regular_ = std::move(ri);
 	}
 	return *regular_;
 }
