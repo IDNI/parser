@@ -140,6 +140,7 @@ set(DOCTESTS
 	tgf
 	tgf_cli
 	char_classes
+	first_sets
 	tgf_json_api
 	grammar_ownership
 	options
