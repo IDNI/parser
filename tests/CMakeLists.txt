@@ -1894,6 +1894,10 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${PROJECT_SOURCE_DIR}/scripts/dep-build-self-check.sh")
 	set_tests_properties(dep_build_self_check PROPERTIES TIMEOUT 30)
+	# The option guards of the Argon2 producer, with a fake compiler.
+	add_test(NAME argon2_producer
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/argon2-producer-self-check.sh")
 	# Transport round-trip and its failure paths: export, import, verify, a
 	# forced mode loss, a truncated archive, a content corruption, and a missing
 	# expected entry.

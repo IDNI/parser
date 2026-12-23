@@ -53,12 +53,15 @@ boost_recipe="$PARSER_ROOT/scripts/dep/linux-x86_64/boost-headers.sh"
 boost_common="$PARSER_ROOT/scripts/dep/common/boost-headers.sh"
 boringssl_msvc_recipe="$PARSER_ROOT/scripts/dep/windows-x86_64-msvc/boringssl.sh"
 boringssl_common="$PARSER_ROOT/scripts/dep/common/boringssl.sh"
+argon2_msvc_recipe="$PARSER_ROOT/scripts/dep/windows-x86_64-msvc/argon2.sh"
+argon2_common="$PARSER_ROOT/scripts/dep/common/argon2.sh"
 
 hash_ftxui_before="$(helper_build_hash_for "$ftxui_recipe" "$ftxui_common")"
 hash_parser_before="$(helper_build_hash_for "$parser_recipe" "$parser_common")"
 hash_boost_before="$(helper_build_hash_for "$boost_recipe" "$boost_common")"
 hash_boringssl_before="$(helper_build_hash_for "$boringssl_msvc_recipe" \
 	"$boringssl_common")"
+hash_argon2_before="$(helper_build_hash_for "$argon2_msvc_recipe" "$argon2_common")"
 
 sed 's/b"@" \* len(old)/b"#" * len(old)/' "$DEP_BUILD_ORIG" > "$DEP_BUILD_COPY" \
 	|| fail "cannot tamper dep_scrub_baked_paths"
@@ -72,6 +75,7 @@ hash_parser_after="$(helper_build_hash_for "$parser_recipe" "$parser_common")"
 hash_boost_after="$(helper_build_hash_for "$boost_recipe" "$boost_common")"
 hash_boringssl_after="$(helper_build_hash_for "$boringssl_msvc_recipe" \
 	"$boringssl_common")"
+hash_argon2_after="$(helper_build_hash_for "$argon2_msvc_recipe" "$argon2_common")"
 
 [ "$hash_ftxui_before" != "$hash_ftxui_after" ] \
 	|| fail "ftxui helper_build_hash did not move"
@@ -81,6 +85,8 @@ hash_boringssl_after="$(helper_build_hash_for "$boringssl_msvc_recipe" \
 	|| fail "boost-headers helper_build_hash did not move"
 [ "$hash_boringssl_before" != "$hash_boringssl_after" ] \
 	|| fail "boringssl helper_build_hash did not move"
+[ "$hash_argon2_before" != "$hash_argon2_after" ] \
+	|| fail "argon2 helper_build_hash did not move"
 
 # shellcheck source=/dev/null
 source "$DEP_BUILD_ORIG"

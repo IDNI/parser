@@ -316,8 +316,8 @@ The header-only packages `unordered_dense` and `boost_headers` record no
 compiler, cmake or ninja version. So a new tool version keeps their id.
 
 The producers are `dep-ftxui`, `dep-unordered-dense`, `dep-boost-headers`,
-`dep-boringssl`, `dep-doctest`, `dep-parser-sdk` (the parser SDK and tgf) and
-`dep-parser-wasm`.
+`dep-boringssl`, `dep-doctest`, `dep-argon2`, `dep-parser-sdk` (the parser SDK
+and tgf) and `dep-parser-wasm`.
 On wasm32-emscripten, the net library of the SDK is the browser WebSocket
 client. A local socket target or a TCP target gives `unsupported_operation`.
 
@@ -632,6 +632,42 @@ consumer.
   same check, so `find_package(tauparser)` fails after such an outer target.
 - The MinGW link adds `Threads::Threads`, because BoringSSL uses pthreads on
   MinGW.
+
+## Argon2
+
+- `dep-argon2` — produce the `argon2` package in the dependency store. The
+  producer builds the reference implementation of Argon2, phc-winner-argon2
+  tag `20190702`, commit `62358ba2123abd17fccf2a108a301d4b52c01a7c`, with CMake
+  and Ninja. `-DARGON2_SOURCE=<checkout>` takes the commit from a local
+  checkout and does not download it. The producer needs only `-DTAU_DEP_CC`.
+- The producer compiles only the portable C code, so each target gives the
+  same hash bytes. It defines `ARGON2_NO_THREADS` and compiles these files:
+  - `src/argon2.c`: the public API.
+  - `src/core.c`: the memory blocks, the passes and the final tag.
+  - `src/encoding.c`: the encoded hash string, for the `_encoded` and
+    `_verify` calls.
+  - `src/ref.c`: the portable fill of the blocks. `src/opt.c`, the SSE fill,
+    stays out.
+  - `src/blake2/blake2b.c`: BLAKE2b, which the initial hash, the first blocks
+    and the tag use.
+  `src/thread.c` stays out, because with `ARGON2_NO_THREADS` the lanes fill one
+  after the other. The programs `run.c`, `bench.c`, `test.c` and `genkat.c`
+  stay out of the library.
+- On a target with no toolchain file, the producer also builds `genkat` from
+  the same files with `GENKAT`. It compares the output of `genkat id 19` and
+  `genkat id 16` with `kats/argon2id` and `kats/argon2id_v16`. A failed
+  `genkat` or a difference stops the producer. A cross target writes one
+  note and runs no known answer test.
+- The test `argon2_producer` runs the target scripts with a fake compiler. It
+  checks that the producer stops with no `-DTAU_DEP_CC`, with a bad
+  `-DTAU_DEP_MODE`, with a toolchain target that has no
+  `-DTAU_DEP_TOOLCHAIN` and with a `genkat` that fails. It builds and
+  downloads nothing.
+- The package holds `<prefix>/lib/libargon2.a`, or `argon2.lib` with MSVC,
+  `<prefix>/include/argon2.h` and `<prefix>/share/licenses/argon2/LICENSE`.
+- The library holds no build path. GCC, Clang and emcc build with
+  `-ffile-prefix-map` and `-g0`. For cl and clang-cl, `dep_scrub_baked_paths`
+  masks the paths in the library.
 
 ## Parser SDK
 
