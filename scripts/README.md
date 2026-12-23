@@ -135,7 +135,8 @@ Default preset name is `release` if omitted. Every build-type preset has
 The presets that build the net library, `tgf serve` or `tgf connect` set
 `TAU_PARSER_DEPS_FROM_STORE=ON`. For example, `release-tests`, `release-all`,
 `release-tgf-serve` and `release-tgf-connect` do this. These presets resolve
-BoringSSL and the Boost headers from the dependency store.
+BoringSSL and the Boost headers from the dependency store. A preset with tests
+also resolves Argon2.
 
 #### The Python interpreter of a preset run
 
@@ -164,7 +165,7 @@ tests. It exports this interpreter as `TAU_PYTHON` and gives it to CMake as
 | Preset | Builds | `binaryDir` |
 |--------|--------|-------------|
 | `release`, `debug` | header-only library (default) | `build/release`, `build/debug` |
-| `release-tests`, `debug-tests` | + tests, the net library, `tgf serve` and `tgf connect` (BoringSSL from the store) | same |
+| `release-tests`, `debug-tests` | + tests, the net library, `tgf serve` and `tgf connect` (BoringSSL and Argon2 from the store) | same |
 | `release-tgf`, `debug-tgf` | + TGF | same |
 | `release-tgf-serve` | + TGF with `tgf serve` and `tgf connect` (the Boost headers and BoringSSL from the store) | `build/release` |
 | `release-tgf-connect` | the `tgf-connect` client only, no TGF (the Boost headers and BoringSSL from the store) | `build/release` |
@@ -173,7 +174,7 @@ tests. It exports this interpreter as `TAU_PYTHON` and gives it to CMake as
 | `release-make-gcc`, `release-ninja-gcc` (+ `debug-`, `devel-`) | header-only (gcc) | `build/release-gcc`, … |
 | `release-examples`, `debug-examples` | + examples | same |
 | `release-packages` | TGF + examples (Linux cpack) | `build/release` |
-| `release-all`, `debug-all`, `all` | everything (`TAU_PARSER_BUILD_ALL`), BoringSSL from the store | `build/release` / `build/debug` (`all` → `build/release`) |
+| `release-all`, `debug-all`, `all` | everything (`TAU_PARSER_BUILD_ALL`), BoringSSL and Argon2 from the store | `build/release` / `build/debug` (`all` → `build/release`) |
 | `release-all-ci-tests` | `release-all` without the shared library and `bench_enhancements`. The macOS CI test jobs use it | `build/release` |
 | `release-static`, `release-shared` | static/shared + install | `build/release` |
 | `release-measure`, `debug-measure` | + instrumentation | same |
@@ -668,6 +669,22 @@ consumer.
 - The library holds no build path. GCC, Clang and emcc build with
   `-ffile-prefix-map` and `-g0`. For cl and clang-cl, `dep_scrub_baked_paths`
   masks the paths in the library.
+- The parser SDK holds the library, `argon2.h` in `include/` and the license
+  file in `share/licenses/argon2/`. `tauparserConfig.cmake` defines the
+  target `Argon2::Argon2`, in the form of `OpenSSL::Crypto`. An outer target
+  `Argon2::Argon2` stays, and the SDK archive is then not used. The SDK uses
+  Argon2 under the Apache License 2.0, because CC0 1.0 gives no patent
+  license. `NOTICE.txt` states this.
+- `-DTAU_PARSER_ARGON2_PREFIX=<prefix>` gives the build tree the target
+  `Argon2::Argon2`. A prefix with no `include/argon2.h` fails the configure.
+  With `TAU_PARSER_DEPS_FROM_STORE=ON`, a build with tests resolves the store
+  package `argon2`. Then the test `argon2id_vectors` checks the tags of
+  RFC 9106 section 5.3 and of `kats/argon2id_v16`, and an encoded hash.
+  The parser itself does not call Argon2.
+- The test `argon2_export` configures with fake packages and builds nothing.
+  It checks the prefix with no `argon2.h`, an outer `Argon2::Argon2` before
+  the parser and before the SDK config, and the SDK install with no archive
+  or no license file.
 
 ## Parser SDK
 
@@ -676,9 +693,9 @@ store. They share the recipe `scripts/dep/common/parser-sdk.sh`, because
 they share the parser source tree and the identity of that tree.
 
 - `sdk` is the parser SDK. It holds the headers, `libtauparser.a`,
-  `libtauparser_net.a`, BoringSSL, `tauparserConfig.cmake` and the package
-  that it exports. The build sets `TAU_PARSER_INSTALL=ON` and does not build
-  tgf.
+  `libtauparser_net.a`, BoringSSL, Argon2, `tauparserConfig.cmake` and the
+  package that it exports. The build sets `TAU_PARSER_INSTALL=ON` and does not
+  build tgf.
 - `tgf` holds only the host tgf tool, `bin/tgf`. A target build uses this
   package, so it never compiles tgf itself. The key is the host triple and the
   parser identity.

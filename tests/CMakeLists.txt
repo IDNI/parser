@@ -1611,6 +1611,14 @@ add_test(NAME serve_option
 		"${CMAKE_CURRENT_BINARY_DIR}"
 		"${CMAKE_GENERATOR}")
 
+# The Argon2 package of the SDK. A cross build runs it through the emulator
+# of the toolchain.
+if(TARGET Argon2::Argon2)
+	add_executable(test_argon2id_vectors argon2id_vectors.c)
+	target_link_libraries(test_argon2id_vectors PRIVATE Argon2::Argon2)
+	add_test(NAME argon2id_vectors COMMAND test_argon2id_vectors)
+endif()
+
 # A TLS prefix with no is_boringssl.h fails the configure. The fixture uses the
 # host C compiler.
 if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
@@ -1864,6 +1872,20 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
 			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-subdirectory-self-check.cmake")
+endif()
+
+# The prefix check and the target of the Argon2 export, and the package checks
+# of the SDK install. Each case configures with a fake package.
+if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	add_test(NAME argon2_export
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/argon2-export-self-check.cmake")
 endif()
 
 # dep_ensure shell bridge: hermetic, fake producer, build-local scratch prefix.

@@ -82,7 +82,7 @@ _dep_parser_resolve_dep() {
 
 _dep_parser_field_block() {
 	local dep="$1" ftxui_id="$2" unordered_dense_id="$3" boost_headers_id="$4"
-	local boringssl_id="$5" recipe_licenses_hash
+	local boringssl_id="$5" argon2_id="$6" recipe_licenses_hash
 	recipe_licenses_hash="$(dep_sha256 "$DEP_RECIPE_LICENSES")" || return 1
 	{
 		printf '%s\n' \
@@ -98,6 +98,7 @@ _dep_parser_field_block() {
 			"unordered_dense_package_id=${unordered_dense_id}" \
 			"boost_headers_package_id=${boost_headers_id}" \
 			"boringssl_package_id=${boringssl_id}" \
+			"argon2_package_id=${argon2_id}" \
 			"configure_args=${_DEP_PARSER_CONFIGURE_ARGS[*]}" \
 			"cxx_standard=${PARSER_CXX_STANDARD}" \
 			"cflags=${DEP_PARSER_CFLAGS}" \
@@ -122,14 +123,16 @@ _dep_parser_field_block() {
 }
 
 # Producer callback. The arguments are the prefixes of the locals below. The
-# Boost headers prefix is empty without net, the BoringSSL prefix for tgf.
+# Boost headers prefix is empty without net, the BoringSSL and Argon2
+# prefixes for tgf.
 
 # The build is out of tree, but the generated parser files land in the
 # source tree, which the install reads.
 _dep_parser_producer() {
 	local staging_prefix="$1" ftxui_prefix="$2" unordered_dense_prefix="$3"
-	local boost_headers_prefix="$4" tls_prefix="$5"
+	local boost_headers_prefix="$4" tls_prefix="$5" argon2_prefix="$6"
 	local staging work build targets component prefix_map boost_args tls_args
+	local argon2_args
 	staging="$(dirname "$staging_prefix")"
 	work="${staging}/work"
 	build="${work}/build"
@@ -160,6 +163,10 @@ _dep_parser_producer() {
 	if [ -n "$tls_prefix" ]; then
 		tls_args=("-DTAU_PARSER_BORINGSSL_PREFIX=${tls_prefix}")
 	fi
+	argon2_args=()
+	if [ -n "$argon2_prefix" ]; then
+		argon2_args=("-DTAU_PARSER_ARGON2_PREFIX=${argon2_prefix}")
+	fi
 	if [ "$PARSER_PACKAGE" = "tgf" ]; then
 		targets=(tgf)
 		component=tgf
@@ -187,6 +194,7 @@ _dep_parser_producer() {
 		"-DTAU_PARSER_UNORDERED_DENSE_PREFIX=$unordered_dense_prefix" \
 		${boost_args[@]+"${boost_args[@]}"} \
 		${tls_args[@]+"${tls_args[@]}"} \
+		${argon2_args[@]+"${argon2_args[@]}"} \
 		-DCMAKE_INSTALL_PREFIX="$staging_prefix" \
 		|| { rm -rf "$work"; return 1; }
 	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS CCACHE_BASEDIR="$ccache_base" \
@@ -413,6 +421,20 @@ if [ "$PARSER_PACKAGE" = "sdk" ]; then
 	BORINGSSL_PACKAGE_ID="$(basename "$(dirname "$BORINGSSL_PREFIX")")"
 fi
 
+# The SDK only carries Argon2 for its consumers. The parser does not call it.
+ARGON2_PREFIX=""
+ARGON2_PACKAGE_ID=""
+if [ "$PARSER_PACKAGE" = "sdk" ]; then
+	ARGON2_DEP_SCRIPT="$(dep_producer_script "$DEV_ROOT" argon2 "$DEP_PARSER_TARGET")" \
+		|| exit 1
+	if ! ARGON2_PREFIX="$(_dep_parser_resolve_dep "$ARGON2_DEP_SCRIPT" "$mode")" \
+			|| [ -z "$ARGON2_PREFIX" ]; then
+		echo "dep-parser-sdk: cannot resolve the argon2 package" >&2
+		exit 1
+	fi
+	ARGON2_PACKAGE_ID="$(basename "$(dirname "$ARGON2_PREFIX")")"
+fi
+
 # Thin LTO comes from CMake's IPO flags, which force -fno-fat-lto-objects. Fat
 # LTO comes from the parser's own -flto=auto plus -ffat-lto-objects in the CXX
 # flags, with CMake IPO off so its -fno-fat-lto-objects cannot override it.
@@ -481,7 +503,8 @@ _DEP_PARSER_CONFIGURE_ARGS=(
 
 block="$(_dep_parser_field_block "$DEP_PARSER_NAME" \
 	"$FTXUI_PACKAGE_ID" "$UNORDERED_DENSE_PACKAGE_ID" \
-	"$BOOST_HEADERS_PACKAGE_ID" "$BORINGSSL_PACKAGE_ID")" || {
+	"$BOOST_HEADERS_PACKAGE_ID" "$BORINGSSL_PACKAGE_ID" \
+	"$ARGON2_PACKAGE_ID")" || {
 	echo "dep-parser-sdk: cannot build the identity field block" >&2
 	exit 1
 }
@@ -489,7 +512,7 @@ block="$(_dep_parser_field_block "$DEP_PARSER_NAME" \
 out=""
 if ! dep_ensure out "$mode" "$DEP_PARSER_NAME" "$block" _dep_parser_producer \
 		"$FTXUI_PREFIX" "$UNORDERED_DENSE_PREFIX" "$BOOST_HEADERS_PREFIX" \
-		"$BORINGSSL_PREFIX"; then
+		"$BORINGSSL_PREFIX" "$ARGON2_PREFIX"; then
 	echo "dep-parser-sdk: ${mode} failed for ${DEP_PARSER_NAME}" >&2
 	exit 1
 fi

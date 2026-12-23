@@ -135,6 +135,8 @@ set(TAU_BOOST_INCLUDE_DIR "" CACHE PATH
 	"Boost headers for TAU_PARSER_BUILD_SERVE, TAU_PARSER_BUILD_CONNECT and TAU_PARSER_BUILD_NET (empty tries the store, then the system)")
 set(TAU_PARSER_BORINGSSL_PREFIX "" CACHE PATH
 	"BoringSSL package prefix for the native net library and SDK")
+set(TAU_PARSER_ARGON2_PREFIX "" CACHE PATH
+	"Argon2 package prefix for the SDK")
 option(TAU_RUN_GRAMMAR_TESTS           "Run the .tgf.test grammar suites"   OFF)
 option(TAU_PARSER_TEST_PYTHON_REQUIRED "Fail the configure when the REPL and schema tests get no Python venv" OFF)
 option(TAU_PARSER_BUILD_BROWSER_TESTS  "Run WASM tests in headless Chrome (Emscripten only)" OFF)

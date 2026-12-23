@@ -1,5 +1,5 @@
-# Resolve FTXUI, unordered_dense, the Boost headers and the TLS package from
-# the dependency store at configure time. CI stages pass
+# Resolve FTXUI, unordered_dense, the Boost headers, the TLS package and
+# Argon2 from the dependency store at configure time. CI stages pass
 # -DTAU_PARSER_DEPS_FROM_STORE=ON.
 
 # OFF by default: a build that does not opt in (tau's parser SDK, a local
@@ -164,6 +164,10 @@ if(TAU_PARSER_DEPS_FROM_STORE)
 		_parser_deps_cache_prefix(boringssl boringssl
 			TAU_PARSER_BORINGSSL_PREFIX)
 	endif()
+	# The SDK carries Argon2, so each test build checks the package.
+	if(TAU_PARSER_BUILD_TESTS)
+		_parser_deps_cache_prefix(argon2 argon2 TAU_PARSER_ARGON2_PREFIX)
+	endif()
 endif()
 
 # tau_parser_require_boringssl(<what> <fix> <include-dir>...): stops the
@@ -277,5 +281,34 @@ if(TAU_PARSER_BORINGSSL_PREFIX AND NOT EMSCRIPTEN)
 			IMPORTED_LOCATION "${_ssl_lib}"
 			INTERFACE_INCLUDE_DIRECTORIES "${TAU_PARSER_BORINGSSL_INCLUDE_DIR}"
 			INTERFACE_LINK_LIBRARIES OpenSSL::Crypto)
+	endif()
+endif()
+
+# Sets <out> to the archive name of Argon2. Its MSVC build drops the lib
+# prefix.
+function(tau_parser_argon2_archive out msvc)
+	set(_archive libargon2.a)
+	if(msvc)
+		set(_archive argon2.lib)
+	endif()
+	set(${out} "${_archive}" PARENT_SCOPE)
+endfunction()
+
+# The parser does not call Argon2. The target serves a consumer of this build
+# tree, as the installed config serves a consumer of the SDK.
+if(TAU_PARSER_ARGON2_PREFIX)
+	if(NOT EXISTS "${TAU_PARSER_ARGON2_PREFIX}/include/argon2.h")
+		message(FATAL_ERROR
+			"TAU_PARSER_ARGON2_PREFIX '${TAU_PARSER_ARGON2_PREFIX}' holds no "
+			"argon2.h. Give the prefix of an Argon2 package (./dev dep-argon2).")
+	endif()
+	tau_parser_deps_include(argon2 "${TAU_PARSER_ARGON2_PREFIX}"
+		TAU_PARSER_ARGON2_INCLUDE_DIR)
+	if(NOT TARGET Argon2::Argon2)
+		tau_parser_argon2_archive(_argon2_name "${MSVC}")
+		add_library(Argon2::Argon2 STATIC IMPORTED GLOBAL)
+		set_target_properties(Argon2::Argon2 PROPERTIES
+			IMPORTED_LOCATION "${TAU_PARSER_ARGON2_PREFIX}/lib/${_argon2_name}"
+			INTERFACE_INCLUDE_DIRECTORIES "${TAU_PARSER_ARGON2_INCLUDE_DIR}")
 	endif()
 endif()
