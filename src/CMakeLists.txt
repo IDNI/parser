@@ -58,6 +58,7 @@ set(TAU_PARSER_HEADERS
 	utility/python_charclasses.h
 	utility/decimal.h
 	utility/decimal.tmpl.h
+	utility/dense_map.h
 	utility/diagnostics.h
 	utility/diagnostics.tmpl.h
 	utility/environment.h

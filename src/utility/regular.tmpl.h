@@ -407,9 +407,10 @@ void store<C>::sets_of(expr r, std::vector<std::uint32_t>& all,
 
 template <typename C>
 dfa<C>& store<C>::automaton(expr r) {
-	auto& d = dfas_[r];
-	if (!d) d = std::make_unique<dfa<C>>(*this, r);
-	return *d;
+	if (auto it = dfas_->find(r); it != dfas_->end()) return *it->second;
+	auto d = std::make_unique<dfa<C>>(*this, r);
+	reserve_one_more(dfas_);
+	return *dfas_->emplace(r, std::move(d)).first->second;
 }
 
 template <typename C>
