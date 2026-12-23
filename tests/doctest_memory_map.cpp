@@ -322,8 +322,7 @@ TEST_CASE("the destructor allocates nothing when the temporary file is already d
 	CHECK(new_calls.load() == 0);
 }
 
-TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
-	case_line("each failed allocation of a JSON read gives out_of_memory");
+static void json_read_sweep() {
 	using format::json::tree;
 	// about four times the longest known sweep, so a loop fails with its counts
 	constexpr std::size_t bound = 24000;
@@ -373,6 +372,11 @@ TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
 		REQUIRE_FALSE(success);
 		REQUIRE(oom);
 	}
+}
+
+TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
+	case_line("each failed allocation of a JSON read gives out_of_memory");
+	json_read_sweep();
 }
 
 // The text of a regular analysis, so two analyses compare as strings.
@@ -553,6 +557,40 @@ TEST_CASE("a failed copy of a report gives no target key a source text") {
 	CHECK(copied);
 }
 
+static void next_document_sweep() {
+	using format::json::tree;
+	const char* doc2 = R"({"next":true})";
+	for (std::size_t nth = 1; ; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool escaped = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		diagnostics::result<tref> first;
+		diagnostics::result<tref> second;
+		try {
+			allocation_scope allocations(nth);
+			first = tree::get(R"({"key":[42,true,"value"]})");
+			calls = new_calls;
+			oom = first.report().first_error_code() == code::out_of_memory;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			second = tree::get(doc2);
+			REQUIRE(first.has_value());
+			REQUIRE(second.has_value());
+			CHECK(tree::get(second.value()).to_str() == doc2);
+			break;
+		}
+		REQUIRE_FALSE(first.has_value());
+		REQUIRE(oom);
+		second = tree::get(doc2);
+		REQUIRE(second.has_value());
+		CHECK(tree::get(second.value()).to_str() == doc2);
+	}
+}
+
 #ifdef MEMORY_MAP_THREADS_TEST
 // A new thread has a new reader, so the span parse of a string grows a chart
 // with no spare room, and a moved row of a chart allocates.
@@ -639,37 +677,15 @@ TEST_CASE("each failed allocation of a first JSON read on a new thread gives out
 
 TEST_CASE("each failed allocation of a JSON read still parses the next document") {
 	case_line("each failed allocation of a JSON read still parses the next document");
-	using format::json::tree;
-	const char* doc2 = R"({"next":true})";
-	for (std::size_t nth = 1; ; ++nth) {
-		INFO((std::string("nth=") + std::to_string(nth)));
-		bool escaped = false;
-		bool oom = false;
-		std::size_t calls = 0;
-		diagnostics::result<tref> first;
-		diagnostics::result<tref> second;
-		try {
-			allocation_scope allocations(nth);
-			first = tree::get(R"({"key":[42,true,"value"]})");
-			calls = new_calls;
-			oom = first.report().first_error_code() == code::out_of_memory;
-		} catch (const std::bad_alloc&) {
-			escaped = true;
-		}
-		REQUIRE_FALSE(escaped);
-		if (calls < nth) {
-			second = tree::get(doc2);
-			REQUIRE(first.has_value());
-			REQUIRE(second.has_value());
-			CHECK(tree::get(second.value()).to_str() == doc2);
-			break;
-		}
-		REQUIRE_FALSE(first.has_value());
-		REQUIRE(oom);
-		second = tree::get(doc2);
-		REQUIRE(second.has_value());
-		CHECK(tree::get(second.value()).to_str() == doc2);
-	}
+	next_document_sweep();
+}
+
+// The JSON reader keeps one parser for all reads, so a later sweep sees the
+// parser state that the earlier sweeps leave.
+TEST_CASE("the JSON sweeps pass in turn on one parser") {
+	case_line("the JSON sweeps pass in turn on one parser");
+	json_read_sweep();
+	next_document_sweep();
 }
 
 }
