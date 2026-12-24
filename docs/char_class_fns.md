@@ -189,3 +189,10 @@ The grammar option `char-classes` writes a range as the entry `U+0061..U+007A as
 An entry without `as name` gets the name `__E_range_<lo>_<hi>`.
 The parser generator writes the bounds of each range.
 The generated parser adds each range again with `char_class_fns::range()`.
+
+### Values above Unicode code points
+
+For char32_t terminals, `above(nt, ranges)` gives the values a caller class accepts above U+10FFFF, excluding the invalid terminal.
+Each range includes both bounds. An empty list means that the class accepts no value in this region.
+Without a hint, a caller class keeps dependent rules on the item engine. The grammar checks hints against the predicate at selected bounds.
+It warns about reversed ranges, bounds below U+110000, the invalid value, and a predicate that differs from its hint.

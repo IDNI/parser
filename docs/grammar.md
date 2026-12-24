@@ -330,7 +330,7 @@ Returns true if the production rule with index `p` is the `eof` character class.
 
 ### std::ostream& print_production(std::ostream& os, const production& p) const;
 
-Prints a production rule with index `p` into ostream `os`.
+Prints a production rule with index `p` into ostream `os`. With the argument `source`, each conjunct prints in its original form.
 
 
 ### lit<C, T> nt(size_t n);
@@ -357,3 +357,16 @@ grammar<char> g(nts, ps);
 g.nt("start") == nts("start");
 g.nt("hi") == nts("hi");
 ```
+
+### Negation prefix tests
+
+The option `negation-prefix` tests a negated conjunct with a free tail once for each start. It is enabled by default.
+For `~(P R)`, where R accepts each valid string, no prefix of the span can match P.
+The option `conjunct-prefix` does the same for a positive conjunct `(P R)`: a prefix of the span must match P. It is enabled by default.
+A positive conjunct `(A | B R)`, where only some alternatives end in a free tail, gets the same test for those alternatives. The load splits `H => X & (A | B R)` into `H => X & S` with `S => A`, and a setup production `H => X & ~S & P` with the prefix test `P => B`. So one span gets one production, and the tree stays the same.
+An optional tail behind a lookahead, `P [>c R]`, counts as the two alternatives `P` and `P >c R`.
+Only a positive conjunct after another positive conjunct gets this test, because the first positive conjunct gives the span and the tree.
+`negation_prefix(p, c)` reports the mark of conjunct c in production p, for both kinds. `has_negation_prefix(p)` reports whether a production contains a mark, or is the source production `H => X & S` of a live split.
+`apply_negation_prefixes(bool)` and `apply_conjunct_prefixes(bool)` switch between the original and rewritten bodies of each kind. `source_conjunct(p, c)` gives the original body of conjunct c in production p. The generated rules remain setup productions across option changes and dynamic updates.
+Grammar text marks these productions with `# prefix test`. Production JSON includes the boolean field `prefix_test`.
+Generated parsers get the original bodies, omit synthetic prefix rules and create the rewrite at load.

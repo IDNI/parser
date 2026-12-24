@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
+#include <optional>
 #include <iterator>
 #include <map>
 #include <set>
@@ -63,7 +65,7 @@ string text(tref t) {
 template<typename Tt = char>
 void compare(const string& src, const vector<string>& inputs, tally& t,
 	bool build_shaping = false, const string& variant = "",
-	const string& start = "")
+	const string& start = "", const option_list& except = {})
 {
 	options_repository repo;
 	options_scope scope(repo);
@@ -76,6 +78,8 @@ void compare(const string& src, const vector<string>& inputs, tally& t,
 	grammar<char, Tt> g(std::move(gr).value());
 	if (!variant.empty()) REQUIRE_FALSE(g.set_variant(variant).has_error());
 	REQUIRE(g.bind_options().has_value());
+	if (!except.empty()) REQUIRE(repo.set("regular-except",
+		option_value(except)).has_value());
 	typename parser<char, Tt>::options popt{};
 	if constexpr (std::is_same_v<Tt, char32_t>)
 		popt = default_parser_options<char, char32_t>();
@@ -515,6 +519,11 @@ TEST_SUITE("regular scan: the complement guard") {
 struct longest_proof {
 	set<string> proven;
 	map<string, string> reasons;
+	// empty for a proven nonterminal, so a check of it does not stop the test
+	string reason(const string& n) const {
+		auto it = reasons.find(n);
+		return it == reasons.end() ? string() : it->second;
+	}
 };
 static longest_proof prove(const string& src, const string& from = "") {
 	nonterminals<char> nts;
@@ -556,11 +565,12 @@ TEST_SUITE("regular scan: the longest end") {
 
 	// the count of inputs that the parse with the scan off finds
 	static size_t same_trees(const string& g, const vector<string>& inputs,
-		const string& start = "")
+		const string& start = "", const option_list& except = {})
 	{
+		INFO("regular-except has ", except.size(), " names");
 		tally t, ts;
-		compare(g, inputs, t, false, "", start);
-		compare(g, inputs, ts, true, "", start);
+		compare(g, inputs, t, false, "", start, except);
+		compare(g, inputs, ts, true, "", start, except);
 		check(t, false);
 		check(ts, false);
 		return t.found;
@@ -640,6 +650,90 @@ TEST_SUITE("regular scan: the longest end") {
 		REQUIRE(r.reasons.contains("w"));
 		CHECK(r.reasons.at("w").find("complement") != string::npos);
 		same_trees(g, words("a", 4));
+	}
+
+	// start, the negation __N_0 and its prefix test __P_0 are out of the
+	// scan, so a regular rule above r does not hide the ends of r
+	static const option_list out_of_scan{ "start", "__N_0", "__P_0" };
+
+	// The free tail of a prefix test puts the character after its end
+	// inside the span, so a lookahead there does not limit the follow.
+	TEST_CASE("a lookahead at the end of a prefix test keeps all ends") {
+		const string g = "@use char class any.\n"
+			"start => any_run & ~(r >x any_run).\n"
+			"any_run => any_run any | null.\n"
+			"r => 'a' | 'a' 'b'.\n"
+			"x => 'b'.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("r"));
+		CHECK(r.reason("r") == "a complement can end after it in start");
+		// r ends before b, so the prefix test holds
+		CHECK(same_trees(g, { "ab" }) == 0);
+		CHECK(same_trees(g, { "ab" }, "", out_of_scan) == 0);
+		same_trees(g, words("ab", 4));
+		same_trees(g, words("ab", 4), "", out_of_scan);
+	}
+
+	TEST_CASE("a long lookahead at the end of a prefix test keeps all ends") {
+		const string g = "@use char class any.\n"
+			"start => any_run & ~(r >x any_run).\n"
+			"any_run => any_run any | null.\n"
+			"r => 'a' 'b' | 'a' 'b' 'a' 'b'.\n"
+			"x => 'a' 'b'.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("r"));
+		CHECK(r.reason("r") == "a complement can end after it in start");
+		CHECK(same_trees(g, { "abab" }) == 0);
+		CHECK(same_trees(g, { "abab" }, "", out_of_scan) == 0);
+		same_trees(g, words("ab", 5));
+		same_trees(g, words("ab", 5), "", out_of_scan);
+	}
+
+	TEST_CASE("a lookahead below a rule of a prefix test keeps all ends") {
+		// the brackets make h recursive, so h is not a regular rule
+		const string g = "@use char class any.\n"
+			"start => any_run & ~(h any_run).\n"
+			"any_run => any_run any | null.\n"
+			"h => r >x | '(' h ')'.\n"
+			"r => 'a' | 'a' 'b'.\n"
+			"x => 'b'.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("r"));
+		CHECK(r.reason("r") == "a complement can end after it in start");
+		CHECK(same_trees(g, { "ab" }) == 0);
+		CHECK(same_trees(g, { "ab" }, "", out_of_scan) == 0);
+		same_trees(g, words("ab(", 4));
+		same_trees(g, words("ab(", 4), "", out_of_scan);
+	}
+
+	TEST_CASE("a lookbehind in a prefix test keeps the follow of the rest") {
+		const string g = "@use char class any.\n"
+			"start => any_run & ~(r <y z q any_run).\n"
+			"any_run => any_run any | null.\n"
+			"q => '(' q ')' | null.\n"
+			"r => 'a' | 'a' 'b'.\n"
+			"y => 'a'.\n"
+			"z => 'b'.\n";
+		const auto r = prove(g);
+		CHECK_FALSE(r.proven.contains("r"));
+		// z puts b after r, and the lookbehind does not limit it
+		CHECK(r.reason("r")
+			== "a character that continues it can follow it: U+62");
+		CHECK(same_trees(g, { "ab" }) == 0);
+		same_trees(g, words("ab(", 4));
+	}
+
+	// r ends before b in ab, so no input that starts with ab is in start
+	TEST_CASE("a prefix test with a lookahead below a rule rejects ab") {
+		const string g = "@use char classes any.\n"
+			"@start start.\n"
+			"any_run => any_run any | null.\n"
+			"start => any_run & ~(h any_run).\n"
+			"h => r >x | '(' h ')'.\n"
+			"r => 'a' | 'a' 'b'.\n"
+			"x => 'b'.\n";
+		CHECK(same_trees(g, { "ab" }) == 0);
+		CHECK(same_trees(g, { "ab" }, "", out_of_scan) == 0);
 	}
 
 	TEST_CASE("a use after another parse start keeps all ends") {
@@ -1924,4 +2018,389 @@ TEST_SUITE("regular scan: the class sets") {
 		REQUIRE(second.found);
 		CHECK(counter(second.report(), name) == 0);
 	}
+}
+
+namespace {
+
+// 'X' gives U+110000, 'E' U+110005, 'F' U+110006, 'Y' 0xFFFFFFFE and 'Z'
+// the invalid value.
+vector<char32_t> raw_values(parser<char, char32_t>::input& in) {
+	if (in.eof()) return {};
+	const char ch = in.cur();
+	in.next();
+	switch (ch) {
+		case 'X': return { char32_t(0x110000) };
+		case 'E': return { char32_t(0x110005) };
+		case 'F': return { char32_t(0x110006) };
+		case 'Y': return { char32_t(0xFFFFFFFE) };
+		case 'Z': return { char32_t(0xFFFFFFFF) };
+		default: return { char32_t(static_cast<unsigned char>(ch)) };
+	}
+}
+
+using above_hint = optional<vector<pair<char32_t, char32_t>>>;
+
+above_hint values(vector<pair<char32_t, char32_t>> r) { return r; }
+
+// The class wild accepts each value, and hi accepts only U+110000.
+struct caller_grammar {
+	nonterminals<char, char32_t> nts;
+	diagnostics::report rep;
+	optional<grammar<char, char32_t>> g;
+	size_t n(const string& name) { return g->nt(name).n(); }
+};
+
+enum class shape { wild_run, two_wild_runs, one_or_two_hi };
+
+void build(caller_grammar& cg, shape s, const above_hint& wild,
+	const above_hint& hi, bool scan)
+{
+	auto& nts = cg.nts;
+	auto cc = predefined_char_classes<char, char32_t>({ "any" }, nts);
+	const auto w = nts("wild"), h = nts("hi");
+	cc(w.n(), [](char32_t) { return true; });
+	cc(h.n(), [](char32_t c) { return c == 0x110000; });
+	if (wild) cc.above(w.n(), *wild);
+	if (hi) cc.above(h.n(), *hi);
+	prods<char, char32_t> ps, start(nts("start")), wrun(nts("wild_run")),
+		r(nts("one_or_two")), any(nts("any")), pw(w), ph(h),
+		nll(lit<char, char32_t>{});
+	switch (s) {
+		case shape::wild_run:
+			ps(wrun, nll | (wrun + pw));
+			ps(start, wrun);
+			break;
+		case shape::two_wild_runs:
+			ps(wrun, nll | (wrun + pw));
+			ps(start, wrun + wrun);
+			break;
+		case shape::one_or_two_hi:
+			ps(r, any | (any + any));
+			ps(start, r + ph);
+			break;
+	}
+	grammar<char, char32_t>::options o;
+	o.regular_scan = scan;
+	cg.g.emplace(nts, ps, start, cc, o, &cg.rep);
+}
+
+// The accepted inputs with the scan on and off, on the LR(0) path and on
+// the item engine, in this order.
+vector<vector<bool>> accepts(shape s, const above_hint& wild,
+	const above_hint& hi, const vector<string>& in)
+{
+	vector<vector<bool>> r;
+	for (const bool scan : { true, false })
+		for (const bool lr0 : { true, false }) {
+			caller_grammar cg;
+			build(cg, s, wild, hi, scan);
+			parser<char, char32_t>::options po;
+			po.codec.decode = raw_values;
+			po.parse_opts.lr0_states = lr0;
+			parser<char, char32_t> p(*cg.g, po);
+			vector<bool> found;
+			for (const auto& x : in)
+				found.push_back(p.parse(x.data(), x.size()).found);
+			r.push_back(std::move(found));
+		}
+	return r;
+}
+
+string printed(const diagnostics::report& rep) {
+	ostringstream os;
+	rep.print(os);
+	return os.str();
+}
+
+const above_hint all_above = values({ { 0x110000, 0xFFFFFFFE } });
+
+} // namespace
+
+TEST_CASE("a class of the caller reads each value above U+10FFFF") {
+	const vector<string> in{ "XZ", "X", "Y", "XY", "Z", "ab", "aXYb" };
+	for (const shape s : { shape::wild_run, shape::two_wild_runs })
+		for (const above_hint& hint : { all_above, above_hint() }) {
+			const string shown = string("hint ") + (hint ? "on" : "off")
+				+ ", shape " + to_string(static_cast<int>(s));
+			INFO(shown);
+			const auto r = accepts(s, hint, {}, in);
+			for (const auto& found : r)
+				CHECK(found == vector<bool>(in.size(), true));
+			caller_grammar cg;
+			build(cg, s, hint, {}, true);
+			const auto& ri = cg.g->regular();
+			const size_t wrun = cg.n("wild_run");
+			CHECK(ri.is_regular(wrun) == hint.has_value());
+			if (!hint) CHECK(ri.reasons.at(wrun)
+				== "the class wild can read a value above U+10FFFF");
+		}
+}
+
+TEST_CASE("a hint for an absent class has no effect") {
+	nonterminals<char, char32_t> nts;
+	auto cc = predefined_char_classes<char, char32_t>({}, nts);
+	const size_t missing = nts.get("missing_hint");
+	cc.above(missing, { { 0x110001, 0x110000 }, { 0xFFFFFFFF, 0xFFFFFFFF } });
+	REQUIRE_FALSE(cc.is_fn(missing));
+	prods<char, char32_t> ps, start(nts("start"));
+	ps(start, prods<char, char32_t>(U'a'));
+	diagnostics::report rep;
+	grammar<char, char32_t> g(nts, ps, start, cc, {}, &rep);
+	CHECK_FALSE(rep.has_error());
+	CHECK_FALSE(rep.has_warning());
+	CHECK_FALSE(grammar_inspector(g).cc_fns().is_fn(missing));
+	parser<char, char32_t> p(g, default_parser_options<char, char32_t>());
+	CHECK(p.parse("a", 1).found);
+	CHECK_FALSE(p.parse("b", 1).found);
+}
+
+TEST_CASE("a hint that differs from its predicate gives a warning") {
+	caller_grammar exact;
+	build(exact, shape::wild_run, all_above,
+		values({ { 0x110000, 0x110000 } }), true);
+	CHECK(printed(exact.rep).find("hint") == string::npos);
+	caller_grammar wrong;
+	build(wrong, shape::wild_run, values({}),
+		values({ { 0x110000, 0x110001 } }), true);
+	const string text = printed(wrong.rep);
+	INFO(text);
+	const string msg = "The predicate of a character class differs from its "
+		"hint above U+10FFFF";
+	size_t warnings = 0;
+	for (size_t at = text.find(msg); at != string::npos;
+		at = text.find(msg, at + 1)) ++warnings;
+	CHECK(warnings == 3);
+	for (const char* place : { "(name=wild value=U+110000)",
+		"(name=wild value=U+FFFFFFFE)", "(name=hi value=U+110001)" })
+		CHECK(text.find(msg + " " + place) != string::npos);
+}
+
+TEST_CASE("an open class after a scanned rule keeps the shorter end") {
+	// one_or_two can read U+110000, and hi reads it after one_or_two
+	const vector<string> in{ "aX", "abX", "XX", "a", "aXb", "abcX" };
+	const vector<bool> want{ true, true, true, false, false, false };
+	for (const above_hint& hint : { above_hint(),
+		values({ { 0x110000, 0x110000 } }) })
+	{
+		const string shown = string("hint ") + (hint ? "on" : "off");
+		INFO(shown);
+		for (const auto& found : accepts(shape::one_or_two_hi, {}, hint, in))
+			CHECK(found == want);
+		caller_grammar cg;
+		build(cg, shape::one_or_two_hi, {}, hint, true);
+		CHECK(cg.g->regular().is_regular(cg.n("one_or_two")));
+		CHECK_FALSE(cg.g->regular_longest(cg.n("one_or_two")));
+	}
+}
+
+namespace {
+
+using P = prods<char, char32_t>;
+
+// The parts of a grammar of the caller: the table, the classes, the
+// productions and the start.
+struct parts {
+	nonterminals<char, char32_t>& nts;
+	char_class_fns<char32_t>& cc;
+	P& ps;
+	P start;
+	P cls(const string& name, char_class_fn<char32_t> fn,
+		const above_hint& hint = {})
+	{
+		const auto c = nts(name);
+		cc(c.n(), fn);
+		if (hint) cc.above(c.n(), *hint);
+		return P(c);
+	}
+	P look(const string& name, lookahead k, const P& x) {
+		P la(nts(name));
+		ps(la, k == lookahead::ahead ? ahead<char, char32_t>(x)
+			: k == lookahead::not_ahead ? not_ahead<char, char32_t>(x)
+			: k == lookahead::behind ? behind<char, char32_t>(x)
+			: not_behind<char, char32_t>(x));
+		return la;
+	}
+};
+
+using maker = function<void(parts&)>;
+
+void make(caller_grammar& cg, const maker& mk, bool scan) {
+	auto cc = predefined_char_classes<char, char32_t>({ "any" }, cg.nts);
+	P ps, start(cg.nts("start"));
+	parts g{ cg.nts, cc, ps, start };
+	mk(g);
+	grammar<char, char32_t>::options o;
+	o.regular_scan = scan;
+	cg.g.emplace(cg.nts, ps, start, cc, o, &cg.rep);
+}
+
+// The accepted inputs with the scan on and off, on the LR(0) path and on
+// the item engine, in this order.
+vector<vector<bool>> four_runs(const maker& mk, const vector<string>& in) {
+	vector<vector<bool>> r;
+	for (const bool scan : { true, false })
+		for (const bool lr0 : { true, false }) {
+			caller_grammar cg;
+			make(cg, mk, scan);
+			parser<char, char32_t>::options po;
+			po.codec.decode = raw_values;
+			po.parse_opts.lr0_states = lr0;
+			parser<char, char32_t> p(*cg.g, po);
+			vector<bool> found;
+			for (const auto& x : in)
+				found.push_back(p.parse(x.data(), x.size()).found);
+			r.push_back(std::move(found));
+		}
+	return r;
+}
+
+void same_four(const maker& mk, const vector<string>& in) {
+	const auto r = four_runs(mk, in);
+	for (size_t k = 0; k != in.size(); ++k) {
+		const string shown = "input " + in[k];
+		INFO(shown);
+		for (size_t m = 1; m != r.size(); ++m) CHECK(r[m][k] == r[0][k]);
+	}
+}
+
+const vector<string> mixed{ "X", "Y", "Z", "a", "b", "aX", "Xa", "XX", "aa",
+	"ab", "bX" };
+const char_class_fn<char32_t> every = [](char32_t) { return true; };
+const char_class_fn<char32_t> only_hi = [](char32_t c) {
+	return c == 0x110000;
+};
+
+} // namespace
+
+TEST_CASE("a positive lookaround over a rule or a derived class reads the "
+	"values above U+10FFFF")
+{
+	const vector<pair<string, maker>> cases{
+		{ "rule of any", [](parts& g) {
+			P r(g.nts("r")), x(g.nts("x")), any(g.nts("any"));
+			g.ps(x, any);
+			g.ps(r, g.look("la", lookahead::ahead, x) + any);
+			g.ps(g.start, r);
+		} },
+		{ "derived class of any", [](parts& g) {
+			P r(g.nts("r")), d(g.nts("d")), any(g.nts("any"));
+			g.ps(d, any & ~P('b'));
+			g.ps(r, g.look("la", lookahead::ahead, d) + any | d + d);
+			g.ps(g.start, r);
+		} },
+		{ "derived class of wild with a hint", [](parts& g) {
+			P r(g.nts("r")), d(g.nts("d")), any(g.nts("any")),
+				w = g.cls("wild", every, all_above);
+			g.ps(d, w & ~P('b'));
+			g.ps(r, g.look("la", lookahead::ahead, d) + any | d + d);
+			g.ps(g.start, r);
+		} } };
+	for (const auto& [name, mk] : cases) {
+		INFO(name);
+		const auto r = four_runs(mk, { "X", "Y" });
+		for (const auto& found : r) CHECK(found == vector<bool>{ true, true });
+		same_four(mk, mixed);
+	}
+}
+
+TEST_CASE("a lookaround or a derived class of an open class") {
+	SUBCASE("a negative lookbehind over an open class") {
+		const maker mk = [](parts& g) {
+			P r(g.nts("r")), any(g.nts("any")), h = g.cls("hi", only_hi);
+			g.ps(r, any + g.look("la", lookahead::not_behind, h) + any);
+			g.ps(g.start, r);
+		};
+		same_four(mk, mixed);
+		caller_grammar cg;
+		make(cg, mk, true);
+		CHECK(cg.g->regular().reasons.at(cg.n("r"))
+			== "a lookaround in r can read a value above U+10FFFF");
+	}
+	for (const lookahead k : { lookahead::not_ahead, lookahead::ahead }) {
+		const string shown = k == lookahead::ahead ? "ahead" : "not_ahead";
+		INFO(shown);
+		const maker mk = [k](parts& g) {
+			P r(g.nts("r")), any(g.nts("any")), h = g.cls("hi", only_hi);
+			g.ps(r, any | (any + any));
+			g.ps(g.start, r + g.look("la", k, h) + any);
+		};
+		same_four(mk, mixed);
+		caller_grammar cg;
+		make(cg, mk, true);
+		CHECK(cg.g->regular().is_regular(cg.n("r")));
+		CHECK_FALSE(cg.g->regular_longest(cg.n("r")));
+	}
+	SUBCASE("a derived class of an open class") {
+		const maker mk = [](parts& g) {
+			P d(g.nts("d")), w = g.cls("wild", every);
+			g.ps(d, w & ~P('b'));
+			g.ps(g.start, d | d + d);
+		};
+		same_four(mk, mixed);
+		caller_grammar cg;
+		make(cg, mk, true);
+		CHECK(cg.g->regular().reasons.at(cg.n("d"))
+			== "the class wild can read a value above U+10FFFF");
+	}
+}
+
+TEST_CASE("a hint range that is not inside the values above U+10FFFF gives "
+	"a warning")
+{
+	caller_grammar cg;
+	make(cg, [](parts& g) {
+		const char_class_fn<char32_t> fn = [](char32_t c) {
+			return c == 'a' || c == 0x110000;
+		};
+		P below = g.cls("below", fn, values({ { 'b', 0x110000 } })),
+			back = g.cls("back", only_hi, values({ { 0x110000, 0x110000 },
+				{ 0x110005, 0x110001 } })),
+			bad = g.cls("bad", only_hi, values({ { 0x110000, 0x110000 },
+				{ 0x110002, 0xFFFFFFFF } }));
+		g.ps(g.start, below | back | bad);
+	}, true);
+	const string text = printed(cg.rep);
+	INFO(text);
+	for (const char* line : {
+		"A hint of a character class has a bound below U+110000 "
+			"(name=below value=U+0062..U+110000)",
+		"A hint range of a character class ends before it starts "
+			"(name=back value=U+110005..U+110001)",
+		"A hint range of a character class holds the invalid value "
+			"(name=bad value=U+110002..U+FFFFFFFF)" })
+		CHECK(text.find(line) != string::npos);
+}
+
+TEST_CASE("a lookaround over a range class above U+10FFFF") {
+	// the class rc reads U+110000 to U+110005
+	auto with_range = [](lookahead k, bool derived) -> maker {
+		return [k, derived](parts& g) {
+			const auto rc = g.nts("rc");
+			g.cc.range(rc.n(), 0x110000, 0x110005);
+			P r(g.nts("r")), x(g.nts("x")), any(g.nts("any")), pr(rc);
+			if (derived) {
+				g.ps(x, pr & ~P('b'));
+				g.ps(r, g.look("la", k, x) + any | x + x);
+			} else {
+				g.ps(x, pr | P('a'));
+				g.ps(r, g.look("la", k, x) + any);
+			}
+			g.ps(g.start, r);
+		};
+	};
+	const vector<string> in{ "X", "E", "F", "Y", "a", "b", "EF", "FE" };
+	for (const lookahead k : { lookahead::ahead, lookahead::not_ahead })
+		for (const bool derived : { true, false }) {
+			const string shown = string(k == lookahead::ahead ? "ahead"
+				: "not_ahead") + (derived ? ", derived class" : ", rule");
+			INFO(shown);
+			const auto r = four_runs(with_range(k, derived), in);
+			const bool ahead = k == lookahead::ahead;
+			// X and E are in rc, F and Y are not
+			CHECK(r[3][0] == ahead);
+			CHECK(r[3][1] == ahead);
+			CHECK(r[3][2] == !ahead);
+			CHECK(r[3][3] == !ahead);
+			same_four(with_range(k, derived), in);
+		}
 }

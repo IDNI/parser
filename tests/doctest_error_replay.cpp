@@ -868,7 +868,8 @@ TEST_CASE("the chain of a negation before the window gives one text in each "
 			"d => a & 'y' | 'z'.\na => 'x'.\n", "a", "zxz",
 			"Unexpected end of file at 1:4 (4)" },
 		{ "a => b | null.\na => 'x'.\nb => a a & ~('x' any*).\n"
-			"b => 'z'.\n", "a", "xzx", "Unexpected \"xzx\" at 1:1 (1)" }
+			"b => 'z'.\n", "a", "xzx",
+			"Unexpected end of file at 1:4 (4)" }
 	});
 }
 

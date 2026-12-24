@@ -238,6 +238,7 @@ set(DOCTESTS
 	relaxed_directives PART2
 	boolean_grammar
 	negation_regression
+	negation_prefix
 	lookahead
 	tiebreak PART2
 	text_position
