@@ -251,6 +251,221 @@ format::iri::remove_dot_segments("mid/content=5/../6"); // "mid/6"
 `parse_uri` and `resolve` use the shared IRI parser, so only one thread may call them at a time.
 `uri_port` and `remove_dot_segments` use no parser.
 
+## The base IRI of a reader
+
+`format::iri::base_chain` keeps the current base IRI of a reader, for example for `xml:base`, `@base` or `BASE`.
+It resolves each base and each reference by RFC 3986 section 5.2, with `parse_base()` and `resolve()`.
+
+```
+diagnostics::result<void>        set(std::string_view iri);
+diagnostics::result<std::string> resolve(std::string_view ref) const;
+const std::string&               text() const;
+bool                             empty() const;
+```
+
+- The first `set()` takes only an IRI with a scheme.
+  Each later `set()` resolves the text against the current base, and the result becomes the new base.
+- The first base also resolves against itself, so it loses its dot segments as a later base does.
+  For example, `set("http://a/b/../c")` gives the base `http://a/c` as the first base and as a later base.
+- `text()` keeps the fragment of the base. The fragment has no effect on a resolution (RFC 3986 section 5.1).
+  Thus resolve a fragment such as `#id` with `resolve()`. Do not append it to `text()`.
+- With no base, `resolve()` gives the reference when `is_iri_reference()` accepts it.
+  With a base, `resolve()` gives the reference resolved against the base.
+- A failure is an error with the code `invalid_argument`, the message `not an IRI` and the text in the label `value`.
+  A failed `set()` keeps the current base.
+- The class has no rule of a reader. The reader decides if a relative first base is an error, and it writes its own error text.
+
+```
+format::iri::base_chain b;
+b.set("http://a/b/c/d;p?q");   // the first base
+b.set("../e/");                 // the base is now http://a/b/e/
+b.resolve("g").value();         // "http://a/b/e/g"
+b.set("%zz");                   // an error: the base stays http://a/b/e/
+```
+
+### The resolve cache
+
+The class keeps the resolved IRI of each reference for the current base. The cache is on by default.
+`resolve()` is `const`, but it writes the cache. Thus use one object in one thread only.
+The class also uses the shared IRI parser, so the thread rule of `is_iri` applies.
+A read of RDF/XML repeats its references, for example `rdf:resource="#Pizza"`.
+On five OWL files the cache saves about 19 percent of the instructions of a read and its resolve loop.
+
+```
+void enable_cache(base_chain::cache_bound bound = {});
+void disable_cache();
+bool cache_enabled() const;
+std::size_t cache_size() const;
+```
+
+- `cache_bound` has two limits: `entries` (default 4096) and `reference_length` (default 256 bytes).
+- A full cache adds no new entry. A reference longer than `reference_length` gets no entry.
+  The result is the same with an entry and with no entry.
+- A failed resolve gets no entry. The error is the same each time.
+- Each `set()` that succeeds starts an empty cache.
+- A copy of a `base_chain` keeps the base and the bound, but it starts with an empty cache.
+  Thus a scope can copy the chain of its parent and call `set()` with no copy of the entries.
+  A move keeps the entries.
+
+
+## The IRI value
+
+`format::iri::value` holds an IRI reference of RFC 3987 as its parts. It can be relative.
+
+```
+diagnostics::result<value> format::iri::parse(std::string_view text);          // rule iri_reference
+diagnostics::result<value> format::iri::parse_absolute(std::string_view text); // rule iri
+std::string format::iri::to_string(const value& v);
+std::ostream& operator<<(std::ostream& os, const value& v);
+```
+
+- A text that is not the rule is an error with the code `invalid_argument`, the message `not an IRI` and the text in the label `value`.
+- `to_string()` never fails. It gives the text by RFC 3986 section 5.3. `to_string(parse(t).value())` is `t`.
+- `operator==` compares the parts as they are, with no normalization.
+- An absent part and an empty part are different, as in the grammar.
+  An absent part is an empty `std::optional`. An empty part is a present empty text.
+  `http://h?` has an empty query, and `http://h` has no query. `http://h:` has an empty port.
+- The path is always present, and it can be empty. A scheme is never empty.
+
+### The getters
+
+| getter | return type | rule |
+|---|---|---|
+| `scheme()` | `std::optional<std::string_view>` | `scheme` |
+| `authority()` | `std::optional<std::string>` | `iauthority` |
+| `userinfo()` | `std::optional<std::string_view>` | `iuserinfo` |
+| `host()` | `std::optional<std::string_view>` | `ihost` |
+| `kind()` | `std::optional<host_kind>` | `ip_literal`, `ipv4address` or `ireg_name` |
+| `port()` | `std::optional<std::string_view>` | `port` |
+| `port_number()` | `diagnostics::result<std::optional<std::uint16_t>>` | `port`, with the errors of `uri_port()` |
+| `path()` | `std::string_view` | `ipath` |
+| `query()` | `std::optional<std::string_view>` | `iquery` |
+| `fragment()` | `std::optional<std::string_view>` | `ifragment` |
+| `is_absolute()` | `bool` | true with a scheme |
+
+The table "Names" below gives the RFC name of each rule.
+
+### The setters
+
+Each setter checks its part with the grammar. A failed setter keeps the value as it is, so a value is always an IRI reference.
+The error has the code `invalid_argument`, the grammar name of the part in the label `component` and the text in the label `value`.
+
+| setter | check |
+|---|---|
+| `set_scheme(s)` | rule `scheme` |
+| `clear_scheme()` | the path is then a path with no scheme: no `:` in the first segment |
+| `set_authority(a)` | rule `iauthority`, and the path is empty or starts with `/` |
+| `clear_authority()` | the path does not start with `//` |
+| `set_userinfo(u)` | rule `iuserinfo`, and an authority is present |
+| `set_host(h)` | rule `ihost`. With no authority, it makes an authority with only the host |
+| `set_port(p)` | rule `port`, and an authority is present. A `std::uint16_t` is also legal |
+| `set_path(p)` | the path rule of the other parts, see below |
+| `set_query(q)` | rule `iquery` |
+| `set_fragment(f)` | rule `ifragment` |
+
+`clear_userinfo()`, `clear_port()`, `clear_query()` and `clear_fragment()` cannot fail, so they return nothing.
+
+The path rule of RFC 3986 section 3.3 and section 4.2:
+
+| parts | path |
+|---|---|
+| an authority | `ipath_abempty`: empty, or starts with `/` |
+| a scheme and no authority | `ipath_absolute`, `ipath_rootless` or `ipath_empty`: it does not start with `//` |
+| no scheme and no authority | `ipath_absolute`, `ipath_noscheme` or `ipath_empty`: no `:` in the first segment |
+
+The setters check only the grammar. They do not check the bidi rules, the same as `is_iri`.
+To check the bidi rules of a value, call `bidi_ok(to_string(v))`.
+
+`parse()`, `parse_absolute()`, `value::resolve()` and the setters use the shared IRI parser.
+Thus only one thread may use them at a time, as for `is_iri`.
+
+### Resolve against a value
+
+```
+diagnostics::result<value> value::resolve(std::string_view ref) const;
+```
+
+It resolves `ref` against the value by RFC 3986 section 5.2 with `resolve()` on components.
+The value must have a scheme, as a base of `parse_base()`. Else the result is the error `not an IRI`.
+`resolution` has the field `fragment`, so the result value comes from the components with no new parse of the text.
+
+### A path that starts with `//` and no authority
+
+With no authority, a path cannot start with `//` (RFC 3986 section 3.3).
+A resolve can make such a path, for example `foo:/.//bar` against itself gives the path `//bar`.
+The text `foo://bar` then reads `bar` as the authority.
+Thus a resolve puts the dot segment `/.` before such a path, in the text and in the components.
+`resolve("foo:/.//bar", "foo:/.//bar")` gives `foo:/.//bar`, and the components have the path `/.//bar`.
+A later resolve removes the dot segment again, and puts it back.
+A value never holds such a path: `set_path("//bar")` with no authority is an error.
+
+## Normalize a value
+
+```
+value format::iri::normalize(const value& v);
+```
+
+`normalize()` does the syntax-based normalization of RFC 3986 section 6.2.2 and the NFC of RFC 3987 section 5.3.2.2.
+It does no IDNA. It never fails, and the result is again a value.
+
+| step | RFC | example |
+|---|---|---|
+| the scheme and the host in lower case (ASCII letters only) | RFC 3986 6.2.2.1 | `HTTP://Example.COM/` gives `http://example.com/` |
+| upper case hex digits in each percent triplet | RFC 3986 6.2.2.1 | `%7b` gives `%7B` |
+| the triplet of an `unreserved` character as the character | RFC 3986 6.2.2.2 | `%7Euser` gives `~user` |
+| NFC of the text between the triplets and the delimiters, with `to_nfc()` | RFC 3987 5.3.2.2 | `e` and U+0301 give U+00E9 |
+| the dot segments with `remove_dot_segments()` | RFC 3986 6.2.2.3 | `/a/./b/../c` gives `/a/c` |
+
+- The steps run in this order, so a decoded triplet is part of the NFC, and a decoded `%2E` is a dot segment.
+- Only ASCII letters change their case. A host such as `RÉSUMÉ.example` gives `rÉsumÉ.example`.
+  A Unicode case mapping is a part of IDNA.
+- The userinfo, the path, the query and the fragment keep the case of their letters.
+- NFC does not cross a percent triplet or a delimiter of RFC 3986 section 2.2 (`:/?#[]@!$&'()*+,;=`).
+  Each triplet and each delimiter stays as it is. Thus `%2A` and U+0301 stay `%2A` and U+0301,
+  and `=` and U+0338 in a query stay `=` and U+0338. NFC of the whole text gives `%2Á` and `≠` there.
+- NFC maps a few characters to ASCII that no part allows, for example U+1FEF to `` ` ``.
+  Such a character becomes a percent triplet: the path `/a` and U+1FEF gives `/a%60`.
+- A relative reference keeps its dot segments, because a resolve gives them their meaning.
+- A path that starts with `//` and has no authority gets `/.`, as in a resolve. `x:/a/..//b` gives `x:/.//b`.
+- `normalize()` does no scheme-based normalization (RFC 3986 section 6.2.3).
+  Thus `http://example.com`, `http://example.com:/` and `http://example.com:80/` stay as they are.
+- `normalize(normalize(v)) == normalize(v)`.
+
+To compare two IRIs, compare their normal forms: `normalize(a) == normalize(b)`.
+
+## Relativize a value
+
+```
+diagnostics::result<value> value::relativize(const value& target) const;
+```
+
+`relativize()` is the reverse of `value::resolve()`. It gives a reference that resolves against this value to `target`.
+The rule: `resolve(base, to_string(base.relativize(t).value()))` gives `resolve(base, to_string(t))`.
+
+- Both values must have a scheme. Else the result is the error `not an IRI`.
+- The values are compared as they are. Call `normalize()` on both values first.
+- The shortest form comes first: `#s` for an other fragment, `?y` for an other query, then a relative path,
+  then a network-path reference such as `//g`.
+- A relative path starts with `./` when it is empty, when its first segment holds `:`, or when it starts with `/`.
+- The result is `target` itself for an other scheme, for a target with no authority under a base with one,
+  for a path with no `/` at the start, and for a target path with a dot segment.
+- A base directory with a dot segment counts its segments after `remove_dot_segments()`, as a resolve does.
+  For the base `http://a/b/./c`, the target `http://a/b/g` gives `g`.
+
+| base `http://a/b/c/d;p?q`, target | reference |
+|---|---|
+| `http://a/b/c/g` | `g` |
+| `http://a/g` | `../../g` |
+| `http://g` | `//g` |
+| `http://a/b/c/d;p?y` | `?y` |
+| `http://a/b/c/d;p?q#s` | `#s` |
+| `http://a/b/c/d;p?q` | the empty reference |
+| `http://a/b/c/d;p` | `d;p` |
+| `http://a/b/c/` | `./` |
+| `http://a/b/c/g:x` | `./g:x` |
+| `https://a/b/c/g` | `https://a/b/c/g` |
+
+`normalize()` and `relativize()` use the shared IRI parser, so the thread rule of `is_iri` applies.
 
 ## Names
 

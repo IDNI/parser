@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 #include "format/xml/xml.h"
 #include "format/xml/xml_options.h"
+#include "format/iri/iri.h"
 #include "parser_strings.h"
 #include "utility/measure.h"
 #include "utility/options.h"
@@ -17,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #ifndef TAU_XML_RDF_MINI_FILE
@@ -1390,6 +1392,42 @@ TEST_SUITE("xml reader: slice 3") {
 		CHECK(r.report().num_attr(*w, label::col) == 14);
 	}
 
+	TEST_CASE("three nested xml:base scopes with a relative middle base") {
+		auto r = parsed("<r xml:base=\"http://e/a/\"><m xml:base=\"b/\">"
+			"<l xml:base=\"../c\"><x/></l></m></r>");
+		REQUIRE(r.has_value());
+		const tref root = root_of(r.value());
+		const tref m = elements_of(root)[0];
+		const tref l = elements_of(m)[0];
+		CHECK(base_of(root) == "http://e/a/");
+		CHECK(base_of(m) == "http://e/a/b/");
+		CHECK(base_of(l) == "http://e/a/c");
+		CHECK(base_of(elements_of(l)[0]) == "http://e/a/c");
+	}
+
+	TEST_CASE("an absolute xml:base under a relative base starts a new chain") {
+		auto r = parsed("<r xml:base=\"x/\"><a xml:base=\"y/\"/>"
+			"<b xml:base=\"http://e/\"><c xml:base=\"z\"/></b></r>");
+		REQUIRE(r.has_value());
+		const tref root = root_of(r.value());
+		const auto kids = elements_of(root);
+		CHECK(base_of(root) == "x/");
+		CHECK(base_of(kids[0]) == "y/");
+		CHECK(base_of(kids[1]) == "http://e/");
+		CHECK(base_of(elements_of(kids[1])[0]) == "http://e/z");
+		CHECK(warning_index(r.report(),
+			parser_strings::messages::xml_relative_base));
+	}
+
+	TEST_CASE("the document base loses its dot segments as an xml:base does") {
+		auto r = parsed("<r><a xml:base=\"\"/></r>",
+			{ .base_iri = "http://e/a/./../d#f" });
+		REQUIRE(r.has_value());
+		const tref root = root_of(r.value());
+		CHECK(base_of(root) == "http://e/d#f");
+		CHECK(base_of(elements_of(root)[0]) == "http://e/d");
+	}
+
 	TEST_CASE("an invalid base") {
 		const std::string xml = "<r xml:base=\"http://e/%zz\"/>";
 		auto r = parsed(xml);
@@ -1538,6 +1576,56 @@ TEST_SUITE("xml reader: slice 3") {
 			<< "\nget_shaped_tree2 ms: " << shape_ms
 			<< "\nfrom_parse ms: " << from_ms << "\nnodes: " << nodes
 			<< "\nread ms: " << read_ms << "\nparse report:\n" << rep.str();
+	}
+
+	// The resolve loop of an RDF/XML reader, which repeats references, so the
+	// measure compares the cache of base_chain off and on.
+	TEST_CASE("measure: resolve the RDF IRIs of TAU_XML_MEASURE_FILE"
+			* doctest::skip()) {
+		const char* path = std::getenv("TAU_XML_MEASURE_FILE");
+		if (path == nullptr) return;
+		const char* cache = std::getenv("TAU_XML_BASE_CACHE");
+		const bool cached = cache != nullptr && std::string_view(cache) == "1";
+		std::ifstream f(path, std::ios::binary);
+		REQUIRE(f.good());
+		std::stringstream ss;
+		ss << f.rdbuf();
+		auto r = read(ss.str());
+		REQUIRE(r.has_value());
+		std::unordered_map<std::string, format::iri::base_chain> chains;
+		size_t refs = 0, resolved = 0;
+		std::vector<tref> todo{ root_of(r.value()) };
+		while (!todo.empty()) {
+			const tref el = todo.back();
+			todo.pop_back();
+			for (tref c : elements_of(el)) todo.push_back(c);
+			const auto b = base_iri(el);
+			if (!b) continue;
+			auto it = chains.find(std::string(*b));
+			if (it == chains.end()) {
+				format::iri::base_chain c;
+				if (!cached) c.disable_cache();
+				REQUIRE(c.set(*b).has_value());
+				it = chains.emplace(std::string(*b), std::move(c)).first;
+			}
+			for_each_attribute(el, [&](tref a) {
+				const std::string& name = tree::get(a).get_string();
+				std::string ref;
+				if (name == "rdf:about" || name == "rdf:resource"
+						|| name == "rdf:datatype")
+					ref = child_text(a);
+				else if (name == "rdf:ID") ref = "#" + child_text(a);
+				else return;
+				++refs;
+				if (it->second.resolve(ref).has_value()) ++resolved;
+			});
+		}
+		size_t entries = 0;
+		for (const auto& [_, c] : chains) entries += c.cache_size();
+		std::cout << "cache: " << (cached ? "on" : "off") << "\nbases: "
+			<< chains.size() << "\nreferences: " << refs << "\nresolved: "
+			<< resolved << "\ncache entries: " << entries << "\n";
+		CHECK(resolved == refs);
 	}
 }
 
