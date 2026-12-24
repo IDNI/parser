@@ -12,6 +12,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -109,6 +110,22 @@ TEST_SUITE("line transport: tcp") {
 		p.reset();
 		CHECK(got == "hello");
 		CHECK(second == "s3cret token");
+	}
+	TEST_CASE("a substring view sends only its own bytes") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		std::string got;
+		p->start([&got](tcp::socket& s) {
+			ba::streambuf buf;
+			got = peer_read(s, buf);
+		});
+		auto t = line_connect(tcp_target(p->acceptor.local_endpoint().port()));
+		REQUIRE(t.has_value());
+		const std::string text = "hello world";
+		// the view ends before a space, so no NUL follows it
+		CHECK(t.value()->send_line(std::string_view(text).substr(0, 5)));
+		t.value()->close();
+		p.reset();
+		CHECK(got == "hello");
 	}
 	TEST_CASE("a line over the limit gives too_long, the next line reads") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());
@@ -315,6 +332,28 @@ TEST_SUITE("line transport: websocket") {
 		CHECK(link.read_line(line) == read_status::ok);
 		CHECK(line == "tok");
 		link.close();
+	}
+	TEST_CASE("a substring view is one message of its own bytes") {
+		std::unique_ptr<tcp_peer> p(make_tcp_peer());
+		std::string got;
+		p->start([&got](tcp::socket& s) {
+			beast::websocket::stream<tcp::socket> ws(std::move(s));
+			error_code ec;
+			ws.accept(ec);
+			if (ec) return;
+			beast::flat_buffer buf;
+			ws.read(buf, ec);
+			if (!ec) got = beast::buffers_to_string(buf.data());
+		});
+		auto t = line_connect({ .kind = line_transport_kind::websocket,
+			.host = "127.0.0.1", .port = p->acceptor.local_endpoint().port(),
+			.ws_path = "/" });
+		REQUIRE(t.has_value());
+		const std::string text = "{\"cmd\":\"ping\"} tail";
+		CHECK(t.value()->send_line(std::string_view(text).substr(0, 14)));
+		p.reset();
+		t.value()->close();
+		CHECK(got == "{\"cmd\":\"ping\"}");
 	}
 	TEST_CASE("a close frame gives closed") {
 		std::unique_ptr<tcp_peer> p(make_tcp_peer());

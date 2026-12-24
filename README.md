@@ -214,6 +214,7 @@ Click on the type name in the following list to see more detailed documentation 
 - [`tgf`](docs/tgf.md) - Tau Grammar Format parser - reads a grammar in TGF format from a string or a file. An alternative way to describe a grammar instead of creating it programmatically.
 - [`measure`](docs/measure.md) - simple struct for measuring time
 - [`idni::fs`](docs/filesystem.md) - portable file layer, with `temp_file` for an RAII temporary file and `memory_map` for a memory-mapped file
+- [line server](docs/line_server.md) - the rules of the raw lines of `line_server_options`
 - [Secrets](docs/secrets.md) - `secret_bytes` and the limits of the secret protection
 
 ### Classes and structs usable for building command line interfaces
