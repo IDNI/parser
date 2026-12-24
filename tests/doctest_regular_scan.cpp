@@ -1043,7 +1043,7 @@ namespace {
 
 struct direct_tally {
 	size_t inputs = 0, found = 0, bad = 0, direct = 0, fallbacks = 0,
-		amb = 0;
+		amb = 0, emitted = 0;
 	string first;
 };
 
@@ -1077,7 +1077,7 @@ void direct_compare(const string& src, const vector<string>& inputs,
 	REQUIRE(repo.set("measure-counters", option_value(true)).has_value());
 	struct run { bool found = false, error = false; string raw, shaped; };
 	auto parse = [&](const string& in, bool direct, bool check,
-		size_t* builds, size_t* fallbacks)
+		size_t* builds, size_t* fallbacks, size_t* emitted)
 	{
 		REQUIRE(repo.set("regular-span-direct", option_value(direct))
 			.has_value());
@@ -1092,13 +1092,17 @@ void direct_compare(const string& src, const vector<string>& inputs,
 			"regular span direct builds");
 		if (fallbacks) *fallbacks += counter(r.report(),
 			"regular span direct fallbacks");
+		if (emitted) *emitted += counter(r.report(),
+			"regular span emitter builds");
 		return out;
 	};
 	for (const auto& in : inputs) {
 		++t.inputs;
-		const run off = parse(in, false, false, nullptr, nullptr);
-		const run on = parse(in, true, false, &t.direct, &t.fallbacks);
-		const run checked = parse(in, true, true, nullptr, nullptr);
+		const run off = parse(in, false, false, nullptr, nullptr, nullptr);
+		const run on = parse(in, true, false, &t.direct, &t.fallbacks,
+			&t.emitted);
+		const run checked = parse(in, true, true, nullptr, nullptr,
+			nullptr);
 		t.found += off.found;
 		t.amb += on.raw.find("__AMB__") != string::npos;
 		if ((off.found != on.found || off.raw != on.raw
@@ -1180,6 +1184,66 @@ TEST_SUITE("regular scan: the direct build of a span") {
 		}
 	}
 
+	TEST_CASE("a direct span takes the emitter with the inline and the trims") {
+		const string src = "@inline v.\n@trim children t.\n"
+			"@trim children terminals ct.\n"
+			"start => x | start ' ' x | '(' start ')'.\n"
+			"x => v ('-' w)* ct? t.\n"
+			"v => ('a' | 'b')+ 'c'?.\n"
+			"w => 'a'+ | 'q' v.\n"
+			"ct => 'k'+.\n"
+			"t => 'z' 'z'?.\n";
+		const vector<string> inputs{ "az", "ab-aa-qbckzz", "(abckkzz) bz",
+			"a-qa-aakz (bz)", "a-" };
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, inputs, t, shaping);
+			check(t);
+			CHECK(t.direct > 0);
+			CHECK(t.emitted == t.direct);
+		}
+	}
+
+	// a kept child of a class must not outlive a guard change
+	TEST_CASE("a guard change after a parse gives the new child of a class") {
+		const string src = "start => '(' start ')' | w.\n"
+			"w => c+ 'z'.\nc[g] => d.\nc => 'a' | 'b'.\nd => 'a'.\n";
+		options_repository repo;
+		options_scope scope(repo);
+		nonterminals<char> nts;
+		auto gr = tgf<char>::from_string(nts, src);
+		REQUIRE(gr.has_value());
+		grammar<char> g(std::move(gr).value());
+		REQUIRE(g.bind_options().has_value());
+		parser<char>::options popt{};
+		parser<char> p(g, popt);
+		REQUIRE(p.bind_options().has_value());
+		REQUIRE(repo.set("measure-counters", option_value(true))
+			.has_value());
+		size_t emitted = 0;
+		auto tree = [&](bool direct) {
+			REQUIRE(repo.set("regular-span-direct", option_value(direct))
+				.has_value());
+			const string in = "(abaz)";
+			auto r = p.parse(in.data(), in.size());
+			REQUIRE(r.found);
+			if (direct) emitted += counter(r.report(),
+				"regular span emitter builds");
+			return tree_text<char>(r.get_bintree());
+		};
+		const string before = tree(true);
+		CHECK(before == tree(false));
+		g.productions_enable("g");
+		const string after = tree(true);
+		CHECK(after == tree(false));
+		CHECK(after != before);
+		CHECK(emitted == 2);
+		REQUIRE(repo.set("regular-span-direct", option_value(true))
+			.has_value());
+		p.unbind_options();
+		g.unbind_options();
+	}
+
 	TEST_CASE("the lowest production that parses the span gives the tree") {
 		const string src = "start => x | start ' ' x | '(' start ')'.\n"
 			"x => a | b.\na => 'q'+.\nb => 'q'+.\n";
@@ -1243,6 +1307,50 @@ TEST_SUITE("regular scan: the direct build of a span") {
 		CHECK(t.amb > 0);
 		CHECK(t.direct == 0);
 		CHECK(t.fallbacks > 0);
+	}
+
+	// a direct build keeps no visiting set, so a cycle takes the item engine
+	TEST_CASE("a span with a unit cycle takes the item engine") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => y | 'a'.\ny => x | 'b'.\n";
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, { "a", "b", "a b", "(b)" }, t,
+				shaping);
+			check(t);
+			CHECK(t.found == 4);
+			CHECK(t.direct == 0);
+			CHECK(t.fallbacks > 0);
+		}
+	}
+
+	TEST_CASE("a span with a null cycle takes the item engine") {
+		const string src = "start => x | start ' ' x | '(' start ')'.\n"
+			"x => x z | 'a'.\nz => null | 'q'.\n";
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, { "a", "aq", "aqq", "a aq" }, t,
+				shaping);
+			check(t);
+			CHECK(t.found == 4);
+			CHECK(t.direct == 0);
+			CHECK(t.fallbacks > 0);
+		}
+	}
+
+	TEST_CASE("an @ambiguous rule below a class keeps its __AMB__ node") {
+		const string src = "@ambiguous i.\n"
+			"start => '(' start ')' | w.\n"
+			"w => c 'z'.\nc => i | 'x'.\ni => 'a' | j.\nj => 'a'.\n";
+		for (bool shaping : { false, true }) {
+			direct_tally t;
+			direct_compare<char>(src, { "az", "(az)" }, t, shaping);
+			check(t);
+			CHECK(t.found == 2);
+			CHECK(t.amb > 0);
+			CHECK(t.direct == 0);
+			CHECK(t.fallbacks > 0);
+		}
 	}
 
 	TEST_CASE("a span root of @ambiguous keeps its __AMB__ node") {
