@@ -495,3 +495,41 @@ TEST_SUITE("regular: the DFA against a naive matcher") {
 		compare(g, 1000, 4, 4);
 	}
 }
+
+TEST_SUITE("regular: continuations") {
+
+	// the start accepts, and 'a' and 'x' continue the match
+	template <typename C>
+	expr two_words(store<C>& rs) {
+		const C ab[] = { 'a', 'b', 'c', 'd', 'e', 'f' }, xy[] = { 'x', 'y' };
+		return rs.alt({ rs.epsilon(), rs.word({ ab, 6 }), rs.word({ xy, 2 }) });
+	}
+
+	template <typename C>
+	void check_stop() {
+		const char_set both = char_set::of('a').unite(char_set::of('x'));
+		store<C> full_rs, stop_rs, miss_rs;
+		size_t full = 1 << 16, stop = 1 << 16, miss = 1 << 16;
+		auto all = full_rs.automaton(two_words(full_rs)).continuations(full);
+		auto part = stop_rs.automaton(two_words(stop_rs))
+			.continuations(stop, code('a'));
+		auto same = miss_rs.automaton(two_words(miss_rs))
+			.continuations(miss, code('q'));
+		REQUIRE(all);
+		REQUIRE(part);
+		REQUIRE(same);
+		CHECK(*all == both);
+		CHECK(*part == char_set::of('a'));
+		CHECK(stop > full);
+		CHECK(*same == both);
+		CHECK(miss == full);
+	}
+
+	TEST_CASE("a stop character ends the walk, characters above 255") {
+		check_stop<char32_t>();
+	}
+
+	TEST_CASE("a stop character ends the walk, bytes") {
+		check_stop<char>();
+	}
+}
