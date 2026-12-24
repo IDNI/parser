@@ -47,14 +47,20 @@ set(TAU_PARSER_HEADERS
 	utility/unicode_normalization.h
 	utility/unicode_normalization.tmpl.h
 	utility/bidi_class.h
+	utility/idna_mapping.h
+	utility/joining_type.h
 	utility/unicode/17.0.0/charclasses_unicode.generated.h
 	utility/unicode/17.0.0/unicode_properties.generated.h
 	utility/unicode/17.0.0/bidi_class.generated.h
 	utility/unicode/17.0.0/normalization.generated.h
+	utility/unicode/17.0.0/idna_mapping.generated.h
+	utility/unicode/17.0.0/joining_type.generated.h
 	utility/unicode/16.0.0/charclasses_unicode.generated.h
 	utility/unicode/16.0.0/unicode_properties.generated.h
 	utility/unicode/16.0.0/bidi_class.generated.h
 	utility/unicode/16.0.0/normalization.generated.h
+	utility/unicode/16.0.0/idna_mapping.generated.h
+	utility/unicode/16.0.0/joining_type.generated.h
 	utility/python_charclasses.h
 	utility/decimal.h
 	utility/decimal.tmpl.h

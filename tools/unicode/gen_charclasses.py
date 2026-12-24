@@ -9,8 +9,9 @@ a bitmask of the 12 <cctype> classes. The second holds a two-stage table of
 the digit value, the space and the printable properties, and the lowercase
 mappings and the uppercase mappings. The third holds a two-stage table of the
 Bidi_Class of each code point. The fourth header holds the tables for
-canonical normalization. Do not edit the headers by hand: change this
-script and run it again.
+canonical normalization. The fifth holds the IDNA mapping table of UTS #46,
+and the sixth a two-stage table of the Joining_Type of each code point. Do
+not edit the headers by hand: change this script and run it again.
 """
 
 import argparse
@@ -26,7 +27,13 @@ UCD_URL = "https://www.unicode.org/Public/{version}/ucd/{name}"
 UCD_FILES = ("UnicodeData.txt", "DerivedCoreProperties.txt", "PropList.txt",
 	"SpecialCasing.txt", "extracted/DerivedNumericType.txt",
 	"extracted/DerivedBidiClass.txt", "extracted/DerivedCombiningClass.txt",
+	"extracted/DerivedJoiningType.txt",
 	"DerivedNormalizationProps.txt", "NormalizationTest.txt", "ReadMe.txt")
+# UTS #46 publishes its data outside the UCD folder. Unicode 17.0.0 moved it
+# from Public/idna/<version>/ to Public/<version>/idna/.
+IDNA_FILE = "idna/IdnaMappingTable.txt"
+IDNA_URL = "https://www.unicode.org/Public/{version}/idna/IdnaMappingTable.txt"
+IDNA_URL_BEFORE_17 = "https://www.unicode.org/Public/idna/{version}/IdnaMappingTable.txt"
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,7 +43,9 @@ def default_output_paths(version):
 	return (base / "charclasses_unicode.generated.h",
 		base / "unicode_properties.generated.h",
 		base / "bidi_class.generated.h",
-		base / "normalization.generated.h")
+		base / "normalization.generated.h",
+		base / "idna_mapping.generated.h",
+		base / "joining_type.generated.h")
 
 MAX_CP = 0x110000
 BLOCK_SIZE = 256
@@ -73,14 +82,22 @@ def default_cache_dir():
 	return Path(base) / "idni-ucd"
 
 
+def idna_url(version):
+	major = int(version.split(".", 1)[0])
+	return (IDNA_URL if major >= 17 else IDNA_URL_BEFORE_17).format(
+		version=version)
+
+
 def download_ucd(version, cache_dir):
 	target = Path(cache_dir) / version
 	target.mkdir(parents=True, exist_ok=True)
-	for name in UCD_FILES:
+	urls = [(name, UCD_URL.format(version=version, name=name))
+		for name in UCD_FILES]
+	urls.append((IDNA_FILE, idna_url(version)))
+	for name, url in urls:
 		path = target / name
 		if path.is_file():
 			continue
-		url = UCD_URL.format(version=version, name=name)
 		print(f"downloading {url}", file=sys.stderr)
 		path.parent.mkdir(parents=True, exist_ok=True)
 		# A partial download must not look like a cached file.
@@ -172,19 +189,27 @@ def parse_range_file(path):
 VERSIONED_FILES = ("PropList.txt", "DerivedCoreProperties.txt",
 	"SpecialCasing.txt", "extracted/DerivedNumericType.txt",
 	"extracted/DerivedBidiClass.txt", "DerivedNormalizationProps.txt",
-	"extracted/DerivedCombiningClass.txt", "NormalizationTest.txt")
+	"extracted/DerivedCombiningClass.txt", "NormalizationTest.txt",
+	"extracted/DerivedJoiningType.txt")
 # UnicodeData.txt has no version line, so ReadMe.txt of the same folder
 # gives its version.
 README_VERSION = re.compile(r"for Version (\S+) of the Unicode Standard")
+IDNA_VERSION = re.compile(r"^# Version: (\S+)$", re.MULTILINE)
 
 
 def check_ucd_version(ucd_dir, version):
 	"""Return an error message when a file is missing or its version
 	differs, else None."""
-	for name in UCD_FILES:
+	for name in UCD_FILES + (IDNA_FILE,):
 		path = Path(ucd_dir) / name
 		if not path.is_file():
 			return f"{path}: the file is missing"
+	idna = Path(ucd_dir) / IDNA_FILE
+	match = IDNA_VERSION.search(idna.read_text(encoding="utf-8"))
+	if not match or match.group(1) != version:
+		found = match.group(1) if match else "missing"
+		return (f"{idna}: the version line is '{found}', "
+			f"expected '# Version: {version}'")
 	readme = Path(ucd_dir) / "ReadMe.txt"
 	match = README_VERSION.search(readme.read_text(encoding="utf-8"))
 	if not match:
@@ -235,7 +260,11 @@ BIDI_MISSING = re.compile(
 
 
 def parse_bidi_class(path):
-	"""Return the Bidi_Class index of each code point and the default of
+	return parse_enumerated(path, BIDI_INDEX)
+
+
+def parse_enumerated(path, index):
+	"""Return the @p index value of each code point and the default of
 	the whole range. data_lines() drops the @missing comments, so they are
 	read first. A later line wins, so a data line wins over a default."""
 	classes = [None] * MAX_CP
@@ -246,7 +275,7 @@ def parse_bidi_class(path):
 			if not m:
 				continue
 			lo, hi = int(m.group(1), 16), int(m.group(2), 16)
-			value = BIDI_INDEX[m.group(3)]
+			value = index[m.group(3)]
 			if lo == 0 and hi == MAX_CP - 1:
 				default = value
 			classes[lo:hi + 1] = [value] * (hi + 1 - lo)
@@ -255,8 +284,70 @@ def parse_bidi_class(path):
 		lo, _, hi = cps.partition("..")
 		lo = int(lo, 16)
 		hi = int(hi, 16) if hi else lo
-		classes[lo:hi + 1] = [BIDI_INDEX[value]] * (hi + 1 - lo)
+		classes[lo:hi + 1] = [index[value]] * (hi + 1 - lo)
 	return classes, default
+
+
+# The Joining_Type values in the order of PropertyValueAliases.txt: the
+# short name of the data lines and the long name of the @missing lines.
+JOINING_TYPES = (
+	("C", "Join_Causing"), ("D", "Dual_Joining"), ("L", "Left_Joining"),
+	("R", "Right_Joining"), ("T", "Transparent"), ("U", "Non_Joining"),
+)
+JOINING_INDEX = {name: i for i, names in enumerate(JOINING_TYPES)
+	for name in names}
+
+# The status values of IdnaMappingTable.txt. Unicode 16.0.0 removed the
+# disallowed_STD3 values, so a file with them fails the parse.
+IDNA_STATUSES = ("valid", "mapped", "deviation", "disallowed", "ignored")
+IDNA_INDEX = {name: i for i, name in enumerate(IDNA_STATUSES)}
+IDNA_MAX_MAPPING = 31
+
+
+def parse_idna_mapping(path):
+	"""Return the status index and the mapping of each code point."""
+	status = [None] * MAX_CP
+	mapping = [()] * MAX_CP
+	for line in data_lines(path):
+		fields = [field.strip() for field in line.split(";")]
+		if fields[1] not in IDNA_INDEX:
+			raise ValueError(f"{path}: unknown status '{fields[1]}'")
+		target = tuple(int(c, 16) for c in fields[2].split()) \
+			if len(fields) > 2 else ()
+		lo, _, hi = fields[0].partition("..")
+		lo = int(lo, 16)
+		hi = int(hi, 16) if hi else lo
+		status[lo:hi + 1] = [IDNA_INDEX[fields[1]]] * (hi + 1 - lo)
+		mapping[lo:hi + 1] = [target] * (hi + 1 - lo)
+	return status, mapping
+
+
+def build_idna_entries(status, mapping):
+	"""Return the entry index of each code point, the packed entries and
+	the code points of all mappings. Equal mappings share their code
+	points."""
+	entry_of = {}
+	entries = []
+	data = []
+	offset_of = {}
+	indices = [0] * MAX_CP
+	for cp in range(MAX_CP):
+		key = (status[cp], mapping[cp])
+		if key not in entry_of:
+			seq = mapping[cp]
+			if len(seq) > IDNA_MAX_MAPPING:
+				raise ValueError(f"U+{cp:04X}: the mapping is too long")
+			if seq not in offset_of:
+				offset_of[seq] = len(data)
+				data.extend(seq)
+			entry_of[key] = len(entries)
+			entries.append(status[cp] | len(seq) << 3 | offset_of[seq] << 8)
+		indices[cp] = entry_of[key]
+	if len(entries) > 0xFFFF:
+		raise ValueError("the IDNA entries exceed a uint16_t index")
+	if len(data) > 0xFFFFFF:
+		raise ValueError("the IDNA mapping data exceeds a 24-bit offset")
+	return indices, entries, data
 
 
 # The bits of a word of the properties table. The low four bits hold the
@@ -544,6 +635,166 @@ def render_bidi_header(version, stage1, stage2, blocks, default):
 	out.append("\n};\n\n} // namespace idni::charclasses::unicode::tables\n\n"
 		"#endif //__IDNI__PARSER__UTILITY__BIDI_CLASS_GENERATED_H__\n")
 	return "".join(out)
+
+
+JOINING_TOP = """\
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// Unicode Joining_Type lookup tables for char32_t. Unicode version: {version}
+
+#ifndef __IDNI__PARSER__UTILITY__JOINING_TYPE_GENERATED_H__
+#define __IDNI__PARSER__UTILITY__JOINING_TYPE_GENERATED_H__
+
+#include <cstdint>
+
+namespace idni::charclasses::unicode::tables {{
+
+inline constexpr const char* joining_unicode_version = "{version}";
+
+// A value of joining_stage2 is the index of a Joining_Type in the order of
+// PropertyValueAliases.txt:
+// {names}.
+inline constexpr uint8_t joining_type_count = {count};
+
+// The type of a code point without a data line.
+inline constexpr uint8_t joining_default = {default};
+
+// Stage 1: maps the high bits (cp >> 8) to a block index.
+// {stage1_len} entries, {blocks} unique blocks.
+inline constexpr uint16_t joining_stage1[{stage1_len}] = {{
+"""
+
+
+def render_joining_header(version, stage1, stage2, blocks, default):
+	out = [JOINING_TOP.format(version=version, stage1_len=len(stage1),
+		blocks=blocks, default=default, count=len(JOINING_TYPES),
+		names=", ".join(short for short, _ in JOINING_TYPES))]
+	emit_array(out, stage1)
+	out.append(f"\n}};\n\ninline constexpr uint8_t joining_stage2[{len(stage2)}] = {{\n")
+	emit_decimal(out, stage2, 16)
+	out.append("\n};\n\n} // namespace idni::charclasses::unicode::tables\n\n"
+		"#endif //__IDNI__PARSER__UTILITY__JOINING_TYPE_GENERATED_H__\n")
+	return "".join(out)
+
+
+IDNA_TOP = """\
+// To view the license please visit
+// https://github.com/IDNI/parser/blob/main/LICENSE.md
+
+// UTS #46 IDNA mapping lookup tables for char32_t (IdnaMappingTable.txt).
+// Unicode version: {version}
+
+#ifndef __IDNI__PARSER__UTILITY__IDNA_MAPPING_GENERATED_H__
+#define __IDNI__PARSER__UTILITY__IDNA_MAPPING_GENERATED_H__
+
+#include <cstdint>
+
+namespace idni::charclasses::unicode::tables {{
+
+inline constexpr const char* idna_unicode_version = "{version}";
+
+// The status bits of an entry hold an index in this order:
+// {names}.
+inline constexpr uint8_t idna_status_count = {count};
+
+// Stage 1: maps the high bits (cp >> 8) to a block index.
+// {stage1_len} entries, {blocks} unique blocks.
+inline constexpr uint16_t idna_stage1[{stage1_len}] = {{
+"""
+
+
+def render_idna_header(version, stage1, stage2, blocks, entries, data):
+	out = [IDNA_TOP.format(version=version, stage1_len=len(stage1),
+		blocks=blocks, count=len(IDNA_STATUSES),
+		names=", ".join(IDNA_STATUSES))]
+	emit_array(out, stage1)
+	out.append(f"\n}};\n\n// Stage 2: the index of the entry of each code point.\n"
+		f"inline constexpr uint16_t idna_stage2[{len(stage2)}] = {{\n")
+	emit_array(out, stage2)
+	out.append(f"\n}};\n\n// An entry: the status in bits 0 to 2, the length of "
+		"the mapping in bits\n// 3 to 7, and its offset in idna_mapping_data from "
+		"bit 8.\n"
+		f"inline constexpr uint32_t idna_entries[{len(entries)}] = {{\n")
+	emit_hex32(out, entries, 8)
+	out.append(f"\n}};\n\n// The code points of all mappings.\n"
+		f"inline constexpr char32_t idna_mapping_data[{len(data)}] = {{\n")
+	emit_hex32(out, data, 8)
+	out.append("\n};\n\n} // namespace idni::charclasses::unicode::tables\n\n"
+		"#endif //__IDNI__PARSER__UTILITY__IDNA_MAPPING_GENERATED_H__\n")
+	return "".join(out)
+
+
+# (code point, the short name of its Joining_Type) in both versions.
+JOINING_CHECKS = (
+	(0x200D, "C"), (0x0640, "C"), (0x0628, "D"), (0xA872, "L"),
+	(0x0627, "R"), (0x0300, "T"), (0x00AD, "T"), (0x0041, "U"),
+	(0x200C, "U"), (0x0000, "U"), (0x10FFFF, "U"),
+)
+
+
+def joining_selftest(types, default, stage1, stage2, fields_of):
+	errors = []
+	if default != JOINING_INDEX["U"]:
+		errors.append("the default of 0000..10FFFF is not Non_Joining")
+	if None in types:
+		errors.append(f"U+{types.index(None):04X} has no Joining_Type")
+	for cp in range(MAX_CP):
+		got = stage2[stage1[cp >> 8] * BLOCK_SIZE + (cp & (BLOCK_SIZE - 1))]
+		if got != types[cp]:
+			errors.append(f"U+{cp:04X}: table {got}, computed {types[cp]}")
+	# Joining_Type is Transparent for each Mn and Me code point.
+	for cp, f in fields_of.items():
+		if f[2] in ("Mn", "Me") and types[cp] != JOINING_INDEX["T"]:
+			errors.append(f"U+{cp:04X}: a mark is not Transparent")
+	for cp, name in JOINING_CHECKS:
+		if types[cp] != JOINING_INDEX[name]:
+			errors.append(f"U+{cp:04X}: Joining_Type is not {name}")
+	if set(types) != set(range(len(JOINING_TYPES))):
+		errors.append("a Joining_Type has no code point")
+	report_errors(errors)
+	return not errors
+
+
+# (code point, status, mapping) in both versions: each status, a long
+# mapping, and the ends of the code space.
+IDNA_CHECKS = (
+	(0x0061, "valid", ()), (0x002D, "valid", ()), (0x0000, "valid", ()),
+	(0x0041, "mapped", (0x0061,)), (0x00AA, "mapped", (0x0061,)),
+	(0x2163, "mapped", (0x0069, 0x0076)),
+	(0xFDFA, "mapped", (0x0635, 0x0644, 0x0649, 0x0020, 0x0627, 0x0644,
+		0x0644, 0x0647, 0x0020, 0x0639, 0x0644, 0x064A, 0x0647, 0x0020,
+		0x0648, 0x0633, 0x0644, 0x0645)),
+	(0x00DF, "deviation", (0x0073, 0x0073)), (0x03C2, "deviation", (0x03C3,)),
+	(0x200C, "deviation", ()), (0x200D, "deviation", ()),
+	(0x00AD, "ignored", ()), (0x200B, "ignored", ()),
+	(0xD800, "disallowed", ()), (0xFFFF, "disallowed", ()),
+	(0x10FFFF, "disallowed", ()),
+)
+
+
+def idna_selftest(status, mapping, stage1, stage2, entries, data):
+	errors = []
+	if None in status:
+		errors.append(f"U+{status.index(None):04X} has no IDNA status")
+	for cp in range(MAX_CP):
+		entry = entries[stage2[stage1[cp >> 8] * BLOCK_SIZE
+			+ (cp & (BLOCK_SIZE - 1))]]
+		offset, length = entry >> 8, entry >> 3 & 0x1F
+		if entry & 7 != status[cp] or tuple(
+				data[offset:offset + length]) != mapping[cp]:
+			errors.append(f"U+{cp:04X}: the table differs from the file")
+	for cp in range(MAX_CP):
+		mapped = IDNA_STATUSES[status[cp]] == "mapped"
+		if mapped != bool(mapping[cp]) and status[cp] != IDNA_INDEX["deviation"]:
+			errors.append(f"U+{cp:04X}: the mapping does not fit the status")
+	for cp, name, target in IDNA_CHECKS:
+		if status[cp] != IDNA_INDEX[name] or mapping[cp] != target:
+			errors.append(f"U+{cp:04X}: not {name} with its mapping")
+	if set(status) != set(range(len(IDNA_STATUSES))):
+		errors.append("an IDNA status has no code point")
+	report_errors(errors)
+	return not errors
 
 
 # (code point, the short name of its Bidi_Class) in both versions: one of
@@ -977,7 +1228,8 @@ def main():
 	parser.add_argument("--unicode-version", default=UNICODE_VERSION,
 		help=f"Unicode version to download (default {UNICODE_VERSION})")
 	parser.add_argument("--ucd-dir",
-		help="read the UCD files from this folder, do not download")
+		help="read the UCD files from this folder, do not download; "
+		"IdnaMappingTable.txt is in its subfolder idna")
 	parser.add_argument("--cache-dir", default=default_cache_dir(),
 		help="folder for downloaded UCD files (default %(default)s)")
 	parser.add_argument("--output",
@@ -992,11 +1244,18 @@ def main():
 	parser.add_argument("--normalization-output",
 		help="header of the normalization tables to write (default "
 		"src/utility/unicode/<version>/normalization.generated.h)")
+	parser.add_argument("--idna-output",
+		help="header of the IDNA mapping tables to write (default "
+		"src/utility/unicode/<version>/idna_mapping.generated.h)")
+	parser.add_argument("--joining-output",
+		help="header of the Joining_Type to write (default "
+		"src/utility/unicode/<version>/joining_type.generated.h)")
 	parser.add_argument("--selftest", action="store_true",
 		help="check the tables against the UCD files, do not write the header")
 	args = parser.parse_args()
 	(default_output, default_properties_output, default_bidi_output,
-		default_normalization_output) = default_output_paths(args.unicode_version)
+		default_normalization_output, default_idna_output,
+		default_joining_output) = default_output_paths(args.unicode_version)
 	if not args.output:
 		args.output = default_output
 	if not args.properties_output:
@@ -1005,6 +1264,10 @@ def main():
 		args.bidi_output = default_bidi_output
 	if not args.normalization_output:
 		args.normalization_output = default_normalization_output
+	if not args.idna_output:
+		args.idna_output = default_idna_output
+	if not args.joining_output:
+		args.joining_output = default_joining_output
 
 	ucd_dir = args.ucd_dir or download_ucd(args.unicode_version, args.cache_dir)
 	error = check_ucd_version(ucd_dir, args.unicode_version)
@@ -1027,6 +1290,13 @@ def main():
 	bidi, bidi_default = parse_bidi_class(
 		Path(ucd_dir) / "extracted" / "DerivedBidiClass.txt")
 	b_stage1, b_stage2, b_blocks = build_two_stage(bidi)
+	joining, joining_default = parse_enumerated(
+		Path(ucd_dir) / "extracted" / "DerivedJoiningType.txt", JOINING_INDEX)
+	j_stage1, j_stage2, j_blocks = build_two_stage(joining)
+	idna_status, idna_map = parse_idna_mapping(Path(ucd_dir) / IDNA_FILE)
+	idna_indices, idna_entries, idna_data = build_idna_entries(idna_status,
+		idna_map)
+	i_stage1, i_stage2, i_blocks = build_two_stage(idna_indices)
 
 	norm = build_normalization_data(fields_of, ucd_dir)
 	if args.selftest:
@@ -1037,6 +1307,10 @@ def main():
 		ok = bidi_selftest(bidi, bidi_default, b_stage1, b_stage2,
 			fields_of) and ok
 		ok = normalization_selftest(fields_of, *norm) and ok
+		ok = joining_selftest(joining, joining_default, j_stage1, j_stage2,
+			fields_of) and ok
+		ok = idna_selftest(idna_status, idna_map, i_stage1, i_stage2,
+			idna_entries, idna_data) and ok
 		return 0 if ok else 1
 
 	text = render_header(args.unicode_version, stage1, stage2, blocks)
@@ -1064,6 +1338,21 @@ def main():
 	write_normalization_header(args.normalization_output,
 		args.unicode_version, *norm)
 	write_normalization_fixture(ucd_dir, args.unicode_version, ROOT)
+	text = render_joining_header(args.unicode_version, j_stage1, j_stage2,
+		j_blocks, joining_default)
+	Path(args.joining_output).parent.mkdir(parents=True, exist_ok=True)
+	with open(args.joining_output, "w", encoding="utf-8", newline="\n") as f:
+		f.write(text)
+	print(f"wrote {args.joining_output}: {j_blocks} unique blocks",
+		file=sys.stderr)
+	text = render_idna_header(args.unicode_version, i_stage1, i_stage2,
+		i_blocks, idna_entries, idna_data)
+	Path(args.idna_output).parent.mkdir(parents=True, exist_ok=True)
+	with open(args.idna_output, "w", encoding="utf-8", newline="\n") as f:
+		f.write(text)
+	print(f"wrote {args.idna_output}: {i_blocks} unique blocks, "
+		f"{len(idna_entries)} entries, {len(idna_data)} mapped code points",
+		file=sys.stderr)
 	return 0
 
 
