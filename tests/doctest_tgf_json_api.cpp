@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -620,6 +621,100 @@ TEST_SUITE("tgf json api: gc") {
 		REQUIRE(member(result_of(parse), "tree") != nullptr);
 		CHECK(member(member(result_of(parse), "tree"), "symbol")
 			->get_string() == "num");
+	}
+}
+
+namespace {
+
+// Counts the lines and keeps only the last one, so a long run keeps no
+// output.
+struct last_line_buf : std::streambuf {
+	size_t lines = 0;
+	std::string line, last;
+	void put(char c) {
+		if (c != '\n') { line.push_back(c); return; }
+		++lines;
+		last.swap(line);
+		line.clear();
+	}
+	int_type overflow(int_type c) override {
+		if (!traits_type::eq_int_type(c, traits_type::eof()))
+			put(traits_type::to_char_type(c));
+		return traits_type::not_eof(c);
+	}
+	std::streamsize xsputn(const char* s, std::streamsize n) override {
+		for (std::streamsize i = 0; i != n; ++i) put(s[i]);
+		return n;
+	}
+};
+
+// Each request has a new id, so its line has new parse tree nodes.
+std::string id_request(size_t i, const std::string& rest) {
+	return R"({"id":)" + std::to_string(i) + rest + "}";
+}
+
+std::string parse_request(size_t i, const std::string& input) {
+	return id_request(i, R"(,"cmd":"parse","input":")" + input + "\"");
+}
+
+constexpr size_t store_bound = 16384;
+
+// Sends @p n requests through tgf_json_loop and checks both stores before
+// the read of the last answer adds its own parse tree. Gives the status of
+// the last answer.
+std::string status_of_loop(tgf_repl_evaluator& re, size_t n,
+	const std::function<std::string(size_t)>& request)
+{
+	std::string input;
+	for (size_t i = 0; i != n; ++i) input += request(i) + "\n";
+	std::istringstream in(input);
+	last_line_buf buf;
+	std::ostream out(&buf);
+	tgf_json_loop(re, in, out);
+	CHECK(bintree<pnode_type<char, char32_t>>::node_count() < store_bound);
+	CHECK(jt::m_size() < store_bound);
+	REQUIRE(buf.lines == n + 1);   // and hello
+	const htref last = parse_line(buf.last);
+	const jt* st = member(last, "status");
+	REQUIRE(st != nullptr);
+	return st->get_string();
+}
+
+} // namespace
+
+TEST_SUITE("tgf json api: gc of the read lines") {
+	TEST_CASE("many requests of each kind keep both stores small") {
+		tgf_repl_evaluator re(grammar_path(), repl_options());
+		const size_t n = 5000;
+		SUBCASE("hello") {
+			CHECK(status_of_loop(re, n, [](size_t i) {
+				return id_request(i, R"(,"cmd":"hello")"); }) == "ok");
+		}
+		SUBCASE("an unknown command") {
+			CHECK(status_of_loop(re, n, [](size_t i) {
+				return id_request(i, R"(,"cmd":"nosuch")"); }) == "error");
+		}
+		SUBCASE("parse with the same input") {
+			CHECK(status_of_loop(re, n, [](size_t i) {
+				return parse_request(i, "12345678901234567890"); }) == "ok");
+		}
+		SUBCASE("parse with a new input in each request") {
+			CHECK(status_of_loop(re, n, [](size_t i) {
+				return parse_request(i, std::to_string(1000000 + i)); })
+				== "ok");
+		}
+		SUBCASE("parse of an input of 2000 characters") {
+			// a large parse takes some milliseconds, and each request still
+			// adds the new nodes of its id
+			const std::string big(2000, '7');
+			CHECK(status_of_loop(re, 500, [&big](size_t i) {
+				return parse_request(i, big); }) == "ok");
+		}
+		SUBCASE("a parse with an error") {
+			CHECK(status_of_loop(re, n, [](size_t i) {
+				return parse_request(i, std::to_string(i) + "x"); })
+				== "error");
+		}
 	}
 }
 

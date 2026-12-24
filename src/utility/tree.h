@@ -302,6 +302,10 @@ struct bintree {
 	 */
 	static void gc(std::unordered_set<tref>& keep);
 
+	/// gc() when the store holds more than twice the nodes that its last such
+	/// gc kept, plus 4096. True when it ran, false in a pause of any thread.
+	static bool gc_if_grown();
+
 	using gc_callback = std::function<void(const gc_live& kept)>;
 	/**
 	 * @brief Vector of functions to be used during a call to garbage

@@ -248,6 +248,21 @@ TEST_SUITE("repl json: line loop") {
 		REQUIRE(lines.size() == 3);
 		CHECK(taken == std::vector<std::string>{ "one", "other" });
 	}
+
+	TEST_CASE("many lines keep the parse trees and the nodes few") {
+		// each line has a new id and a new string, so new parse tree nodes
+		const size_t n = 5000;
+		std::string input;
+		for (size_t i = 0; i != n; ++i)
+			input += "{\"id\":" + std::to_string(i) + ",\"key\":\"k"
+				+ std::to_string(i) + "\"}\n";
+		std::vector<std::string> taken;
+		const auto lines = loop_lines(input, {}, echo(taken));
+		CHECK(lines.size() == n + 1);
+		CHECK(taken.size() == n);
+		CHECK(bintree<pnode_type<char, char32_t>>::node_count() < 16384);
+		CHECK(jt::m_size() < 16384);
+	}
 }
 
 // The wire text of every field of @p r, so two results compare by value.

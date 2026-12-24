@@ -177,9 +177,9 @@ struct tree : public lcrs_tree<node> {
 	static htref geth(tref id);
 	/// Number of interned nodes.
 	static size_t m_size();
-	/// Run the gc when the cache holds more than twice the nodes that the last
-	/// gc kept, plus 4096. True when it ran. Any thread can call it outside its
-	/// own gc_pause. It frees a raw tref that a thread holds outside a pause.
+	/// bintree<T>::gc_if_grown() of the JSON nodes and of the parse trees that
+	/// all parser<char, char32_t> share. True when one ran. Call it outside
+	/// the own pauses. It frees a raw tref outside a pause of its store.
 	static bool gc_if_grown();
 
 	static tref get(const node& v);

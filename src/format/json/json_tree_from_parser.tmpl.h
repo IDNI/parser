@@ -260,6 +260,8 @@ inline diagnostics::result<tref> tree::get(std::string_view text,
 {
 	return diagnostics::guarded<tref>([&] {
 		diagnostics::result<tref> R;
+		// gc_if_grown() on another thread must not free the parse tree
+		bintree<json_parser::pnode>::gc_pause parse_tree_pause;
 		parser<char, char32_t>* p = &json_parser::thread_instance();
 		if (o.nonfinite) {
 			auto np = R.merge_take(detail::nonfinite_parser());
