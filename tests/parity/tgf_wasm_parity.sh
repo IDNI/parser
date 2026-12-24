@@ -1,22 +1,47 @@
 #!/bin/sh
-# tgf_wasm_parity.sh - Compare native tgf output against tgf.js WASM output
-# for a grammar file and a set of REPL commands.
-#
-# Usage:
-#   tgf_wasm_parity.sh <tgf_binary> <grammar_file> [<cmd>...]
-#
-# Returns 0 if outputs match, non-zero otherwise.
-#
-# Prerequisites: tgf.js must be built (./dev preset release-wasm).
+# Compare the native tgf output with the tgf.js WASM output for a grammar
+# file and a set of REPL commands. Returns 0 if the outputs match, else
+# non-zero. tgf.js must be built first (./dev preset release-wasm).
+
+# Usage: tgf_wasm_parity.sh <tgf_binary> <grammar_file> <node> [<node arg>...]
+#   -- [<cmd>...]
 
 set -e
 
 TGF_BIN="$1"
 GRAMMAR="$2"
 shift 2
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-if [ $# -eq 0 ]; then
-	set -- "grammar" "p x = 0 || y = 1" "p x = 2" "quit"
+# "$@" becomes the node command, tgf_wasm_parity.js, the grammar and the
+# commands. CMDS keeps the commands, one a line, for the native run.
+CMDS=""
+n=$#
+sep=""
+for a in "$@"; do
+	if [ -z "$sep" ] && [ "$a" = "--" ]; then
+		sep=1
+		set -- "$@" "$SCRIPT_DIR/tgf_wasm_parity.js" "$GRAMMAR"
+	else
+		set -- "$@" "$a"
+		if [ -n "$sep" ]; then
+			CMDS="$CMDS$a
+"
+		fi
+	fi
+done
+shift "$n"
+if [ -z "$sep" ]; then
+	echo "Usage: tgf_wasm_parity.sh <tgf_binary> <grammar_file> <node> [<node arg>...] -- [<cmd>...]" >&2
+	exit 2
+fi
+if [ -z "$CMDS" ]; then
+	CMDS="grammar
+p x = 0 || y = 1
+p x = 2
+quit
+"
+	set -- "$@" "grammar" "p x = 0 || y = 1" "p x = 2" "quit"
 fi
 
 TMPDIR="${TMPDIR:-/tmp}"
@@ -26,15 +51,10 @@ cleanup() { rm -f "$NATIVE_OUT" "$WASM_OUT"; }
 trap cleanup EXIT
 
 # --- Native tgf (pipe mode) ------------------------------------------------
-{
-	for cmd in "$@"; do
-		echo "$cmd"
-	done
-} | "$TGF_BIN" "$GRAMMAR" repl -X 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$NATIVE_OUT" || true
+printf '%s' "$CMDS" | "$TGF_BIN" "$GRAMMAR" repl -X 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$NATIVE_OUT" || true
 
 # --- WASM tgf.js ------------------------------------------------------------
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-node "$SCRIPT_DIR/tgf_wasm_parity.js" "$GRAMMAR" "$@" > "$WASM_OUT" 2>/dev/null || {
+"$@" > "$WASM_OUT" 2>/dev/null || {
 	echo "WASM parity test: tgf.js failed" >&2
 	cat "$WASM_OUT" >&2
 	exit 1
