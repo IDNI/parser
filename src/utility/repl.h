@@ -173,6 +173,8 @@ struct repl {
 		continuation_prompt_ = p;
 	}
 	void clear() { if (!is_pipe_) term::clear(); }
+	/// Whether any input remains in the editor after run() returns.
+	bool has_input() const { return !input_.empty(); }
 	/// Returns the current prompt
 	std::string prompt() const { return prompt_; }
 private:
