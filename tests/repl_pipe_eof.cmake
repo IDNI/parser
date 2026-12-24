@@ -24,3 +24,11 @@ check_pipe("quit\nignored" "[quit]")
 string(ASCII 27 escape)
 check_pipe("more\n${escape}[D" "[more]")
 check_pipe("more\n${escape}[D!" "[more][more!\n]")
+# CR LF ends a line once. Windows writes the file above in text mode, so
+# there every case already reads CR LF; elsewhere write CR LF explicitly.
+if(NOT CMAKE_HOST_WIN32)
+	string(ASCII 13 cr)
+	check_pipe("one${cr}\ntwo" "[one][two]")
+	check_pipe("more${cr}\n" "[more]")
+	check_pipe("more${cr}\ntwo" "[more][more\ntwo]")
+endif()
