@@ -51,6 +51,13 @@ struct repl {
 				TDBG(std::cerr << "\n";) TDBG(print_debug();)
 				TDBG(std::cerr << " <pressed '" << ch << "' = "
 						<< static_cast<int>(ch) << ">";)
+				// CR LF is one line end: the CR already submitted
+				// the line, so the LF that follows it is skipped
+				if (ch == 10 && after_cr_) {
+					after_cr_ = false;
+					continue;
+				}
+				after_cr_ = ch == 13;
 				// control characters
 				if (ch == 3 || ch == 4) return 0; // ctrl-c or d
 				if      (ch == 1) home();
@@ -412,6 +419,7 @@ private:
 	bool is_pipe_ = !term::is_tty();
 	bool input_started_ = false;
 	bool edited_ = false; /// input changed since its last evaluation
+	bool after_cr_ = false; /// the previous byte read was CR
 };
 
 } // idni namespace
