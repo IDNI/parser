@@ -99,6 +99,19 @@ struct json_line_answer {
 /// Answers one request, a JSON object.
 using json_request_handler = std::function<json_line_answer(tref request)>;
 
+/// The kind of a bad request line that the loop answers itself.
+enum class json_line_fault {
+	no_parse,   ///< The line is no JSON value or breaks a read limit.
+	no_object,  ///< The line is a JSON value but no object.
+	too_long,   ///< The line is longer than the line limit.
+	no_handler, ///< The line is an object, but no request handler is set.
+};
+
+/// Answers one bad request line. @p report holds the error of the loop.
+using json_fault_handler = std::function<json_line_answer(
+	json_line_fault fault, std::string_view line,
+	const diagnostics::report& report)>;
+
 struct json_line_loop_options {
 	size_t max_line = repl_json_max_line;
 	/// The read of each line, for example its depth limit. A line that
@@ -106,11 +119,15 @@ struct json_line_loop_options {
 	format::json::read_options read{};
 	/// The "state" of an error line that the loop writes itself.
 	std::function<tref()> state{};
+	/// The answer of a bad line, in place of the error line with "id"
+	/// null. A null response writes no line. A too_long line of
+	/// json_line_loop holds only its first max_line bytes.
+	json_fault_handler fault_answer{};
 };
 
-/// The answer of one request line. A blank line gives no response. A
-/// line that is no JSON object, or a line over the line limit, gives an
-/// error line with "id" null. Else @p handle answers the parsed line.
+/// The answer of one request line. A blank line gives no response. A bad line
+/// (no JSON object, or over the line limit) gives the answer of o.fault_answer,
+/// else an error line with "id" null. Else @p handle answers the parsed line.
 json_line_answer json_answer_line(std::string_view line,
 	const json_request_handler& handle, const json_line_loop_options& o);
 

@@ -36,18 +36,22 @@ inline tref json_report_value(const diagnostics::report& r) {
 
 // An error line of the loop itself, which has no request id.
 inline json_line_answer json_error_line(const json_line_loop_options& o,
+	json_line_fault fault, std::string_view line,
 	const diagnostics::report& rep)
 {
 	using jt = format::json::tree;
+	if (o.fault_answer) return o.fault_answer(fault, line, rep);
 	return { json_error_response(jt::_null(),
 		o.state ? o.state() : jt::_null(), rep), false };
 }
 
-inline json_line_answer json_too_long_line(const json_line_loop_options& o) {
+inline json_line_answer json_too_long_line(const json_line_loop_options& o,
+	std::string_view line)
+{
 	diagnostics::report rep;
 	rep.error(diagnostics::code::out_of_range,
 		parser_strings::messages::line_too_long);
-	return json_error_line(o, rep);
+	return json_error_line(o, json_line_fault::too_long, line, rep);
 }
 
 } // namespace detail
@@ -208,23 +212,27 @@ inline json_line_answer json_answer_line(std::string_view line,
 	const json_request_handler& handle, const json_line_loop_options& o)
 {
 	using jt = format::json::tree;
-	if (line.size() > o.max_line) return detail::json_too_long_line(o);
+	if (line.size() > o.max_line)
+		return detail::json_too_long_line(o, line);
 	auto parsed = json_parse_line(line, o.read);
 	if (!parsed.has_value())
-		return detail::json_error_line(o, parsed.report());
+		return detail::json_error_line(o, json_line_fault::no_parse,
+			line, parsed.report());
 	const tref request = parsed.value();
 	if (!request) return {};
 	if (!jt::get(request).is_object()) {
 		diagnostics::report rep;
 		rep.error(diagnostics::code::invalid_argument,
 			parser_strings::messages::request_not_object);
-		return detail::json_error_line(o, rep);
+		return detail::json_error_line(o, json_line_fault::no_object,
+			line, rep);
 	}
 	if (!handle) {
 		diagnostics::report rep;
 		rep.error(diagnostics::code::invalid_argument,
 			parser_strings::messages::request_no_handler);
-		return detail::json_error_line(o, rep);
+		return detail::json_error_line(o, json_line_fault::no_handler,
+			line, rep);
 	}
 	return handle(request);
 }
@@ -246,7 +254,7 @@ inline int json_line_loop(std::istream& in, std::ostream& out,
 		{
 			node_tree::gc_pause pause;
 			const json_line_answer a = too_long
-				? detail::json_too_long_line(o)
+				? detail::json_too_long_line(o, line)
 				: json_answer_line(line, handle, o);
 			if (a.response) format::json::write_line(a.response, out);
 			quit = a.quit;

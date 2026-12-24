@@ -518,3 +518,145 @@ TEST_SUITE("repl json: read options") {
 		CHECK_FALSE(json_parse_line("{\"x\":", o).has_value());
 	}
 }
+
+// The error line of the loop for @p rep, with the state of with_state().
+static std::string default_fault_line(const diagnostics::report& rep) {
+	return text(json_error_response(jt::_null(), jt::build_object({
+		jt::build_pair("s", jt::build_integer(7)) }), rep));
+}
+
+static diagnostics::report loop_error(diagnostics::code c, std::string_view m)
+{
+	diagnostics::report r;
+	r.error(c, m);
+	return r;
+}
+
+static const char* fault_name(json_line_fault f) {
+	switch (f) {
+	case json_line_fault::no_parse:   return "no_parse";
+	case json_line_fault::no_object:  return "no_object";
+	case json_line_fault::too_long:   return "too_long";
+	case json_line_fault::no_handler: return "no_handler";
+	}
+	return "?";
+}
+
+// Answers {"fault","line","code"} and keeps the report of each call.
+static json_line_loop_options with_fault_answer(
+	std::vector<diagnostics::report>& reports)
+{
+	json_line_loop_options o = with_state();
+	o.fault_answer = [&reports](json_line_fault f, std::string_view line,
+		const diagnostics::report& rep)
+	{
+		reports.push_back(rep);
+		return json_line_answer{ jt::build_object({
+			jt::build_pair("fault", jt::build_string(fault_name(f))),
+			jt::build_pair("line", jt::build_string(std::string(line))),
+			jt::build_pair("code", jt::build_integer(static_cast<int>(
+				rep.first_error_code()))) }), false };
+	};
+	return o;
+}
+
+static std::string fault_text(const char* fault, const std::string& line,
+	diagnostics::code c)
+{
+	return "{\"fault\":\"" + std::string(fault) + "\",\"line\":\"" + line
+		+ "\",\"code\":" + std::to_string(static_cast<int>(c)) + "}";
+}
+
+TEST_SUITE("repl json: fault answer") {
+	using diagnostics::code;
+	using msg = parser_strings::messages;
+
+	TEST_CASE("with no fault answer a bad line gives the error line") {
+		std::vector<std::string> taken;
+		json_line_loop_options o = with_state();
+		o.max_line = 12;
+		const auto lines = loop_lines(
+			"{ x\n[1]\n{\"id\":1,\"x\":\"long\"}\n", o, echo(taken));
+		REQUIRE(lines.size() == 4);
+		CHECK(lines[1] == default_fault_line(
+			json_parse_line("{ x").report()));
+		CHECK(lines[2] == default_fault_line(loop_error(
+			code::invalid_argument, msg::request_not_object)));
+		CHECK(lines[3] == default_fault_line(loop_error(
+			code::out_of_range, msg::line_too_long)));
+		const auto a = json_answer_line("{\"id\":1}", {}, o);
+		REQUIRE(a.response);
+		CHECK(text(a.response) == default_fault_line(loop_error(
+			code::invalid_argument, msg::request_no_handler)));
+	}
+
+	TEST_CASE("the fault answer builds the line of each bad line") {
+		std::vector<std::string> taken;
+		std::vector<diagnostics::report> reports;
+		json_line_loop_options o = with_fault_answer(reports);
+		o.max_line = 12;
+		const auto lines = loop_lines("{ x\n[1]\n"
+			"{\"id\":1,\"x\":\"long\"}\n{\"id\":2}\n", o, echo(taken));
+		REQUIRE(lines.size() == 5);
+		CHECK(lines[1] == fault_text("no_parse", "{ x",
+			json_parse_line("{ x").report().first_error_code()));
+		CHECK(lines[2] == fault_text("no_object", "[1]",
+			code::invalid_argument));
+		CHECK(lines[3] == fault_text("too_long",
+			"{\\\"id\\\":1,\\\"x\\\":", code::out_of_range));
+		CHECK(lines[4] == "{\"id\":2,\"seen\":{\"id\":2}}");
+		REQUIRE(reports.size() == 3);
+		CHECK(reports[1].first_error_message()
+			== msg::request_not_object);
+		CHECK(reports[2].first_error_message()
+			== msg::line_too_long);
+	}
+
+	TEST_CASE("json_answer_line gives the whole line to the fault answer") {
+		std::vector<std::string> taken;
+		std::vector<diagnostics::report> reports;
+		json_line_loop_options o = with_fault_answer(reports);
+		o.max_line = 4;
+		const auto a = json_answer_line("[1,2]", echo(taken), o);
+		REQUIRE(a.response);
+		CHECK(text(a.response) == fault_text("too_long", "[1,2]",
+			code::out_of_range));
+		o.max_line = repl_json_max_line;
+		const auto b = json_answer_line("{\"id\":1}", {}, o);
+		REQUIRE(b.response);
+		CHECK(text(b.response) == fault_text("no_handler",
+			"{\\\"id\\\":1}", code::invalid_argument));
+		CHECK(reports[1].first_error_message()
+			== msg::request_no_handler);
+	}
+
+	TEST_CASE("a fault answer with no response writes no line") {
+		std::vector<std::string> taken;
+		json_line_loop_options o;
+		o.max_line = 12;
+		size_t calls = 0;
+		o.fault_answer = [&calls](json_line_fault, std::string_view,
+			const diagnostics::report&) {
+			++calls;
+			return json_line_answer{};
+		};
+		const auto lines = loop_lines("{ x\n[1]\n"
+			"{\"id\":1,\"x\":\"long\"}\n{\"id\":2}\n", o, echo(taken));
+		REQUIRE(lines.size() == 2);
+		CHECK(lines[1] == "{\"id\":2,\"seen\":{\"id\":2}}");
+		CHECK(calls == 3);
+	}
+
+	TEST_CASE("a fault answer with quit ends the loop") {
+		std::vector<std::string> taken;
+		json_line_loop_options o;
+		o.fault_answer = [](json_line_fault, std::string_view,
+			const diagnostics::report&) {
+			return json_line_answer{ jt::build_object({
+				jt::build_pair("bye", jt::_true()) }), true };
+		};
+		const auto lines = loop_lines("5\n{\"id\":2}\n", o, echo(taken));
+		REQUIRE(lines.size() == 2);
+		CHECK(lines[1] == "{\"bye\":true}");
+	}
+}
