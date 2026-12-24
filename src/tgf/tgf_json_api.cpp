@@ -16,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "build_stamp.h"
 #include "defs.h"
 #include "parser.h"
 #include "parser_strings.h"
@@ -224,7 +225,7 @@ static tref hello_object(tgf_repl_evaluator& re,
 	const jt& state = jt::get(state_value(re));
 	trefs h{ jt::build_pair(tp::protocol, jt::build_number(1)),
 		jt::build_pair(tp::version,
-			jt::build_string(tauparser::full_version)) };
+			jt::build_string(tauparser::full_version())) };
 	if (!re.session_id.empty()) h.push_back(
 		jt::build_pair(tp::session, jt::build_string(re.session_id)));
 	h.push_back(jt::build_pair(tp::grammar, state.find(tp::grammar)));

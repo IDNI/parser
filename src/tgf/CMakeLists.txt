@@ -16,6 +16,9 @@ if(NOT TAU_PARSER_BUILD_HEADER_ONLY)
 	set_source_files_properties(
 		"${CMAKE_CURRENT_SOURCE_DIR}/tgf_repl_parser.generated.cpp"
 		PROPERTIES COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+else()
+	# a header-only build has no library that holds the git values
+	target_sources(tgf_connect_core PRIVATE "${TAU_PARSER_BUILD_STAMP_SOURCE}")
 endif()
 if(NOT WIN32)
 	target_compile_options(tgf_connect_core PRIVATE -fPIC)

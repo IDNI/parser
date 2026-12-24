@@ -7,6 +7,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "../src/tgf/tgf_cli.h"
+#include "../src/build_stamp.h"
 #include "../src/tgf/parser_gen.h"
 #include "../src/parser_strings.h"
 #include "../src/utility/environment.h"
@@ -1110,7 +1111,7 @@ TEST_SUITE("tgf cli: shared argument reader") {
 		std::cerr.rdbuf(old_err);
 		CHECK_FALSE(args.has_value());
 		CHECK(code == 0);
-		CHECK(out.str() == string(tauparser::full_version) + "\n");
+		CHECK(out.str() == string(tauparser::full_version()) + "\n");
 		CHECK(err.str().empty());
 	}
 }

@@ -1,6 +1,5 @@
-# populates TAU_PARSER_GIT_DESCRIBED, TAU_PARSER_GIT_BRANCH and TAU_PARSER_GIT_COMMIT_HASH variables
-# and creates TAU_PARSER_GIT_DEFINITIONS list
-# provides target_git_definitions($target) function to add definitions to a target
+# Sets the TAU_PARSER_GIT_* values, and tau_parser_build_stamp() writes them
+# into a source file.
 
 # A submodule checkout gives .git as a file, not a directory, and EXISTS accepts both.
 # A container build without .git supplies the same three values as env vars.
@@ -29,12 +28,23 @@ else()
 	set(TAU_PARSER_GIT_COMMIT_HASH "$ENV{TAU_PARSER_GIT_COMMIT_HASH}")
 endif()
 
-set(TAU_PARSER_GIT_DEFINITIONS
-	"TAU_PARSER_GIT_DESCRIBED=\"${TAU_PARSER_GIT_DESCRIBED}\""
-	"TAU_PARSER_GIT_COMMIT_HASH=\"${TAU_PARSER_GIT_COMMIT_HASH}\""
-	"TAU_PARSER_GIT_BRANCH=\"${TAU_PARSER_GIT_BRANCH}\""
-)
+execute_process(COMMAND git log -1 --format=%cs
+	WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+	OUTPUT_VARIABLE TAU_PARSER_GIT_COMMIT_DATE
+	OUTPUT_STRIP_TRAILING_WHITESPACE
+	ERROR_QUIET)
+if(NOT TAU_PARSER_GIT_COMMIT_DATE)
+	string(TIMESTAMP TAU_PARSER_GIT_COMMIT_DATE "%Y-%m-%d" UTC)
+endif()
 
-function(target_git_definitions target access)
-	target_compile_definitions(${target} ${access} ${TAU_PARSER_GIT_DEFINITIONS})
+# Writes the git values and the version into one C++ source file.
+function(tau_parser_build_stamp template_file output_file)
+	file(READ "${PROJECT_SOURCE_DIR}/VERSION" VERSION ENCODING UTF-8)
+	string(STRIP "${VERSION}" VERSION)
+	foreach(_var VERSION TAU_PARSER_GIT_DESCRIBED TAU_PARSER_GIT_BRANCH
+			TAU_PARSER_GIT_COMMIT_HASH TAU_PARSER_GIT_COMMIT_DATE)
+		string(REPLACE "\\" "\\\\" ${_var} "${${_var}}")
+		string(REPLACE "\"" "\\\"" ${_var} "${${_var}}")
+	endforeach()
+	configure_file(${template_file} ${output_file} @ONLY)
 endfunction()
