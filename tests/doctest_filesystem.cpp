@@ -1213,6 +1213,14 @@ TEST_CASE("open of a missing file gives errno, not an exit code") {
 	CHECK(printed(f.report()).find("exit code=") == std::string::npos);
 }
 
+TEST_CASE("is_directory takes a folder, not a file or a missing path") {
+	temp_folder t("fs_is_directory");
+	REQUIRE(fs::write(t.file("plain"), "x").has_value());
+	CHECK(fs::is_directory(fs::to_path(t.dir.string())));
+	CHECK_FALSE(fs::is_directory(t.file("plain")));
+	CHECK_FALSE(fs::is_directory(t.file("missing")));
+}
+
 } // TEST_SUITE
 
 TEST_SUITE("fs::file_lock") {

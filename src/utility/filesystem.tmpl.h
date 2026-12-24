@@ -57,10 +57,18 @@ inline std::string to_utf8(const path& p) { return p; }
 inline bool exists(const path& p) {
 	return ::GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
+inline bool is_directory(const path& p) {
+	const DWORD a = ::GetFileAttributesW(p.c_str());
+	return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
 #else
 inline bool exists(const path& p) {
 	struct stat s;
 	return ::stat(p.c_str(), &s) == 0;
+}
+inline bool is_directory(const path& p) {
+	struct stat s;
+	return ::stat(p.c_str(), &s) == 0 && S_ISDIR(s.st_mode);
 }
 #endif
 
