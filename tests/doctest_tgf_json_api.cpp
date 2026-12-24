@@ -12,6 +12,7 @@
 #include "format/json/json.h"
 #include "utility/filesystem.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -1392,6 +1393,274 @@ TEST_SUITE("tgf json api: ambiguous data") {
 			R"("children":[)" + a_of(c) + "," + a_of(d) + "]}," + y
 			+ R"(]},{"children":[{"symbol":"B","id":4,"range":[0,2],)"
 			R"("children":[)" + x + "," + y + "]}]}]}]}");
+	}
+}
+
+static std::string ambig_many_path() {
+	return std::string(PROJECT_SOURCE_DIR)
+		+ "/tests/fixtures/ambig_many.tgf";
+}
+
+static std::string ambig_deep_path() {
+	return std::string(PROJECT_SOURCE_DIR)
+		+ "/tests/fixtures/ambig_deep.tgf";
+}
+
+static std::string ambig_chain_path() {
+	return std::string(PROJECT_SOURCE_DIR)
+		+ "/tests/fixtures/ambig_chain.tgf";
+}
+
+// The ambiguity print of parse, with the other prints off.
+static std::string parse_ambiguity(const std::string& grammar,
+	const std::string& input, bool json, bool forest = false)
+{
+	std::vector<std::string> args{ "tgf", grammar, "parse", "-e", input,
+		"-p", "false", "-t", "false", "-c", "false" };
+	if (json) args.push_back("--json");
+	if (forest) args.insert(args.end(), { "-P", "forest" });
+	auto [code, out, err] = capture_tgf_run(args, "", false);
+	CHECK(code == 0);
+	if (!json) return out;
+	// the state names the grammar path, so only the result is compared
+	const std::string from = "\"result\":", to = ",\"state\":";
+	const size_t b = out.find(from), e = out.find(to);
+	if (b == std::string::npos || e == std::string::npos) return out;
+	return out.substr(b + from.size(), e - b - from.size());
+}
+
+TEST_SUITE("tgf parse: ambiguity print") {
+	TEST_CASE("the text of ambig_bc.tgf") {
+		CHECK(parse_ambiguity(ambig_bc_path(), "x", false) ==
+			"# n trees: 2\n"
+			"# ambiguous nodes:\n"
+			"\t `A` [0,1]\n"
+			"\t\t 0\t `B`[0,1] \n"
+			"\t\t 1\t `C`[0,1] \n");
+	}
+	TEST_CASE("the JSON of ambig_bc.tgf") {
+		CHECK(parse_ambiguity(ambig_bc_path(), "x", true) ==
+			R"({"ambiguous":{"trees":2,"nodes":[{"symbol":"A","id":2,)"
+			R"("range":[0,1],"alternatives":[{"children":[{"symbol":"B",)"
+			R"("id":3,"range":[0,1],"children":[{"symbol":"","range":[0,1],)"
+			R"("text":"x"}]}]},{"children":[{"symbol":"C","id":4,)"
+			R"("range":[0,1],"children":[{"symbol":"","range":[0,1],)"
+			R"("text":"x"}]}]}]}]}})");
+	}
+	TEST_CASE("the text of a tree count") {
+		const std::string two = parse_ambiguity(ambig_chain_path(),
+			"x", false);
+		CHECK(two.substr(0, two.find('\n')) == "# n trees: 2");
+		// 2^70 trees saturate the count
+		const std::string sat = parse_ambiguity(ambig_chain_path(),
+			std::string(70, 'x'), false);
+		CHECK(sat.substr(0, sat.find('\n'))
+			== "# n trees: 18446744073709551615");
+	}
+	TEST_CASE("the text of a nested ambiguity") {
+		CHECK(parse_ambiguity(ambig_nested_path(), "xy", false) ==
+			"# n trees: 3\n"
+			"# ambiguous nodes:\n"
+			"\t `A` [0,1]\n"
+			"\t\t 0\t `C`[0,1] \n"
+			"\t\t 1\t `D`[0,1] \n"
+			"\t `S` [0,2]\n"
+			"\t\t 0\t `__AMB__`[0,1]  `'y'`[1,2] \n"
+			"\t\t 1\t `B`[0,2] \n");
+	}
+	TEST_CASE("the JSON of a nested ambiguity") {
+		CHECK(parse_ambiguity(ambig_nested_path(), "xy", true) ==
+			R"({"ambiguous":{"trees":3,"nodes":[)"
+			R"({"symbol":"A","id":3,"range":[0,1],"alternatives":[)"
+			R"({"children":[{"symbol":"C","id":5,"range":[0,1],)"
+			R"("children":[{"symbol":"","range":[0,1],"text":"x"}]}]},)"
+			R"({"children":[{"symbol":"D","id":6,"range":[0,1],)"
+			R"("children":[{"symbol":"","range":[0,1],"text":"x"}]}]}]},)"
+			R"({"symbol":"S","id":2,)"
+			R"("range":[0,2],"alternatives":[)"
+			R"({"children":[)"
+			R"({"symbol":"__AMB__","id":7,"range":[0,1],"children":[)"
+			R"({"symbol":"A","id":3,"range":[0,1],"children":[)"
+			R"({"symbol":"C","id":5,"range":[0,1],"children":[)"
+			R"({"symbol":"","range":[0,1],"text":"x"}]}]},)"
+			R"({"symbol":"A","id":3,"range":[0,1],"children":[)"
+			R"({"symbol":"D","id":6,"range":[0,1],"children":[)"
+			R"({"symbol":"","range":[0,1],"text":"x"}]}]}]},)"
+			R"({"symbol":"","range":[1,2],"text":"y"}]},)"
+			R"({"children":[{"symbol":"B","id":4,"range":[0,2],)"
+			R"("children":[{"symbol":"","range":[0,1],"text":"x"},)"
+			R"({"symbol":"","range":[1,2],"text":"y"}]}]}]}]}})");
+	}
+	TEST_CASE("the same order after other grammar loads") {
+		// the print order must not depend on the grammar loads before
+		// the parse
+		for (const bool json : { false, true }) {
+			INFO(json);
+			const std::string first = parse_ambiguity(
+				ambig_nested_path(), "xy", json);
+			for (size_t i = 0; i != 8; ++i) {
+				INFO(i);
+				CHECK(parse_ambiguity(ambig_nested_path(), "xy",
+					json) == first);
+			}
+		}
+	}
+	TEST_CASE("the nested alternatives in one order after grammar loads") {
+		// 6 alternatives give many possible orders of the inner __AMB__,
+		// and the print order must stay the same over grammar loads
+		auto leaf = [](const std::string& name, const std::string& id) {
+			return R"({"symbol":")" + name + R"(","id":)" + id
+				+ R"(,"range":[0,1],"children":[)"
+				R"({"symbol":"","range":[0,1],"text":"x"}]})";
+		};
+		auto inner = [&leaf](const std::string& name,
+			const std::string& id)
+		{
+			return R"({"children":[)" + leaf(name, id) + "]}";
+		};
+		auto alt = [&leaf](const std::string& name,
+			const std::string& id)
+		{
+			return R"({"symbol":"A","id":3,"range":[0,1],"children":[)"
+				+ leaf(name, id) + "]}";
+		};
+		const std::string expected =
+			R"({"ambiguous":{"trees":7,"nodes":[)"
+			R"({"symbol":"A","id":3,"range":[0,1],"alternatives":[)"
+			+ inner("P", "5") + "," + inner("Q", "6") + ","
+			+ inner("R", "7") + "," + inner("X", "8") + ","
+			+ inner("Y", "9") + "," + inner("Z", "10") + "]},"
+			R"({"symbol":"S","id":2,"range":[0,2],"alternatives":[)"
+			R"({"children":[)"
+			R"({"symbol":"__AMB__","id":11,"range":[0,1],"children":[)"
+			+ alt("P", "5") + "," + alt("Q", "6") + ","
+			+ alt("R", "7") + "," + alt("X", "8") + ","
+			+ alt("Y", "9") + "," + alt("Z", "10") + "]},"
+			R"({"symbol":"","range":[1,2],"text":"y"}]},)"
+			R"({"children":[{"symbol":"B","id":4,"range":[0,2],)"
+			R"("children":[{"symbol":"","range":[0,1],"text":"x"},)"
+			R"({"symbol":"","range":[1,2],"text":"y"}]}]}]}]}})";
+		for (size_t i = 0; i != 40; ++i) {
+			INFO(i);
+			CHECK(parse_ambiguity(ambig_many_path(), "xy", true)
+				== expected);
+		}
+	}
+	TEST_CASE("the alternatives two levels deep in one order") {
+		// each alternative of the outer __AMB__ holds an inner __AMB__,
+		// so the sort key of an alternative comes from the inner node
+		auto leaf = [](const std::string& name, const std::string& id) {
+			return R"({"symbol":")" + name + R"(","id":)" + id
+				+ R"(,"range":[0,1],"children":[)"
+				R"({"symbol":"","range":[0,1],"text":"x"}]})";
+		};
+		auto via = [&leaf](const std::string& name,
+			const std::string& id, const std::string& child,
+			const std::string& child_id)
+		{
+			return R"({"symbol":")" + name + R"(","id":)" + id
+				+ R"(,"range":[0,1],"children":[)"
+				+ leaf(child, child_id) + "]}";
+		};
+		auto inner = [&via](const std::string& name,
+			const std::string& id)
+		{
+			return R"({"symbol":"__AMB__","id":11,"range":[0,1],)"
+				R"("children":[)" + via(name, id, "P", "9") + ","
+				+ via(name, id, "Q", "10") + "]}";
+		};
+		auto node = [&leaf](const std::string& name,
+			const std::string& id)
+		{
+			return R"({"symbol":")" + name + R"(","id":)" + id
+				+ R"(,"range":[0,1],"alternatives":[{"children":[)"
+				+ leaf("P", "9") + R"(]},{"children":[)"
+				+ leaf("Q", "10") + "]}]}";
+		};
+		auto outer = [&inner](const std::string& name,
+			const std::string& id)
+		{
+			return R"({"symbol":"A","id":3,"range":[0,1],"children":[)"
+				+ inner(name, id) + "]}";
+		};
+		const std::string expected =
+			R"({"ambiguous":{"trees":9,"nodes":[)"
+			R"({"symbol":"A","id":3,"range":[0,1],"alternatives":[)"
+			R"({"children":[)" + inner("C", "5") + "]},"
+			R"({"children":[)" + inner("D", "6") + "]},"
+			R"({"children":[)" + inner("E", "7") + "]},"
+			R"({"children":[)" + inner("F", "8") + "]}]},"
+			+ node("C", "5") + "," + node("D", "6") + ","
+			+ node("E", "7") + "," + node("F", "8") + ","
+			R"({"symbol":"S","id":2,"range":[0,2],"alternatives":[)"
+			R"({"children":[)"
+			R"({"symbol":"__AMB__","id":11,"range":[0,1],"children":[)"
+			+ outer("C", "5") + "," + outer("D", "6") + ","
+			+ outer("E", "7") + "," + outer("F", "8") + "]},"
+			R"({"symbol":"","range":[1,2],"text":"y"}]},)"
+			R"({"children":[{"symbol":"B","id":4,"range":[0,2],)"
+			R"("children":[{"symbol":"","range":[0,1],"text":"x"},)"
+			R"({"symbol":"","range":[1,2],"text":"y"}]}]}]}]}})";
+		for (size_t i = 0; i != 40; ++i) {
+			INFO(i);
+			CHECK(parse_ambiguity(ambig_deep_path(), "xy", true)
+				== expected);
+		}
+	}
+	TEST_CASE("the text of ambig_bc.tgf on the forest path") {
+		CHECK(parse_ambiguity(ambig_bc_path(), "x", false, true) ==
+			"# n trees: 2\n"
+			"# ambiguous nodes:\n"
+			"\t `A` [0,1]\n"
+			"\t\t 0\t `B`[0,1] \n"
+			"\t\t 1\t `C`[0,1] \n");
+	}
+	TEST_CASE("the JSON of ambig_bc.tgf on the forest path") {
+		CHECK(parse_ambiguity(ambig_bc_path(), "x", true, true) ==
+			R"({"ambiguous":{"trees":2,"nodes":[{"symbol":"A","id":2,)"
+			R"("range":[0,1],"alternatives":[{"children":[{"symbol":"B",)"
+			R"("id":3,"range":[0,1],"children":[{"symbol":"","range":[0,1],)"
+			R"("text":"x"}]}]},{"children":[{"symbol":"C","id":4,)"
+			R"("range":[0,1],"children":[{"symbol":"","range":[0,1],)"
+			R"("text":"x"}]}]}]}]}})");
+	}
+	// The forest path has no __AMB__ node: the tree of A takes the first
+	// pack of A in the hash order of the forest.
+	TEST_CASE("the text of a nested ambiguity on the forest path") {
+		CHECK(parse_ambiguity(ambig_nested_path(), "xy", false, true) ==
+			"# n trees: 3\n"
+			"# ambiguous nodes:\n"
+			"\t `A` [0,1]\n"
+			"\t\t 0\t `C`[0,1] \n"
+			"\t\t 1\t `D`[0,1] \n"
+			"\t `S` [0,2]\n"
+			"\t\t 0\t `A`[0,1]  `'y'`[1,2] \n"
+			"\t\t 1\t `B`[0,2] \n");
+	}
+	TEST_CASE("the JSON of a nested ambiguity on the forest path") {
+		// the tree of A takes the first pack in the hash order of the forest
+		auto expected = [](const std::string& child, const std::string& id) {
+			return R"({"ambiguous":{"trees":3,"nodes":[)"
+				R"({"symbol":"A","id":3,"range":[0,1],"alternatives":[)"
+				R"({"children":[{"symbol":"C","id":5,"range":[0,1],)"
+				R"("children":[{"symbol":"","range":[0,1],"text":"x"}]}]},)"
+				R"({"children":[{"symbol":"D","id":6,"range":[0,1],)"
+				R"("children":[{"symbol":"","range":[0,1],"text":"x"}]}]}]},)"
+				R"({"symbol":"S","id":2,)"
+				R"("range":[0,2],"alternatives":[{"children":[)"
+				R"({"symbol":"A","id":3,"range":[0,1],"children":[)"
+				R"({"symbol":")" + child + R"(","id":)" + id
+				+ R"(,"range":[0,1],"children":[)"
+				R"({"symbol":"","range":[0,1],"text":"x"}]}]},)"
+				R"({"symbol":"","range":[1,2],"text":"y"}]},)"
+				R"({"children":[{"symbol":"B","id":4,"range":[0,2],)"
+				R"("children":[{"symbol":"","range":[0,1],"text":"x"},)"
+				R"({"symbol":"","range":[1,2],"text":"y"}]}]}]}]}})";
+		};
+		const std::string got = parse_ambiguity(ambig_nested_path(), "xy",
+			true, true);
+		INFO(got);
+		CHECK((got == expected("C", "5") || got == expected("D", "6")));
 	}
 }
 
