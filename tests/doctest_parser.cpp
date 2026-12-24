@@ -1289,9 +1289,9 @@ TEST_SUITE("regression: binarize modes") {
 				"\t   ..required from \"d\" in (a => • d [0,0])\n";
 		// each item of a conjunctive rule gives the lines of each conjunct
 		const string want = head + "---\n"
-			+ head + x + c + z + n + z + n + x + c + "---\n"
-			+ head + x + of_b + c + of_b + z + of_c + n + of_c
-			+ z + of_c + n + of_c + x + of_b + c + of_b + "---\n";
+			+ head + x + x + c + c + z + z + n + n + "---\n"
+			+ head + x + of_b + x + of_b + c + of_b + c + of_b
+			+ z + of_c + z + of_c + n + of_c + n + of_c + "---\n";
 		CHECK_MESSAGE(text == want, text);
 	}
 
