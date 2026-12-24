@@ -595,6 +595,7 @@ Parser counters and scope names live in `src/parser_strings.h` under `idni::pars
 * `str(key)` — read-only lookup for a built-in static label.
 * `counters` — plain struct of `size_t` counters (one field per `PARSER_DIAG_COUNTERS` entry); incremented in the parsing hot loop when `TAU_PARSER_MEASURE_COUNTERS` is defined.
 * `flush_counters(report&, const counters&, const keys&)` — pushes every non-zero counter into the report at end of parse.
+* The scopes `conjunction attempts by head`, `conjunction failures by head` and `lr0 fallback items by head` hold one count for each head nonterminal. Each scope shows the 20 heads with the largest counts. Each count has the name of its head. One attempt by head is one solver call for one group of the head, also when the call gives no result yet. The total `conjunction attempts` counts one for each start position, so the sum by head can be larger than the total. A failure at a negation has no attempt, so the failures of a head can be larger than its attempts.
 
 Report keys are `int_t`: positive ids resolve through `parser_strings::str`, and negative ids are report-local dynamic strings (`intern_dynamic`).
 
