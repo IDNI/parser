@@ -135,7 +135,8 @@ inline bool same_spec_without_surfaces(const option_spec& a,
 {
 	return a.name == b.name && a.owner == b.owner
 		&& a.fallback == b.fallback && a.help == b.help
-		&& a.from_env == b.from_env && a.raw == b.raw;
+		&& a.from_env == b.from_env && a.raw == b.raw
+		&& a.saturate_on_overflow == b.saturate_on_overflow;
 }
 
 // A raw text keeps its bytes: no quotes, no escapes, no trim.
@@ -143,7 +144,7 @@ inline diagnostics::result<option_value> parse_value(const option_spec& o,
 	std::string_view text)
 {
 	if (!o.raw || kind_of(o) != option_kind::text)
-		return parse_value(kind_of(o), text, o.name);
+		return parse_value(kind_of(o), text, o.name, o.saturate_on_overflow);
 	diagnostics::result<option_value> r;
 	return r.with_value(option_value(std::string(text)));
 }
