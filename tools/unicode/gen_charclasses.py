@@ -32,8 +32,10 @@ UCD_FILES = ("UnicodeData.txt", "DerivedCoreProperties.txt", "PropList.txt",
 # UTS #46 publishes its data outside the UCD folder. Unicode 17.0.0 moved it
 # from Public/idna/<version>/ to Public/<version>/idna/.
 IDNA_FILE = "idna/IdnaMappingTable.txt"
-IDNA_URL = "https://www.unicode.org/Public/{version}/idna/IdnaMappingTable.txt"
-IDNA_URL_BEFORE_17 = "https://www.unicode.org/Public/idna/{version}/IdnaMappingTable.txt"
+IDNA_TEST_FILE = "idna/IdnaTestV2.txt"
+IDNA_FILES = (IDNA_FILE, IDNA_TEST_FILE)
+IDNA_URL = "https://www.unicode.org/Public/{version}/idna/{name}"
+IDNA_URL_BEFORE_17 = "https://www.unicode.org/Public/idna/{version}/{name}"
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -82,10 +84,10 @@ def default_cache_dir():
 	return Path(base) / "idni-ucd"
 
 
-def idna_url(version):
+def idna_url(version, name):
 	major = int(version.split(".", 1)[0])
 	return (IDNA_URL if major >= 17 else IDNA_URL_BEFORE_17).format(
-		version=version)
+		version=version, name=Path(name).name)
 
 
 def download_ucd(version, cache_dir):
@@ -93,7 +95,7 @@ def download_ucd(version, cache_dir):
 	target.mkdir(parents=True, exist_ok=True)
 	urls = [(name, UCD_URL.format(version=version, name=name))
 		for name in UCD_FILES]
-	urls.append((IDNA_FILE, idna_url(version)))
+	urls.extend((name, idna_url(version, name)) for name in IDNA_FILES)
 	for name, url in urls:
 		path = target / name
 		if path.is_file():
@@ -200,16 +202,17 @@ IDNA_VERSION = re.compile(r"^# Version: (\S+)$", re.MULTILINE)
 def check_ucd_version(ucd_dir, version):
 	"""Return an error message when a file is missing or its version
 	differs, else None."""
-	for name in UCD_FILES + (IDNA_FILE,):
+	for name in UCD_FILES + IDNA_FILES:
 		path = Path(ucd_dir) / name
 		if not path.is_file():
 			return f"{path}: the file is missing"
-	idna = Path(ucd_dir) / IDNA_FILE
-	match = IDNA_VERSION.search(idna.read_text(encoding="utf-8"))
-	if not match or match.group(1) != version:
-		found = match.group(1) if match else "missing"
-		return (f"{idna}: the version line is '{found}', "
-			f"expected '# Version: {version}'")
+	for name in IDNA_FILES:
+		idna = Path(ucd_dir) / name
+		match = IDNA_VERSION.search(idna.read_text(encoding="utf-8"))
+		if not match or match.group(1) != version:
+			found = match.group(1) if match else "missing"
+			return (f"{idna}: the version line is '{found}', "
+				f"expected '# Version: {version}'")
 	readme = Path(ucd_dir) / "ReadMe.txt"
 	match = README_VERSION.search(readme.read_text(encoding="utf-8"))
 	if not match:
@@ -363,8 +366,10 @@ UP_LETTER = 1 << 10
 UP_NUMERIC_VALUE = 1 << 11
 UP_XID_START = 1 << 12
 UP_XID_CONTINUE = 1 << 13
+UP_MARK = 1 << 14
 
 LETTER_CATEGORIES = frozenset(("Lu", "Ll", "Lt", "Lm", "Lo"))
+MARK_CATEGORIES = frozenset(("Mn", "Mc", "Me"))
 
 SPACE_BIDI_CLASSES = frozenset(("WS", "B", "S"))
 NOT_PRINTABLE_CATEGORIES = frozenset(
@@ -409,6 +414,8 @@ def compute_unicode_properties(fields_of, proplist, derived, numeric_type):
 			word |= UP_XID_START
 		if cp in xid_continue:
 			word |= UP_XID_CONTINUE
+		if cat in MARK_CATEGORIES:
+			word |= UP_MARK
 		words[cp] = word
 	return words
 
@@ -583,6 +590,7 @@ enum property_bit : uint16_t {{
     UP_NUMERIC_VALUE = 1 << 11, // Numeric_Type = Decimal, Digit or Numeric
     UP_XID_START   = 1 << 12, // DerivedCoreProperties: XID_Start
     UP_XID_CONTINUE = 1 << 13, // DerivedCoreProperties: XID_Continue
+    UP_MARK        = 1 << 14, // General_Category Mn, Mc or Me
 }};
 
 // Stage 1: maps the high bits (cp >> 8) to a block index.
@@ -978,6 +986,13 @@ def properties_selftest(words, stage1, stage2, fields_of, proplist, derived,
 	space |= proplist["White_Space"]
 	if {cp for cp in range(MAX_CP) if words[cp] & UP_SPACE} != space:
 		errors.append("UP_SPACE differs from the data files")
+	marks = {cp for cp, f in fields_of.items() if f[2] in MARK_CATEGORIES}
+	if {cp for cp in range(MAX_CP) if words[cp] & UP_MARK} != marks:
+		errors.append("UP_MARK differs from the data files")
+	for cp, mark in ((0x0300, True), (0x0903, True), (0x20DD, True),
+			(0x0041, False), (0x200C, False)):
+		if bool(words[cp] & UP_MARK) != mark:
+			errors.append(f"U+{cp:04X}: 0x{words[cp]:04X} fails the mark check")
 	letters = {cp for cp, f in fields_of.items() if f[2] in LETTER_CATEGORIES}
 	if {cp for cp in range(MAX_CP) if words[cp] & UP_LETTER} != letters:
 		errors.append("UP_LETTER differs from the data files")
@@ -1185,13 +1200,16 @@ def ensure_unicode_license(dest):
 		dest.write_bytes(response.read())
 
 
-def write_normalization_fixture(ucd_dir, version, root):
+def write_fixture(ucd_dir, version, root, name):
+	"""Copy the data file @p name of the UCD folder into the fixture
+	folder of its version."""
 	fixture_dir = Path(root) / "tests" / "fixtures" / "unicode" / version
 	fixture_dir.mkdir(parents=True, exist_ok=True)
-	src = Path(ucd_dir) / "NormalizationTest.txt"
+	src = Path(ucd_dir) / name
+	base = src.name
 	if not src.is_file():
-		raise FileNotFoundError(f"{src}: NormalizationTest.txt is missing")
-	dest = fixture_dir / "NormalizationTest.txt"
+		raise FileNotFoundError(f"{src}: {base} is missing")
+	dest = fixture_dir / base
 	shutil.copyfile(src, dest)
 	ensure_unicode_license(fixture_dir / "LICENSE-UNICODE.txt")
 	print(f"wrote {dest} ({dest.stat().st_size} bytes)", file=sys.stderr)
@@ -1337,7 +1355,8 @@ def main():
 		file=sys.stderr)
 	write_normalization_header(args.normalization_output,
 		args.unicode_version, *norm)
-	write_normalization_fixture(ucd_dir, args.unicode_version, ROOT)
+	write_fixture(ucd_dir, args.unicode_version, ROOT, "NormalizationTest.txt")
+	write_fixture(ucd_dir, args.unicode_version, ROOT, IDNA_TEST_FILE)
 	text = render_joining_header(args.unicode_version, j_stage1, j_stage2,
 		j_blocks, joining_default)
 	Path(args.joining_output).parent.mkdir(parents=True, exist_ok=True)

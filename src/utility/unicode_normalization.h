@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__UTILITY__UNICODE_NORMALIZATION_H__
 
 #include <concepts>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -32,6 +33,9 @@ diagnostics::result<void> to_nfc(std::string_view in, Out&& out);
 
 /// Returns the NFC form of valid UTF-8 @p in, or an error for invalid UTF-8.
 diagnostics::result<std::string> to_nfc(std::string_view in);
+
+/// The Canonical_Combining_Class of @p cp. A value above U+10FFFF gives 0.
+uint8_t combining_class(char32_t cp);
 
 } // namespace idni::charclasses::unicode
 
