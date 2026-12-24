@@ -266,6 +266,8 @@ private:
 		std::set<std::string> highlight_plain_names{};
 		/// @dynamic names seen so far, which have no production yet
 		std::set<std::string> dynamic_names{};
+		/// the head rule of @highlight variant, checked after the rules
+		std::string highlight_variant_head{};
 		/// The name of the first @variants profile of the file.
 		std::string first_variant{};
 		/// The directives of this load, so a load never writes into the
@@ -434,6 +436,7 @@ private:
 			keep(own_.declare(grammar_option_set()));
 			if (!range_entries_.empty())
 				edit_list("char-classes", range_entries_);
+			check_highlight_variant_head();
 			grammar<C, T> gr(nts_handle, ps,
 				prods_t(nts(own_.get<std::string>("start"))), cc, {},
 				diag);
@@ -449,6 +452,19 @@ private:
 			keep(gr.check_regular());
 			check_negation_only(gr);
 			return gr;
+		}
+		/// A presplit load builds each statement alone, so only g() sees
+		/// all the rules.
+		void check_highlight_variant_head() {
+			if (highlight_variant_head.empty()) return;
+			for (const auto& p : ps)
+				if (p.first.nt() && nts.get(p.first.n())
+					== highlight_variant_head) return;
+			if (diag) diag->warning(
+				messages::unknown_highlight_variant_rule,
+				{{ label::name, highlight_variant_head }});
+			highlight_variant_head.clear();
+			set_option("highlight-variant", option_list{});
 		}
 		/// A start with negations only accepts each input that no negation
 		/// matches. Below the start, also as a use of the start in a body,
@@ -904,6 +920,10 @@ private:
 				type_name = dir_arg_text(
 					a | trv::only_child);
 			if (type_name.empty()) continue;
+			if (type_name == "variant") {
+				highlight_variant_dir(p, lists[1]);
+				continue;
+			}
 			if (!is_highlight_token_type(type_name)) {
 				if (diag) diag->warning(
 					messages::unknown_highlight_type,
@@ -913,16 +933,8 @@ private:
 			std::vector<std::string> entries;
 			for (auto& a :
 				(lists[1] || tgf_parser::dir_arg)()) {
-				auto child = a | trv::only_child;
-				auto nt = child | trv::nonterminal;
-				std::string n;
-				if (nt == tgf_parser::tree_path
-					|| nt == tgf_parser::treemr_pattern)
-					n = span_text(child);
-				else if (nt == tgf_parser::terminal_string)
-					n = '"' + idni::to_std_string(
-						dynamic_value(a)) + '"';
-				else n = dir_arg_text(child);
+				auto nt = a | trv::only_child | trv::nonterminal;
+				std::string n = highlight_arg_text(a);
 				if (n.empty()) continue;
 				entries.push_back(type_name + ": " + n);
 				if (nt == tgf_parser::dir_sym
@@ -931,6 +943,38 @@ private:
 			}
 			if (!entries.empty()) edit_list("highlight", entries);
 		}
+	}
+
+	// a name, a tree path or a treemr pattern of one @highlight dir_arg
+	std::string highlight_arg_text(const trv& a) {
+		auto child = a | trv::only_child;
+		auto nt = child | trv::nonterminal;
+		if (nt == tgf_parser::tree_path
+			|| nt == tgf_parser::treemr_pattern)
+			return span_text(child);
+		if (nt == tgf_parser::terminal_string)
+			return '"' + idni::to_std_string(dynamic_value(a)) + '"';
+		return dir_arg_text(child);
+	}
+
+	// @highlight variant: head, pattern. names the head rule and the
+	// pattern whose match gives the variant of a text
+	void highlight_variant_dir(const trv& pair, const trv& list) {
+		auto args = (list || tgf_parser::dir_arg)();
+		std::string head, pattern;
+		if (args.size() == 2 && (args[0] | trv::only_child
+			| trv::nonterminal) == tgf_parser::dir_sym)
+		{
+			head = dir_arg_text(args[0] | trv::only_child);
+			pattern = highlight_arg_text(args[1]);
+		}
+		if (head.empty() || pattern.empty()) {
+			if (diag) diag->warning(messages::highlight_variant_form,
+				{{ label::name, span_text(pair) }});
+			return;
+		}
+		highlight_variant_head = head;
+		set_option("highlight-variant", option_list{ head, pattern });
 	}
 
 	// value of one dir_arg: a plain sym, or a (possibly escaped) string

@@ -126,6 +126,7 @@
 				"regular-scan",
 				"highlight-auto",
 				"highlight",
+				"highlight-variant",
 				"dynamic",
 				"variants",
 				"variant",
@@ -200,6 +201,7 @@
 				"regular",
 				"regular-except",
 				"highlight",
+				"highlight-variant",
 				"dynamic",
 				"variants"
 			]
@@ -289,6 +291,9 @@
 					"type": "boolean"
 				},
 				"highlight": {
+					"$ref": "#/$defs/string_list"
+				},
+				"highlight-variant": {
 					"$ref": "#/$defs/string_list"
 				},
 				"dynamic": {
@@ -397,6 +402,7 @@
 				"regular-scan",
 				"highlight-auto",
 				"highlight",
+				"highlight-variant",
 				"dynamic",
 				"variants",
 				"variant",
