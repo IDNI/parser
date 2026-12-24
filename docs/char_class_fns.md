@@ -111,7 +111,9 @@ The library has common [character classes](charclasses.md). A helper function re
 { "unicode_punct",     charclasses::unicode::ispunct<T>  },
 { "unicode_space",     charclasses::unicode::isspace<T>  },
 { "unicode_upper",     charclasses::unicode::isupper<T>  },
-{ "unicode_xdigit",    charclasses::unicode::isxdigit<T> }
+{ "unicode_xdigit",    charclasses::unicode::isxdigit<T> },
+{ "unicode_xid_start", charclasses::unicode::isxid_start<T> },
+{ "unicode_xid_continue", charclasses::unicode::isxid_continue<T> }
 ```
 
 The names without a prefix are the plain classes. They answer as `<cctype>`
@@ -119,6 +121,8 @@ in the C locale, also for `char32_t`.
 The names with the prefix `unicode_` are the Unicode classes.
 For `char32_t` they use the Unicode tables.
 For `char` they give the same answer as the plain class.
+`unicode_xid_start` and `unicode_xid_continue` have no plain class. For
+`char` they give the answer of `char32_t` for ASCII, and false above U+007F.
 
 ### char_cc_fns\<T> predefined_char_classes(const std::vector\<std::string>& cc_fn_names, const std::map\<std::string, std::string>& renames, nonterminals<C, T>& nts);
 
