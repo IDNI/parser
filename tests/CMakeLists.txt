@@ -1044,6 +1044,29 @@ add_test(NAME emsdk_node_command
 # net and on wasm with the browser transport. Both are cmake scripts on the
 # host, so the wasm one registers in the wasm build too.
 if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	set(_tau_test_compiler_launcher_args "")
+	if(CMAKE_C_COMPILER_LAUNCHER)
+		list(APPEND _tau_test_compiler_launcher_args
+			"-DC_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}")
+	endif()
+	if(CMAKE_CXX_COMPILER_LAUNCHER)
+		list(APPEND _tau_test_compiler_launcher_args
+			"-DCXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
+	endif()
+	add_test(NAME tau_deps_parser_sdk_unicode16
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tau-deps-parser-sdk-unicode16"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_DIR=${unordered_dense_DIR}"
+			${_tau_test_compiler_launcher_args}
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-parser-sdk-self-check.cmake")
+	# The producer builds nothing, so a run past two minutes is a hang.
+	set_tests_properties(tau_deps_parser_sdk_unicode16 PROPERTIES TIMEOUT 120)
 	add_test(NAME sdk_consumer_no_net
 		COMMAND "${CMAKE_COMMAND}"
 			"-DSOURCE=${PROJECT_SOURCE_DIR}"
@@ -1053,6 +1076,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			"-DCC=${CMAKE_C_COMPILER}"
 			"-DJOBS=${TAU_BUILD_JOBS_RESOLVED}"
 			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			${_tau_test_compiler_launcher_args}
 			-P "${CMAKE_CURRENT_SOURCE_DIR}/sdk-consumer-self-check.cmake")
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
@@ -1070,6 +1094,21 @@ if(NOT CMAKE_CROSSCOMPILING OR EMSCRIPTEN)
 		SKIP_REGULAR_EXPRESSION "sdk-consumer: skipped")
 endif()
 
+# A consumer that adds the parser with add_subdirectory runs a producer from its
+# own folder with no TAU_BASH. The fake producer builds nothing.
+if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+	add_test(NAME tau_deps_subdirectory_bash
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCE=${PROJECT_SOURCE_DIR}"
+			"-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tau-deps-subdirectory-bash"
+			"-DGENERATOR=${CMAKE_GENERATOR}"
+			"-DCXX=${CMAKE_CXX_COMPILER}"
+			"-DCC=${CMAKE_C_COMPILER}"
+			"-DUNORDERED_DENSE_SOURCE=${unordered_dense_SOURCE_DIR}"
+			"-DUNORDERED_DENSE_PREFIX=${TAU_PARSER_UNORDERED_DENSE_PREFIX}"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/tau-deps-subdirectory-self-check.cmake")
+endif()
+
 # dep_ensure shell bridge: hermetic, fake producer, build-local scratch prefix.
 # Skipped only when bash is unavailable.
 find_program(TAU_TEST_BASH bash NO_CACHE)
@@ -1078,10 +1117,12 @@ if(TAU_TEST_BASH)
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/tau-dep-ensure-self-check.sh")
 	# The license texts of the parser packages and their part in the package id,
-	# with a fake cmake and a fake compiler.
+	# with a fake cmake and a fake compiler. The real cmake builds only the
+	# licenses folder of the wasm package.
 	add_test(NAME parser_licenses
 		COMMAND "${TAU_TEST_BASH}"
-			"${CMAKE_CURRENT_SOURCE_DIR}/parser-licenses-self-check.sh")
+			"${CMAKE_CURRENT_SOURCE_DIR}/parser-licenses-self-check.sh"
+			"${CMAKE_COMMAND}" "${CMAKE_GENERATOR}")
 	# Transport round-trip and its failure paths: export, import, verify, a
 	# forced mode loss, a truncated archive, a content corruption, and a missing
 	# expected entry.
