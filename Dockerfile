@@ -501,11 +501,20 @@ COPY --from=wasm-npm-build /npm/ /
 FROM wasm-deps AS wasm-browser-deps
 
 # Chrome's shared-library dependencies, needed only by the browser layer.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-	libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
-	libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
-	libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libx11-6 \
-	libx11-xcb1 libxcb1 libxext6 libxshmfence1 libglib2.0-0 fonts-liberation
+# A node of the security mirror can lag behind its index and give a 404. A new
+# update can reach another node. --fix-missing drops a package that we need.
+RUN for try in 1 2 3; do \
+		apt-get update && apt-get install -y --no-install-recommends \
+			libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+			libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+			libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libx11-6 \
+			libx11-xcb1 libxcb1 libxext6 libxshmfence1 libglib2.0-0 \
+			fonts-liberation \
+			&& break; \
+		[ "$try" = 3 ] && exit 1; \
+		echo "(BUILD) -- apt-get try $try failed, next try in 30 seconds"; \
+		sleep 30; \
+	done
 
 # Only the files these installs read, so a source change keeps their layers.
 COPY ./scripts/dep-chrome.sh /parser/scripts/
