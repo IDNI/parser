@@ -1402,21 +1402,24 @@
 			"name": "release-wasm-tests",
 			"inherits": [
 				"release-wasm",
-				"_build-tests"
+				"_build-tests",
+				"_build-net"
 			]
 		},
 		{
 			"name": "debug-wasm-tests",
 			"inherits": [
 				"debug-wasm",
-				"_build-tests"
+				"_build-tests",
+				"_build-net"
 			]
 		},
 		{
 			"name": "devel-wasm-tests",
 			"inherits": [
 				"devel-wasm",
-				"_build-tests"
+				"_build-tests",
+				"_build-net"
 			]
 		},
 		{
