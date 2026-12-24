@@ -1650,3 +1650,96 @@ TEST_SUITE("nonterminal kinds") {
 		CHECK(L.g->is_cc_fn(a));
 	}
 }
+
+// Each predefined class, so a test of the range forms misses none.
+static const vector<string> predefined_names = {
+	"any", "ascii", "alnum", "alpha", "blank", "cntrl", "digit", "graph",
+	"lower", "printable", "punct", "space", "upper", "xdigit",
+	"unicode_alnum", "unicode_alpha", "unicode_blank", "unicode_cntrl",
+	"unicode_digit", "unicode_graph", "unicode_lower", "unicode_printable",
+	"unicode_punct", "unicode_space", "unicode_upper", "unicode_xdigit" };
+
+template <typename T>
+static charclasses::code_ranges walk_class(const char_class_fn<T>& fn,
+	char32_t top)
+{
+	charclasses::code_ranges r;
+	for (char32_t c = 0; ; ++c) {
+		if (fn(static_cast<T>(c))) {
+			if (!r.empty() && r.back().second + 1 == c)
+				r.back().second = c;
+			else r.push_back({ c, c });
+		}
+		if (c == top) break;
+	}
+	return r;
+}
+
+template <typename T>
+static void check_range_forms(const vector<char32_t>& tops) {
+	nonterminals<char, T> nts;
+	diagnostics::report rep;
+	auto cc = predefined_char_classes<char, T>(predefined_names, nts, &rep);
+	REQUIRE_FALSE(rep.has_error());
+	for (const string& name : predefined_names) {
+		const size_t nt = nts.get(name);
+		REQUIRE(cc.range_forms.contains(nt));
+		for (char32_t top : tops) {
+			CAPTURE(name);
+			CAPTURE(static_cast<uint32_t>(top));
+			CHECK(cc.range_forms.at(nt)(top)
+				== walk_class<T>(cc.fns.at(nt), top));
+		}
+	}
+}
+
+TEST_SUITE("range forms of the predefined classes") {
+	TEST_CASE("each class of char gives the ranges of its predicate") {
+		check_range_forms<char>({ 0x7F, 0xFF });
+	}
+
+	TEST_CASE("each class of char32_t gives the ranges of its predicate") {
+		check_range_forms<char32_t>({ 0x10FFFF, 0x7F, 0x80, 0x3000,
+			0x3041, 0x30FF });
+	}
+
+	TEST_CASE("eof has no range form") {
+		nonterminals<char, char32_t> nts;
+		auto cc = predefined_char_classes<char, char32_t>({ "eof" }, nts);
+		CHECK(cc.is_fn(nts.get("eof")));
+		CHECK_FALSE(cc.range_forms.contains(nts.get("eof")));
+	}
+
+	TEST_CASE("a renamed class has the range form of its source") {
+		nonterminals<char, char32_t> nts;
+		diagnostics::report rep;
+		auto cc = predefined_char_classes<char, char32_t>({ "digit" },
+			{ { "unicode_alpha", "letter" } }, nts, &rep);
+		REQUIRE_FALSE(rep.has_error());
+		const size_t letter = nts.get("letter");
+		REQUIRE(cc.range_forms.contains(letter));
+		CHECK_FALSE(cc.range_forms.contains(nts.get("unicode_alpha")));
+		CHECK(cc.range_forms.at(letter)(0x10FFFF)
+			== walk_class<char32_t>(cc.fns.at(letter), 0x10FFFF));
+		CHECK(cc.range_forms.at(nts.get("digit"))(0x10FFFF)
+			== charclasses::code_ranges{ { '0', '9' } });
+	}
+
+	TEST_CASE("a moved grammar keeps the range forms") {
+		auto nts = make_shared<nonterminals<char, char32_t>>();
+		auto cc = predefined_char_classes<char, char32_t>(
+			{ "alpha", "any" }, *nts);
+		prods<char, char32_t> start((*nts)("start")),
+			alpha((*nts)("alpha"));
+		prods<char, char32_t> ps;
+		ps(start, alpha);
+		grammar<char, char32_t> g(nts, ps, start, cc);
+		grammar<char, char32_t> moved(std::move(g));
+		const auto& forms =
+			grammar_inspector<char, char32_t>(moved).cc_fns().range_forms;
+		CHECK(forms.size() == 2);
+		REQUIRE(forms.contains(nts->get("alpha")));
+		CHECK(forms.at(nts->get("alpha"))(0x10FFFF)
+			== charclasses::code_ranges{ { 'A', 'Z' }, { 'a', 'z' } });
+	}
+}
