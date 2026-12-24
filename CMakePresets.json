@@ -263,21 +263,24 @@
 			"name": "_build-serve",
 			"hidden": true,
 			"cacheVariables": {
-				"TAU_PARSER_BUILD_SERVE": "ON"
+				"TAU_PARSER_BUILD_SERVE": "ON",
+				"TAU_PARSER_DEPS_FROM_STORE": "ON"
 			}
 		},
 		{
 			"name": "_build-connect",
 			"hidden": true,
 			"cacheVariables": {
-				"TAU_PARSER_BUILD_CONNECT": "ON"
+				"TAU_PARSER_BUILD_CONNECT": "ON",
+				"TAU_PARSER_DEPS_FROM_STORE": "ON"
 			}
 		},
 		{
 			"name": "_build-net",
 			"hidden": true,
 			"cacheVariables": {
-				"TAU_PARSER_BUILD_NET": "ON"
+				"TAU_PARSER_BUILD_NET": "ON",
+				"TAU_PARSER_DEPS_FROM_STORE": "ON"
 			}
 		},
 		{
@@ -1341,7 +1344,9 @@
 			"name": "relwithdebinfo-all",
 			"inherits": [
 				"relwithdebinfo",
-				"_build-all"
+				"_build-all",
+				"_build-connect",
+				"_build-net"
 			]
 		},
 		{
