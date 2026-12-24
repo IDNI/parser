@@ -1,0 +1,11 @@
+# The free-head forms of a positive conjunct in one file, so a generated
+# parser and the runtime grammar parse the same cases from each start rule.
+@use char classes any.
+start   => s | 'x' start.
+s       => any_run & (any_run y).
+plain   => any_run & any_run q.
+opt     => any_run & ([any_run ' '] q).
+tail    => any_run & ('x' q any_run).
+y       => 'a' any & any 'b'.
+q       => 'b' | 'a' 'b'.
+any_run => null | any_run any.
