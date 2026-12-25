@@ -21,6 +21,7 @@ The text has one of these forms:
 - `<scheme>+unix://<path>`, or a path that starts with `/` or `~`
 - on Windows, a pipe name that starts with two backslashes
 - `<scheme>://<host>[:<port>][/]`, `<host>[:<port>]` or `[<ipv6>][:<port>]`
+- `<scheme>s://<host>[:<port>][/]` for tcp over TLS
 - `ws://<host>[:<port>][/<path>]`
 - `wss://<host>[:<port>][/<path>]`
 

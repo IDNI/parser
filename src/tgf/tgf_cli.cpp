@@ -1245,6 +1245,9 @@ tgf_tool::tgf_tool() {
 	bind("log-dir", serve.log_dir);
 	bind("no-log", serve.no_log);
 	bind("debug-sessions", serve.debug_sessions);
+	bind("tls", serve.tls);
+	bind("tls-cert", serve.tls_cert_file);
+	bind("tls-key", serve.tls_key_file);
 #endif
 }
 
@@ -1484,6 +1487,13 @@ static int serve_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 			"--max-open-requests must be at least 1");
 	if (opt.max_answer < 1)
 		return command_line_error("--max-answer must be at least 1");
+	if (opt.tls && opt.tls_cert_file.empty())
+		return command_line_error("--tls needs --tls-cert");
+	if (opt.tls && opt.tls_key_file.empty())
+		return command_line_error("--tls needs --tls-key");
+	if (!opt.tls && (!opt.tls_cert_file.empty()
+			|| !opt.tls_key_file.empty()))
+		return command_line_error("--tls-cert and --tls-key need --tls");
 	opt.evaluator = &re;
 	opt.json = idni::options().get<bool>("json");
 	auto r = tgf_serve_run(opt);

@@ -30,6 +30,7 @@ Emscripten.
         [--max-open-requests N] [--max-answer N] [--max-stderr-line N]
         [--detached-buffer N] [--end-timeout N]
         [--enabled-productions LIST] [--log-dir DIR] [--no-log]
+        [--tls --tls-cert FILE --tls-key FILE]
 
 The grammar file is optional. Without it every session starts with no
 grammar and a `load` command installs one.
@@ -55,6 +56,22 @@ grammar and a `load` command installs one.
 | `--no-log` | off | Write no logs. |
 | `--start SYM`, `-s SYM` | none | Initial start symbol of each session. |
 | `--enabled-productions LIST`, `-G LIST` | none | Comma-separated production guards each session enables. |
+| `--tls` | off | Serve TLS on the port. It needs `--tls-cert` and `--tls-key`. |
+| `--tls-cert FILE` | none | PEM certificate chain of `--tls`. |
+| `--tls-key FILE` | none | PEM private key of `--tls-cert`. Limit: on POSIX each session child is a fork of the server, so it holds a copy of the private key. The child parses the grammar and the input of a client. |
+
+With `--tls` the server uses TLS 1.2 or later. A client that does not end
+the TLS handshake within 30 seconds is closed, and the first-line timeout
+starts after the handshake. A failed or late handshake writes the event
+`tls-handshake-failed` or `tls-handshake-timeout` and opens no session.
+`--tls` without a certificate or a key, or a certificate or a key without
+`--tls`, is an error with exit code 1. A missing or bad file, or a key that
+does not match the certificate, stops the start with an error that names
+the file. The text listening line ends with `with TLS`, and the JSON
+listening line has `"secure":true`.
+
+    tgf g.tgf serve -p 4443 --tls --tls-cert server.pem --tls-key server-key.pem
+    tgf connect tgfs://localhost:4443 --ca-file ca.pem
 
 The server binds `127.0.0.1` only. No host option exists. When the port
 is busy, the server stops with an error that names the port. Use `-p <port>`
@@ -101,6 +118,7 @@ A SIGINT or SIGTERM stops the server and ends its sessions.
 
     tgf [<grammar>] connect [<address>] [--host H] [--port N]
         [--session ID] [--json] [--colors BOOL] [--legacy-repl]
+        [--ca-file FILE]
 
     tgf connect
     tgf connect -p 5000
@@ -113,6 +131,8 @@ on `--port` (`-p`, 4000 by default). Port 0 is an error. An address
 argument gives the host and the port instead. It has one of these forms:
 
 - `tgf://<host>[:<port>][/]`
+- `tgfs://<host>[:<port>][/]`, the same over TLS
+- `ws://<host>[:<port>][/<path>]`, a WebSocket, and `wss://` over TLS
 - `<host>[:<port>]`
 - `[<ipv6>][:<port>]`, an IPv6 address in brackets
 
@@ -124,6 +144,12 @@ host and tries each of its addresses. A host that does not resolve gives
 an error with the host. A failed connect gives an error with the host and
 the port. On glibc, a non-ASCII host name resolves through IDN. Without
 IDN support, the client gives an error for such a name.
+
+With `tgfs://` the client uses TLS 1.2 or later. It checks the server
+certificate against the PEM file of `--ca-file`. Without `--ca-file` it uses
+`SSL_CERT_FILE`, then `SSL_CERT_DIR`, then the system CA store (the ROOT store
+on Windows). It also checks that the certificate names the host. A host name also goes to the server as SNI. A failed check
+or a handshake over the connect time limit is an error that names the host.
 
 The server binds `127.0.0.1` only. To reach it from another machine, use
 port forwarding (for example `ssh -L 4000:127.0.0.1:4000 server`) or

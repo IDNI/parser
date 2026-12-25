@@ -25,7 +25,8 @@ static connect_target parsed(const std::string& text,
 {
 	auto r = parse_connect_address(text, rules);
 	REQUIRE(r.has_value());
-	CHECK(r.value().secure == text.starts_with("wss://"));
+	CHECK(r.value().secure == (text.starts_with("wss://")
+		|| text.starts_with("demos://")));
 	return r.value();
 }
 
@@ -133,6 +134,38 @@ TEST_SUITE("line address: tcp") {
 			"demo:///", "ws://", "ws:///x" })
 		{
 			CHECK(refused(bad).find(bad) != std::string::npos);
+		}
+	}
+	TEST_CASE("the secure tcp form") {
+		auto t = parsed("demos://example.org:4101");
+		CHECK(t.kind == line_transport_kind::tcp);
+		CHECK(t.host == "example.org");
+		CHECK(t.port == 4101);
+		t = parsed("demos://example.org/");
+		CHECK(t.kind == line_transport_kind::tcp);
+		CHECK(t.port == 4000);
+		t = parsed("demos://[::1]");
+		CHECK(t.host == "::1");
+		CHECK(t.port == 4000);
+		for (const char* bad : { "demos://", "demos://localhost/x",
+			"demos://localhost:0", "demoss://localhost", "DEMOS://localhost" })
+		{
+			CHECK(refused(bad).find(bad) != std::string::npos);
+		}
+	}
+	TEST_CASE("tgfs is the secure form of the scheme tgf") {
+		const connect_address_rules rules{ "tgf", "/run/tgf.sock",
+			"localhost", 4000 };
+		for (const auto& [text, port] : {
+			std::pair<const char*, uint16_t>{ "tgfs://localhost:4101", 4101 },
+			{ "tgfs://localhost", 4000 } })
+		{
+			auto r = parse_connect_address(text, rules);
+			REQUIRE(r.has_value());
+			CHECK(r.value().kind == line_transport_kind::tcp);
+			CHECK(r.value().secure);
+			CHECK(r.value().host == "localhost");
+			CHECK(r.value().port == port);
 		}
 	}
 	TEST_CASE("a scheme of another program is an error") {
