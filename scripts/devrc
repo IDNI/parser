@@ -808,15 +808,22 @@ _tau_dep_ensure_valid_name() {
 
 # Remove the claim, staging, and field block owned by the current invocation.
 _tau_dep_ensure_cleanup() {
+	# One rm for all paths: each process start costs much on Windows.
+	set --
 	if [ -n "${_tau_dep_ensure_staging:-}" ]; then
-		rm -rf "$_tau_dep_ensure_staging"
+		set -- ${1+"$@"} "$_tau_dep_ensure_staging"
 	fi
 	if [ -n "${_tau_dep_ensure_claim:-}" ]; then
-		rm -f "${_tau_dep_ensure_claim}/owner"
-		rmdir "$_tau_dep_ensure_claim" 2>/dev/null
+		set -- ${1+"$@"} "${_tau_dep_ensure_claim}/owner"
 	fi
 	if [ -n "${_tau_dep_ensure_block_file:-}" ]; then
-		rm -f "$_tau_dep_ensure_block_file"
+		set -- ${1+"$@"} "$_tau_dep_ensure_block_file"
+	fi
+	if [ "$#" -gt 0 ]; then
+		rm -rf "$@"
+	fi
+	if [ -n "${_tau_dep_ensure_claim:-}" ]; then
+		rmdir "$_tau_dep_ensure_claim" 2>/dev/null
 	fi
 	_tau_dep_ensure_staging=""
 	_tau_dep_ensure_claim=""
@@ -833,10 +840,22 @@ _tau_dep_ensure_exit_trap() {
 	exit "$_tau_dep_ensure_exit_rc"
 }
 
+# Set _tau_dep_ensure_now to the epoch seconds. bash 3.2 has no EPOCHSECONDS,
+# and an exported copy there holds a fixed value, so only bash 5 reads it.
+_tau_dep_ensure_clock() {
+	if [ "${BASH_VERSINFO[0]}" -ge 5 ] && [ -n "${EPOCHSECONDS:-}" ]; then
+		_tau_dep_ensure_now=$EPOCHSECONDS
+	else
+		_tau_dep_ensure_now="$(date +%s)"
+	fi
+}
+
 # Clean up, print the verified prefix on stdout and the outcome line on
 # stderr, then return from the caller.
 _tau_dep_ensure_finish() {
-	local _tau_dep_ensure_elapsed=$(( $(date +%s) - _tau_dep_ensure_start ))
+	local _tau_dep_ensure_now _tau_dep_ensure_elapsed
+	_tau_dep_ensure_clock
+	_tau_dep_ensure_elapsed=$((_tau_dep_ensure_now - _tau_dep_ensure_start))
 	_tau_dep_ensure_cleanup
 	trap - EXIT INT TERM
 	printf '%s: %s (%ss)\n' "$_tau_dep_ensure_tag" "$2" \
@@ -862,6 +881,19 @@ _tau_dep_ensure_group_close() {
 	printf '::endgroup::\n' >&2
 }
 
+# Split the lookup result of _tau_dep_ensure_run into the status line and the
+# prefix line. It reads and sets the locals of the caller.
+_tau_dep_ensure_split_lookup() {
+	_tau_dep_ensure_status=${_tau_dep_ensure_lookup%%"$_tau_dep_ensure_nl"*}
+	case "$_tau_dep_ensure_lookup" in
+		*"$_tau_dep_ensure_nl"*)
+			_tau_dep_ensure_prefix_out=${_tau_dep_ensure_lookup#*"$_tau_dep_ensure_nl"}
+			_tau_dep_ensure_prefix_out=${_tau_dep_ensure_prefix_out%%"$_tau_dep_ensure_nl"*}
+			;;
+		*) _tau_dep_ensure_prefix_out="" ;;
+	esac
+}
+
 # Producer side of dep_ensure. Runs in a command-substitution subshell so its
 # signal traps never touch the caller's traps. Prints the store prefix on
 # stdout; everything else goes to stderr.
@@ -881,6 +913,8 @@ _tau_dep_ensure_run() {
 	local _tau_dep_ensure_owner_host _tau_dep_ensure_owner_pid
 	local _tau_dep_ensure_tag _tau_dep_ensure_start _tau_dep_ensure_log
 	local _tau_dep_ensure_rc _tau_dep_ensure_groups=""
+	local _tau_dep_ensure_nl=$'\n'
+	local _tau_dep_ensure_noclobber _tau_dep_ensure_try _tau_dep_ensure_name
 	# Not `local`: bash 3.2 unwinds locals before it runs the EXIT trap of a
 	# command-substitution subshell, so the trap would see these empty.
 	_tau_dep_ensure_claim=""
@@ -889,14 +923,21 @@ _tau_dep_ensure_run() {
 	trap 'exit 130' INT TERM
 	trap '_tau_dep_ensure_exit_trap' EXIT
 	# The store target identifies the entry; the dependency name alone is not.
-	_tau_dep_ensure_tag="$(printf '%s\n' "$_tau_dep_ensure_block" \
-		| sed -n 's/^target=//p' | sed -n '1p')"
+	# Parameter expansion, not a pipe: each process start costs much on Windows.
+	case "$_tau_dep_ensure_block" in
+		target=*) _tau_dep_ensure_tag=${_tau_dep_ensure_block#target=} ;;
+		*"$_tau_dep_ensure_nl"target=*)
+			_tau_dep_ensure_tag=${_tau_dep_ensure_block#*"$_tau_dep_ensure_nl"target=} ;;
+		*) _tau_dep_ensure_tag="" ;;
+	esac
+	_tau_dep_ensure_tag=${_tau_dep_ensure_tag%%"$_tau_dep_ensure_nl"*}
 	if [ -n "$_tau_dep_ensure_tag" ]; then
 		_tau_dep_ensure_tag="${_tau_dep_ensure_dep} [${_tau_dep_ensure_tag}]"
 	else
 		_tau_dep_ensure_tag="$_tau_dep_ensure_dep"
 	fi
-	_tau_dep_ensure_start="$(date +%s)"
+	_tau_dep_ensure_clock
+	_tau_dep_ensure_start="$_tau_dep_ensure_now"
 	if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -z "${TAU_DEP_LOG_GROUP:-}" ]; then
 		_tau_dep_ensure_groups=1
 		export TAU_DEP_LOG_GROUP=1
@@ -914,34 +955,61 @@ _tau_dep_ensure_run() {
 		return 1
 	fi
 	_tau_dep_ensure_claim_dir="${_tau_dep_ensure_prefix}/store/${_tau_dep_ensure_dep}"
-	_tau_dep_ensure_host="$(uname -n)"
-	_tau_dep_ensure_block_file="$(mktemp "${TMPDIR:-/tmp}/tau-dep-block.XXXXXX")" || {
+	_tau_dep_ensure_host="${_tau_dep_ensure_hostname:-$(uname -n)}"
+	# A noclobber redirect creates the file with O_EXCL like mktemp, with no
+	# process start. A name that exists in any form is never opened.
+	case $- in
+		*C*) _tau_dep_ensure_noclobber=1 ;;
+		*) _tau_dep_ensure_noclobber="" ;;
+	esac
+	set -C
+	for _tau_dep_ensure_try in 1 2 3 4 5 6 7 8 9 10; do
+		_tau_dep_ensure_name="${TMPDIR:-/tmp}/tau-dep-block.${BASHPID:-$$}.${RANDOM}${RANDOM}"
+		if [ ! -e "$_tau_dep_ensure_name" ] && [ ! -L "$_tau_dep_ensure_name" ] \
+				&& { : > "$_tau_dep_ensure_name"; } 2>/dev/null; then
+			_tau_dep_ensure_block_file="$_tau_dep_ensure_name"
+			break
+		fi
+	done
+	[ -n "$_tau_dep_ensure_noclobber" ] || set +C
+	if [ -z "$_tau_dep_ensure_block_file" ]; then
 		echo "dep_ensure: cannot create a temporary field block" >&2
 		_tau_dep_ensure_cleanup
 		return 1
-	}
-	printf '%s\n' "$_tau_dep_ensure_block" > "$_tau_dep_ensure_block_file" || {
+	fi
+	printf '%s\n' "$_tau_dep_ensure_block" >| "$_tau_dep_ensure_block_file" || {
 		echo "dep_ensure: cannot write the temporary field block" >&2
 		_tau_dep_ensure_cleanup
 		return 1
 	}
-	if ! _tau_dep_ensure_id="$(cmake -P "$_tau_dep_ensure_manifest_cmake" \
-			input-id-file "$_tau_dep_ensure_block_file")"; then
+	# One start gives the id line and then the lookup lines. No id line means
+	# that the id step failed.
+	_tau_dep_ensure_rc=0
+	_tau_dep_ensure_lookup="$(cmake -P "$_tau_dep_ensure_store_cmake" id-lookup \
+		"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" \
+		"$_tau_dep_ensure_block_file")" || _tau_dep_ensure_rc=$?
+	# A hit removes the block file in the same start, so no rm runs.
+	[ -e "$_tau_dep_ensure_block_file" ] || _tau_dep_ensure_block_file=""
+	_tau_dep_ensure_id=${_tau_dep_ensure_lookup%%"$_tau_dep_ensure_nl"*}
+	case "$_tau_dep_ensure_lookup" in
+		*"$_tau_dep_ensure_nl"*)
+			_tau_dep_ensure_lookup=${_tau_dep_ensure_lookup#*"$_tau_dep_ensure_nl"} ;;
+		*) _tau_dep_ensure_lookup="" ;;
+	esac
+	if [ -z "$_tau_dep_ensure_id" ]; then
 		echo "dep_ensure: cannot compute an input id for ${_tau_dep_ensure_dep}" >&2
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
 	# The log sits beside the entry, outside the prefix a manifest verifies.
 	_tau_dep_ensure_log="${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.log"
-	if ! _tau_dep_ensure_lookup="$(cmake -P "$_tau_dep_ensure_store_cmake" lookup \
-			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id")"; then
+	if [ "$_tau_dep_ensure_rc" -ne 0 ]; then
 		echo "dep_ensure: integrity failure for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
-	_tau_dep_ensure_status="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '1p')"
+	_tau_dep_ensure_split_lookup
 	if [ "$_tau_dep_ensure_status" = "hit" ]; then
-		_tau_dep_ensure_prefix_out="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '2p')"
 		_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 		return 0
 	fi
@@ -954,7 +1022,8 @@ _tau_dep_ensure_run() {
 	# then builds. An absent or failed remote is not an error, so configure
 	# falls through to the build. Consumer mode reads only the local store.
 	if [ "$_tau_dep_ensure_mode" = "producer" ] && [ -n "${TAU_STORE_REMOTE:-}" ]; then
-		if ! mkdir -p "$_tau_dep_ensure_claim_dir"; then
+		if [ ! -d "$_tau_dep_ensure_claim_dir" ] \
+				&& ! mkdir -p "$_tau_dep_ensure_claim_dir"; then
 			echo "dep_ensure: cannot create ${_tau_dep_ensure_claim_dir}" >&2
 			_tau_dep_ensure_cleanup
 			return 1
@@ -975,9 +1044,8 @@ _tau_dep_ensure_run() {
 				_tau_dep_ensure_cleanup
 				return 1
 			fi
-			_tau_dep_ensure_status="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '1p')"
+			_tau_dep_ensure_split_lookup
 			if [ "$_tau_dep_ensure_status" = "hit" ]; then
-				_tau_dep_ensure_prefix_out="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '2p')"
 				_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "remote pull"
 				return 0
 			fi
@@ -990,7 +1058,8 @@ _tau_dep_ensure_run() {
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
-	mkdir -p "$_tau_dep_ensure_claim_dir" || {
+	# An earlier entry of the dependency usually made the folder already.
+	{ [ -d "$_tau_dep_ensure_claim_dir" ] || mkdir -p "$_tau_dep_ensure_claim_dir"; } || {
 		echo "dep_ensure: cannot create ${_tau_dep_ensure_claim_dir}" >&2
 		_tau_dep_ensure_cleanup
 		return 1
@@ -1000,7 +1069,7 @@ _tau_dep_ensure_run() {
 	case "$_tau_dep_ensure_timeout" in ''|*[!0-9]*) _tau_dep_ensure_timeout=300 ;; esac
 	case "$_tau_dep_ensure_poll" in ''|*[!0-9]*) _tau_dep_ensure_poll=1 ;; esac
 	[ "$_tau_dep_ensure_poll" -lt 1 ] && _tau_dep_ensure_poll=1
-	_tau_dep_ensure_now="$(date +%s)"
+	_tau_dep_ensure_clock
 	_tau_dep_ensure_deadline=$((_tau_dep_ensure_now + _tau_dep_ensure_timeout))
 	_tau_dep_ensure_wait_start=""
 	while :; do
@@ -1043,13 +1112,12 @@ _tau_dep_ensure_run() {
 			_tau_dep_ensure_cleanup
 			return 1
 		fi
-		_tau_dep_ensure_status="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '1p')"
+		_tau_dep_ensure_split_lookup
 		if [ "$_tau_dep_ensure_status" = "hit" ]; then
-			_tau_dep_ensure_prefix_out="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '2p')"
 			_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 			return 0
 		fi
-		_tau_dep_ensure_now="$(date +%s)"
+		_tau_dep_ensure_clock
 		# A wait of minutes with no output looks like a hang.
 		if [ -z "$_tau_dep_ensure_wait_start" ]; then
 			_tau_dep_ensure_wait_start="$_tau_dep_ensure_now"
@@ -1073,9 +1141,8 @@ _tau_dep_ensure_run() {
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
-	_tau_dep_ensure_status="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '1p')"
+	_tau_dep_ensure_split_lookup
 	if [ "$_tau_dep_ensure_status" = "hit" ]; then
-		_tau_dep_ensure_prefix_out="$(printf '%s\n' "$_tau_dep_ensure_lookup" | sed -n '2p')"
 		_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 		return 0
 	fi
@@ -1180,6 +1247,10 @@ dep_ensure() {
 			return 2
 			;;
 	esac
+	# The run is a subshell, so the host name is kept here, once for each shell.
+	if [ -z "${_tau_dep_ensure_hostname:-}" ]; then
+		_tau_dep_ensure_hostname="$(uname -n)"
+	fi
 	local _tau_dep_ensure_result
 	if ! _tau_dep_ensure_result="$(_tau_dep_ensure_run \
 			"$_tau_dep_ensure_mode" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_block" \
