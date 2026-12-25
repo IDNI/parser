@@ -71,6 +71,12 @@ root, so a gc on another thread can free its nodes. The rule:
 - A gc does nothing while any thread holds a pause. `gc_if_grown()` also skips.
 - Keep each pause short, for one read and its use. A thread that is always inside a pause stops the gc, and the
   store grows.
+- `format::json::tree::gc_if_grown()` collects two stores: the JSON nodes and the parse trees of `json_parser`.
+  Each `parser<char, char32_t>` puts its parse trees into the same parse tree store `bintree<pnode_type<char,
+  char32_t>>`. So hold a raw `tref` of such a parse tree inside a `bintree<pnode>::gc_pause` when another thread
+  can call it.
+- The JSON reader `format::json::tree::get(std::string_view)` and `repl_evaluator_base::run_statements` hold
+  this pause for their parse trees.
 
 ```
 using jt = format::json::tree;

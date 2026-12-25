@@ -521,9 +521,17 @@ include(unordered-dense)
 ################################################################################
 
 include(version_license)
+# Generated headers live in the build tree so parallel configures do not race.
+set(TAU_PARSER_GENERATED_INCLUDE_DIR
+	"${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${TAU_PARSER_GENERATED_INCLUDE_DIR}")
 version_license(
 	"${CMAKE_CURRENT_SOURCE_DIR}/cmake/version_license.h.template"
-	"${CMAKE_CURRENT_SOURCE_DIR}/src/version_license.h")
+	"${TAU_PARSER_GENERATED_INCLUDE_DIR}/tau_parser_version_license.h")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/version_license.h")
+	message(WARNING "The file src/version_license.h is stale. "
+		"The build does not read it. Remove the file.")
+endif()
 # Only this source file holds the git values, so a new commit changes no
 # other compile command and ccache keeps its entries.
 set(TAU_PARSER_BUILD_STAMP_SOURCE

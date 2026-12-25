@@ -100,9 +100,7 @@ template <typename repl_parser_t, size_t statement_nt, typename options_t>
 cmd_status repl_evaluator_base<repl_parser_t, statement_nt, options_t>::status_of(
 	std::string_view name)
 {
-	for (const auto& [st, n] : detail::cmd_status_names)
-		if (name == n) return st;
-	return cmd_status::error;
+	return detail::cmd_status_of(name);
 }
 
 template <typename repl_parser_t, size_t statement_nt, typename options_t>
@@ -118,6 +116,8 @@ eval_result repl_evaluator_base<repl_parser_t, statement_nt, options_t>::run_sta
 	const std::function<cmd_result(const trv&)>& step)
 {
 	eval_result er;
+	// gc_if_grown() on another thread must not free the statement trees
+	typename bintree<typename repl_parser_t::pnode>::gc_pause parse_tree_pause;
 	// Each thread parses into its own parser, so two threads can eval at once.
 	auto res = repl_parser_t::thread_instance().parse(src.c_str(), src.size());
 	if (!res.found) {

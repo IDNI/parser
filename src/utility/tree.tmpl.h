@@ -225,6 +225,17 @@ template <typename T>
 void bintree<T>::gc(std::unordered_set<tref>& keep) { collect(&keep); }
 
 template <typename T>
+bool bintree<T>::gc_if_grown() {
+	// the nodes that the last gc of this store kept
+	static std::atomic<size_t> live{ 0 };
+	if (gc_pause_depth.load() > 0
+		|| node_count() <= 2 * live.load() + 4096) return false;
+	gc();
+	live = node_count();
+	return true;
+}
+
+template <typename T>
 void bintree<T>::collect(std::unordered_set<tref>* keep) {
 	// acquire pairs with the release of ~gc_pause
 	if (gc_pause_depth.load(std::memory_order_acquire) > 0) return;

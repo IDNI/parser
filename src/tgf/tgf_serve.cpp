@@ -303,6 +303,10 @@ static void close_inherited_fds() {
 	// A forked child keeps the loaded grammar but reload must use the
 	// stored text, so a reload never needs a path here too.
 	re->make_grammar_source_backed();
+	// The fork came in server frames that hold gc pauses, and the child never
+	// returns to them. Their count would stop each gc of the child.
+	bintree<format::json::node>::gc_pause_depth.store(0);
+	bintree<tgf_repl_evaluator::parser_type::pnode>::gc_pause_depth.store(0);
 	std::cin.clear();
 	std::cout.clear();
 	tgf_json_loop(*re, std::cin, std::cout, max_line, false,

@@ -64,13 +64,10 @@ inline htref tree::geth(tref id) { return base_t::geth(id); }
 inline size_t tree::m_size() { return bintree<node>::node_count(); }
 
 inline bool tree::gc_if_grown() {
-	// the nodes that the last gc kept
-	static std::atomic<size_t> live{ 0 };
-	if (bintree<node>::gc_pause_depth.load() > 0
-		|| m_size() <= 2 * live.load() + 4096) return false;
-	gc();
-	live = m_size();
-	return true;
+	const bool nodes = bintree<node>::gc_if_grown();
+	// the reader leaves the parse tree of each read text in this store
+	const bool parse_trees = bintree<json_parser::pnode>::gc_if_grown();
+	return nodes || parse_trees;
 }
 
 inline tref tree::get(const node& v) { return base_t::get(v); }
