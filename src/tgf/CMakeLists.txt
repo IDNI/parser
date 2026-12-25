@@ -121,8 +121,7 @@ if(TAU_PARSER_BUILD_SERVE)
 	target_compile_definitions(tgf_cli_core PRIVATE TAU_PARSER_BUILD_SERVE)
 	if(WIN32)
 		# Asio's accept path calls AcceptEx and GetAcceptExSockaddrs, which live in mswsock.
-		# The session id reads the OS entropy source through BCryptGenRandom.
-		target_link_libraries(tgf_cli_core PUBLIC ws2_32 mswsock bcrypt)
+		target_link_libraries(tgf_cli_core PUBLIC ws2_32 mswsock)
 	endif()
 endif()
 
