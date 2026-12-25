@@ -20,9 +20,12 @@
 #include <future>
 #include <iterator>
 #include <iostream>
+#include <latch>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -209,6 +212,42 @@ static tcp::endpoint loopback(uint16_t port) {
 	return { ba::ip::make_address("127.0.0.1"), port };
 }
 
+// Answers each raw line with its bytes, with "\r" and "\n" as text.
+struct line_end_handler : session_handler {
+	void on_text(std::string_view line, reply_sink& out) override {
+		std::string shown = "got:";
+		for (char c : line)
+			shown += c == '\r' ? "\\r" : c == '\n' ? "\\n"
+				: std::string(1, c);
+		out.write(shown);
+	}
+};
+
+static line_server_options line_end_options(line_server_options o,
+	bool keep_ends)
+{
+	o.raw_lines = true;
+	o.raw_line_ends = keep_ends;
+	o.make_handler = [](const line_session&) {
+		return std::make_unique<line_end_handler>();
+	};
+	return o;
+}
+
+// The answer of the server at @p target to the line "hi" sent with @p end.
+static std::string answer_with(const connect_target& target, line_end end) {
+	line_limits limits;
+	limits.timeout_seconds = 10;
+	limits.line_end = end;
+	auto t = line_connect(target, limits);
+	REQUIRE(t.has_value());
+	std::string l;
+	CHECK(t.value()->send_line("hi").has_value());
+	REQUIRE(t.value()->read_line(l) == read_status::ok);
+	t.value()->close();
+	return l;
+}
+
 static bool wait_for(const std::atomic<int>& v, int want) {
 	auto deadline = std::chrono::steady_clock::now()
 		+ std::chrono::seconds(10);
@@ -343,6 +382,34 @@ TEST_SUITE("line server: tcp") {
 		CHECK(has(c.read_line(), "\"status\":\"error\""));
 		c.send("{\"id\":3}");
 		CHECK(c.read_line() == "{\"id\":3,\"status\":\"ok\"}");
+	}
+	TEST_CASE("read.max_depth: a deeper request gets an error, the session stays") {
+		auto o = tcp_options();
+		o.read.max_depth = 2;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send("{\"cmd\":\"open\",\"a\":[]}");
+		CHECK(c.read_line()
+			== "{\"cmd\":\"open\",\"a\":[],\"status\":\"ok\"}");
+		c.send("{\"id\":2,\"a\":[[1]]}");
+		const std::string l = c.read_line();
+		CHECK(has(l, "\"status\":\"error\""));
+		CHECK(has(l, "depth"));
+		c.send("{\"id\":3,\"a\":[1]}");
+		CHECK(c.read_line() == "{\"id\":3,\"a\":[1],\"status\":\"ok\"}");
+		CHECK(s.closes.load() == 0);
+	}
+	TEST_CASE("read.max_depth: a deeper first line gets an error and the close") {
+		auto o = tcp_options();
+		o.read.max_depth = 2;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send("{\"cmd\":\"open\",\"a\":[[1]]}");
+		const std::string l = c.read_line();
+		CHECK(has(l, "\"status\":\"error\""));
+		CHECK(has(l, "depth"));
+		CHECK(c.at_eof(5000));
+		CHECK(s.closes.load() == 0);
 	}
 	TEST_CASE("on_close runs once when the client closes") {
 		server_thread s(tcp_options());
@@ -745,11 +812,11 @@ TEST_SUITE("line server: websocket") {
 			+ std::to_string(port) + ",\"path\":\"/ws\"}}");
 		auto t = ws_connect(port);
 		std::string l;
-		CHECK(t->send_line("{\"id\":1,\"cmd\":\"open\"}"));
+		CHECK(t->send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(l == "{\"id\":1,\"cmd\":\"open\",\"status\":\"ok\"}");
-		CHECK(t->send_line("{\"id\":2,\"cmd\":\"a\"}"));
-		CHECK(t->send_line("{\"id\":3,\"cmd\":\"b\"}"));
+		CHECK(t->send_line("{\"id\":2,\"cmd\":\"a\"}").has_value());
+		CHECK(t->send_line("{\"id\":3,\"cmd\":\"b\"}").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(l == "{\"id\":2,\"cmd\":\"a\",\"status\":\"ok\"}");
 		REQUIRE(t->read_line(l) == read_status::ok);
@@ -915,10 +982,11 @@ TEST_SUITE("line server: websocket") {
 		server_thread s(o);
 		auto t = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t->send_line("{\"cmd\":\"open\"}"));
+		CHECK(t->send_line("{\"cmd\":\"open\"}").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(has(l, "\"status\":\"ok\""));
-		t->send_line("{\"cmd\":\"" + std::string(100, 'x') + "\"}");
+		// the server can close before the send ends, so only the read counts
+		(void)t->send_line("{\"cmd\":\"" + std::string(100, 'x') + "\"}");
 		CHECK(t->read_line(l) == read_status::closed);
 		CHECK(wait_for(s.closes, 1));
 	}
@@ -930,9 +998,23 @@ TEST_SUITE("line server: local socket") {
 	using local = ba::local::stream_protocol;
 
 	static std::string socket_path(const char* tag) {
-		return (std::filesystem::temp_directory_path()
-			/ (std::string("line_server_") + tag + "_"
-				+ std::to_string(::getpid()) + ".sock")).string();
+		return line_client_test::socket_path(
+			std::string("line_server_") + tag);
+	}
+
+	TEST_CASE("raw_line_ends: the handler sees the line end") {
+		const std::string path = socket_path("ends");
+		std::filesystem::remove(path);
+		auto o = line_end_options(line_server_options{}, true);
+		o.listen = { { line_transport_kind::local_socket, path, 0 } };
+		server_thread s(o);
+		REQUIRE_FALSE(s.wait_listening(1).empty());
+		const connect_target target{
+			.kind = line_transport_kind::local_socket, .path = path };
+		CHECK(answer_with(target, line_end::crlf) == "got:hi\\r\\n");
+		CHECK(answer_with(target, line_end::lf) == "got:hi\\n");
+		s.stop();
+		std::filesystem::remove(path);
 	}
 
 	TEST_CASE("an echo session, the mode 0600 and the listening lines") {
@@ -1028,6 +1110,18 @@ TEST_SUITE("line server: named pipe") {
 		return ntdll && ::GetProcAddress(ntdll, "wine_get_version");
 	}
 
+	TEST_CASE("raw_line_ends: the handler sees the line end") {
+		const std::string name = pipe_name("ends");
+		auto o = line_end_options(line_server_options{}, true);
+		o.listen = { { line_transport_kind::local_socket, name, 0 } };
+		server_thread s(o);
+		REQUIRE_FALSE(s.wait_listening(1).empty());
+		const connect_target target{
+			.kind = line_transport_kind::local_socket, .path = name };
+		CHECK(answer_with(target, line_end::crlf) == "got:hi\\r\\n");
+		CHECK(answer_with(target, line_end::lf) == "got:hi\\n");
+	}
+
 	TEST_CASE("an echo session, then a second client on the same pipe") {
 		const std::string name = pipe_name("echo");
 		line_server_options o;
@@ -1041,7 +1135,7 @@ TEST_SUITE("line server: named pipe") {
 			REQUIRE(t.has_value());
 			auto& link = *t.value();
 			std::string l;
-			CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}"));
+			CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
 			REQUIRE(link.read_line(l) == read_status::ok);
 			CHECK(l == "{\"id\":1,\"cmd\":\"open\",\"status\":\"ok\"}");
 			link.close();
@@ -1177,9 +1271,8 @@ TEST_SUITE("line server: login limits") {
 #ifndef _WIN32
 	TEST_CASE("the tcp counter does not block the local socket") {
 		const std::string token = "s3cret";
-		const std::string path = (std::filesystem::temp_directory_path()
-			/ ("line_server_login_" + std::to_string(::getpid())
-				+ ".sock")).string();
+		const std::string path =
+			line_client_test::socket_path("line_server_login");
 		std::filesystem::remove(path);
 		auto o = login_options(token);
 		o.listen = { { line_transport_kind::local_socket, path, 0 },
@@ -1358,7 +1451,7 @@ TEST_SUITE("line server: limits") {
 		CHECK(has(c.read_line(), "\"status\":\"ok\""));
 		auto w = ws_connect(listening_port(s, "websocket"));
 		std::string l;
-		CHECK(w->send_line("{\"cmd\":\"open\"}"));
+		CHECK(w->send_line("{\"cmd\":\"open\"}").has_value());
 		REQUIRE(w->read_line(l) == read_status::ok);
 		const auto start = std::chrono::steady_clock::now();
 		CHECK(w->read_line(l) == read_status::closed);
@@ -1569,7 +1662,7 @@ TEST_SUITE("line server: raw lines") {
 		server_thread s(raw_options(ws_options(), json_lines));
 		auto t = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t->send_line("getmempool"));
+		CHECK(t->send_line("getmempool").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(l == "got:getmempool");
 	}
@@ -1584,6 +1677,31 @@ TEST_SUITE("line server: raw lines") {
 		std::ostringstream os;
 		r.report().print(os, term::colors(false));
 		CHECK(has(os.str(), "raw_lines and authenticate"));
+	}
+	TEST_CASE("raw_line_ends over tcp: the handler sees the line end") {
+		server_thread keep(line_end_options(tcp_options(), true));
+		const connect_target target{ .kind = line_transport_kind::tcp,
+			.host = "127.0.0.1", .port = keep.tcp_port() };
+		CHECK(answer_with(target, line_end::crlf) == "got:hi\\r\\n");
+		CHECK(answer_with(target, line_end::lf) == "got:hi\\n");
+		keep.stop();
+		server_thread drop(line_end_options(tcp_options(), false));
+		const connect_target plain{ .kind = line_transport_kind::tcp,
+			.host = "127.0.0.1", .port = drop.tcp_port() };
+		CHECK(answer_with(plain, line_end::crlf) == "got:hi");
+		CHECK(answer_with(plain, line_end::lf) == "got:hi");
+	}
+	TEST_CASE("raw_line_ends without raw_lines: the start fails") {
+		auto o = tcp_options();
+		o.raw_line_ends = true;
+		o.make_handler = [](const line_session&) {
+			return std::make_unique<line_end_handler>();
+		};
+		auto r = line_server_run(o);
+		REQUIRE_FALSE(r.has_value());
+		std::ostringstream os;
+		r.report().print(os, term::colors(false));
+		CHECK(has(os.str(), "raw_line_ends needs raw_lines"));
 	}
 	TEST_CASE("raw_lines logs each line as text") {
 		std::atomic<int> json_lines{ 0 };
@@ -1701,7 +1819,7 @@ TEST_SUITE("line server: reply line end") {
 		server_thread s(o);
 		auto t = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t->send_line("{\"id\":1}"));
+		CHECK(t->send_line("{\"id\":1}").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(l == "{\"id\":1,\"status\":\"ok\"}\n");
 	}
@@ -1765,7 +1883,7 @@ TEST_SUITE("line server: policies") {
 		server_thread s(o);
 		auto t1 = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t1->send_line("a"));
+		CHECK(t1->send_line("a").has_value());
 		REQUIRE(t1->read_line(l) == read_status::ok);
 		CHECK(l == "got:a");
 		auto t2 = ws_connect(s.tcp_port());
@@ -1781,14 +1899,14 @@ TEST_SUITE("line server: policies") {
 		server_thread s(o);
 		auto t1 = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t1->send_line("a"));
+		CHECK(t1->send_line("a").has_value());
 		REQUIRE(t1->read_line(l) == read_status::ok);
 		CHECK(l == "got:a");
 		tcp_client c(loopback(s.tcp_port()));
 		c.send_raw(upgrade_request("/ws", ""));
 		CHECK(c.read_line() == "HTTP/1.1 503 Service Unavailable");
 		CHECK(has(read_to_close(c), o.busy_message));
-		CHECK(t1->send_line("b"));
+		CHECK(t1->send_line("b").has_value());
 		REQUIRE(t1->read_line(l) == read_status::ok);
 		CHECK(l == "got:b");
 	}
@@ -1808,7 +1926,7 @@ TEST_SUITE("line server: policies") {
 			const uint16_t ws_port = listening_port(s, "websocket");
 			auto w1 = ws_connect(ws_port);
 			std::string l;
-			CHECK(w1->send_line("a"));
+			CHECK(w1->send_line("a").has_value());
 			REQUIRE(w1->read_line(l) == read_status::ok);
 			CHECK(l == "got:a");
 			if (policy == full_policy::close_silent) {
@@ -1905,7 +2023,7 @@ TEST_SUITE("line server: peer address") {
 		server_thread s(peer_options(ws_options()));
 		auto t = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t->send_line("who"));
+		CHECK(t->send_line("who").has_value());
 		REQUIRE(t->read_line(l) == read_status::ok);
 		CHECK(has(l, "127.0.0.1 "));
 	}
@@ -1919,7 +2037,209 @@ static void send_and_end(tcp_client& c, const std::string& bytes) {
 	REQUIRE_FALSE(ec);
 }
 
+struct held_reply_state {
+	std::atomic<reply_sink*> sink{ nullptr };
+	std::atomic<int> acquired{ 0 }, closed{ 0 }, skipped{ 0 };
+	std::promise<void> first, second;
+};
+
+struct held_reply_handler : session_handler {
+	held_reply_handler(std::shared_ptr<held_reply_state> s, int m)
+		: state(std::move(s)), mode(m) {}
+	std::shared_ptr<held_reply_state> state;
+	int mode;
+	std::thread worker;
+	void on_text(std::string_view, reply_sink& out) override {
+		state->sink = &out;
+		if (mode == 4) out.close();
+		out.hold();
+		if (mode == 0 || mode == 4) out.hold();
+		state->acquired = 1;
+		if (mode == 1) return;
+		try {
+			if (mode == 3) throw std::runtime_error("thread start failed");
+			worker = std::thread([s = state, mode = mode] {
+				auto post_reply = [s](bool failed, std::string text) {
+					line_server_post([s, failed, text = std::move(text)] {
+						auto* sink = s->sink.load();
+						if (!sink) { ++s->skipped; return; }
+						try {
+							if (!failed) sink->write(text);
+						} catch (...) { sink->release(); throw; }
+						sink->release();
+					});
+				};
+				if (s->first.get_future().wait_for(std::chrono::seconds(5))
+						!= std::future_status::ready) return;
+				try {
+					if (mode == 2) throw std::runtime_error("computation failed");
+					post_reply(false, "first");
+				} catch (...) { post_reply(true, {}); return; }
+				if (s->second.get_future().wait_for(std::chrono::seconds(5))
+						== std::future_status::ready) post_reply(false, "second");
+			});
+		} catch (...) { out.release(); }
+	}
+	void on_close() override { state->sink = nullptr; ++state->closed; }
+	~held_reply_handler() override { if (worker.joinable()) worker.join(); }
+};
+
+static line_server_options held_options(std::shared_ptr<held_reply_state> state,
+		int mode = 0) {
+	auto o = tcp_options();
+	o.raw_lines = true;
+	o.eof_ends_line = true;
+	o.idle_timeout_seconds = 0;
+	o.make_handler = [state, mode](const line_session&) {
+		return std::make_unique<held_reply_handler>(state, mode);
+	};
+	return o;
+}
+
+struct held_close_state {
+	std::atomic<reply_sink*> sink{ nullptr };
+	std::atomic<int> requests{ 0 }, acquired{ 0 }, closed{ 0 }, resumed{ 0 };
+};
+
+struct held_close_handler : session_handler {
+	held_close_handler(std::shared_ptr<held_close_state> s, bool timeout)
+		: state(std::move(s)), eof_timeout(timeout) {}
+	std::shared_ptr<held_close_state> state;
+	bool eof_timeout;
+	void on_text(std::string_view, reply_sink& out) override {
+		++state->requests;
+		state->sink = &out;
+		out.hold();
+		if (eof_timeout) out.write(std::string(16 * 1024 * 1024, 'x'));
+		else {
+			out.pause_read(true);
+			out.write(std::string(256 * 1024, 'x'));
+			out.close();
+		}
+		state->acquired = 1;
+	}
+	void on_close() override { state->sink = nullptr; ++state->closed; }
+};
+
 TEST_SUITE("line server: the end of the input") {
+	TEST_CASE("reply holds: the write timeout closes a held EOF session") {
+		auto state = std::make_shared<held_close_state>();
+		auto o = tcp_options();
+		o.raw_lines = true;
+		o.eof_ends_line = true;
+		o.idle_timeout_seconds = 0;
+		o.write_timeout_seconds = 1;
+		o.make_handler = [state](const line_session&) {
+			return std::make_unique<held_close_handler>(state, true);
+		};
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.sock.set_option(ba::socket_base::receive_buffer_size(4096));
+		// Only EOF delivers this tail, so its held reply precedes the
+		// graceful close.
+		send_and_end(c, "a");
+		CHECK(wait_for(state->acquired, 1));
+		CHECK(wait_for(state->closed, 1));
+		CHECK(state->requests.load() == 1);
+		CHECK(state->sink.load() == nullptr);
+	}
+	TEST_CASE("reply holds: a resume after a close request reads no more input") {
+		for (bool extra_line : {false, true}) {
+			auto state = std::make_shared<held_close_state>();
+			auto o = tcp_options();
+			o.raw_lines = true;
+			o.idle_timeout_seconds = 0;
+			o.max_output_bytes = 1;
+			o.make_handler = [state](const line_session&) {
+				return std::make_unique<held_close_handler>(state, false);
+			};
+			server_thread s(o);
+			tcp_client c(loopback(s.tcp_port()));
+			c.send("first");
+			CHECK(wait_for(state->acquired, 1));
+			send_and_end(c, extra_line ? "second\n" : "");
+			CHECK(line_server_post([state] {
+				if (auto* sink = state->sink.load()) sink->pause_read(false);
+				state->resumed = 1;
+			}));
+			CHECK(wait_for(state->resumed, 1));
+			CHECK(c.read_line() == std::string(256 * 1024, 'x'));
+			// EOF alone makes an unwanted read force close despite the hold.
+			CHECK_FALSE(c.at_eof(100));
+			CHECK(state->requests.load() == 1);
+			CHECK(state->closed.load() == 0);
+			CHECK(line_server_post([state] {
+				if (auto* sink = state->sink.load()) sink->release();
+			}));
+			CHECK(read_to_close(c).empty());
+			CHECK(c.eof_seen);
+			CHECK(wait_for(state->closed, 1));
+			CHECK(state->requests.load() == 1);
+		}
+	}
+
+	TEST_CASE("reply holds: a worker answers after EOF with two releases") {
+		for (int mode : {0, 4}) {
+			auto state = std::make_shared<held_reply_state>();
+			server_thread s(held_options(state, mode));
+			tcp_client c(loopback(s.tcp_port()));
+			send_and_end(c, "a\n");
+			CHECK(wait_for(state->acquired, 1));
+			CHECK_FALSE(c.at_eof(100));
+			CHECK(c.in_buf.empty());
+			state->first.set_value();
+			CHECK(c.read_line() == "first");
+			CHECK_FALSE(c.at_eof(100));
+			state->second.set_value();
+			CHECK(read_to_close(c) == "second\n");
+			CHECK(c.eof_seen);
+			CHECK(wait_for(state->closed, 1));
+		}
+	}
+	TEST_CASE("reply holds: server stop forces an unreleased hold closed") {
+		auto state = std::make_shared<held_reply_state>();
+		server_thread s(held_options(state, 1));
+		tcp_client c(loopback(s.tcp_port()));
+		send_and_end(c, "a\n");
+		CHECK(wait_for(state->acquired, 1));
+		CHECK_FALSE(c.at_eof(100));
+		s.stop();
+		CHECK(state->closed.load() == 1);
+		CHECK(c.at_eof());
+		CHECK_FALSE(line_server_post([state] {
+			if (auto* sink = state->sink.load()) sink->release();
+		}));
+	}
+	TEST_CASE("reply holds: failed computation and thread start release") {
+		for (int mode : {2, 3}) {
+			auto state = std::make_shared<held_reply_state>();
+			server_thread s(held_options(state, mode));
+			tcp_client c(loopback(s.tcp_port()));
+			send_and_end(c, "a\n");
+			CHECK(wait_for(state->acquired, 1));
+			state->first.set_value();
+			CHECK(read_to_close(c).empty());
+			CHECK(c.eof_seen);
+			CHECK(wait_for(state->closed, 1));
+		}
+	}
+	TEST_CASE("reply holds: idle timeout forces close and a late release skips") {
+		auto state = std::make_shared<held_reply_state>();
+		auto o = held_options(state, 1);
+		o.idle_timeout_seconds = 1;
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		send_and_end(c, "a\n");
+		CHECK(wait_for(state->acquired, 1));
+		CHECK(c.at_eof(5000));
+		CHECK(wait_for(state->closed, 1));
+		CHECK(line_server_post([state] {
+			if (auto* sink = state->sink.load()) sink->release();
+			else ++state->skipped;
+		}));
+		CHECK(wait_for(state->skipped, 1));
+	}
+
 	TEST_CASE("the default drops the rest with no newline") {
 		CHECK_FALSE(line_server_options{}.eof_ends_line);
 		std::atomic<int> json_lines{ 0 };
@@ -1927,6 +2247,7 @@ TEST_SUITE("line server: the end of the input") {
 		tcp_client c(loopback(s.tcp_port()));
 		send_and_end(c, "a\nrest");
 		CHECK(read_to_close(c) == "got:a\n");
+		CHECK(c.eof_seen);
 	}
 	TEST_CASE("eof_ends_line: the rest is one more line, then the close") {
 		std::atomic<int> json_lines{ 0 };
@@ -1936,6 +2257,7 @@ TEST_SUITE("line server: the end of the input") {
 		tcp_client c(loopback(s.tcp_port()));
 		send_and_end(c, "a\nrest");
 		CHECK(read_to_close(c) == "got:a\ngot:rest\n");
+		CHECK(c.eof_seen);
 	}
 	TEST_CASE("eof_ends_line: the answers of the last full line still go out") {
 		std::atomic<int> json_lines{ 0 };
@@ -1945,6 +2267,7 @@ TEST_SUITE("line server: the end of the input") {
 		tcp_client c(loopback(s.tcp_port()));
 		send_and_end(c, "a\n");
 		CHECK(read_to_close(c) == "got:a\n");
+		CHECK(c.eof_seen);
 	}
 	TEST_CASE("eof_ends_line in the JSON mode: the rest is parsed") {
 		auto o = tcp_options();
@@ -2040,9 +2363,8 @@ TEST_SUITE("line server: loopback peer") {
 #endif
 	TEST_CASE("a local socket peer is no loopback address") {
 #ifndef _WIN32
-		const std::string path = (std::filesystem::temp_directory_path()
-			/ ("line_server_lo_" + std::to_string(::getpid()) + ".sock"))
-			.string();
+		const std::string path =
+			line_client_test::socket_path("line_server_lo");
 		line_server_options o;
 		o.listen = { { line_transport_kind::local_socket, path, 0 } };
 		o.json = true;
@@ -2238,9 +2560,8 @@ TEST_SUITE("line server: line_server_log") {
 #ifndef _WIN32
 TEST_SUITE("line server: require_same_user") {
 	TEST_CASE("require_same_user false: a peer of the same user passes") {
-		const std::string path = (std::filesystem::temp_directory_path()
-			/ ("line_server_any_user_" + std::to_string(::getpid())
-				+ ".sock")).string();
+		const std::string path =
+			line_client_test::socket_path("line_server_any_user");
 		std::filesystem::remove(path);
 		line_server_options o;
 		o.listen = { { line_transport_kind::local_socket, path, 0 } };
@@ -2447,17 +2768,16 @@ TEST_SUITE("line server: the close after a last message") {
 		loop_opener opener{ held };
 		auto t1 = ws_connect(s.tcp_port());
 		std::string l;
-		CHECK(t1->send_line("{\"cmd\":\"open\"}"));
+		CHECK(t1->send_line("{\"cmd\":\"open\"}").has_value());
 		REQUIRE(t1->read_line(l) == read_status::ok);
-		CHECK(t1->send_line("{\"hold\":1}"));
+		CHECK(t1->send_line("{\"hold\":1}").has_value());
 		REQUIRE(wait_for(held->entered, 1));
 		check_end_after_refusal(s.tcp_port(), *held,
 			upgrade_request("/ws", ""), "HTTP/1.1 503 Service Unavailable");
 	}
 	TEST_CASE("a local socket: the busy message comes with an end, not a reset") {
-		const std::string path = (std::filesystem::temp_directory_path()
-			/ ("line_server_linger_" + std::to_string(::getpid())
-				+ ".sock")).string();
+		const std::string path =
+			line_client_test::socket_path("line_server_linger");
 		std::filesystem::remove(path);
 		auto held = std::make_shared<held_loop>();
 		line_server_options o;
@@ -2721,7 +3041,7 @@ TEST_SUITE("line server: refusals") {
 		refused.send_raw(upgrade_request("/wrong", ""));
 		REQUIRE(refused.read_line() == "HTTP/1.1 404 Not Found");
 		auto next = ws_connect(port);
-		CHECK(next->send_line("{\"cmd\":\"open\"}"));
+		CHECK(next->send_line("{\"cmd\":\"open\"}").has_value());
 		std::string line;
 		REQUIRE(next->read_line(line) == read_status::ok);
 		CHECK(has(line, "\"status\":\"ok\""));
@@ -2863,7 +3183,7 @@ TEST_SUITE("line server: refusals") {
 		REQUIRE(refused.read_line() == "HTTP/1.1 101 Switching Protocols");
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		auto next = ws_connect(port);
-		CHECK(next->send_line("{\"cmd\":\"open\"}"));
+		CHECK(next->send_line("{\"cmd\":\"open\"}").has_value());
 		std::string line;
 		REQUIRE(next->read_line(line) == read_status::ok);
 		CHECK(has(line, "\"status\":\"ok\""));
@@ -2874,5 +3194,57 @@ TEST_SUITE("line server: refusals") {
 		const std::string frame_start = std::string{ '\x81', '\x7f',
 			0, 0, 0, 0, '\x02', 0, 0, 0 } + "xxxx";
 		CHECK(has(answer, frame_start));
+	}
+}
+
+// Holds the request while a gc runs on another thread. The reply is the
+// request text when the store kept every node, else {"freed":true}.
+struct gc_during_line_handler : session_handler {
+	void on_open(tref first_line, reply_sink& out) override {
+		out.write(jt::set_member(first_line, "status",
+			jt::build_string("ok")));
+	}
+	void on_line(tref request, reply_sink& out) override {
+		const size_t before = jt::m_size();
+		std::latch gc_done(1);
+		std::thread gc_thread([&gc_done] {
+			jt::gc();
+			gc_done.count_down();
+		});
+		gc_done.wait();
+		gc_thread.join();
+		if (jt::m_size() != before) {
+			out.write(std::string("{\"freed\":true}"));
+			return;
+		}
+		out.write(jt::get(request).to_str());
+	}
+};
+
+TEST_SUITE("line server: gc pause") {
+	TEST_CASE("a gc on another thread keeps the request of a running handler") {
+		auto o = tcp_options();
+		o.make_handler = [](const line_session&) {
+			return std::make_unique<gc_during_line_handler>();
+		};
+		server_thread s(o);
+		tcp_client c(loopback(s.tcp_port()));
+		c.send("{\"cmd\":\"open\"}");
+		CHECK(c.read_line() == "{\"cmd\":\"open\",\"status\":\"ok\"}");
+		c.send("{\"id\":2,\"cmd\":\"held\",\"list\":[1,2,3]}");
+		CHECK(c.read_line() == "{\"id\":2,\"cmd\":\"held\",\"list\":[1,2,3]}");
+	}
+	TEST_CASE("a posted closure runs inside a gc pause") {
+		server_thread s(tcp_options());
+		s.tcp_port();
+		std::atomic<int> depth{ -1 };
+		REQUIRE(line_server_post([&depth] {
+			depth = bintree<format::json::node>::gc_pause_depth.load();
+		}));
+		const auto deadline = std::chrono::steady_clock::now()
+			+ std::chrono::seconds(10);
+		while (depth.load() < 0 && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		CHECK(depth.load() > 0);
 	}
 }

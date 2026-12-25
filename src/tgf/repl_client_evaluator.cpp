@@ -32,6 +32,24 @@ static void read_failed(diagnostics::report& rep, read_status got,
 	else rep.error(diagnostics::code::io_error, closed);
 }
 
+// Sends @p line or merges the cause into @p rep. Only an io_error loses the
+// link: a refused line leaves it open.
+static bool send_or_report(diagnostics::report& rep, line_transport* link,
+	std::string_view line, bool& gone)
+{
+	if (!link) {
+		rep.error(diagnostics::code::io_error,
+			parser_strings::messages::connection_gone);
+		gone = true;
+		return false;
+	}
+	auto sent = link->send_line(line);
+	if (sent.has_value()) return true;
+	gone = sent.report().first_error_code() == diagnostics::code::io_error;
+	rep.append(std::move(sent).report());
+	return false;
+}
+
 // The long name of the command nonterminal @p nt as a JSON string.
 static tref command_value(size_t nt) {
 	return jt::build_string(tgf_repl_evaluator_base::name_of(nt));
@@ -192,12 +210,8 @@ cmd_status repl_client_evaluator::request(tref req, bool& gone) {
 		else print_report(read_rep);
 		return cmd_status::error;
 	}
-	if (!link || !link->send_line(jt::get(req).to_str())) {
-		report.error(diagnostics::code::io_error,
-			parser_strings::messages::connection_gone);
-		gone = true;
+	if (!send_or_report(report, link.get(), jt::get(req).to_str(), gone))
 		return cmd_status::error;
-	}
 	std::string line;
 	if (const read_status got = link->read_line(line);
 			got != read_status::ok) {
@@ -246,7 +260,16 @@ int repl_client_evaluator::run_json(std::istream& in) {
 		if (!is_json) {
 			// The session answers a line that is no JSON with its
 			// own error, so pass it on unchanged.
-			if (!link || !link->send_line(line)) return 1;
+			diagnostics::report refused;
+			if (!send_or_report(refused, link.get(), line, gone)) {
+				if (gone) {
+					report.append(std::move(refused));
+					return 1;
+				}
+				format::json::write_line(
+					error_response(jt::_null(), refused), out);
+				continue;
+			}
 			std::string answer;
 			if (link->read_line(answer) != read_status::ok) return 1;
 			out << answer << "\n" << std::flush;

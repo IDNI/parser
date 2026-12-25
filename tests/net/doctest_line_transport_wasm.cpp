@@ -5,6 +5,7 @@
 #include "quiet_doctest.h"
 #include "net/line_transport.h"
 #include "parser_strings.h"
+#include "line_send_check.h"
 #include "utility/term_colors.h"
 
 #include <emscripten.h>
@@ -262,19 +263,31 @@ TEST_SUITE("browser transport: controlled WebSocket") {
 			CHECK(test_clean());
 		}
 	}
-	TEST_CASE("text views preserve byte counts NUL UTF-8 and message boundaries") {
+	TEST_CASE("a line end or a NUL is refused and sends no message") {
 		reset();
 		auto t = connected();
 		const std::array<char, 4> bytes{ 'a', '\0', 'b', 'x' };
+		check_line_refused(t->send_line(std::string_view(bytes.data(), 3)), 1);
+		check_line_refused(t->send_line("a\nb"), 1);
+		check_line_refused(t->send_line("a\r\r"), 1);
+		CHECK(EM_ASM_INT({ return Module['line_ws_test'].sent === null; }));
+		CHECK(t->send_line("open").has_value());
+		CHECK(test_sent("open", 4));
+		read_ok(*t, "open");
+	}
+	TEST_CASE("text views preserve byte counts UTF-8 and message boundaries") {
+		reset();
+		auto t = connected();
+		const std::array<char, 4> bytes{ 'a', 'b', 'c', 'x' };
 		const std::string_view span(bytes.data(), 3);
-		CHECK(t->send_line(span));
+		CHECK(t->send_line(span).has_value());
 		CHECK(test_sent(span.data(), span.size()));
 		read_ok(*t, span);
-		for (const auto text : { "", "a\nb", "a\r\r", "\xc3\xa9\xf0\x9f\x98\x80", "\xef\xbb\xbftext" }) {
+		for (const auto text : { "", "\xc3\xa9\xf0\x9f\x98\x80", "\xef\xbb\xbftext" }) {
 			const std::string_view view(text);
-			CHECK(t->send_line(view));
+			CHECK(t->send_line(view).has_value());
 			CHECK(test_sent(view.data(), view.size()));
-			read_ok(*t, view == "a\r\r" ? std::string_view("a\r") : view);
+			read_ok(*t, view);
 		}
 		CHECK(test_no_timers());
 	}
@@ -282,7 +295,7 @@ TEST_SUITE("browser transport: controlled WebSocket") {
 		for (const auto invalid : { "\xff", "\xc3", "\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80" }) {
 			reset();
 			auto t = connected();
-			CHECK_FALSE(t->send_line(invalid));
+			check_connection_lost(t->send_line(invalid));
 			CHECK(EM_ASM_INT({ return Module['line_ws_test'].sent === null; }));
 			CHECK(test_value(1) == 1);
 			read_failed(*t, read_status::closed);
@@ -304,7 +317,7 @@ TEST_SUITE("browser transport: controlled WebSocket") {
 		auto t = connected();
 		test_receive_blob();
 		read_failed(*t, read_status::closed);
-		CHECK_FALSE(t->send_line("x"));
+		check_connection_lost(t->send_line("x"));
 	}
 	TEST_CASE("queued replies survive an immediate peer close") {
 		reset(5);
@@ -324,7 +337,7 @@ TEST_SUITE("browser transport: controlled WebSocket") {
 		receive("\xc3\xa9\xc3\xa9");
 		read_failed(*t, read_status::too_long);
 		read_failed(*t, read_status::closed);
-		CHECK_FALSE(t->send_line("x"));
+		check_connection_lost(t->send_line("x"));
 	}
 	TEST_CASE("binary message limits accept exact size and reject oversize") {
 		reset();
@@ -439,7 +452,7 @@ TEST_SUITE("browser transport: controlled WebSocket") {
 	TEST_CASE("a send backlog drains while timers run") {
 		reset(7);
 		auto t = connected();
-		CHECK(t->send_line("x"));
+		CHECK(t->send_line("x").has_value());
 		CHECK(test_value(4) == 1);
 		CHECK(test_no_timers());
 	}
@@ -450,7 +463,7 @@ TEST_SUITE("browser transport: controlled WebSocket") {
 			receive("queued");
 			test_capture();
 			t->set_limits({ .timeout_seconds = 1 });
-			CHECK_FALSE(t->send_line("x"));
+			check_connection_lost(t->send_line("x"));
 			read_failed(*t, read_status::closed);
 			CHECK(test_no_timers());
 		}
@@ -466,7 +479,7 @@ TEST_SUITE("browser transport: controlled WebSocket") {
 		CHECK(test_value(2) == 1000);
 		CHECK(test_clean());
 		read_failed(*t, read_status::closed);
-		CHECK_FALSE(t->send_line("x"));
+		check_connection_lost(t->send_line("x"));
 		test_late();
 		CHECK(test_clean());
 	}

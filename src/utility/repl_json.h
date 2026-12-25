@@ -72,9 +72,11 @@ tref json_hello_response(tref id, tref hello, tref state);
 bool json_read_line(std::istream& in, std::string& line,
 	size_t max_line, bool& too_long);
 
-/// Parse one wire line with the start symbol wire_line. A line of only
-/// whitespace gives nullptr, a line with a value gives its tree.
-diagnostics::result<tref> json_parse_line(std::string_view line);
+/// Parse one wire line with the start symbol wire_line and the limits and
+/// read rules of @p o. A line of only whitespace gives nullptr, a line with
+/// a value gives its tree.
+diagnostics::result<tref> json_parse_line(std::string_view line,
+	const format::json::read_options& o = {});
 
 } // namespace idni
 
