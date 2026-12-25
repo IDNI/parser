@@ -5,7 +5,8 @@
 #   [-DUNORDERED_DENSE_SOURCE=<dir>] [-DEMSCRIPTEN_DIR=<dir>] -P <this file>
 
 # native: the SDK has no net library. Its consumer includes
-# net/line_transport.h.
+# net/line_transport.h, net/line_address.h and net/request_budget.h, links
+# only the core library and runs is_loopback_host and a request budget.
 
 # line_server_asio.h includes Boost, so the SDK does not install it.
 
@@ -149,6 +150,9 @@ set(_include "${_sdk}/include/tauparser/net")
 if(NOT EXISTS "${_include}/line_transport.h")
 	message(FATAL_ERROR "sdk-consumer: net/line_transport.h is not installed")
 endif()
+if(NOT EXISTS "${_include}/request_budget.h")
+	message(FATAL_ERROR "sdk-consumer: net/request_budget.h is not installed")
+endif()
 if(EXISTS "${_include}/line_server_asio.h")
 	message(FATAL_ERROR "sdk-consumer: net/line_server_asio.h is installed")
 endif()
@@ -165,13 +169,24 @@ if(TARGET idni::tauparser_net)
 endif()
 add_executable(consumer src/main.cpp)
 target_link_libraries(consumer PRIVATE idni::tauparser_static)
+# the loopback check needs only the core library, so the program runs here
+add_custom_command(TARGET consumer POST_BUILD COMMAND consumer VERBATIM)
 ]=])
 	file(WRITE "${_consumer}/src/main.cpp" [=[
 #include "net/line_transport.h"
+#include "net/line_address.h"
+#include "net/request_budget.h"
 
 int main() {
 	idni::line_limits limits;
-	return limits.max_line == 0;
+	if (limits.max_line == 0) return 1;
+	if (!idni::is_loopback_host("127.0.0.1")) return 2;
+	if (!idni::is_loopback_host("::ffff:127.0.0.1")) return 3;
+	if (idni::is_loopback_host("::1%lo")) return 4;
+	auto budget = idni::make_request_budget(10, 5);
+	if (!budget.has_value() || !budget->try_spend()) return 5;
+	if (idni::make_request_budget(0, 5).has_value()) return 6;
+	return 0;
 }
 ]=])
 else()

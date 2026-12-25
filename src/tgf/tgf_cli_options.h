@@ -107,9 +107,12 @@ inline const option_set& tgf_option_set() {
 				"TCP port of the server, 0 lets serve pick a free port",
 				{ { "serve", 'p' }, { "connect", 'p' } } },
 			{ "host", "serve", std::string(tgf_default_host),
-				"host of the server, which binds 127.0.0.1 only: use "
-				"port forwarding or tailscale serve to reach it from "
-				"another machine", { { "connect", 'H' } } },
+				"host of the server: loopback by default; connect with "
+				"--host and --port accepts a loopback host only, and a "
+				"remote server needs a tgfs:// or wss:// address argument. "
+				"serve binds 127.0.0.1 only: use port forwarding or "
+				"tailscale serve to reach it from another machine",
+				{ { "connect", 'H' } } },
 			{ "max-sessions", "serve", std::size_t{ 16 },
 				"refuse a new session at this count", { { "serve" } } },
 			{ "idle-timeout", "serve", std::size_t{ 30 },

@@ -43,6 +43,13 @@ diagnostics::result<int> tgf_connect_run(const tgf_connect_options& opt) {
 		if (!res.merge_ok(bind_tree_options(repo))) return res;
 		repo.set<bool>("tree-lock", true);
 	}
+	// A plain session to a remote host sends each command with no encryption.
+	if (auto tls = require_tls_for_remote(opt.client.target,
+			parser_strings::messages::net_remote_serve_needs_tls);
+			!tls.has_value()) {
+		res.report().append(std::move(tls).report());
+		return res;
+	}
 	if (!re.open_session(opt.client)) {
 		res.report().append(re.take_report());
 		return res;
