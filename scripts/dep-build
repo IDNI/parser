@@ -212,19 +212,23 @@ dep_target_needs_toolchain() {
 # ── portable identity helpers ────────────────────────────────────────────
 
 dep_sha256() {
+	local digest
 	if command -v sha256sum > /dev/null 2>&1; then
-		sha256sum "$1" | awk '{print $1}'
+		read -r digest _ < <(sha256sum "$1") || return 1
 	else
-		shasum -a 256 "$1" | awk '{print $1}'
+		read -r digest _ < <(shasum -a 256 "$1") || return 1
 	fi
+	printf '%s\n' "$digest"
 }
 
 dep_sha256_stdin() {
+	local digest
 	if command -v sha256sum > /dev/null 2>&1; then
-		sha256sum | awk '{print $1}'
+		read -r digest _ < <(sha256sum) || return 1
 	else
-		shasum -a 256 | awk '{print $1}'
+		read -r digest _ < <(shasum -a 256) || return 1
 	fi
+	printf '%s\n' "$digest"
 }
 
 # Compiler identity, portable across GNU, Clang, AppleClang and MSVC. cl.exe

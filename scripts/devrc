@@ -197,7 +197,8 @@ git_submodules_init() {
 	status_output="$(git submodule status)"
 	while IFS= read -r line <&3; do
 		[[ -z $line ]] && continue
-		submod="$(awk '{print $2}' <<<"$line")"
+		submod="${line#* }"
+		submod="${submod%% *}"
 		case $line in
 		-*)
 			echo "Initializing submodule ${submod}"
@@ -205,7 +206,7 @@ git_submodules_init() {
 			;;
 		+*)
 			[[ -n ${TAU_SKIP_SUBMODULE_CHECK:-} ]] && continue
-			current="$(awk '{print $1}' <<<"$line")"
+			current="${line%% *}"
 			pinned="$(git rev-parse --short=8 "HEAD:./${submod}" 2>/dev/null)"
 			echo ""
 			echo "Warning: submodule ${submod} is not at the commit pinned by HEAD"
@@ -739,9 +740,9 @@ dep_prebuilt() {
 	echo "Verifying checksum"
 	local actual
 	if [[ "$sha_tool" == sha256sum ]]; then
-		actual="$(sha256sum "$archive" | awk '{print $1}')"
+		read -r actual _ < <(sha256sum "$archive") || return 1
 	else
-		actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+		read -r actual _ < <(shasum -a 256 "$archive") || return 1
 	fi
 	if [[ "$actual" != "$sha256" ]]; then
 		echo "Checksum mismatch for ${url}"
@@ -814,7 +815,16 @@ _tau_dep_ensure_cleanup() {
 		set -- ${1+"$@"} "$_tau_dep_ensure_staging"
 	fi
 	if [ -n "${_tau_dep_ensure_claim:-}" ]; then
-		set -- ${1+"$@"} "${_tau_dep_ensure_claim}/owner"
+		if [ -n "${_tau_dep_ensure_owner_tmp:-}" ]; then
+			set -- ${1+"$@"} "$_tau_dep_ensure_owner_tmp"
+		fi
+		# After a take, the path can hold the claim of another run. Its owner
+		# file or temporary file makes the rmdir fail.
+		if [ -n "${_tau_dep_ensure_own_text:-}" ] \
+				&& [ "$(cat "${_tau_dep_ensure_claim}/owner" 2>/dev/null)" \
+					= "$_tau_dep_ensure_own_text" ]; then
+			set -- ${1+"$@"} "${_tau_dep_ensure_claim}/owner"
+		fi
 	fi
 	if [ -n "${_tau_dep_ensure_block_file:-}" ]; then
 		set -- ${1+"$@"} "$_tau_dep_ensure_block_file"
@@ -827,6 +837,8 @@ _tau_dep_ensure_cleanup() {
 	fi
 	_tau_dep_ensure_staging=""
 	_tau_dep_ensure_claim=""
+	_tau_dep_ensure_own_text=""
+	_tau_dep_ensure_owner_tmp=""
 	_tau_dep_ensure_block_file=""
 }
 
@@ -850,11 +862,15 @@ _tau_dep_ensure_clock() {
 	fi
 }
 
-# Clean up, print the verified prefix on stdout and the outcome line on
-# stderr, then return from the caller.
+# A nested producer has no CMake consumer to record its package use.
 _tau_dep_ensure_finish() {
 	local _tau_dep_ensure_now _tau_dep_ensure_elapsed
-	_tau_dep_ensure_clock
+	if ! _tau_dep_ensure_clock \
+			|| ! printf '%s\n' "$_tau_dep_ensure_now" \
+				> "${1%/prefix}/.last-used"; then
+		echo "dep_ensure: cannot record package use" >&2
+		exit 1
+	fi
 	_tau_dep_ensure_elapsed=$((_tau_dep_ensure_now - _tau_dep_ensure_start))
 	_tau_dep_ensure_cleanup
 	trap - EXIT INT TERM
@@ -894,6 +910,99 @@ _tau_dep_ensure_split_lookup() {
 	esac
 }
 
+# Sets _tau_dep_ensure_status to hit or miss, and _tau_dep_ensure_prefix_out
+# on a hit. Fails on an integrity error.
+_tau_dep_ensure_lookup() {
+	if ! _tau_dep_ensure_lookup="$(cmake -P "$_tau_dep_ensure_store_cmake" lookup \
+			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id")"; then
+		echo "dep_ensure: integrity failure for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
+		return 1
+	fi
+	_tau_dep_ensure_split_lookup
+}
+
+# GNU stat (Linux, the Git shell of Windows) takes -c, and the BSD stat of
+# macOS takes -f. POSIX has no portable way to read the time of a file.
+_tau_dep_ensure_mtime() {
+	local _tau_dep_ensure_mtime_value
+	_tau_dep_ensure_mtime_value="$(stat -c %Y "$1" 2>/dev/null)" \
+		|| _tau_dep_ensure_mtime_value="$(stat -f %m "$1" 2>/dev/null)" \
+		|| return 1
+	case "$_tau_dep_ensure_mtime_value" in ''|*[!0-9]*) return 1 ;; esac
+	printf '%s\n' "$_tau_dep_ensure_mtime_value"
+}
+
+# Print the age in seconds of the claim $1 with the owner text $2. An owner
+# file of two fields has no start line, and a new claim has no owner file.
+_tau_dep_ensure_claim_age() {
+	local _tau_dep_ensure_age_start
+	_tau_dep_ensure_age_start="$(printf '%s\n' "$2" | sed -n '2p')"
+	case "$_tau_dep_ensure_age_start" in
+		''|*[!0-9]*)
+			if [ -n "$2" ]; then
+				_tau_dep_ensure_age_start="$(_tau_dep_ensure_mtime "$1/owner")" || return 1
+			else
+				_tau_dep_ensure_age_start="$(_tau_dep_ensure_mtime "$1")" || return 1
+			fi
+			;;
+	esac
+	printf '%s\n' "$(( $(date +%s) - _tau_dep_ensure_age_start ))"
+}
+
+# Take away the claim $1 whose owner file held $2 when it is older than $3
+# seconds. Only one rename can win. A claim with a new owner text goes back.
+_tau_dep_ensure_take_stale() {
+	local _tau_dep_ensure_take_dir _tau_dep_ensure_take_seen="" _tau_dep_ensure_take_age
+	local _tau_dep_ensure_take_owner
+	_tau_dep_ensure_take_dir="$(mktemp -d "${1}.stale.XXXXXX")" || return 1
+	if ! mv "$1" "${_tau_dep_ensure_take_dir}/claim" 2>/dev/null; then
+		rmdir "$_tau_dep_ensure_take_dir"
+		return 1
+	fi
+	_tau_dep_ensure_take_owner="${_tau_dep_ensure_take_dir}/claim/owner"
+	if [ -f "$_tau_dep_ensure_take_owner" ]; then
+		_tau_dep_ensure_take_seen="$(cat "$_tau_dep_ensure_take_owner")"
+	fi
+	if [ "$_tau_dep_ensure_take_seen" != "$2" ] \
+			|| ! _tau_dep_ensure_take_age="$(_tau_dep_ensure_claim_age \
+				"${_tau_dep_ensure_take_dir}/claim" "$_tau_dep_ensure_take_seen")" \
+			|| [ "$_tau_dep_ensure_take_age" -le "$3" ]; then
+		# A fresh claim with no owner file does not go back: its maker then
+		# fails its owner write and makes a new claim. The worst cost is one
+		# extra build.
+		if [ -f "$_tau_dep_ensure_take_owner" ] && [ ! -e "$1" ]; then
+			mv "${_tau_dep_ensure_take_dir}/claim" "$1" 2>/dev/null
+			# A claim made at $1 after the test gets ours inside it, and then
+			# its cleanup rmdir fails. Drop ours: one extra build at most.
+			if [ -e "$1/claim" ]; then
+				mv "$1/claim" "${_tau_dep_ensure_take_dir}/claim" 2>/dev/null
+			fi
+		fi
+		rm -rf "$_tau_dep_ensure_take_dir"
+		return 1
+	fi
+	rm -rf "$_tau_dep_ensure_take_dir"
+}
+
+# A run that dies inside a take leaves its take folder. Only the folder time
+# counts, because the claim inside a live take is old too.
+_tau_dep_ensure_drop_take_folders() {
+	local _tau_dep_ensure_drop_dir _tau_dep_ensure_drop_start _tau_dep_ensure_drop_now
+	# One take lasts less than a second.
+	local _tau_dep_ensure_take_folder_age=600
+	_tau_dep_ensure_drop_now="$(date +%s)"
+	for _tau_dep_ensure_drop_dir in "$1".stale.*; do
+		# With no match, the loop gets the pattern itself, which is no folder.
+		[ -d "$_tau_dep_ensure_drop_dir" ] || continue
+		_tau_dep_ensure_drop_start="$(_tau_dep_ensure_mtime "$_tau_dep_ensure_drop_dir")" \
+			|| continue
+		if [ $((_tau_dep_ensure_drop_now - _tau_dep_ensure_drop_start)) \
+				-gt "$_tau_dep_ensure_take_folder_age" ]; then
+			rm -rf "$_tau_dep_ensure_drop_dir"
+		fi
+	done
+}
+
 # Producer side of dep_ensure. Runs in a command-substitution subshell so its
 # signal traps never touch the caller's traps. Prints the store prefix on
 # stdout; everything else goes to stderr.
@@ -911,6 +1020,8 @@ _tau_dep_ensure_run() {
 	local _tau_dep_ensure_wait_start _tau_dep_ensure_next_note
 	local _tau_dep_ensure_host _tau_dep_ensure_owner_file
 	local _tau_dep_ensure_owner_host _tau_dep_ensure_owner_pid
+	local _tau_dep_ensure_owner_text _tau_dep_ensure_owner_error _tau_dep_ensure_ln_text
+	local _tau_dep_ensure_stale _tau_dep_ensure_age _tau_dep_ensure_claim_path
 	local _tau_dep_ensure_tag _tau_dep_ensure_start _tau_dep_ensure_log
 	local _tau_dep_ensure_rc _tau_dep_ensure_groups=""
 	local _tau_dep_ensure_nl=$'\n'
@@ -918,6 +1029,8 @@ _tau_dep_ensure_run() {
 	# Not `local`: bash 3.2 unwinds locals before it runs the EXIT trap of a
 	# command-substitution subshell, so the trap would see these empty.
 	_tau_dep_ensure_claim=""
+	_tau_dep_ensure_own_text=""
+	_tau_dep_ensure_owner_tmp=""
 	_tau_dep_ensure_staging=""
 	_tau_dep_ensure_block_file=""
 	trap 'exit 130' INT TERM
@@ -1038,13 +1151,10 @@ _tau_dep_ensure_run() {
 		_tau_dep_ensure_rc=${PIPESTATUS[0]}
 		_tau_dep_ensure_group_close
 		if [ "$_tau_dep_ensure_rc" -eq 0 ]; then
-			if ! _tau_dep_ensure_lookup="$(cmake -P "$_tau_dep_ensure_store_cmake" lookup \
-					"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id")"; then
-				echo "dep_ensure: integrity failure for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
+			if ! _tau_dep_ensure_lookup; then
 				_tau_dep_ensure_cleanup
 				return 1
 			fi
-			_tau_dep_ensure_split_lookup
 			if [ "$_tau_dep_ensure_status" = "hit" ]; then
 				_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "remote pull"
 				return 0
@@ -1069,50 +1179,94 @@ _tau_dep_ensure_run() {
 	case "$_tau_dep_ensure_timeout" in ''|*[!0-9]*) _tau_dep_ensure_timeout=300 ;; esac
 	case "$_tau_dep_ensure_poll" in ''|*[!0-9]*) _tau_dep_ensure_poll=1 ;; esac
 	[ "$_tau_dep_ensure_poll" -lt 1 ] && _tau_dep_ensure_poll=1
+	# A GitHub job runs 6 hours at most, so no live claim of a CI run is older.
+	_tau_dep_ensure_stale="${TAU_DEP_CLAIM_STALE:-21600}"
+	case "$_tau_dep_ensure_stale" in ''|*[!0-9]*) _tau_dep_ensure_stale=21600 ;; esac
+	_tau_dep_ensure_claim_path="${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.claim"
 	_tau_dep_ensure_clock
 	_tau_dep_ensure_deadline=$((_tau_dep_ensure_now + _tau_dep_ensure_timeout))
 	_tau_dep_ensure_wait_start=""
+	_tau_dep_ensure_drop_take_folders "$_tau_dep_ensure_claim_path"
 	while :; do
-		if mkdir "${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.claim" 2>/dev/null; then
-			_tau_dep_ensure_claim="${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.claim"
-			# bash 3.2 has no BASHPID, and a command substitution there records
-			# a short-lived subshell pid that a waiter reads as dead.
-			if ! {
+		if mkdir "$_tau_dep_ensure_claim_path" 2>/dev/null; then
+			_tau_dep_ensure_claim="$_tau_dep_ensure_claim_path"
+			_tau_dep_ensure_now="$(date +%s)"
+			# A link makes the owner file complete or absent, and it never
+			# replaces the owner file of another run. The own text comes before
+			# the link, so a signal right after the link still finds it.
+			_tau_dep_ensure_owner_tmp="${_tau_dep_ensure_claim}/owner.tmp.${_tau_dep_ensure_host}.${BASHPID:-$$}.${RANDOM}"
+			# bash 3.2 has no BASHPID, and its command substitution gives a pid
+			# that a waiter reads as dead. Line 2 keeps a "<host> <pid>" reader
+			# right. Bash ignores "!" when the redirection of a group fails.
+			if {
 				if [ -n "${BASHPID:-}" ]; then
-					printf '%s %s\n' "$_tau_dep_ensure_host" "$BASHPID"
+					printf '%s %s\n%s\n' "$_tau_dep_ensure_host" "$BASHPID" \
+						"$_tau_dep_ensure_now"
 				else
-					sh -c 'printf "%s %s\n" "$1" "$PPID"' _ \
-						"$_tau_dep_ensure_host"
+					sh -c 'printf "%s %s\n%s\n" "$1" "$PPID" "$2"' _ \
+						"$_tau_dep_ensure_host" "$_tau_dep_ensure_now"
 				fi
-			} > "${_tau_dep_ensure_claim}/owner"; then
-				echo "dep_ensure: cannot write the claim owner file for ${_tau_dep_ensure_claim}" >&2
-				_tau_dep_ensure_cleanup
-				return 1
+			} > "$_tau_dep_ensure_owner_tmp" \
+					&& _tau_dep_ensure_own_text="$(cat "$_tau_dep_ensure_owner_tmp")"; then
+				if _tau_dep_ensure_ln_text="$(ln "$_tau_dep_ensure_owner_tmp" \
+						"${_tau_dep_ensure_claim}/owner" 2>&1)"; then
+					rm -f "$_tau_dep_ensure_owner_tmp"
+					_tau_dep_ensure_owner_tmp=""
+					break
+				fi
+				# A gone temporary file means that a take moved the folder.
+				[ -e "$_tau_dep_ensure_owner_tmp" ] || _tau_dep_ensure_claim=""
+				# A full disk or a quota also makes the link fail.
+				_tau_dep_ensure_owner_error="the claim folder ${_tau_dep_ensure_claim_path} does not support hard links, or the link failed: ${_tau_dep_ensure_ln_text}"
+			else
+				_tau_dep_ensure_owner_error="cannot write the claim owner file for ${_tau_dep_ensure_claim_path}"
 			fi
-			break
-		fi
-		# A claim from another host, or one with no owner file yet, is live.
-		_tau_dep_ensure_owner_file="${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.claim/owner"
-		_tau_dep_ensure_owner_host=""
-		_tau_dep_ensure_owner_pid=""
-		if [ -f "$_tau_dep_ensure_owner_file" ]; then
-			read -r _tau_dep_ensure_owner_host _tau_dep_ensure_owner_pid \
-				< "$_tau_dep_ensure_owner_file"
-			if [ "$_tau_dep_ensure_owner_host" = "$_tau_dep_ensure_host" ] \
-					&& [ -n "$_tau_dep_ensure_owner_pid" ] \
-					&& ! kill -0 "$_tau_dep_ensure_owner_pid" 2>/dev/null; then
-				rm -f "$_tau_dep_ensure_owner_file"
-				rmdir "${_tau_dep_ensure_claim_dir}/${_tau_dep_ensure_id}.claim" 2>/dev/null
+			_tau_dep_ensure_own_text=""
+			rm -f "$_tau_dep_ensure_owner_tmp"
+			_tau_dep_ensure_owner_tmp=""
+			# A folder with an owner file is the claim of a run that came after
+			# the take, so the cleanup must not remove it.
+			if [ -z "$_tau_dep_ensure_claim" ] || [ ! -d "$_tau_dep_ensure_claim" ] \
+					|| [ -e "${_tau_dep_ensure_claim}/owner" ]; then
+				_tau_dep_ensure_claim=""
+				dep_note "${_tau_dep_ensure_tag}: another run took the new claim ${_tau_dep_ensure_claim_path} before its owner write, waiting again"
 				continue
 			fi
-		fi
-		if ! _tau_dep_ensure_lookup="$(cmake -P "$_tau_dep_ensure_store_cmake" lookup \
-				"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id")"; then
-			echo "dep_ensure: integrity failure for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
+			echo "dep_ensure: ${_tau_dep_ensure_owner_error}" >&2
 			_tau_dep_ensure_cleanup
 			return 1
 		fi
-		_tau_dep_ensure_split_lookup
+		# A claim of this host lives as long as its process. No process of
+		# another host can be checked, so its claim lives until it is stale.
+		_tau_dep_ensure_owner_file="${_tau_dep_ensure_claim_path}/owner"
+		_tau_dep_ensure_owner_host=""
+		_tau_dep_ensure_owner_pid=""
+		_tau_dep_ensure_owner_text=""
+		if [ -f "$_tau_dep_ensure_owner_file" ]; then
+			_tau_dep_ensure_owner_text="$(cat "$_tau_dep_ensure_owner_file" 2>/dev/null)"
+			read -r _tau_dep_ensure_owner_host _tau_dep_ensure_owner_pid _ <<EOF
+$_tau_dep_ensure_owner_text
+EOF
+		fi
+		if [ "$_tau_dep_ensure_owner_host" = "$_tau_dep_ensure_host" ] \
+				&& [ -n "$_tau_dep_ensure_owner_pid" ]; then
+			if ! kill -0 "$_tau_dep_ensure_owner_pid" 2>/dev/null; then
+				rm -f "$_tau_dep_ensure_owner_file"
+				rmdir "$_tau_dep_ensure_claim_path" 2>/dev/null
+				continue
+			fi
+		elif _tau_dep_ensure_age="$(_tau_dep_ensure_claim_age \
+					"$_tau_dep_ensure_claim_path" "$_tau_dep_ensure_owner_text")" \
+				&& [ "$_tau_dep_ensure_age" -gt "$_tau_dep_ensure_stale" ] \
+				&& _tau_dep_ensure_take_stale "$_tau_dep_ensure_claim_path" \
+					"$_tau_dep_ensure_owner_text" "$_tau_dep_ensure_stale"; then
+			echo "dep_ensure: removed the stale producer claim ${_tau_dep_ensure_claim_path} of ${_tau_dep_ensure_owner_host:-an unknown host} ${_tau_dep_ensure_owner_pid:-(no owner file)}, age ${_tau_dep_ensure_age}s, limit ${_tau_dep_ensure_stale}s" >&2
+			continue
+		fi
+		if ! _tau_dep_ensure_lookup; then
+			_tau_dep_ensure_cleanup
+			return 1
+		fi
 		if [ "$_tau_dep_ensure_status" = "hit" ]; then
 			_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 			return 0
@@ -1135,13 +1289,10 @@ _tau_dep_ensure_run() {
 		sleep "$_tau_dep_ensure_poll"
 	done
 	# The claim is ours. Recheck in case another producer published meanwhile.
-	if ! _tau_dep_ensure_lookup="$(cmake -P "$_tau_dep_ensure_store_cmake" lookup \
-			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id")"; then
-		echo "dep_ensure: integrity failure for ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
+	if ! _tau_dep_ensure_lookup; then
 		_tau_dep_ensure_cleanup
 		return 1
 	fi
-	_tau_dep_ensure_split_lookup
 	if [ "$_tau_dep_ensure_status" = "hit" ]; then
 		_tau_dep_ensure_finish "$_tau_dep_ensure_prefix_out" "local hit"
 		return 0
@@ -1225,9 +1376,9 @@ _tau_dep_ensure_run() {
 # complete-tree manifest, publishes atomically, and sets the out variable. A
 # partial, corrupt, or digest-invalid entry is an error and is never rebuilt.
 #
-# A producer claim under the dependency directory serializes cold starts: the
-# winner writes "<hostname> <subshell pid>" to <claim>/owner, and a waiter
-# removes the claim only when that pid is dead on its own host, else it polls.
+# A producer claim serializes cold starts. A waiter polls for at most
+# TAU_DEP_CLAIM_TIMEOUT seconds (default 300). A process of another host cannot
+# be checked, so its claim is stale after TAU_DEP_CLAIM_STALE (default 21600 s).
 dep_ensure() {
 	if [ "$#" -lt 5 ]; then
 		echo "dep_ensure: usage: dep_ensure <out-var> <producer|consumer> <dep> <field-block> <producer> [args...]" >&2
