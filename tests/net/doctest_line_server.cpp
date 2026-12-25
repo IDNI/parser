@@ -33,6 +33,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <sddl.h>
 #else
 #include <sys/stat.h>
 #include <unistd.h>
@@ -122,11 +123,13 @@ struct server_thread {
 			o.make_handler = [this](const line_session&) {
 				return std::make_unique<echo_handler>(closes);
 			};
-		o.on_output = [this](std::string_view line) {
+		o.on_output = [this, output = std::move(o.on_output)](
+			std::string_view line) {
 			std::lock_guard lock(out.m);
 			out.sputn(line.data(), static_cast<std::streamsize>(
 				line.size()));
 			out.sputc('\n');
+			if (output) output(line);
 		};
 		thread = std::thread([this, o] {
 			auto r = line_server_run(o);
@@ -1098,6 +1101,11 @@ TEST_SUITE("line server: local socket") {
 #endif
 
 #ifdef _WIN32
+// Only the test build of the net library defines this fault point.
+namespace idni {
+void line_server_test_fail_pipe_creates(size_t n);
+}
+
 TEST_SUITE("line server: named pipe") {
 	static std::string pipe_name(const char* tag) {
 		return std::string("\\\\.\\pipe\\line_server_") + tag + "_"
@@ -1120,6 +1128,25 @@ TEST_SUITE("line server: named pipe") {
 			.kind = line_transport_kind::local_socket, .path = name };
 		CHECK(answer_with(target, line_end::crlf) == "got:hi\\r\\n");
 		CHECK(answer_with(target, line_end::lf) == "got:hi\\n");
+	}
+
+	TEST_CASE("a listen path that is no pipe name names the form") {
+		const std::string path = "C:\\temp\\line_server_" + std::to_string(
+			::GetCurrentProcessId());
+		line_server_options o;
+		o.listen = { { line_transport_kind::local_socket, path, 0 } };
+		o.make_handler = [](const line_session&) {
+			return std::unique_ptr<session_handler>{};
+		};
+		std::ostringstream sink;
+		auto old = std::cout.rdbuf(sink.rdbuf());
+		auto r = line_server_run(o);
+		std::cout.rdbuf(old);
+		REQUIRE_FALSE(r.has_value());
+		std::ostringstream os;
+		r.report().print(os, term::colors(false));
+		CHECK(has(os.str(), parser_strings::messages::net_pipe_name_form));
+		CHECK(has(os.str(), path));
 	}
 
 	TEST_CASE("an echo session, then a second client on the same pipe") {
@@ -1168,6 +1195,191 @@ TEST_SUITE("line server: named pipe") {
 		CHECK_FALSE(started);
 		CHECK_FALSE(s.value.has_value());
 		CHECK(has(s.report_text, name));
+	}
+
+	// The pipe has the default owner of the token: a group under wine and for
+	// an administrator. Wine lets the server add an instance to it, Windows
+	// refuses the first instance, so only wine reaches the owner check.
+	TEST_CASE("an instance of a pipe of another owner is refused") {
+		const std::string name = pipe_name("owner");
+		// No owner in the descriptor, and an access list for everyone.
+		PSECURITY_DESCRIPTOR open_sd = nullptr;
+		REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorA(
+			"D:(A;;GA;;;WD)", SDDL_REVISION_1, &open_sd, nullptr));
+		SECURITY_ATTRIBUTES sa{ sizeof sa, open_sd, FALSE };
+		HANDLE other = ::CreateNamedPipeA(name.c_str(),
+			PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
+				| PIPE_REJECT_REMOTE_CLIENTS,
+			PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &sa);
+		::LocalFree(open_sd);
+		REQUIRE(other != INVALID_HANDLE_VALUE);
+		line_server_options o;
+		o.listen = { { line_transport_kind::local_socket, name, 0 } };
+		o.make_handler = [](const line_session&) {
+			return std::unique_ptr<session_handler>{};
+		};
+		server_thread s(o);
+		const auto lines = s.wait_listening(1,
+			std::chrono::milliseconds(250));
+		const bool started = std::any_of(lines.begin(), lines.end(),
+			[](const std::string& line) {
+				return line.find("listening") != std::string::npos;
+			});
+		s.stop();
+		::CloseHandle(other);
+		CHECK(started == under_wine());
+		CHECK_FALSE(s.value.has_value());
+		CHECK(has(s.report_text, name));
+		if (under_wine())
+			CHECK(has(s.report_text,
+				parser_strings::messages::net_pipe_owner_refused));
+	}
+
+	// Wine reaches the owner check because it ignores the first-instance flag.
+	TEST_CASE("a refused pipe instance recovers after the foreign pipe closes"
+		* doctest::skip(!under_wine())) {
+		const std::string name = pipe_name("recover");
+		PSECURITY_DESCRIPTOR open_sd = nullptr;
+		REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorA(
+			"D:(A;;GA;;;WD)", SDDL_REVISION_1, &open_sd, nullptr));
+		SECURITY_ATTRIBUTES sa{ sizeof sa, open_sd, FALSE };
+		const HANDLE raw = ::CreateNamedPipeA(name.c_str(),
+			PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
+				| PIPE_REJECT_REMOTE_CLIENTS,
+			PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &sa);
+		::LocalFree(open_sd);
+		REQUIRE(raw != INVALID_HANDLE_VALUE);
+		std::unique_ptr<void, decltype(&::CloseHandle)> other(raw,
+			&::CloseHandle);
+		std::promise<void> listening;
+		auto ready = listening.get_future();
+		using connection_result = decltype(line_connect(connect_target{}));
+		std::promise<connection_result> connected;
+		auto connection = connected.get_future();
+		const connect_target target{
+			.kind = line_transport_kind::local_socket, .path = name };
+		line_server_options o;
+		o.listen = { { line_transport_kind::local_socket, name, 0 } };
+		o.accept_retry_ms = 1;
+		o.json = true;
+		o.on_output = [&listening](std::string_view line) {
+			if (line.find("listening") != std::string_view::npos)
+				listening.set_value();
+		};
+		server_thread s(o);
+		REQUIRE(ready.wait_for(std::chrono::seconds(10))
+			== std::future_status::ready);
+		other.reset();
+		// Queued attempts let the server process its retry without a test
+		// sleep.
+		const auto try_connect = [&connected, &target](auto self) -> void {
+			auto t = line_connect(target, { .timeout_seconds = 10 });
+			if (t.has_value()) connected.set_value(std::move(t));
+			else if (!line_server_post([self] { self(self); }))
+				connected.set_value(std::move(t));
+		};
+		REQUIRE(line_server_post([try_connect] { try_connect(try_connect); }));
+		REQUIRE(connection.wait_for(std::chrono::seconds(10))
+			== std::future_status::ready);
+		auto t = connection.get();
+		REQUIRE(t.has_value());
+		auto& link = *t.value();
+		CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
+		std::string line;
+		REQUIRE(link.read_line(line) == read_status::ok);
+		CHECK(line == "{\"id\":1,\"cmd\":\"open\",\"status\":\"ok\"}");
+		link.close();
+		s.stop();
+		const std::string message(parser_strings::messages::net_pipe_owner_refused);
+		const auto error = s.report_text.find(message);
+		REQUIRE(error != std::string::npos);
+		CHECK(s.report_text.find(message, error + message.size())
+			== std::string::npos);
+	}
+
+	TEST_CASE("the listener keeps its pipe name when a create fails") {
+		const std::string name = pipe_name("keeps");
+		const connect_target target{
+			.kind = line_transport_kind::local_socket, .path = name };
+		line_server_options o;
+		o.listen = { { line_transport_kind::local_socket, name, 0 } };
+		// No retry may make a new pipe while the test runs.
+		o.accept_retry_ms = 600000;
+		o.json = true;
+		server_thread s(o);
+		REQUIRE_FALSE(s.wait_listening(1).empty());
+		const auto echo = [](line_transport& link) {
+			std::string l;
+			CHECK(link.send_line("{\"id\":1,\"cmd\":\"open\"}").has_value());
+			REQUIRE(link.read_line(l) == read_status::ok);
+			CHECK(l == "{\"id\":1,\"cmd\":\"open\",\"status\":\"ok\"}");
+		};
+		line_server_test_fail_pipe_creates(1);
+		{
+			auto t = line_connect(target, { .timeout_seconds = 10 });
+			REQUIRE(t.has_value());
+			echo(*t.value());
+			t.value()->close();
+		}
+		REQUIRE(wait_for(s.closes, 1));
+		// Both flags fail on a held name: Windows refuses a first instance,
+		// and wine refuses another access mode than the one of the server.
+		PSECURITY_DESCRIPTOR open_sd = nullptr;
+		REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorA(
+			"D:(A;;GA;;;WD)", SDDL_REVISION_1, &open_sd, nullptr));
+		SECURITY_ATTRIBUTES sa{ sizeof sa, open_sd, FALSE };
+		const HANDLE foreign = ::CreateNamedPipeA(name.c_str(),
+			PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+			PIPE_UNLIMITED_INSTANCES, 512, 512, 0, &sa);
+		::LocalFree(open_sd);
+		CHECK(foreign == INVALID_HANDLE_VALUE);
+		if (foreign != INVALID_HANDLE_VALUE) ::CloseHandle(foreign);
+		auto t = line_connect(target, { .timeout_seconds = 10 });
+		REQUIRE(t.has_value());
+		echo(*t.value());
+		t.value()->close();
+		CHECK(wait_for(s.closes, 2));
+	}
+
+	TEST_CASE("a refused pipe keeps the pipe name after its close") {
+		const std::string name = pipe_name("lingers");
+		const connect_target target{
+			.kind = line_transport_kind::local_socket, .path = name };
+		line_server_options o;
+		o.listen = { { line_transport_kind::local_socket, name, 0 } };
+		o.accept_retry_ms = 600000;
+		o.max_sessions = 1;
+		o.json = true;
+		server_thread s(o);
+		REQUIRE_FALSE(s.wait_listening(1).empty());
+		auto held = line_connect(target, { .timeout_seconds = 10 });
+		REQUIRE(held.has_value());
+		std::string l;
+		CHECK(held.value()->send_line("{\"id\":1,\"cmd\":\"open\"}")
+			.has_value());
+		REQUIRE(held.value()->read_line(l) == read_status::ok);
+		// The create after the busy accept fails, so only the pipe of the
+		// busy refusal can listen again after its close.
+		line_server_test_fail_pipe_creates(1);
+		const auto busy_once = [&] {
+			auto busy = line_connect(target, { .timeout_seconds = 10 });
+			REQUIRE(busy.has_value());
+			REQUIRE(busy.value()->read_line(l) == read_status::ok);
+			CHECK(has(l, o.busy_message));
+			busy.value()->close();
+		};
+		busy_once();
+		// A pipe has no send shutdown, so the refusal closes with no linger
+		// when its answer is written.
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+		// The held session keeps its pipe, so this connect needs the
+		// reused pipe of the refusal.
+		busy_once();
+		held.value()->close();
+		CHECK(wait_for(s.closes, 1));
 	}
 }
 #endif

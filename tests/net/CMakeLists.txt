@@ -44,10 +44,25 @@ set(NET_DOCTESTS
 	tls_trust
 )
 
+# The shipped net library must not hold the fault point of the pipe listener,
+# so only this test copy of the library defines it.
+if(WIN32)
+	set(NET_TEST_FAULTS tauparser_net_test_faults)
+	get_target_property(_net_sources tauparser_net SOURCES)
+	add_library(${NET_TEST_FAULTS} STATIC ${_net_sources})
+	tauparser_net_setup(${NET_TEST_FAULTS})
+	target_compile_definitions(${NET_TEST_FAULTS} PRIVATE
+		TAU_LINE_SERVER_TEST_FAULTS)
+endif()
+
 foreach(X IN LISTS NET_DOCTESTS)
 	set(N "doctest_${X}")
 	add_executable(${N} "${N}.cpp")
-	tauparser_setup(${N} PRIVATE tauparser_net)
+	if(WIN32 AND X STREQUAL "line_server")
+		tauparser_setup(${N} PRIVATE ${NET_TEST_FAULTS})
+	else()
+		tauparser_setup(${N} PRIVATE tauparser_net)
+	endif()
 	if(TAU_PARSER_IS_GNU_OR_CLANG)
 		target_compile_options(${N} PUBLIC "-Wno-parentheses")
 	endif()

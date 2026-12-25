@@ -102,6 +102,11 @@ private:
 /// the sun_path of a Unix socket, or the limit of a Windows pipe name.
 bool local_socket_path_fits(std::string_view path);
 
+/// True when @p path has the form `\\.\pipe\<name>` of a local Windows
+/// pipe. "pipe" can have any ASCII letter case. The name is not empty, holds
+/// only the ASCII characters A-Z a-z 0-9 . _ - and does not end in a dot.
+bool is_local_pipe_name(std::string_view path);
+
 /// Open a connection to @p target. For tcp and websocket it tries each
 /// address of the host. A transport clears its read buffer at close.
 diagnostics::result<std::unique_ptr<line_transport>> line_connect(

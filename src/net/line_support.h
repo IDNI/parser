@@ -5,9 +5,11 @@
 #define __IDNI__PARSER__NET__LINE_SUPPORT_H__
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "utility/diagnostics.h"
 #include "utility/filesystem.h"
@@ -51,9 +53,27 @@ diagnostics::result<fs::file_ostream> open_session(const std::string& dir,
 diagnostics::result<std::string> new_session_id(
 	const random_source& source = {});
 
+#ifndef _WIN32
+/// The user id of the peer process of the Unix domain socket @p fd. None
+/// when the system gives no peer user.
+std::optional<uint64_t> peer_user(int fd);
+#endif
+
 #ifdef _WIN32
-/// The security descriptor "D:(A;;GA;;;<user SID>)": full access for the
-/// user of the process and no access for anyone else.
+/// The TOKEN_USER of the token of @p process, a HANDLE with at least
+/// PROCESS_QUERY_LIMITED_INFORMATION access. Empty when a read fails.
+std::vector<unsigned char> process_token_user(void* process);
+
+/// The PSID in a TOKEN_USER of process_token_user, null when @p user is
+/// empty. The SID lives as long as @p user.
+void* token_user_sid(const std::vector<unsigned char>& user) noexcept;
+
+/// False on a null user or unreadable owner, with read_failed set true.
+bool object_owner_is(void* handle, void* user,
+	bool* read_failed = nullptr) noexcept;
+
+/// The security descriptor "O:<user SID>D:(A;;GA;;;<user SID>)": the user
+/// of the process is the owner, with full access, and no one else has access.
 struct user_only_security {
 	user_only_security();
 	~user_only_security();
