@@ -526,3 +526,329 @@ PY
 	fi
 	return 0
 }
+
+# Print the package prefix of the producer script $1, run in the mode $2 with
+# the jobs $3, the compilers $4 $5, the flags $6 $7, the target $8 and the
+# toolchain file $9.
+dep_resolve_package() {
+	local script="$1" mode="$2" jobs="$3" cc="$4" cxx="$5" cflags="$6" cxxflags="$7"
+	local target="$8" toolchain="$9" out
+	if ! out="$(bash "$script" -DTAU_DEP_MODE="$mode" -DTAU_BUILD_JOBS="$jobs" \
+			-DTAU_DEP_CC="$cc" -DTAU_DEP_CXX="$cxx" \
+			-DTAU_DEP_CFLAGS="$cflags" -DTAU_DEP_CXXFLAGS="$cxxflags" \
+			-DTAU_DEP_TARGET="$target" -DTAU_DEP_TOOLCHAIN="$toolchain")"; then
+		return 1
+	fi
+	printf '%s\n' "$out" | sed -n 's/.*package prefix: //p' | tail -n 1
+}
+
+# ── CMake library package ────────────────────────────────────────────────
+# A common recipe sets the DEP_CMAKE_* variables that scripts/README.md names.
+# Its last line is: dep_cmake_package "$@"
+
+dep_cmake_package() {
+	dep_entry "$@"
+	_dep_cmake_package_setup || return $?
+	_dep_cmake_package_resolve_deps || return $?
+	local block out=""
+	block="$(_dep_cmake_package_fields)" || {
+		echo "dep-${DEP_CMAKE_DEP}: cannot build the identity field block" >&2
+		return 1
+	}
+	if ! dep_ensure out "$_DEP_CMAKE_MODE" "$_DEP_CMAKE_STORE" "$block" \
+			_dep_cmake_package_producer; then
+		echo "dep-${DEP_CMAKE_DEP}: ${_DEP_CMAKE_MODE} failed" >&2
+		return 1
+	fi
+	echo "dep-${DEP_CMAKE_DEP}: package prefix: ${out}"
+}
+
+_dep_cmake_package_has_lang() {
+	[[ " ${DEP_CMAKE_LANGS} " == *" $1 "* ]]
+}
+
+_dep_cmake_package_setup() {
+	local tag var lang hook shared
+	if [ -z "${DEP_CMAKE_DEP:-}" ]; then
+		echo "dep_cmake_package: set DEP_CMAKE_DEP" >&2
+		return 2
+	fi
+	tag="dep-${DEP_CMAKE_DEP}"
+	for var in DEP_CMAKE_OPTION DEP_CMAKE_REPO DEP_CMAKE_COMMIT DEP_CMAKE_LANGS; do
+		if [ -z "${!var:-}" ]; then
+			echo "${tag}: set ${var}" >&2
+			return 2
+		fi
+	done
+	if [ -z "${DEP_CMAKE_LICENSES[*]+set}" ] || [ -z "${DEP_CMAKE_CHECK[*]+set}" ]; then
+		echo "${tag}: set DEP_CMAKE_LICENSES and DEP_CMAKE_CHECK" >&2
+		return 2
+	fi
+	for lang in $DEP_CMAKE_LANGS; do
+		case "$lang" in
+			c|cxx) ;;
+			*)
+				echo "${tag}: DEP_CMAKE_LANGS takes c and cxx, got '${lang}'" >&2
+				return 2
+				;;
+		esac
+	done
+	for hook in "${DEP_CMAKE_PATCH_HOOK:-}" "${DEP_CMAKE_POST_INSTALL_HOOK:-}"; do
+		if [ -n "$hook" ] && ! declare -F "$hook" > /dev/null; then
+			echo "${tag}: the hook ${hook} is not a function" >&2
+			return 2
+		fi
+	done
+	_DEP_CMAKE_STORE="${DEP_CMAKE_STORE_NAME:-${DEP_CMAKE_DEP//-/_}}"
+
+	dep_require_file_target "$DEP_CMAKE_DEP"
+	DEP_CMAKE_TARGET="${DEP_TARGET:-$(dep_host_target)}"
+	dep_require_target_host "$tag" "$DEP_CMAKE_TARGET"
+	_DEP_CMAKE_MODE="$(dep_var TAU_DEP_MODE producer)"
+	dep_require_mode "$tag" "$_DEP_CMAKE_MODE" || return 2
+	# A dependency script reads the store from the environment.
+	shared="$(dep_var TAU_SHARED_PREFIX "")"
+	if [ -n "$shared" ]; then
+		export TAU_SHARED_PREFIX="$shared"
+	fi
+
+	_DEP_CMAKE_REPO="$(dep_var "${DEP_CMAKE_OPTION}_REPO" "$DEP_CMAKE_REPO")"
+	_DEP_CMAKE_COMMIT="$(dep_var "${DEP_CMAKE_OPTION}_COMMIT" "$DEP_CMAKE_COMMIT")"
+	dep_require_commit "$tag" "${DEP_CMAKE_OPTION}_COMMIT" "$_DEP_CMAKE_COMMIT" || return 2
+	_DEP_CMAKE_SOURCE="$(dep_var "${DEP_CMAKE_OPTION}_SOURCE" "")"
+	_DEP_CMAKE_JOBS="$(dep_jobs)"
+
+	DEP_CMAKE_CMAKE="$(command -v "${CMAKE:-cmake}")" \
+		|| { echo "${tag}: cmake not found" >&2; return 2; }
+	_DEP_CMAKE_NINJA="$(command -v ninja)" \
+		|| { echo "${tag}: ninja not found" >&2; return 2; }
+	_DEP_CMAKE_CC="$(dep_var TAU_DEP_CC "")"
+	_DEP_CMAKE_CXX="$(dep_var TAU_DEP_CXX "")"
+	_DEP_CMAKE_CFLAGS="$(dep_var TAU_DEP_CFLAGS "")"
+	_DEP_CMAKE_CXXFLAGS="$(dep_var TAU_DEP_CXXFLAGS "")"
+	if _dep_cmake_package_has_lang c && [ -z "$_DEP_CMAKE_CC" ]; then
+		echo "${tag}: no C compiler. Pass -DTAU_DEP_CC" >&2
+		return 2
+	fi
+	if _dep_cmake_package_has_lang cxx && [ -z "$_DEP_CMAKE_CXX" ]; then
+		echo "${tag}: no C++ compiler. Pass -DTAU_DEP_CXX" >&2
+		return 2
+	fi
+	if _dep_cmake_package_has_lang cxx; then
+		_DEP_CMAKE_ID_COMPILER="$_DEP_CMAKE_CXX"
+	else
+		_DEP_CMAKE_ID_COMPILER="$_DEP_CMAKE_CC"
+	fi
+
+	_DEP_CMAKE_TOOLCHAIN="$(dep_var TAU_DEP_TOOLCHAIN "")"
+	_DEP_CMAKE_TOOLCHAIN_ARGS=()
+	if dep_target_needs_toolchain "$DEP_CMAKE_TARGET"; then
+		# A toolchain file limits find_package to its own root path.
+		if [ -n "${DEP_CMAKE_DEPS[*]+set}" ]; then
+			echo "${tag}: DEP_CMAKE_DEPS is not supported on the toolchain target ${DEP_CMAKE_TARGET}" >&2
+			return 2
+		fi
+		if [ -z "$_DEP_CMAKE_TOOLCHAIN" ]; then
+			echo "${tag}: ${DEP_CMAKE_TARGET} needs -DTAU_DEP_TOOLCHAIN" >&2
+			return 2
+		fi
+		_DEP_CMAKE_TOOLCHAIN_ARGS=(-DCMAKE_TOOLCHAIN_FILE="$_DEP_CMAKE_TOOLCHAIN")
+	fi
+	_DEP_CMAKE_MSVC=0
+	if dep_compiler_takes_msvc_options "$_DEP_CMAKE_ID_COMPILER"; then
+		_DEP_CMAKE_MSVC=1
+		DEP_PYTHON="$(dep_python)" || return 2
+	fi
+
+	_DEP_CMAKE_CONFIGURE_ARGS=(
+		-G Ninja
+		-DCMAKE_BUILD_TYPE=Release
+		-DCMAKE_POSITION_INDEPENDENT_CODE=ON
+		-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
+		-DCMAKE_INSTALL_LIBDIR=lib
+		-DCMAKE_INSTALL_INCLUDEDIR=include
+		-DBUILD_SHARED_LIBS=OFF
+		${DEP_CMAKE_ARGS[@]+"${DEP_CMAKE_ARGS[@]}"}
+	)
+}
+
+# A dependency gets the same build values, so its id is the id that a CMake
+# configure with the same values resolves.
+_dep_cmake_package_resolve_deps() {
+	local script prefix id name
+	_DEP_CMAKE_DEP_PREFIXES=()
+	_DEP_CMAKE_DEP_FIELDS=()
+	_DEP_CMAKE_DEP_NAMES=""
+	[ -n "${DEP_CMAKE_DEPS[*]+set}" ] || return 0
+	for script in "${DEP_CMAKE_DEPS[@]}"; do
+		prefix="$(dep_resolve_package "$script" "$_DEP_CMAKE_MODE" "$_DEP_CMAKE_JOBS" \
+			"$_DEP_CMAKE_CC" "$_DEP_CMAKE_CXX" "$_DEP_CMAKE_CFLAGS" "$_DEP_CMAKE_CXXFLAGS" \
+			"$DEP_CMAKE_TARGET" "$_DEP_CMAKE_TOOLCHAIN")" || prefix=""
+		if [ -z "$prefix" ]; then
+			echo "dep-${DEP_CMAKE_DEP}: cannot resolve the dependency ${script}" >&2
+			return 1
+		fi
+		id="$(basename "$(dirname "$prefix")")"
+		name="$(basename "$(dirname "$(dirname "$prefix")")")"
+		_DEP_CMAKE_DEP_PREFIXES+=("$prefix")
+		_DEP_CMAKE_DEP_FIELDS+=("${name}_package_id=${id}")
+		_DEP_CMAKE_DEP_NAMES="${_DEP_CMAKE_DEP_NAMES}${_DEP_CMAKE_DEP_NAMES:+ }${name}"
+	done
+}
+
+_dep_cmake_package_fields() {
+	printf '%s\n' \
+		"dep=${_DEP_CMAKE_STORE}" \
+		"target=${DEP_CMAKE_TARGET}" \
+		"repo=${DEP_CMAKE_REPO}" \
+		"commit=${_DEP_CMAKE_COMMIT}" \
+		"langs=${DEP_CMAKE_LANGS}"
+	dep_common_fields || return 1
+	printf '%s\n' \
+		"provenance.source=${_DEP_CMAKE_SOURCE:-${_DEP_CMAKE_REPO}}" \
+		"configure_args=${_DEP_CMAKE_CONFIGURE_ARGS[*]}"
+	if _dep_cmake_package_has_lang c; then
+		printf 'cflags=%s\n' "$_DEP_CMAKE_CFLAGS"
+	fi
+	if _dep_cmake_package_has_lang cxx; then
+		printf 'cxxflags=%s\n' "$_DEP_CMAKE_CXXFLAGS"
+	fi
+	printf '%s\n' \
+		"cmake_path=${DEP_CMAKE_CMAKE}" \
+		"cmake_version=$("$DEP_CMAKE_CMAKE" --version | head -n 1)" \
+		"generator=Ninja" \
+		"ninja_path=${_DEP_CMAKE_NINJA}" \
+		"ninja_version=$("$_DEP_CMAKE_NINJA" --version)" \
+		"compiler_id=$(dep_compiler_id "$_DEP_CMAKE_ID_COMPILER")" \
+		"compiler_version=$(dep_compiler_version "$_DEP_CMAKE_ID_COMPILER")" \
+		"target_triple=$(dep_compiler_triple "$_DEP_CMAKE_ID_COMPILER" "$DEP_CMAKE_TARGET")"
+	# The compiler fields above name the C++ compiler, and the C files build
+	# with the C compiler.
+	if _dep_cmake_package_has_lang c && _dep_cmake_package_has_lang cxx; then
+		printf '%s\n' \
+			"c_compiler_id=$(dep_compiler_id "$_DEP_CMAKE_CC")" \
+			"c_compiler_version=$(dep_compiler_version "$_DEP_CMAKE_CC")"
+	fi
+	dep_common_host_fields
+	printf '%s\n' \
+		"build_type=Release" \
+		"pic=ON" \
+		"lto=OFF" \
+		"sanitizer=OFF" \
+		"deps=${_DEP_CMAKE_DEP_NAMES:-none}"
+	if [ "${#_DEP_CMAKE_DEP_FIELDS[@]}" -gt 0 ]; then
+		printf '%s\n' "${_DEP_CMAKE_DEP_FIELDS[@]}"
+	fi
+	if [ -n "${DEP_CMAKE_FIELDS[*]+set}" ]; then
+		printf '%s\n' "${DEP_CMAKE_FIELDS[@]}"
+	fi
+}
+
+# Producer callback. $1 is the staging prefix. The source and build trees live
+# beside it, outside the package prefix, and are removed before success.
+_dep_cmake_package_producer() {
+	local staging_prefix="$1"
+	local staging work src build
+	staging="$(dirname "$staging_prefix")"
+	work="${staging}/work"
+	src="${work}/${DEP_CMAKE_DEP}"
+	build="${work}/build"
+	rm -rf "$work"
+	mkdir -p "$work" "$staging_prefix"
+	if ! _dep_cmake_package_build "$staging_prefix" "$staging" "$work" "$src" "$build"; then
+		rm -rf "$work"
+		return 1
+	fi
+	rm -rf "$work"
+	return 0
+}
+
+_dep_cmake_package_build() {
+	local staging_prefix="$1" staging="$2" work="$3" src="$4" build="$5"
+	local tag="dep-${DEP_CMAKE_DEP}"
+	dep_fetch_commit "$tag" "$src" "$_DEP_CMAKE_REPO" "$_DEP_CMAKE_COMMIT" "$_DEP_CMAKE_SOURCE" \
+		|| { echo "${tag}: fetch failed" >&2; return 1; }
+	if [ -n "${DEP_CMAKE_PATCH_HOOK:-}" ]; then
+		"$DEP_CMAKE_PATCH_HOOK" "$src" || { echo "${tag}: patch hook failed" >&2; return 1; }
+	fi
+	_dep_cmake_package_configure "$staging_prefix" "$src" "$build" \
+		|| { echo "${tag}: configure failed" >&2; return 1; }
+	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS -u ASFLAGS \
+		"$DEP_CMAKE_CMAKE" --build "$build" -- -j "$_DEP_CMAKE_JOBS" \
+		|| { echo "${tag}: build failed" >&2; return 1; }
+	"$DEP_CMAKE_CMAKE" --install "$build" \
+		|| { echo "${tag}: install failed" >&2; return 1; }
+	if [ -n "${DEP_CMAKE_POST_INSTALL_HOOK:-}" ]; then
+		"$DEP_CMAKE_POST_INSTALL_HOOK" "$staging_prefix" "$src" "$build" \
+			|| { echo "${tag}: post-install hook failed" >&2; return 1; }
+	fi
+	_dep_cmake_package_check "$staging_prefix" || return 1
+	# The pkg-config file holds the absolute staging path, and the store audit
+	# fails on it.
+	rm -rf "$staging_prefix/lib/pkgconfig" "$staging_prefix/share/doc" "$staging_prefix/share/man"
+	_dep_cmake_package_licenses "$staging_prefix" "$src" || return 1
+	# lib.exe records each member under its full object path.
+	if [ "$_DEP_CMAKE_MSVC" -eq 1 ] && [ -d "$staging_prefix/lib" ]; then
+		dep_scrub_baked_paths "$staging_prefix/lib" -- "$src" "$build" "$work" \
+			"$staging" "$staging_prefix" \
+			|| { echo "${tag}: cannot rewrite the baked paths" >&2; return 1; }
+	fi
+	return 0
+}
+
+_dep_cmake_package_configure() {
+	local staging_prefix="$1" src="$2" build="$3" prefix_map="" prefix_path=""
+	local lang_args=() prefix
+	# The work tree is random per build, so the map stays out of the identity.
+	if [ "$_DEP_CMAKE_MSVC" -eq 0 ]; then
+		prefix_map="-ffile-prefix-map=${src}=${DEP_CMAKE_DEP}-src -ffile-prefix-map=${build}=${DEP_CMAKE_DEP}-build"
+	fi
+	if _dep_cmake_package_has_lang c; then
+		lang_args+=(-DCMAKE_C_COMPILER="$_DEP_CMAKE_CC"
+			-DCMAKE_C_FLAGS="${_DEP_CMAKE_CFLAGS}${prefix_map:+ ${prefix_map}}")
+	fi
+	if _dep_cmake_package_has_lang cxx; then
+		lang_args+=(-DCMAKE_CXX_COMPILER="$_DEP_CMAKE_CXX"
+			-DCMAKE_CXX_FLAGS="${_DEP_CMAKE_CXXFLAGS}${prefix_map:+ ${prefix_map}}")
+	fi
+	# The package ids in the identity cover the dependency prefixes.
+	for prefix in ${_DEP_CMAKE_DEP_PREFIXES[@]+"${_DEP_CMAKE_DEP_PREFIXES[@]}"}; do
+		prefix_path="${prefix_path}${prefix_path:+;}${prefix}"
+	done
+	if [ -n "$prefix_path" ]; then
+		lang_args+=(-DCMAKE_PREFIX_PATH="$prefix_path")
+	fi
+	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS -u ASFLAGS \
+		"$DEP_CMAKE_CMAKE" -S "$src" -B "$build" \
+		"$(dep_cmake_no_unused_cli "$DEP_CMAKE_CMAKE")" \
+		"${_DEP_CMAKE_CONFIGURE_ARGS[@]}" \
+		${_DEP_CMAKE_TOOLCHAIN_ARGS[@]+"${_DEP_CMAKE_TOOLCHAIN_ARGS[@]}"} \
+		"${lang_args[@]}" \
+		-DCMAKE_INSTALL_PREFIX="$staging_prefix"
+}
+
+_dep_cmake_package_check() {
+	local staging_prefix="$1" path missing=""
+	for path in "${DEP_CMAKE_CHECK[@]}"; do
+		[ -f "$staging_prefix/$path" ] || missing="${missing} ${path}"
+	done
+	if [ -n "$missing" ]; then
+		echo "dep-${DEP_CMAKE_DEP}: the install has no${missing}" >&2
+		return 1
+	fi
+}
+
+_dep_cmake_package_licenses() {
+	local staging_prefix="$1" src="$2" path name dest
+	dest="$staging_prefix/share/licenses/${DEP_CMAKE_DEP}"
+	mkdir -p "$dest" || { echo "dep-${DEP_CMAKE_DEP}: cannot make ${dest}" >&2; return 1; }
+	for path in "${DEP_CMAKE_LICENSES[@]}"; do
+		name="$(basename "$path")"
+		if [ -e "$dest/$name" ]; then
+			echo "dep-${DEP_CMAKE_DEP}: two license files have the name ${name}" >&2
+			return 1
+		fi
+		cp "$src/$path" "$dest/" \
+			|| { echo "dep-${DEP_CMAKE_DEP}: no license file ${path}" >&2; return 1; }
+	done
+}

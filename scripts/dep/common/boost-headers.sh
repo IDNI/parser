@@ -117,13 +117,7 @@ dep_require_file_target boost-headers
 dep_require_target_host dep-boost-headers "${DEP_TARGET:-$(dep_host_target)}"
 
 mode="$(dep_var TAU_DEP_MODE producer)"
-case "$mode" in
-	producer|consumer) ;;
-	*)
-		echo "dep-boost-headers: -DTAU_DEP_MODE must be producer or consumer, got '${mode}'" >&2
-		exit 2
-		;;
-esac
+dep_require_mode dep-boost-headers "$mode" || exit 2
 
 BOOST_URL="$(dep_var BOOST_URL "$BOOST_URL_DEFAULT")"
 BOOST_SHA256="$(dep_var BOOST_SHA256 "$BOOST_SHA256_DEFAULT")"
