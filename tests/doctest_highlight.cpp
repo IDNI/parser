@@ -12,6 +12,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1095,6 +1096,249 @@ TEST_CASE("byte tokens of a highlighter with no grammar give an error") {
 	auto r = hl.byte_tokens("x");
 	CHECK_FALSE(r.has_value());
 	CHECK(r.report().first_error_code() == diagnostics::code::no_grammar);
+}
+
+// --- set_option ---
+
+// The type name of the one token of @p src, or "" when the count is not one.
+string only_type(syntax_highlighting& hl, const string& src) {
+	auto tokens = decode(hl.get_tokens(src), src);
+	return tokens.size() == 1 ? tokens[0].type : "";
+}
+
+TEST_CASE("set_option start parses from another nonterminal") {
+	syntax_highlighting hl(
+		"@highlight keyword : kw; comment : word.\n"
+		"start => kw.\nother => word.\nkw => \"a\".\nword => \"b\".\n");
+	REQUIRE(hl.good());
+	CHECK(only_type(hl, "b") != "comment");
+	auto r = hl.set_option("start", "other");
+	REQUIRE_FALSE(r.has_error());
+	CHECK(only_type(hl, "b") == "comment");
+}
+
+TEST_CASE("set_option dynamic gives the values of a @dynamic nonterminal") {
+	syntax_highlighting hl(
+		"@dynamic tn defaults v.\n@highlight keyword : tn.\nstart => tn.\n");
+	REQUIRE(hl.good());
+	CHECK(only_type(hl, "v") == "keyword");
+	CHECK(only_type(hl, "w") != "keyword");
+	auto r = hl.set_option("dynamic", "tn=v,tn=w");
+	REQUIRE_FALSE(r.has_error());
+	CHECK(only_type(hl, "w") == "keyword");
+	CHECK(only_type(hl, "v") == "keyword");
+}
+
+TEST_CASE("set_option keeps the directives of the grammar") {
+	syntax_highlighting hl(
+		"@start other.\n@highlight comment : word.\n"
+		"start => \"a\".\nother => word.\nword => \"b\".\n");
+	REQUIRE(hl.good());
+	REQUIRE(only_type(hl, "b") == "comment");
+	auto r = hl.set_option("auto-disambiguate", "false");
+	REQUIRE_FALSE(r.has_error());
+	CHECK(only_type(hl, "b") == "comment");
+}
+
+TEST_CASE("set_option of an unknown name or a bad value gives an error") {
+	syntax_highlighting hl("@highlight keyword : start.\nstart => \"a\".\n");
+	REQUIRE(hl.good());
+	CHECK(hl.set_option("no-such-option", "x").has_error());
+	CHECK(hl.set_option("start", "nosuch").has_error());
+	CHECK(only_type(hl, "a") == "keyword");
+}
+
+TEST_CASE("two highlighters keep their options apart") {
+	const string g = "@highlight keyword : kw; comment : word.\n"
+		"start => kw.\nother => word.\nkw => \"a\".\nword => \"b\".\n";
+	syntax_highlighting one(g), two(g);
+	REQUIRE(one.good());
+	REQUIRE(two.good());
+	REQUIRE_FALSE(one.set_option("start", "other").has_error());
+	CHECK(only_type(one, "b") == "comment");
+	CHECK(only_type(two, "a") == "keyword");
+	CHECK(only_type(two, "b") != "comment");
+}
+
+TEST_CASE("set_option on the grammar of another parser gives an error") {
+	auto& p = json_parser::instance();
+	basic_syntax_highlighting<char32_t> hl(p);
+	auto r = hl.set_option("start", "value");
+	CHECK(r.report().first_error_code()
+		== diagnostics::code::unsupported_operation);
+}
+
+// --- the variant of the head of a text ---
+
+// Both variants parse the same words, each with its own token type.
+string head_grammar(const string& head_rule) {
+	return "@use char class alpha, alnum, space, any.\n"
+		"@variants v1: g1; v2: g2.\n"
+		"@variant v1.\n"
+		"@highlight keyword: word_a; string: word_b.\n"
+		"@highlight variant: " + head_rule
+			+ ", directive > (key > \"variant\") % (value).\n"
+		"start     => _ [ directive _ ] item (_ item)* _.\n"
+		"head      => _ [ directive ] [ rest ].\n"
+		"rest      => any+ & ~('@' any*).\n"
+		"head2     => _ directive any*.\n"
+		"directive => '@' key ' ' value '.'.\n"
+		"key       => \"variant\" | \"other\".\n"
+		"value     => alnum+.\n"
+		"item[g1]  => word_a.\n"
+		"item[g2]  => word_b.\n"
+		"word_a    => alpha+.\n"
+		"word_b    => alpha+.\n"
+		"_         => space*.\n";
+}
+
+struct head_result {
+	string type;      // the type of the last token
+	string warnings;  // the printed report of byte_tokens()
+};
+
+head_result head_tokens(syntax_highlighting& hl, const string& src) {
+	auto r = hl.byte_tokens(src);
+	REQUIRE(r.has_value());
+	REQUIRE_FALSE(r.value().empty());
+	ostringstream printed;
+	r.report().print(printed);
+	const auto& names = token_legend::token_type_names();
+	return { names[r.value().back().type], printed.str() };
+}
+
+size_t count_of(const string& text, string_view part) {
+	size_t n = 0;
+	for (size_t at = text.find(part); at != string::npos;
+		at = text.find(part, at + part.size())) ++n;
+	return n;
+}
+
+void check_head_cases(syntax_highlighting& hl) {
+	const string_view unknown = parser_strings::messages::unknown_variant;
+	auto plain = head_tokens(hl, "abc");
+	CHECK(plain.type == "keyword");
+	CHECK(plain.warnings.empty());
+	auto v2 = head_tokens(hl, "@variant v2.\nabc");
+	CHECK(v2.type == "string");
+	CHECK(v2.warnings.empty());
+	// a text with no head goes back to the default variant
+	CHECK(head_tokens(hl, "abc").type == "keyword");
+	CHECK(head_tokens(hl, "@variant v2.\nabc").type == "string");
+	auto v9 = head_tokens(hl, "@variant v9.\nabc");
+	CHECK(v9.type == "keyword");
+	CHECK(count_of(v9.warnings, unknown) == 1);
+	CHECK(v9.warnings.find("v9") != string::npos);
+	auto other = head_tokens(hl, "@other v2.\nabc");
+	CHECK(other.type == "keyword");
+	CHECK(other.warnings.empty());
+}
+
+TEST_CASE("the head of a text selects the variant of an own grammar") {
+	syntax_highlighting hl(head_grammar("head"));
+	REQUIRE(hl.good());
+	check_head_cases(hl);
+}
+
+TEST_CASE("the head of a text selects the variant of another parser") {
+	nonterminals<char> nts;
+	auto gr = tgf<char>::from_string(nts, head_grammar("head"));
+	REQUIRE(gr.has_value());
+	grammar<char> g = std::move(gr).value();
+	parser<char> p(g);
+	syntax_highlighting hl(p);
+	REQUIRE(hl.good());
+	check_head_cases(hl);
+}
+
+TEST_CASE("a head that does not parse keeps the default variant") {
+	syntax_highlighting hl(head_grammar("head2"));
+	REQUIRE(hl.good());
+	auto plain = head_tokens(hl, "abc");
+	CHECK(plain.type == "keyword");
+	CHECK(plain.warnings.empty());
+	CHECK(head_tokens(hl, "@variant v2.\nabc").type == "string");
+}
+
+TEST_CASE("set_option keeps the default variant after a head variant") {
+	syntax_highlighting hl(head_grammar("head"));
+	REQUIRE(hl.good());
+	REQUIRE(head_tokens(hl, "@variant v2.\nabc").type == "string");
+	REQUIRE_FALSE(hl.set_option("auto-disambiguate", "false").has_error());
+	CHECK(head_tokens(hl, "abc").type == "keyword");
+	REQUIRE_FALSE(hl.set_option("variant", "v2").has_error());
+	CHECK(head_tokens(hl, "abc").type == "string");
+	CHECK(head_tokens(hl, "@variant v1.\nabc").type == "keyword");
+	CHECK(head_tokens(hl, "abc").type == "string");
+}
+
+TEST_CASE("set_option highlight-variant with an unknown head rule warns once") {
+	const string_view unknown =
+		parser_strings::messages::unknown_highlight_variant_rule;
+	syntax_highlighting hl(head_grammar("head"));
+	REQUIRE(hl.good());
+	CHECK(count_of(hl.diagnostics(), unknown) == 0);
+	REQUIRE_FALSE(hl.set_option("highlight-variant", "nope, (value)")
+		.has_error());
+	CHECK(count_of(hl.diagnostics(), unknown) == 1);
+	CHECK(head_tokens(hl, "@variant v2.\nabc").type == "keyword");
+	CHECK(head_tokens(hl, "abc").type == "keyword");
+	CHECK(count_of(hl.diagnostics(), unknown) == 1);
+	REQUIRE_FALSE(hl.set_option("highlight-variant",
+		"head2, directive > (value)").has_error());
+	CHECK(count_of(hl.diagnostics(), unknown) == 0);
+	CHECK(head_tokens(hl, "@variant v2.\nabc").type == "string");
+}
+
+TEST_CASE("a highlighter with no head rule keeps the variant of its host") {
+	nonterminals<char> nts;
+	auto gr = tgf<char>::from_string(nts, string(
+		"@use char class alpha.\n"
+		"@variants v1: g1; v2: g2.\n"
+		"@variant v1.\n"
+		"@highlight keyword: word_a; string: word_b.\n"
+		"start    => item.\n"
+		"item[g1] => word_a.\n"
+		"item[g2] => word_b.\n"
+		"word_a   => alpha+.\n"
+		"word_b   => alpha+.\n"));
+	REQUIRE(gr.has_value());
+	grammar<char> g = std::move(gr).value();
+	parser<char> p(g);
+	syntax_highlighting hl(p);
+	REQUIRE(hl.good());
+	CHECK(head_tokens(hl, "abc").type == "keyword");
+	REQUIRE_FALSE(g.set_variant("v2").has_error());
+	CHECK(head_tokens(hl, "abc").type == "string");
+	CHECK(g.opt().variant == "v2");
+}
+
+TEST_CASE("a head rule with no production gives the warning once") {
+	const string_view unknown =
+		parser_strings::messages::unknown_highlight_variant_rule;
+	syntax_highlighting hl(
+		"@highlight keyword: x.\nstart => x.\nx => y.\n");
+	REQUIRE(hl.good());
+	REQUIRE_FALSE(hl.set_option("highlight-variant", "y, (y)")
+		.has_error());
+	CHECK(count_of(hl.diagnostics(), unknown) == 1);
+}
+
+TEST_CASE("text_diagnostics holds the warnings of the last text") {
+	const string_view unknown = parser_strings::messages::unknown_variant;
+	syntax_highlighting hl(head_grammar("head"));
+	REQUIRE(hl.good());
+	hl.get_tokens("@variant v9.\nabc");
+	CHECK(count_of(hl.text_diagnostics(), unknown) == 1);
+	CHECK(hl.text_diagnostics().find("v9") != string::npos);
+	CHECK(hl.text_diagnostics().find("\x1b[") == string::npos);
+	CHECK(count_of(hl.diagnostics(), unknown) == 0);
+	hl.get_tokens("abc");
+	CHECK(hl.text_diagnostics().empty());
+	REQUIRE(hl.byte_tokens("@variant v9.\nabc").has_value());
+	CHECK(count_of(hl.text_diagnostics(), unknown) == 1);
+	hl.get_tokens("");
+	CHECK(hl.text_diagnostics().empty());
 }
 
 #endif // PROJECT_SOURCE_DIR

@@ -262,7 +262,9 @@ Each `@` directive of the grammar file writes a grammar option, so
 - `highlight`: an entry `type: pattern` for each pattern of `@highlight`.
 - `highlight-auto`: true for `@highlight auto`.
 - `highlight-variant`: the head rule and the treemr pattern of
-  `@highlight variant: rule, pattern.`, or no entry. A list option.
+  `@highlight variant: rule, pattern.`, or no entry. A list option. The
+  section "The variant of the head of a text" of `tgf_tool.md` gives
+  the rules.
 - `dynamic`: an entry `name=value` for each value of `@dynamic`. A name
   with no value has the entry `name=`.
 - `variants`: an entry `name=guard` for each guard of a

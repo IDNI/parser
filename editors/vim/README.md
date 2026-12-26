@@ -38,6 +38,13 @@ A `'--'` item is optional. The items after it come after `highlight`, before `-i
 - `'tau': ['tgf', '/path/tau.tgf', '--', '-s', 'spec_multiline', '--dynamic', 'type_name=tau,type_name=bv']` runs
   `tgf /path/tau.tgf highlight -s spec_multiline --dynamic type_name=tau,type_name=bv -i -`.
 
+A grammar with the directive `@highlight variant` takes the variant of each file from the head of the file. The
+map entry then needs no other item. For a grammar with no such directive, add the two items
+`'--highlight-variant', '<head rule>, <treemr pattern>'` after `'--'`. The section "The variant of the head of a
+text" of `docs/tgf_tool.md` gives the rules. An unknown variant name gives the tokens of the default variant and a
+warning on stderr, with exit code 0. The plugin shows the first line of that warning as a warning message when the
+warning of the buffer changes.
+
 The same map works in Neovim. In a Lua config, write the map as a table:
 
 ```lua
