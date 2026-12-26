@@ -1,10 +1,4 @@
-cmake_minimum_required(VERSION 3.10 FATAL_ERROR)
-# The policies stay at 3.10. cmake/tau-store.cmake stops a CMake before 3.22.1,
-# which the cmake modules need.
-# without it cl gets the default /W3 next to the /W4 of target_setup
-if(POLICY CMP0092)
-	cmake_policy(SET CMP0092 NEW)
-endif()
+cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 
 message(STATUS "Adding ${CMAKE_CURRENT_SOURCE_DIR}/cmake to CMAKE_MODULE_PATH")
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
@@ -41,6 +35,10 @@ if(WIN32 AND NOT DEFINED CMAKE_TRY_COMPILE_CONFIGURATION)
 	set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
 endif()
 
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+	include(tau-toolchain-guard)
+endif()
+
 # Project name and version
 set(namespace "idni")
 set(PROJECT_SHORT_NAME tauparser)
@@ -51,7 +49,6 @@ project("tauparser"
 if(TAU_PARSER_BUILD_EMSCRIPTEN)
 	tau_parser_record_wasm_node()
 endif()
-
 option(TAU_PARSER_INSTALL "Install tauparser targets and files" OFF)
 
 if(NOT CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
@@ -62,6 +59,52 @@ else()
 	message(STATUS "${PROJECT_NAME} as a top project")
 	set(TAU_PARSER_INSTALL ON)
 endif()
+
+# auto_marker keeps the cached value that a rule or the default wrote, so a
+# compare can find a user choice. user_off_marker keeps a user OFF.
+# Call it before option(cache_var).
+function(tau_parser_option_user_set cache_var auto_marker user_off_marker
+		result_var)
+	get_property(_help CACHE ${cache_var} PROPERTY HELPSTRING)
+	if(DEFINED CACHE{${user_off_marker}})
+		set(${result_var} ON PARENT_SCOPE)
+	elseif(DEFINED CACHE{${cache_var}}
+			AND NOT DEFINED CACHE{CMAKE_CACHE_MAJOR_VERSION})
+		# The cache is not saved yet, so the value comes from the command line.
+		set(${result_var} ON PARENT_SCOPE)
+	elseif(_help STREQUAL "No help, variable specified on the command line.")
+		# A -D that repeats the cached value differs only in this help text.
+		set(${result_var} ON PARENT_SCOPE)
+	elseif(NOT DEFINED ${cache_var})
+		set(${result_var} OFF PARENT_SCOPE)
+	elseif(DEFINED CACHE{${auto_marker}})
+		if("${${cache_var}}" STREQUAL "$CACHE{${auto_marker}}")
+			set(${result_var} OFF PARENT_SCOPE)
+		else()
+			set(${result_var} ON PARENT_SCOPE)
+		endif()
+	elseif(NOT ${cache_var})
+		set(${result_var} OFF PARENT_SCOPE)
+	else()
+		set(${result_var} ON PARENT_SCOPE)
+	endif()
+endfunction()
+
+# Call it after the rules that decide cache_var.
+function(tau_parser_option_record cache_var auto_marker user_off_marker
+		user_set)
+	if(user_set)
+		if($CACHE{${cache_var}})
+			unset(${user_off_marker} CACHE)
+		else()
+			set(${user_off_marker} ON CACHE INTERNAL "")
+		endif()
+		unset(${auto_marker} CACHE)
+	else()
+		unset(${user_off_marker} CACHE)
+		set(${auto_marker} "$CACHE{${cache_var}}" CACHE INTERNAL "")
+	endif()
+endfunction()
 
 # Options
 option(TAU_PARSER_MEASURE              "Allow performance measures (scopes+counters)" OFF)
@@ -76,11 +119,8 @@ option(TAU_PARSER_BUILD_STATIC_LIBRARY "Build static library"               OFF)
 option(TAU_PARSER_BUILD_SHARED_LIBRARY "Build shared library"               OFF)
 option(TAU_PARSER_BUILD_EMSCRIPTEN     "Build for Emscripten"               OFF)
 option(TAU_PARSER_BUILD_TESTS          "Build library tests"                OFF)
-# the tests run each example once; a value of the user wins
-if(NOT DEFINED CACHE{TAU_PARSER_BUILD_EXAMPLES}
-		AND TAU_PARSER_BUILD_TESTS AND NOT TAU_PARSER_BUILD_EMSCRIPTEN)
-	set(TAU_PARSER_BUILD_EXAMPLES ON CACHE BOOL "Build examples")
-endif()
+tau_parser_option_user_set(TAU_PARSER_BUILD_EXAMPLES _TAU_EXAMPLES_AUTO
+	_TAU_EXAMPLES_USER_OFF _TAU_EXAMPLES_USER_SET)
 option(TAU_PARSER_BUILD_EXAMPLES       "Build examples"                     OFF)
 option(TAU_PARSER_BUILD_BENCH          "Build the bench_enhancements benchmark" ON)
 option(TAU_PARSER_BUILD_TGF            "Build tgf tool"                     OFF)
@@ -236,6 +276,27 @@ endif()
 # runs after the final TAU_PARSER_BUILD_TGF value and before parser-deps.
 tau_parser_decide_serve()
 message(STATUS "TAU_PARSER_BUILD_SERVE: ${TAU_PARSER_BUILD_SERVE}")
+# Example programs are part of the test gate unless the user turned them off.
+if(_TAU_EXAMPLES_USER_SET)
+	if(TAU_PARSER_BUILD_TESTS AND NOT TAU_PARSER_BUILD_EXAMPLES)
+		include("${CMAKE_CURRENT_SOURCE_DIR}/tests/examples/example_tests_list.cmake")
+		list(TRANSFORM EXAMPLE_TESTS PREPEND "example_"
+			OUTPUT_VARIABLE _example_test_names)
+		string(JOIN ", " _example_test_list ${_example_test_names})
+		message(STATUS "The example_* tests do not run "
+			"(${_example_test_list}): TAU_PARSER_BUILD_EXAMPLES is OFF")
+	endif()
+elseif(TAU_PARSER_BUILD_ALL OR (TAU_PARSER_BUILD_TESTS
+		AND NOT TAU_PARSER_BUILD_EMSCRIPTEN))
+	set(TAU_PARSER_BUILD_EXAMPLES ON
+		CACHE BOOL "Build examples" FORCE)
+else()
+	set(TAU_PARSER_BUILD_EXAMPLES OFF
+		CACHE BOOL "Build examples" FORCE)
+endif()
+tau_parser_option_record(TAU_PARSER_BUILD_EXAMPLES _TAU_EXAMPLES_AUTO
+	_TAU_EXAMPLES_USER_OFF "${_TAU_EXAMPLES_USER_SET}")
+unset(_TAU_EXAMPLES_USER_SET)
 # Emscripten has no sockets.
 if(TAU_PARSER_BUILD_EMSCRIPTEN)
 	set(TAU_PARSER_BUILD_CONNECT OFF
