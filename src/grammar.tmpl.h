@@ -464,6 +464,84 @@ prods<C, T> not_behind(const prods<C, T>& x) {
 	return with_lookahead(x, lookahead::not_behind);
 }
 template <typename C, typename T>
+prods<C, T> prods_from_table(const prod_table& t, const std::vector<T>& ts,
+	nonterminals<C, T>& ns, idni::diagnostics::report* diag)
+{
+	using idni::diagnostics::code;
+	using idni::parser_strings::label;
+	using idni::parser_strings::messages;
+	// a part of a broken table is a wrong grammar, so it gives nothing
+	auto fail = [diag](code c, std::string_view msg, size_t cell) {
+		if (diag) diag->error(c, msg, {{ label::index, cell }});
+		else std::cerr << msg << ": cell " << cell << '\n';
+		return prods<C, T>{};
+	};
+	const size_t first_nt = ns.first_id(), end_nt = first_nt + ns.size();
+	auto known_nt = [&](size_t i) { return i >= first_nt && i < end_nt; };
+	const std::uint32_t* const c = t.cells;
+	prods<C, T> p, nul(lit<C, T>{});
+	size_t at = 0;
+	while (at != t.size) {
+		if (t.size - at < 3) return fail(code::out_of_range,
+			messages::prod_table_end, t.size);
+		const std::uint32_t head = c[at], guard = c[at + 1],
+			conjuncts = c[at + 2];
+		if (!known_nt(head)) return fail(code::out_of_range,
+			messages::prod_table_nonterminal, at);
+		if (guard > t.guards_size) return fail(code::out_of_range,
+			messages::prod_table_guard, at + 1);
+		if (conjuncts == 0) return fail(code::invalid_argument,
+			messages::prod_table_no_conjunct, at + 2);
+		at += 3;
+		prods<C, T> body;
+		for (std::uint32_t k = 0; k != conjuncts; ++k) {
+			if (t.size - at < 2) return fail(code::out_of_range,
+				messages::prod_table_end, t.size);
+			const std::uint32_t kind = c[at], size = c[at + 1];
+			if ((kind >> 1) > static_cast<std::uint32_t>(
+				lookahead::not_behind)) return fail(
+					code::invalid_argument,
+					messages::prod_table_lookahead, at);
+			if (size == 0) return fail(code::invalid_argument,
+				messages::prod_table_empty_conjunct, at + 1);
+			at += 2;
+			if (t.size - at < size) return fail(code::out_of_range,
+				messages::prod_table_end, t.size);
+			prods<C, T> e;
+			for (const size_t last = at + size; at != last; ++at) {
+				const std::uint32_t i = c[at] >> prod_table_kind_bits;
+				switch (c[at] & prod_table_kind_mask) {
+				case prod_table_nonterminal:
+					if (!known_nt(i)) return fail(code::out_of_range,
+						messages::prod_table_nonterminal, at);
+					e = e + prods<C, T>{ ns(i) };
+					break;
+				case prod_table_terminal:
+					if (i >= ts.size()) return fail(
+						code::out_of_range,
+						messages::prod_table_terminal, at);
+					e = e + prods<C, T>{ ts[i] };
+					break;
+				case prod_table_null:
+					if (i != 0) return fail(code::invalid_argument,
+						messages::prod_table_null, at);
+					e = e + nul;
+					break;
+				default: return fail(code::invalid_argument,
+					messages::prod_table_literal, at);
+				}
+			}
+			const auto la = static_cast<lookahead>(kind >> 1);
+			if (la != lookahead::none) e = with_lookahead(e, la);
+			if (kind & 1) e = ~e;
+			body = body & e;
+		}
+		p(prods<C, T>{ ns(head) }, body);
+		if (guard) p.back().guard = t.guards[guard - 1];
+	}
+	return p;
+}
+template <typename C, typename T>
 prods<C, T>::prods() : prods_t() { }
 template <typename C, typename T>
 prods<C, T>::prods(const lit<C, T>& l) : prods_t() { (*this)(l); }

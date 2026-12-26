@@ -15,6 +15,7 @@ set(TAU_PARSER_HEADERS
 	parser.tmpl.h
 	parser_lr0.tmpl.h
 	parse_defaults.h
+	prod_table.h
 	parser_result.tmpl.h
 	parser_strings.h
 	parser_strings.tmpl.h

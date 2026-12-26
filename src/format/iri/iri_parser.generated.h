@@ -638,7 +638,14 @@ inline idni::prods<char_type, terminal_type>& productions() {
 	return p;
 }
 #else
-idni::prods<char_type, terminal_type>& productions();
+const ::idni::prod_table& productions_table();
+
+inline idni::prods<char_type, terminal_type>& productions() {
+	static idni::prods<char_type, terminal_type> p =
+		::idni::prods_from_table<char_type, terminal_type>(
+			productions_table(), terminals(), nts());
+	return p;
+}
 #endif
 
 inline ::idni::grammar<char_type, terminal_type>& grammar() {

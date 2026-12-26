@@ -544,6 +544,22 @@ foreach(X IN LISTS DOCTESTS)
 	# add_dependencies(${N} ${TAU_PARSER_STATIC_LIB_NAME})
 endforeach()
 
+# A table object builds with the data source options. The check reads ELF
+# symbols, so it runs only where nm reads the objects of the build.
+set(TAU_PARSER_TABLE_SYMBOL_CHECK OFF)
+if(NOT TAU_PARSER_BUILD_HEADER_ONLY AND TAU_PARSER_DATA_SOURCE_OPTIONS
+		AND CMAKE_NM AND CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF"
+		AND NOT EMSCRIPTEN)
+	set(TAU_PARSER_TABLE_SYMBOL_CHECK ON)
+endif()
+if(TARGET tgf AND TAU_PARSER_TABLE_SYMBOL_CHECK)
+	add_test(NAME tgf_table_weak_symbols
+		COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}"
+			"-DBINARY=$<TARGET_FILE:tgf>"
+			"-DOBJECTS=$<JOIN:$<TARGET_OBJECTS:tgf_connect_core>,|>|$<JOIN:$<TARGET_OBJECTS:tgf_cli_core>,|>"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/table_weak_symbols.cmake")
+endif()
+
 # tgf-connect links the client only: no grammar loader, no local evaluator.
 if(TARGET tgf-connect AND CMAKE_NM AND NOT MSVC)
 	add_test(NAME tgf_connect_symbols
@@ -781,6 +797,36 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 endif()
 
+# The same test with a table source: its productions come from the data.
+if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN
+		AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
+	set(N doctest_lookaround_table)
+	set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/lookaround_table")
+	set(_gen_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/lookaround_gen.tgf")
+	set(_gen_h "${_gen_dir}/lookaround_table_parser.generated.h")
+	set(_gen_cpp "${_gen_dir}/lookaround_table_parser.generated.cpp")
+	file(MAKE_DIRECTORY "${_gen_dir}")
+	add_custom_command(
+		OUTPUT  "${_gen_h}" "${_gen_cpp}"
+		COMMAND $<TARGET_FILE:tgf> "${_gen_tgf}" gen
+			--name lookaround_table_parser --output-dir "${_gen_dir}"
+			--header-only false
+		DEPENDS "${_gen_tgf}" tgf
+		VERBATIM)
+	add_executable(${N} doctest_lookaround_gen.cpp "${_gen_h}" "${_gen_cpp}")
+	set_source_files_properties("${_gen_cpp}" PROPERTIES
+		COMPILE_OPTIONS "${TAU_PARSER_DATA_SOURCE_OPTIONS}")
+	tauparser_setup(${N} PRIVATE "")
+	target_link_libraries(${N} PRIVATE tauparser doctest)
+	target_include_directories(${N} PRIVATE
+		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")
+	target_compile_definitions(${N} PRIVATE
+		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+		GEN_HEADER="${_gen_h}"
+		GEN_PARSER=lookaround_table_parser)
+	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+endif()
+
 # A generated parser of a grammar with free-head conjuncts holds their source
 # bodies and makes the suffix tests again at its load.
 if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
@@ -860,6 +906,13 @@ if(TARGET tgf_cli_core AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 				"-DSOURCE=${CMAKE_BINARY_DIR}/specialize/long_text_grammar/long_text_parser.generated.cpp"
 				"-DOPTIONS=${TAU_PARSER_DATA_SOURCE_OPTIONS}"
 				-P "${CMAKE_CURRENT_SOURCE_DIR}/specialize_data_options.cmake")
+	endif()
+	if(TAU_PARSER_TABLE_SYMBOL_CHECK)
+		add_test(NAME specialize_table_weak_symbols
+			COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}"
+				"-DBINARY=$<TARGET_FILE:long_text_grammar>"
+				"-DOBJECTS=$<JOIN:$<TARGET_OBJECTS:long_text_grammar>,|>"
+				-P "${CMAKE_CURRENT_SOURCE_DIR}/table_weak_symbols.cmake")
 	endif()
 endif()
 

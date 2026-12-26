@@ -1202,4 +1202,69 @@ TEST_CASE("a walk with no DFA match fails the parse") {
 	check_failed(*L.g, "abd", parser_strings::messages::long_lookahead_no_dfa);
 }
 
+TEST_CASE("prods_from_table builds the productions of a table") {
+	nonterminals<char> nts;
+	const size_t s = nts.get("s"), a = nts.get("a"), b = nts.get("b");
+	const vector<char> ts{ 'x', 'y' };
+	const char* const guards[] = { "g" };
+	auto nt = [](size_t n) { return static_cast<uint32_t>(n << 2); };
+	const vector<uint32_t> cells{
+		uint32_t(s), 0, 1,  0, 2, nt(a), (0 << 2) | 1,
+		uint32_t(s), 1, 2,  0, 1, nt(b),  1, 1, nt(a),
+		uint32_t(a), 0, 1,  2, 1, (1 << 2) | 1,
+		uint32_t(b), 0, 1,  0, 1, 2,
+		uint32_t(b), 0, 1,  8, 1, nt(b) };
+	const prod_table t{ cells.data(), cells.size(), guards, 1 };
+	diagnostics::report rep;
+	prods<char> got = prods_from_table<char, char>(t, ts, nts, &rep);
+	CHECK_FALSE(rep.has_error());
+	prods<char> want, S(nts(s)), A(nts(a)), B(nts(b)), nul(lit<char>{});
+	want(S, A + prods<char>('x'));
+	want(S, B & ~A);
+	want.back().guard = "g";
+	want(A, ahead(prods<char>('y')));
+	want(B, nul);
+	want(B, not_behind(B));
+	CHECK(got == want);
+}
+
+string table_error(const vector<uint32_t>& cells) {
+	nonterminals<char> nts;
+	nts.get("s");
+	nts.get("a");
+	const vector<char> ts{ 'x' };
+	const char* const guards[] = { "g" };
+	const prod_table t{ cells.data(), cells.size(), guards, 1 };
+	diagnostics::report rep;
+	CHECK(prods_from_table<char, char>(t, ts, nts, &rep).empty());
+	CHECK(rep.has_error());
+	ostringstream os;
+	rep.print(os);
+	return os.str();
+}
+
+TEST_CASE("prods_from_table refuses a table that is not well formed") {
+	using parser_strings::messages;
+	auto check = [](const vector<uint32_t>& cells, string_view msg) {
+		const string out = table_error(cells);
+		CHECK_MESSAGE(has(out, msg), out);
+	};
+	// s is 0 and a is 1, a literal of a is 4, the terminal 'x' is 1
+	check({ 0, 0 }, messages::prod_table_end);
+	check({ 0, 0, 1,  0 }, messages::prod_table_end);
+	check({ 0, 0, 1,  0, 2, 4 }, messages::prod_table_end);
+	check({ 0, 0, 2,  0, 1, 4 }, messages::prod_table_end);
+	check({ 0, 0, 1,  0, 1, 4,  1, 0 }, messages::prod_table_end);
+	check({ 0, 0, 0 }, messages::prod_table_no_conjunct);
+	check({ 0, 0, 1,  0, 0 }, messages::prod_table_empty_conjunct);
+	check({ 0, 0, 1,  1, 0 }, messages::prod_table_empty_conjunct);
+	check({ 0, 2, 1,  0, 1, 4 }, messages::prod_table_guard);
+	check({ 0, 0, 1,  5 << 1, 1, 4 }, messages::prod_table_lookahead);
+	check({ 0, 0, 1,  0, 1, 3 }, messages::prod_table_literal);
+	check({ 7, 0, 1,  0, 1, 4 }, messages::prod_table_nonterminal);
+	check({ 0, 0, 1,  0, 1, 7 << 2 }, messages::prod_table_nonterminal);
+	check({ 0, 0, 1,  0, 1, (1 << 2) | 1 }, messages::prod_table_terminal);
+	check({ 0, 0, 1,  0, 1, (1 << 2) | 2 }, messages::prod_table_null);
+}
+
 }
