@@ -2,7 +2,8 @@
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
 // A generated parser of a grammar with lookarounds gives the same result
-// as the runtime grammar of the same file.
+// as the runtime grammar of the same file. GEN_PARSER names the parser of
+// the header GEN_HEADER, so one test reads the productions of a table source.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
@@ -13,7 +14,11 @@
 #include <vector>
 #include "parser.h"
 #include "format/tgf/tgf.h"
-#include "lookaround_gen_parser.generated.h"
+#include GEN_HEADER
+
+#ifndef GEN_PARSER
+#define GEN_PARSER lookaround_gen_parser
+#endif
 
 using namespace std;
 using namespace idni;
@@ -90,7 +95,7 @@ TEST_CASE("a generated parser gives the results of the runtime grammar") {
 	REQUIRE(gr.has_value());
 	grammar<char> g = std::move(gr).value();
 	parser<char> run(g);
-	auto& gen = lookaround_gen_parser::instance();
+	auto& gen = GEN_PARSER::instance();
 	check_all(gen, run);
 	// the expected results of some cases, so both cannot fail alike
 	CHECK(parse_from(gen, "start", "const int").found);

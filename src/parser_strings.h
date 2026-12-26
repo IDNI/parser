@@ -260,6 +260,25 @@ struct messages {
 		"character class range needs char or char32_t terminals";
 	static constexpr sv char_class_range_end =
 		"character class range end is not one Unicode scalar value";
+	// generated table load errors
+	static constexpr sv prod_table_end =
+		"A generated table ends inside a production";
+	static constexpr sv prod_table_no_conjunct =
+		"A generated table holds a production with no conjunct";
+	static constexpr sv prod_table_empty_conjunct =
+		"A generated table holds a conjunct with no literal";
+	static constexpr sv prod_table_guard =
+		"A generated table names a guard that it does not hold";
+	static constexpr sv prod_table_lookahead =
+		"A generated table holds an unknown lookahead";
+	static constexpr sv prod_table_literal =
+		"A generated table holds an unknown kind of literal";
+	static constexpr sv prod_table_nonterminal =
+		"A generated table names a nonterminal that it does not hold";
+	static constexpr sv prod_table_terminal =
+		"A generated table names a terminal that it does not hold";
+	static constexpr sv prod_table_null =
+		"A generated table holds a null literal with an index";
 	static constexpr sv preprocess               = "preprocess";
 	static constexpr sv unknown_directive        = "Unknown directive";
 	static constexpr sv unknown_directive_argument =

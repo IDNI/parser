@@ -366,7 +366,10 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			<< opt.encoder << ";\n";
 		return os.str();
 	};
-	auto gen_prods = [&g, &gi, &ts]() {
+	// one pass writes the header-only form and the cells of the table source
+	std::stringstream cs;
+	size_t cell_count = 0;
+	auto gen_prods = [&g, &gi, &ts, &cs, &cell_count]() {
 		std::stringstream os;
 		// Runtime class matches and DFA leaves are not source alternatives.
 		std::set<size_t> cc_prods = gi.cc_char_prod_ids();
@@ -385,7 +388,15 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 				|| gi.prefix_rule_prod_ids().count(i))
 				continue;
 			const auto& p = gi.G()[i];
-			g.print_production(os << "//", i, true, { false }, true) << "\n";
+			std::stringstream comment;
+			g.print_production(comment << "//", i, true, { false }, true)
+				<< "\n";
+			os << comment.str();
+			cs << comment.str();
+			const auto guard = gi.grdm().find(i);
+			cs << '\t' << p.first.n() << ", " << (guard == gi.grdm().end()
+				? 0 : guard->second + 1) << ", " << p.second.size();
+			cell_count += 3;
 			os << "\tp(NT(" << p.first.n() << "), ";
 			for (size_t k = 0; k != p.second.size(); ++k) {
 				const auto& c = g.source_conjunct(i, k);
@@ -396,20 +407,34 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 					"idni::behind", "idni::not_behind" };
 				const char* fn = look[static_cast<size_t>(c.la)];
 				os << fn << (*fn ? "(" : "") << '(';
+				cs << ",  " << ((static_cast<size_t>(c.la) << 1)
+					| static_cast<size_t>(c.neg)) << ", " << c.size();
+				cell_count += 2 + c.size();
 				bool first_l = true;
 				for (const auto& l : c) {
 					if (!first_l) os << "+";
 					else first_l = false;
-					if (l.nt()) os << "NT(" << l.n() << ")";
-					else if (l.is_null()) os << "nul";
-					else os << "T(" << terminal(l) << ")";
+					size_t cell;
+					if (l.nt()) os << "NT(" << l.n() << ")",
+						cell = (l.n() << prod_table_kind_bits)
+							| prod_table_nonterminal;
+					else if (l.is_null()) os << "nul",
+						cell = prod_table_null;
+					else {
+						const size_t n = terminal(l);
+						os << "T(" << n << ")";
+						cell = (n << prod_table_kind_bits)
+							| prod_table_terminal;
+					}
+					cs << ", " << cell;
 				}
 				os << ')' << (*fn ? ")" : "");
 			}
 			os << ");\n";
-			if (auto it = gi.grdm().find(i); it != gi.grdm().end())
+			cs << ",\n";
+			if (guard != gi.grdm().end())
 				os << "\tp.back().guard = \""
-					<< gi.guards()[it->second] << "\";\n";
+					<< gi.guards()[guard->second] << "\";\n";
 		}
 		return os.str();
 	};
@@ -540,7 +565,15 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 			<< productions_body <<
 		"}\n"
 		"#else\n"
-		"idni::prods<char_type, terminal_type>& productions();\n"
+		// a table object with no parser function gives the linker no slow copy
+		"const ::idni::prod_table& productions_table();\n"
+		"\n"
+		"inline idni::prods<char_type, terminal_type>& productions() {\n"
+		"	static idni::prods<char_type, terminal_type> p =\n"
+		"		::idni::prods_from_table<char_type, terminal_type>(\n"
+		"			productions_table(), terminals(), nts());\n"
+		"	return p;\n"
+		"}\n"
 		"#endif\n";
 
 	os <<	"\n"
@@ -640,34 +673,52 @@ idni::diagnostics::result<std::vector<std::string>> generate_parser_cpp(
 	// companion translation unit holding the grammar table, compiled once
 	const std::string cpp_name = opt.name + ".generated.cpp";
 	const std::string source = opt.output_dir + cpp_name;
-	std::ofstream cs(source);
-	if (!cs) return file_error(messages::cannot_open_file, source);
-	cs <<	"// This file is generated from a file " <<
+	std::ofstream ss(source);
+	if (!ss) return file_error(messages::cannot_open_file, source);
+	ss <<	"// This file is generated from a file " <<
 					tgf_filename_stripped << " by\n"
 		"//       https://github.com/IDNI/parser/src/tgf\n"
 		"//\n"
-		"// productions() lives here so the table is compiled once, "
-			"not per TU.\n"
+		"// The grammar table is data here, so it is compiled once, not "
+			"per TU.\n"
 		"//\n"
-		// parser.h first, so its guard opens before this header's
-		// does: tgf.h re-includes this header, and if this header's
-		// guard opens first that nested include short-circuits early
-		"#include \"parser.h\"\n"
-		"#include \"" << opt.output << "\"\n"
+		"#include \"prod_table.h\"\n"
 		"\n";
-	if (opt.ns.size()) cs << "namespace " << opt.ns << " {\n\n";
-	cs <<	"namespace " << opt.name << "_data {\n"
+	if (opt.ns.size()) ss << "namespace " << opt.ns << " {\n\n";
+	ss <<	"namespace " << opt.name << "_data {\n"
 		"\n"
 		"#ifndef TAU_PARSER_BUILD_HEADER_ONLY\n"
-		"idni::prods<char_type, terminal_type>& productions() {\n"
-			<< productions_body <<
-		"}\n"
+		"namespace {\n"
+		"\n"
+		"const std::uint32_t cells[] = {\n"
+			// an array needs one element, the size says that it is unused
+			<< (cell_count ? cs.str() : "\t0\n") <<
+		"};\n"
+		"\n";
+	if (gi.guards().empty()) ss <<
+		"constexpr ::idni::prod_table table{ cells, " << cell_count
+			<< ", nullptr, 0 };\n";
+	else {
+		ss << "const char* const guards[] = {";
+		for (size_t n = 0; n != gi.guards().size(); ++n)
+			ss << (n ? "," : "") << (n % 8 == 0 ? "\n\t" : " ")
+				<< "\"" << gi.guards()[n] << "\"";
+		ss << "\n};\n"
+		"\n"
+		"constexpr ::idni::prod_table table{ cells, " << cell_count
+			<< ",\n\tguards, " << gi.guards().size() << " };\n";
+	}
+	ss <<	"\n"
+		"} // namespace\n"
+		"\n"
+		"const ::idni::prod_table& productions_table();\n"
+		"const ::idni::prod_table& productions_table() { return table; }\n"
 		"#endif\n"
 		"\n"
 		"} // namespace " << opt.name << "_data\n";
-	if (opt.ns.size()) cs << "\n} // " << opt.ns << " namespace\n";
-	cs.close();
-	if (!cs) return file_error(messages::cannot_write_file, source);
+	if (opt.ns.size()) ss << "\n} // " << opt.ns << " namespace\n";
+	ss.close();
+	if (!ss) return file_error(messages::cannot_write_file, source);
 	return r.with_value(std::vector<std::string>{ header, source });
 }
 

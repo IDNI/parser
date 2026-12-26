@@ -30,6 +30,7 @@
 
 #include "defs.h"
 #include "parse_defaults.h"
+#include "prod_table.h"
 #include "utility/memory_map.h"
 #include "utility/string_out.h"
 #include "utility/characters.h"
@@ -3275,6 +3276,12 @@ prods<C, T> behind(const prods<C, T>& x);
 /// character does not match. It also holds at the start of the input.
 template <typename C, typename T>
 prods<C, T> not_behind(const prods<C, T>& x);
+/// Builds the productions of a generated table @p t. @p ts gives the
+/// terminals and @p ns the nonterminals of the table. A table that is not
+/// well formed gives no production and an error in @p diag, or on std::cerr.
+template <typename C, typename T>
+prods<C, T> prods_from_table(const prod_table& t, const std::vector<T>& ts,
+	nonterminals<C, T>& ns, idni::diagnostics::report* diag = nullptr);
 template <typename C, typename T>
 prods<C, T> operator&(const prods<C, T>&, const prods<C, T>&);
 /// The same result as x = x & y, with no copy of x. The conjunction of x
@@ -3409,6 +3416,17 @@ extern template struct idni::lr0_recognizer<char32_t, char32_t>;
 extern template struct idni::prods<char, char>;
 extern template struct idni::prods<char, char32_t>;
 extern template struct idni::prods<char32_t, char32_t>;
+extern template idni::prods<char, char> idni::prods_from_table<char, char>(
+	const idni::prod_table&, const std::vector<char>&,
+	idni::nonterminals<char, char>&, idni::diagnostics::report*);
+extern template idni::prods<char, char32_t>
+	idni::prods_from_table<char, char32_t>(const idni::prod_table&,
+	const std::vector<char32_t>&, idni::nonterminals<char, char32_t>&,
+	idni::diagnostics::report*);
+extern template idni::prods<char32_t, char32_t>
+	idni::prods_from_table<char32_t, char32_t>(const idni::prod_table&,
+	const std::vector<char32_t>&,
+	idni::nonterminals<char32_t, char32_t>&, idni::diagnostics::report*);
 extern template idni::char_class_fns<char> idni::predefined_char_classes<char,
 	char>(const std::vector<std::string>&, idni::nonterminals<char, char>&,
 	idni::diagnostics::report*);
