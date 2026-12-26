@@ -586,9 +586,9 @@ static void check_tree_equiv(grammar<char, T>& g,
 		g.derive_char_classes(true);
 		auto on = p.parse(in.data(), in.size(), o.parse_opts);
 		string sn = tree_signature<T>(on);
-		CHECK_MESSAGE(so == sn, "input: " << in << " ad=" << ad
-			<< " bin=" << bin << " tp=" << (int)tp
-			<< "\noff: " << so << "\non:  " << sn);
+		CHECK_MESSAGE(so == sn, (string("input: ") + in + " ad=" + to_string(ad)
+			+ " bin=" + to_string(bin) + " tp=" + to_string((int)tp)
+			+ "\noff: " + so + "\non:  " + sn));
 	}
 	g.derive_char_classes(false);
 }
@@ -633,8 +633,8 @@ static void check_cp_equiv(grammar<char, T>& g,
 		const string& so = offs[i];
 		auto on = p.parse(in.data(), in.size(), o.parse_opts);
 		string sn = tree_signature<T>(on);
-		CHECK_MESSAGE(so == sn, "cp: " << (int)cps[i] << " input: " << in
-			<< "\noff: " << so << "\non:  " << sn);
+		CHECK_MESSAGE(so == sn, (string("cp: ") + to_string((int)cps[i]) + " input: " + in
+			+ "\noff: " + so + "\non:  " + sn));
 	}
 	g.derive_char_classes(false);
 }

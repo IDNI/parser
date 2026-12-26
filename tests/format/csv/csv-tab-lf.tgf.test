@@ -12,11 +12,11 @@
 
 start : "a\tb", "1\t2\t3", "abc\tdef", "a,b", "x\t123".
 
-start > file > record > ^ non_escaped non_escaped $ : "a\tb".
+record > ^ non_escaped non_escaped $ : "a\tb".
 
 # comma is not the enabled separator, it stays inside one field.
-start > file > record > ^ non_escaped $ : "a,b".
-start > file > record > "a,b" : "a,b".
+record > ^ non_escaped $ : "a,b".
+record > "a,b" : "a,b".
 
 # ===========================================================================
 # 2  MULTIPLE RECORDS -- LF only
@@ -24,8 +24,8 @@ start > file > record > "a,b" : "a,b".
 
 start : "a\tb\nc\td", "1\t2\t3\n4\t5\t6".
 
-start > file > ^ record record $ : "a\tb\nc\td".
-start > file > ^ record $ : "a\tb\n".
+file > ^ record record $ : "a\tb\nc\td".
+file > ^ record $ : "a\tb\n".
 
 # ===========================================================================
 # 3  EMPTY FIELDS (tab)
@@ -33,8 +33,8 @@ start > file > ^ record $ : "a\tb\n".
 
 start : "a\t\tc", "\t", "\ta", "a\t", "\t\t".
 
-start > file > record > ^ non_escaped! non_escaped! $ : "\t".
-start > file > record > ^ non_escaped non_escaped! non_escaped $ : "a\t\tc".
+record > ^ non_escaped! non_escaped! $ : "\t".
+record > ^ non_escaped non_escaped! non_escaped $ : "a\t\tc".
 
 # ===========================================================================
 # 4  QUOTED (ESCAPED) FIELDS
@@ -43,14 +43,14 @@ start > file > record > ^ non_escaped non_escaped! non_escaped $ : "a\t\tc".
 start : "\"a\"", "\"a\tb\"", "\"a\"\"b\"",
         "\"line\nbreak\"", "\"hello\"".
 
-start > file > record > escaped! : "\"\"".
-start > file > record > escaped >> LF : "\"line\nbreak\"".
+record > escaped! : "\"\"".
+escaped >> LF : "\"line\nbreak\"".
 
 # a tab separator inside quotes survives as a leaf, sep_char folds into it
-start > file > record > escaped > ^ 'a' '\t' 'b' $ : "\"a\tb\"".
+escaped > ^ 'a' '\t' 'b' $ : "\"a\tb\"".
 
 # a quoted separator does not change the record's field count
-start > file > record > ^ escaped non_escaped $ : "\"a\tb\"\tc".
+record > ^ escaped non_escaped $ : "\"a\tb\"\tc".
 
 # ===========================================================================
 # 5  NEGATION -- CRLF must be rejected
@@ -66,17 +66,17 @@ start > file > record > ^ escaped non_escaped $ : "\"a\tb\"\tc".
 # 6  STRUCTURAL MATCHERS
 # ===========================================================================
 
-start > file > record > non_escaped : "abc", "val", "a,b".
-start > file > record > escaped     : "\"a\"", "\"tab within\"".
-start > file > record > ^ non_escaped escaped $ : "a\t\"b\"".
+record > non_escaped : "abc", "val", "a,b".
+record > escaped     : "\"a\"", "\"tab within\"".
+record > ^ non_escaped escaped $ : "a\t\"b\"".
 
 # ===========================================================================
 # 7  RAW ROWS
 # ===========================================================================
 
 # SEP is the tab node and EOL is the lf node before shaping trims them.
-@raw start >> SEP : "a\tb".
-@raw start >> EOL : "a\nb".
+@raw record >> SEP : "a\tb".
+@raw file >> EOL : "a\nb".
 
 # ===========================================================================
 # 8  REALISTIC
@@ -85,4 +85,4 @@ start > file > record > ^ non_escaped escaped $ : "a\t\"b\"".
 start : "col1\tcol2\nval1\tval2",
         "one\t\"two\"\tthree".
 
-start > file > ^ record record $ : "col1\tcol2\nval1\tval2".
+file > ^ record record $ : "col1\tcol2\nval1\tval2".

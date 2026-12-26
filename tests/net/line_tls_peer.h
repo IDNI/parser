@@ -4,6 +4,7 @@
 #ifndef __IDNI__PARSER__TESTS__LINE_TLS_PEER_H__
 #define __IDNI__PARSER__TESTS__LINE_TLS_PEER_H__
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -39,13 +40,18 @@ class line_tls_peer {
 	std::optional<beast::websocket::stream<beast::ssl_stream<tcp::socket>>> ws;
 	std::thread thread;
 	uint16_t port_ = 0;
+	// Each step has its own limit, and the whole serve has this one, so a
+	// client that keeps the echo going cannot keep the thread alive.
+	std::chrono::steady_clock::time_point deadline;
 
 	template <typename Start>
 	error_code bounded(Start start) {
 		std::optional<error_code> done;
 		start([&done](error_code ec, size_t) { done = ec; });
 		io.restart();
-		io.run_for(std::chrono::seconds(5));
+		io.run_until((std::min)(
+			std::chrono::steady_clock::now() + std::chrono::seconds(5),
+			deadline));
 		if (done) return *done;
 		error_code ignored;
 		acceptor.cancel(ignored);
@@ -143,6 +149,7 @@ public:
 	~line_tls_peer() { wait(); }
 	uint16_t port() const { return port_; }
 	void start(std::string_view mode = "echo") {
+		deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 		thread = std::thread([this, mode] { serve(mode); });
 	}
 	void wait() { if (thread.joinable()) thread.join(); }
