@@ -29,7 +29,7 @@ inline ::idni::nonterminals<char_type, terminal_type>& nts() {
 
 inline std::vector<terminal_type>& terminals() {
 	static std::vector<terminal_type> v{
-	U'\0', U'ę', 
+	U'\0', U'\x119', 
 };
 	return v;
 }
@@ -92,7 +92,7 @@ inline idni::prods<char_type, terminal_type>& productions() {
 	auto& ns = nts();
 	#define  T(x) (idni::prods<char_type, terminal_type>{ ts[x] })
 	#define NT(x) (idni::prods<char_type, terminal_type>{ ns(x) })
-//G0:   start(5)             => 'ę' __E_range_00E0_00E5(2).
+//G0:   start(5)             => '\u0119' __E_range_00E0_00E5(2).
 	p(NT(5), (T(1)+NT(2)));
 //G1:   start(5)             => low(1).
 	p(NT(5), (NT(1)));
