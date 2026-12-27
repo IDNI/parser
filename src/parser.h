@@ -966,10 +966,14 @@ public:
 	/// Guard name of production @p p, or nullptr when it is not guarded.
 	const std::string* production_guard(size_t p) const;
 	/// The number of the state of the enabled productions. Each change makes
-	/// a new number, and a guard set whose tables are kept has its old one
-	/// again. So what a parser derives from the productions is right for them
-	/// whenever the number is the same.
-	size_t changes() const { return changes_; }
+	/// a new number. A guard set that was enabled before has its old one
+	/// again, and so has the grammar once a dynamic production is gone. So
+	/// what a parser derives from the productions is right for them whenever
+	/// the number is the same.
+	size_t changes() const {
+		if (unnumbered_) number_state();
+		return changes_;
+	}
 	/// Prints a production rule with index p into ostream os. With
 	/// @p source, each conjunct prints in its source form.
 	std::ostream& print_production(std::ostream& os,
@@ -1259,9 +1263,19 @@ private:
 	/// The names that a parse adds, apart from the shared table nts. Made
 	/// on first use, so a grammar whose parses add no name makes no table.
 	std::unique_ptr<nonterminals<C, T>> runtime_nts_;
-	size_t changes_ = 0;
+	mutable size_t changes_ = 0;
 	/// The last number that changes_ got.
-	size_t last_change_ = 0;
+	mutable size_t last_change_ = 0;
+	/// The number of a guard set with the dynamic productions linked in it,
+	/// and those that are linked now. Once a name is gone, the grammar has
+	/// the number from before it again.
+	mutable std::map<std::pair<std::set<std::string>, std::set<size_t>>,
+		size_t> numbers_ = {};
+	std::set<size_t> linked_ = {};
+	/// A dynamic production came or went since changes_ was found. Many can
+	/// come and go at once, and only the state that is asked for counts.
+	mutable bool unnumbered_ = false;
+	void number_state() const;
 	/// One cached `A => ch` production per derived class and character,
 	/// shared by every guard state. Keyed by nonterminal then character.
 	std::map<size_t, std::map<T, size_t>> cc_char_prods_ = {};
@@ -1385,11 +1399,12 @@ private:
 		{ static_cast<size_t>(-1), static_cast<size_t>(-1) };
 	/// The errors and the warnings that check_negation_cycles() keeps.
 	idni::diagnostics::report cycle_report_ = {};
-	/// The results of regular() by the start nonterminal, SIZE_MAX for a
-	/// start that is not a nonterminal. A node of the map does not move.
-	mutable std::map<size_t, regular_info<T>> regular_ = {};
-	/// The code point tests of all class sets. A grammar change clears
-	/// regular_, so a parse counts its own tests from this sum.
+	/// The results of regular() by the number of the state of the grammar
+	/// and the start nonterminal, SIZE_MAX for a start that is not a
+	/// nonterminal. A node of the map does not move.
+	mutable std::map<std::pair<size_t, size_t>, regular_info<T>> regular_ = {};
+	/// The code point tests of all class sets. A parse counts its own tests
+	/// from this sum.
 	mutable size_t class_tests_ = 0;
 	/// The results of start_has_negation_only() and of
 	/// negation_only_errors() for the count changes_ in
@@ -1425,7 +1440,7 @@ private:
 		lookaround_component_members_, first_sets_, nt_kinds_,
 		cc_active_guards_, cc_prod_exprs_, class_exprs_, cc_inner_nts_,
 		cc_source_prods_, lookahead_rejects_, long_lookaheads_,
-		cycle_report_, regular_, changes_); }
+		cycle_report_); }
 	using kept_tables = std::tuple<decltype(cc_fns), decltype(ntsm),
 		decltype(ntsm_by_nt), decltype(lookaround_nullables_),
 		decltype(lookaround_components_),
@@ -1434,12 +1449,13 @@ private:
 		decltype(cc_prod_exprs_), decltype(class_exprs_),
 		decltype(cc_inner_nts_), decltype(cc_source_prods_),
 		decltype(lookahead_rejects_), decltype(long_lookaheads_),
-		decltype(cycle_report_), decltype(regular_), size_t>;
+		decltype(cycle_report_)>;
 	/// The tables of the guard sets that were enabled before, so a host that
 	/// goes back and forth between guard sets derives each one time. A change
-	/// of the productions drops them.
+	/// of the productions drops them, but for dynamic ones, which every set
+	/// links.
 	std::map<std::set<std::string>, kept_tables> kept_tables_ = {};
-	static constexpr size_t most_kept_tables = 32;
+	static constexpr size_t most_kept_tables = 8;
 	/// The guard set of the tables in use.
 	std::set<std::string> tables_guards_ = {};
 	/// Puts the tables in use aside and takes the kept ones of @p grds, if
@@ -3031,7 +3047,7 @@ private:
 	/// A parse makes only the states that it reads, so the next parse
 	/// reads them again.
 	std::map<std::pair<size_t, size_t>, lr0_kept> lr0_automata_ = {};
-	static constexpr size_t most_kept_automata = 32;
+	static constexpr size_t most_kept_automata = 8;
 	lr0_automaton<C, T>& lr0_automaton_of(size_t start);
 	/// The error texts of each literal and each rule name for the grammar
 	/// changes error_texts_changes_, so failed parses format each one time.

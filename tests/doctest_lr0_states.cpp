@@ -654,6 +654,86 @@ TEST_SUITE("lr0 states: the cases") {
 		CHECK(counter(parse(p, inputs[0]).report(), "lr0 new states") > 0);
 	}
 
+	TEST_CASE("a name that is gone leaves the states from before it") {
+		const string src = "@dynamic name; kind.\n"
+			"start => line+.\n"
+			"line => (name | kind | w) '\\n'.\n"
+			"name => 'x'.\n"
+			"kind => 'q'.\n"
+			"w => 'a' 'b' | 'a' w 'b'.\n"
+			"w[g] => 'c'.\n";
+		const vector<set<string>> sets{ {}, { "g" } };
+		const vector<string> inputs{ "ab\n", "zz\naabb\n", "acb\n", "y\n",
+			"zz" };
+		// the names, and the kinds: zz is one and then the other
+		using names = pair<set<string>, set<string>>;
+		const vector<names> declared{ {}, { { "zz" }, {} },
+			{ {}, { "zz" } }, { { "y", "zz" }, {} } };
+		// a parse takes the names of its context where a hook is set
+		auto hooked = [](grammar<char>& of) {
+			parser<char>::options o;
+			o.dynamic_grow_nts = { { of.nt("line").n(), of.nt("name").n() } };
+			o.on_dynamic_grow = [](parser<char>::input&, size_t, size_t,
+				size_t) {};
+			return o;
+		};
+		struct answer { bool found; string tree, error; size_t fresh; };
+		auto ask = [](parser<char>& q, const string& in, const names& with) {
+			grammar<char>& of = q.get_grammar();
+			dynamic_context<char> ctx;
+			ctx.values[of.nt("name").n()] = with.first;
+			ctx.values[of.nt("kind").n()] = with.second;
+			parser<char>::parse_options o;
+			o.measure_counters = o.lr0_states = true, o.dynamic_ctx = &ctx;
+			auto r = q.parse(in.data(), in.size(), o);
+			return answer{ r.found, text(r.found ? r.get_bintree() : nullptr),
+				error_text(r), counter(r.report(), "lr0 new states") };
+		};
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, src);
+		parser<char> p(g, hooked(g));
+		vector<size_t> number;
+		string as_name, as_kind;
+		for (size_t round = 0; round != 3; ++round)
+			for (size_t i = 0; i != declared.size() * sets.size(); ++i) {
+				const names& with = declared[i / sets.size()];
+				g.set_enabled_productions(sets[i % sets.size()]);
+				nonterminals<char> own_nts;
+				grammar<char> own = load(own_nts, src);
+				own.set_enabled_productions(sets[i % sets.size()]);
+				for (const string& in : inputs) {
+					parser<char> fresh(own, hooked(own));
+					const answer k = ask(p, in, with), f = ask(fresh, in, with);
+					INFO("round " << round << ", state " << i << ": " << in);
+					CHECK(k.found == f.found);
+					CHECK(k.tree == f.tree);
+					CHECK(k.error == f.error);
+					if (round) CHECK(k.fresh == 0);
+					if (in != inputs[1]) continue;
+					CHECK(k.found == (i >= sets.size()));
+					if (i == 2) as_name = k.tree;
+					if (i == 4) as_kind = k.tree;
+				}
+				if (!round) number.push_back(g.changes());
+				CHECK(g.changes() == number[i]);
+			}
+		CHECK(set<size_t>(number.begin(), number.end()).size()
+			== number.size());
+		CHECK(as_name != as_kind);
+		// more names at once than states are kept
+		nonterminals<char> many_nts;
+		grammar<char> many = load(many_nts, src);
+		parser<char> q(many, hooked(many));
+		names twenty;
+		for (char c = 'a'; c != 'u'; ++c) twenty.first.insert(string(3, c));
+		CHECK(ask(q, "ab\n", {}).fresh > 0);
+		const size_t before = many.changes();
+		CHECK(ask(q, "ttt\nab\n", twenty).found);
+		CHECK(many.changes() != before);
+		CHECK(ask(q, "ab\n", {}).fresh == 0);
+		CHECK(many.changes() == before);
+	}
+
 	TEST_CASE("the recognizer reads first where a grow hook is set") {
 		using spans = vector<pair<size_t, size_t>>;
 		struct answer {

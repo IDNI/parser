@@ -824,6 +824,7 @@ TEST_SUITE("regular scan: dynamic rules") {
 		REQUIRE(p.parse("bb", 2).found);
 		REQUIRE(g.regular().is_regular(word.n()));
 		REQUIRE(g.add_dynamic_production_from(word, "aa").has_value());
+		CHECK_FALSE(g.regular().is_regular(word.n()));
 		for (const string input : { "aa", "bb" }) {
 			INFO(input);
 			auto r = p.parse(input.data(), input.size());
@@ -833,7 +834,8 @@ TEST_SUITE("regular scan: dynamic rules") {
 			CHECK(r.found);
 			CHECK_FALSE(r.has_error());
 		}
-		CHECK_FALSE(g.regular().is_regular(word.n()));
+		// no parse confirmed the value, so the word has its one rule again
+		CHECK(g.regular().is_regular(word.n()));
 	}
 
 	TEST_CASE("a host value after a scan keeps the leaf rule of the scan") {

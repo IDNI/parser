@@ -17,7 +17,8 @@ regular_info<T>& grammar<C, T>::regular() const { return regular(start); }
 
 template <typename C, typename T>
 regular_info<T>& grammar<C, T>::regular(const lit<C, T>& from) const {
-	auto [it, fresh] = regular_.try_emplace(from.nt() ? from.n() : SIZE_MAX);
+	auto [it, fresh] = regular_.try_emplace(
+		{ changes(), from.nt() ? from.n() : SIZE_MAX });
 	if (fresh) compute_regular(it->second, from);
 	return it->second;
 }
