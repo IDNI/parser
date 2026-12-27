@@ -963,8 +963,10 @@ public:
 		std::ostream& os) const;
 	/// Guard name of production @p p, or nullptr when it is not guarded.
 	const std::string* production_guard(size_t p) const;
-	/// The count of the changes of the enabled productions. A parser keeps
-	/// what it derives from them while the count stays the same.
+	/// The number of the state of the enabled productions. Each change makes
+	/// a new number, and a guard set whose tables are kept has its old one
+	/// again. So what a parser derives from the productions is right for them
+	/// whenever the number is the same.
 	size_t changes() const { return changes_; }
 	/// Prints a production rule with index p into ostream os. With
 	/// @p source, each conjunct prints in its source form.
@@ -1256,6 +1258,8 @@ private:
 	/// on first use, so a grammar whose parses add no name makes no table.
 	std::unique_ptr<nonterminals<C, T>> runtime_nts_;
 	size_t changes_ = 0;
+	/// The last number that changes_ got.
+	size_t last_change_ = 0;
 	/// One cached `A => ch` production per derived class and character,
 	/// shared by every guard state. Keyed by nonterminal then character.
 	std::map<size_t, std::map<T, size_t>> cc_char_prods_ = {};
@@ -1413,6 +1417,32 @@ private:
 	template <typename L, typename S>
 	void compute_longest(regular_info<T>& ri, L& look_set, S& chars_of)
 		const;
+	/// All that set_enabled_productions() derives for a guard set.
+	auto guard_tables() { return std::tie(cc_fns, ntsm, ntsm_by_nt,
+		lookaround_nullables_, lookaround_components_,
+		lookaround_component_members_, first_sets_, nt_kinds_,
+		cc_active_guards_, cc_prod_exprs_, class_exprs_, cc_inner_nts_,
+		cc_source_prods_, lookahead_rejects_, long_lookaheads_,
+		cycle_report_, regular_, changes_); }
+	using kept_tables = std::tuple<decltype(cc_fns), decltype(ntsm),
+		decltype(ntsm_by_nt), decltype(lookaround_nullables_),
+		decltype(lookaround_components_),
+		decltype(lookaround_component_members_), decltype(first_sets_),
+		decltype(nt_kinds_), decltype(cc_active_guards_),
+		decltype(cc_prod_exprs_), decltype(class_exprs_),
+		decltype(cc_inner_nts_), decltype(cc_source_prods_),
+		decltype(lookahead_rejects_), decltype(long_lookaheads_),
+		decltype(cycle_report_), decltype(regular_), size_t>;
+	/// The tables of the guard sets that were enabled before, so a host that
+	/// goes back and forth between guard sets derives each one time. A change
+	/// of the productions drops them.
+	std::map<std::set<std::string>, kept_tables> kept_tables_ = {};
+	static constexpr size_t most_kept_tables = 32;
+	/// The guard set of the tables in use.
+	std::set<std::string> tables_guards_ = {};
+	/// Puts the tables in use aside and takes the kept ones of @p grds, if
+	/// there are any.
+	bool swap_guard_tables(const std::set<std::string>& grds);
 	/// The repository of the bound options, or null when none is bound.
 	options_repository* options_repo_ = nullptr;
 };
@@ -2987,11 +3017,11 @@ private:
 		std::vector<bool> scanned;
 		std::unique_ptr<lr0_automaton<C, T>> a;
 	};
-	/// The automata of the starts for the grammar changes lr0_changes_.
+	/// The automata by the number of the state of the grammar and the start.
 	/// A parse makes only the states that it reads, so the next parse
 	/// reads them again.
-	ankerl::unordered_dense::map<size_t, lr0_kept> lr0_automata_ = {};
-	size_t lr0_changes_ = 0;
+	std::map<std::pair<size_t, size_t>, lr0_kept> lr0_automata_ = {};
+	static constexpr size_t most_kept_automata = 32;
 	lr0_automaton<C, T>& lr0_automaton_of(size_t start);
 	/// The error texts of each literal and each rule name for the grammar
 	/// changes error_texts_changes_, so failed parses format each one time.

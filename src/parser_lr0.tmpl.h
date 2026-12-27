@@ -1015,11 +1015,12 @@ struct lr0_recognizer {
 // The automaton reads the grammar and the regular scan of the parse only.
 template <typename C, typename T>
 lr0_automaton<C, T>& parser<C, T>::lr0_automaton_of(size_t start) {
-	if (lr0_changes_ != g.changes())
-		lr0_automata_.clear(), lr0_changes_ = g.changes();
 	std::vector<bool> scanned(regular_scan_.size());
 	for (size_t x = 0; x != scanned.size(); ++x) scanned[x] = regular_leaf(x);
-	lr0_kept& k = lr0_automata_[start];
+	const std::pair key{ g.changes(), start };
+	if (lr0_automata_.size() >= most_kept_automata
+		&& !lr0_automata_.contains(key)) lr0_automata_.clear();
+	lr0_kept& k = lr0_automata_[key];
 	if (!k.a || k.scanned != scanned) {
 		k.scanned = scanned;
 		k.a = std::make_unique<lr0_automaton<C, T>>(g,
