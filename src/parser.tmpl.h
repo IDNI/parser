@@ -235,6 +235,8 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  U(std::move(other.U)), snapshot_(std::move(other.snapshot_)),
 	  revisit_(std::move(other.revisit_)),
 	  reprocess_epoch_(other.reprocess_epoch_),
+	  predicted_(std::move(other.predicted_)),
+	  predict_round_(other.predict_round_),
 	  fromS(std::move(other.fromS)), need_fromS(other.need_fromS),
 	  cache(std::move(other.cache)), refi(std::move(other.refi)),
 	  gcready(std::move(other.gcready)),
@@ -249,6 +251,7 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  complete_memo(std::move(other.complete_memo)),
 	  dyn_child_span(std::move(other.dyn_child_span)),
 	  dyn_child_ids(std::move(other.dyn_child_ids)),
+	  declares_value_(other.declares_value_),
 	  internal_dynamic_ctx(std::move(other.internal_dynamic_ctx)),
 	  bin_tnt(std::move(other.bin_tnt)), tid(other.tid)
 {
@@ -629,9 +632,11 @@ void parser<C, T>::complete(const item& i, container_t& t, container_t& c,
 	// registered child, so an unused hook still costs nothing.
 	bool smbl_is_dyn_child = !o.dynamic_grow_nts.empty() && smbl.nt() &&
 		dyn_child_ids.count(smbl.n());
+	// nearly all waiting items of a position wait for something else
+	const size_t completed_nt = smbl.n();
 	for (size_t k = start_idx; k < cur_size; k++) {
 		const wait_entry& we = vec[k];
-		if (we.nt == dead_wait || we.nt != smbl.n()) continue;
+		if (we.nt != completed_nt || we.nt == dead_wait) continue;
 		const auto* it = &we.it;
 		if (n_literals(*it) <= it->dot) continue;
 		// Predictor may have been evicted from S; it can still drive
@@ -732,9 +737,13 @@ bool parser<C, T>::first_can_match(size_t p, size_t c, T ch) const {
 	const lit<C, T>& l = conj[0];
 	if (l.is_null()) return true;
 	if (!l.nt()) return l.t() == ch;
-	if (!g.is_cc_fn(l.n())) return true;
-	if (g.is_eof_fn(l.n()))
-		return ch == static_cast<T>(0) || ch == static_cast<T>(-1);
+	// A match of the end or of the character 0 stays at its position, and
+	// some items see it only in the next round there. An item that leads
+	// nowhere can cause that round, so none is left out here.
+	const bool stays = ch == static_cast<T>(0) || ch == static_cast<T>(-1);
+	if (!g.is_cc_fn(l.n()))
+		return !po.first_sets || stays || g.may_begin(l.n(), ch);
+	if (g.is_eof_fn(l.n())) return stays;
 	return !g.char_class_check(l, ch);
 }
 template <typename C, typename T>
@@ -764,6 +773,18 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch) {
 			has_inherited = true;
 		}
 	}
+	// The items predicted for parl do not depend on i, so the first item
+	// that waits for parl at a position adds them for all. Trying again adds
+	// none: add() knows each, in the chart or in U. Two cases go through all
+	// productions each time: GC counts the references of each waiting item,
+	// and i has a span annotation of its own to hand on.
+	const size_t waited = parl.n();
+	if (!po.enable_gc && !has_inherited && waited < predicted_.size()
+		&& predicted_[waited] == predict_round_)
+	{
+		cache_insert(waited, i.set, i);
+		return;
+	}
 	// i waits for parl once, however many productions parl has; the
 	// insert sat in the production loop, and its duplicate check walked
 	// every waiter of the position once per production.
@@ -785,10 +806,9 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch) {
 				cache_insert(parl.n(), i.set, i);
 				waiting = true;
 			}
-			// One-character lookahead: a conjunct that starts with a
-			// terminal or a character class the current character
-			// cannot satisfy would only be scanned and dropped at
-			// this same position; skip creating it. A conjunct that
+			// One-character lookahead: a conjunct whose first literal
+			// cannot begin with the current character would never
+			// leave this position; skip creating it. A conjunct that
 			// is never predicted never completes, which is exactly
 			// what its scan failure would have produced, for
 			// positive and negated conjuncts alike.
@@ -814,6 +834,9 @@ void parser<C, T>::predict(const item& i, container_t& t, T ch) {
 			}
 		}
 	}
+	if (!waiting) return; // no production yet
+	if (predicted_.size() <= waited) predicted_.resize(waited + 1);
+	predicted_[waited] = predict_round_;
 }
 template <typename C, typename T>
 void parser<C, T>::scan(const item& i, size_t n, T ch) {
@@ -1068,9 +1091,33 @@ parser<C, T>::result parser<C, T>::_parse() {
 	if (!o.dynamic_grow_nts.empty()) g.sync_dynamic_context(*dyn_ctx);
 
 	lit<C, T> start_lit;
+	// A stream can end at a deadline, which a second run over the characters
+	// read would not notice. Garbage collection counts references to items
+	// that would be left out, and binarize numbers its temporaries in the
+	// order of the chart.
+	if (po.enable_gc || in_->isstream() || o.binarize || po.measure_each_pos)
+		po.first_sets = false;
+	if (po.first_sets) {
+		if (g.first_sets_.empty()) g.compute_first_sets();
+		start_lit = po.start != SIZE_MAX ? g.nt(po.start)
+							: g.start_literal();
+		if (!start_lit.nt() || start_lit.n() >= g.first_sets_.size()
+			|| g.first_sets_[start_lit.n()].needs_chart_order)
+				po.first_sets = false;
+	}
 	bool too_long = false;
+	// the characters that a run with first sets read, the end of the input
+	// included if it came so far; a second run begins with them
+	std::vector<T> chars_read;
+	bool at_end = false;
 	auto run_earley = [&]() {
-	size_t n = 0;
+	size_t n = 0, row = 0;
+	auto next = [&] {
+		if (++row < chars_read.size()) return true;
+		if (!at_end) at_end = !in_->tnext();
+		return !at_end;
+	};
+	declares_value_ = false;
 	// fromS is only read by GC drain and conjunctive cascade machinery.
 	// Skip every write for non-conjunctive grammars with GC off.
 	need_fromS = po.enable_gc || any_conj;
@@ -1108,8 +1155,12 @@ parser<C, T>::result parser<C, T>::_parse() {
 	bool new_pos = true;
 	DBGP(print(std::cout << "\ninitial t:\n", t);)
 	do {
-		if ((new_pos = (cn != in_->pos()))) cn = in_->pos();
-		ch = in_->tcur(), n = in_->tpos();
+		if (row < chars_read.size()) ch = chars_read[row], n = row;
+		else {
+			if ((new_pos = (cn != in_->pos()))) cn = in_->pos();
+			ch = in_->tcur(), n = in_->tpos();
+			if (po.first_sets) chars_read.push_back(ch);
+		}
 		if (n > max_item_pos) { too_long = true; break; }
 		if (n >= S.size()) S.resize(n + 1);
 		if (debug && debug_at.second > 0) debug =
@@ -1124,6 +1175,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		}
 
 		MC(size_t pos_iters = 0;)
+		++predict_round_;
 		size_t done = 0, epoch = reprocess_epoch_;
 		revisit_.clear();
 		do {
@@ -1262,7 +1314,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 		}
 		//DBGP(print_S(std::cout << "\n") << "\n";)
 
-	} while (in_->tnext());
+	} while (!declares_value_ && next());
 	};
 
 	{
@@ -1276,6 +1328,19 @@ parser<C, T>::result parser<C, T>::_parse() {
 		}
 		#endif
 		run_earley();
+		// The error report reads the whole chart: which items waited at the
+		// last positions, and for what. And a text that declares a value
+		// changes the grammar while it is read: when on_dynamic_grow is
+		// called, and which items see the value, depends on the rounds of a
+		// position, and items without another use make more rounds. So the
+		// run with the sets ends before the first call.
+		if (po.first_sets && !too_long
+			&& (declares_value_ || !found(po.start)))
+		{
+			if (f) f = std::make_unique<pforest>();
+			po.first_sets = false;
+			run_earley();
+		}
 		MC(if (po.measure_counters) flush_parsing_counters();)
 	}
 

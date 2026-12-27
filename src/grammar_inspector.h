@@ -23,6 +23,8 @@ struct grammar_inspector {
 	/// Production indices of the derived class `A => ch` productions.
 	const std::set<size_t>& cc_char_prod_ids() const
 		{ return g.cc_char_prod_ids_; }
+	/// True for each nonterminal until a parse with first sets has run.
+	bool may_begin(size_t n, T ch) const { return g.may_begin(n, ch); }
 };
 
 } // namespace idni

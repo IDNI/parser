@@ -289,7 +289,7 @@ bool node_to_inline(const typename parser<C, T>::pnode& n,
 template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::get_trimmed_forest_tree(
-		const pnode& n, const shaping_options opts) const
+		const pnode& n, const shaping_options& opts) const
 {
 	//std::cerr << "get_trimmed_tree for node: `" << n.first.to_std_string() << "`" << std::endl;
 	auto get_children_nodes = [&](const pnode& n,
@@ -353,7 +353,7 @@ typename parser<C, T>::psptree
 template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::inline_forest_tree_nodes(const psptree& t,
-		psptree& parent, const shaping_options opts) const
+		psptree& parent, const shaping_options& opts) const
 {
 	psptree r = 0;
 	if (!t) return r;
@@ -387,7 +387,7 @@ typename parser<C, T>::psptree
 template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::inline_forest_tree_paths(const psptree& t,
-		const shaping_options opts) const
+		const shaping_options& opts) const
 {
 	psptree r = 0;
 	if (!t) return r;
@@ -431,7 +431,7 @@ typename parser<C, T>::psptree
 template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::inline_forest_tree(psptree& t,
-		const shaping_options opts) const
+		const shaping_options& opts) const
 {
 	auto inlined = inline_forest_tree_nodes(t, t, opts);
 	return inline_forest_tree_paths(inlined, opts);
@@ -446,7 +446,7 @@ typename parser<C, T>::psptree
 template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::trim_forest_tree_child_terminals(
-		const psptree& t, const shaping_options opts) const
+		const psptree& t, const shaping_options& opts) const
 {
 	psptree r = 0;
 	if (!t) return r;
@@ -478,7 +478,7 @@ typename parser<C, T>::psptree
 template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::get_shaped_forest_tree(const pnode& n,
-		const shaping_options opts) const
+		const shaping_options& opts) const
 {
 	//std::cout << "getting tree for " << n.first.to_std_string() << std::endl;
 	auto trimmed = get_trimmed_forest_tree(n, opts);
@@ -495,7 +495,7 @@ typename parser<C, T>::psptree
 template <typename C, typename T>
 typename parser<C, T>::psptree
 	parser<C, T>::result::get_shaped_forest_tree(
-		const shaping_options opts) const
+		const shaping_options& opts) const
 {
 	return get_shaped_forest_tree(get_forest()->root(), opts);
 }
@@ -531,7 +531,7 @@ typename parser<C, T>::psptree
 
 template <typename C, typename T>
 typename parser<C, T>::psptree parser<C, T>::result::get_trimmed_tree(
-	const pnode& n, const shaping_options opts) const
+	const pnode& n, const shaping_options& opts) const
 {
 	return get_trimmed_forest_tree(n, opts);
 }
@@ -543,7 +543,7 @@ typename parser<C, T>::psptree parser<C, T>::result::get_trimmed_tree(
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree parser<C, T>::result::inline_tree_nodes(
-	const psptree& t, psptree& parent, const shaping_options opts) const
+	const psptree& t, psptree& parent, const shaping_options& opts) const
 {
 	return inline_forest_tree_nodes(t, parent, opts);
 }
@@ -555,7 +555,7 @@ typename parser<C, T>::psptree parser<C, T>::result::inline_tree_nodes(
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree parser<C, T>::result::inline_tree_paths(
-	const psptree& t, const shaping_options opts) const
+	const psptree& t, const shaping_options& opts) const
 {
 	return inline_forest_tree_paths(t, opts);
 }
@@ -567,7 +567,7 @@ typename parser<C, T>::psptree parser<C, T>::result::inline_tree_paths(
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree parser<C, T>::result::inline_tree(
-	psptree& t, const shaping_options opts) const
+	psptree& t, const shaping_options& opts) const
 {
 	return inline_forest_tree(t, opts);
 }
@@ -579,7 +579,7 @@ typename parser<C, T>::psptree parser<C, T>::result::inline_tree(
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree parser<C, T>::result::trim_children_terminals(
-	const psptree& t, const shaping_options opts) const
+	const psptree& t, const shaping_options& opts) const
 {
 	return trim_forest_tree_child_terminals(t, opts);
 }
@@ -591,7 +591,7 @@ typename parser<C, T>::psptree parser<C, T>::result::trim_children_terminals(
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree parser<C, T>::result::get_shaped_tree(
-	const pnode& n, const shaping_options opts) const
+	const pnode& n, const shaping_options& opts) const
 {
 	return get_shaped_forest_tree(n, opts);
 }
@@ -603,7 +603,7 @@ typename parser<C, T>::psptree parser<C, T>::result::get_shaped_tree(
 }
 template <typename C, typename T>
 typename parser<C, T>::psptree parser<C, T>::result::get_shaped_tree(
-	const shaping_options opts) const
+	const shaping_options& opts) const
 {
 	return get_shaped_forest_tree(opts);
 }

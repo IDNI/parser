@@ -1207,3 +1207,52 @@ TEST_SUITE("dynamic grow: derive_all skips retired productions") {
 		CHECK_FALSE(found);
 	}
 }
+
+TEST_SUITE("dynamic grow: a nonterminal predicted before the growth") {
+
+	TEST_CASE("a value grown at a position where its nonterminal was "
+		"predicted already is predicted there too")
+	{
+		// After "a:" the rule other predicts typed, and def grows it
+		// when it passes sep, both at the same position: sep has one
+		// character, so it is a character class, whose scan does not
+		// grow. predict() goes through the productions of a
+		// nonterminal once at each position, and once more after a
+		// growth. typed has a rule of two characters, since a class
+		// would not take the new value.
+		for (bool other_first : { true, false }) {
+			CAPTURE(other_first);
+			nonterminals<char> nts;
+			prods<char> ps, start(nts("start")), def(nts("def")),
+				other(nts("other")), name(nts("name")),
+				sep(nts("sep")), typed(nts("typed"));
+			if (other_first) ps(start, other), ps(start, def);
+			else ps(start, def), ps(start, other);
+			ps(other, name + ":" + typed);
+			ps(def, name + sep + typed + "!");
+			ps(name, prods<char>("a"));
+			ps(sep, prods<char>(":"));
+			ps(typed, prods<char>("zz"));
+			grammar<char> g(nts, ps, start, {});
+			const lit<char> typed_l = g.nt("typed");
+
+			parser<char>::options popt;
+			popt.dynamic_grow_nts =
+				{ { g.nt("def").n(), g.nt("name").n() } };
+			popt.on_dynamic_grow = [&](parser<char>::input& in,
+				size_t, size_t from, size_t to)
+			{
+				g.add_dynamic_production_from(typed_l,
+					in.get_terminals(from, to));
+			};
+			parser<char> p(g, popt);
+			for (string text : { "a:a", "a:zz", "a:a!", "a:b" }) {
+				CAPTURE(text);
+				dynamic_context<char> names;
+				CHECK(p.parse(text.c_str(), text.size(),
+					{ .dynamic_ctx = &names }).found
+					== (text != "a:b"));
+			}
+		}
+	}
+}

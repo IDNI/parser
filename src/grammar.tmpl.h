@@ -668,6 +668,7 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  ntsm(std::move(o.ntsm)), ntsm_by_nt(std::move(o.ntsm_by_nt)),
 	  grdm(std::move(o.grdm)), guards(std::move(o.guards)),
 	  nullables(std::move(o.nullables)),
+	  first_sets_(std::move(o.first_sets_)),
 	  conjunctives(std::move(o.conjunctives)), G(std::move(o.G)),
 	  source_productions_(o.source_productions_),
 	  cc_char_prods_(std::move(o.cc_char_prods_)),
@@ -793,6 +794,7 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	}
 	for (const auto& [l, ps] : ntsm) if (l.nt()) ntsm_by_nt[l.n()] = ps;
 	apply_derived_char_classes();
+	first_sets_.clear();
 }
 template <typename C, typename T>
 void grammar<C, T>::derive_char_classes(bool on) {
@@ -1392,6 +1394,11 @@ bool grammar<C, T>::is_retired(size_t idx) const {
 template <typename C, typename T>
 void grammar<C, T>::link(size_t idx) {
 	auto& l = dynamic_[idx].l;
+	// A value can begin with any character. compute_first_sets() knows it
+	// of the nonterminals that had values before; for another one the sets
+	// are too small for the next parse.
+	if (l.nt() && (l.n() >= first_sets_.size()
+		|| !first_sets_[l.n()].chars.all())) first_sets_.clear();
 	ntsm[l].insert(idx);
 	// keep ntsm_by_nt in sync: predict() reads it instead of ntsm
 	if (l.nt()) {
@@ -1459,6 +1466,85 @@ void grammar<C, T>::compute_nullables() {
 				if (all_nulls(a))
 					nullables.insert(G[n].first.n());
 	} while (k != nullables.size());
+}
+template <typename C, typename T>
+size_t grammar<C, T>::first_index([[maybe_unused]] T ch) {
+	if constexpr (std::is_same_v<T, char>)
+		return static_cast<unsigned char>(ch);
+	else if constexpr (std::is_same_v<T, char32_t>)
+		return ch < 256 ? static_cast<size_t>(ch) : SIZE_MAX;
+	else return SIZE_MAX;
+}
+template <typename C, typename T>
+std::bitset<256> grammar<C, T>::first_chars(const lits<C, T>& conj) const {
+	std::bitset<256> chars;
+	if (conj.empty() || conj[0].is_null()) return chars.set();
+	const lit<C, T>& l = conj[0];
+	if (l.nt()) return l.n() < first_sets_.size()
+		? first_sets_[l.n()].chars : chars.set();
+	if (const size_t k = first_index(l.t()); k != SIZE_MAX) chars.set(k);
+	return chars;
+}
+template <typename C, typename T>
+void grammar<C, T>::compute_first_sets() {
+	first_sets_.assign(nts.size(), first_set{});
+	const size_t size = first_sets_.size();
+	for (size_t n = 0; n != size; ++n) if (is_cc_fn(n)) {
+		auto& chars = first_sets_[n].chars;
+		if constexpr (std::is_same_v<T, char>
+			|| std::is_same_v<T, char32_t>)
+		{
+			// the end of the input is read as 0 or as -1
+			if (is_eof_fn(n)) chars.set(0), chars.set(255);
+			else for (size_t k = 0; k != chars.size(); ++k)
+				chars[k] = !char_class_check(nt(n),
+					static_cast<T>(k));
+		} else chars.set();
+	}
+	auto all = [&](size_t n) { if (n < size) first_sets_[n].chars.set(); };
+	// parser::add() skips a nullable literal, so an item that begins with
+	// one leaves its first position whatever the character is
+	for (size_t n : nullables) all(n);
+	// these have or had values, and a value can begin with anything
+	for (const auto& [name, values] : opt_.dynamic) all(nt(name).n());
+	for (const auto& [l, values] : dynamic_idx_) all(l.n());
+	for (size_t n : cc_excluded_nts_) all(n);
+	const size_t heads = std::min(size, ntsm_by_nt.size());
+	for (bool changed = true; changed; ) {
+		changed = false;
+		for (size_t n = 0; n != heads; ++n) {
+			if (is_cc_fn(n)) continue;
+			first_set next = first_sets_[n];
+			for (size_t p : ntsm_by_nt[n]) {
+				size_t positive = 0;
+				const auto& conjs = G[p].second;
+				// a negated conjunct is predicted like the others
+				for (const auto& conj : conjs) {
+					next.chars |= first_chars(conj);
+					// alone it stands in the tree, like one
+					// that is not negated
+					if (conj.neg && conjs.size() > 1)
+						continue;
+					++positive;
+					for (const auto& l : conj)
+						if (l.nt() && l.n() < size
+							&& first_sets_[l.n()]
+							.needs_chart_order)
+							next.needs_chart_order
+								= true;
+				}
+				if (positive > 1) next.needs_chart_order = true;
+			}
+			if (next == first_sets_[n]) continue;
+			first_sets_[n] = next, changed = true;
+		}
+	}
+}
+template <typename C, typename T>
+bool grammar<C, T>::may_begin(size_t n, T ch) const {
+	const size_t k = first_index(ch);
+	return k == SIZE_MAX || n >= first_sets_.size()
+		|| first_sets_[n].chars[k];
 }
 template <typename C, typename T>
 lit<C, T> grammar<C, T>::nt(size_t n) const { return lit<C, T>(n, &nts); }
