@@ -930,6 +930,8 @@ public:
 	/// The TGF form of the literal rule n, for example "select"/i.
 	std::string icase_form(size_t n) const;
 	std::set<size_t> reachable_productions(const lit<C, T>& l) const;
+	/// The nonterminals of @p nts and those whose enabled rules reach one.
+	std::set<size_t> nonterminals_over(std::set<size_t> nts) const;
 	std::set<size_t> unreachable_productions(const lit<C, T>& l) const;
 	/// Returns one entry for each nullable recursive production: the head
 	/// symbol and the index of the production that recurses.
@@ -2776,6 +2778,12 @@ private:
 	/// Cleared at the start of each parse.
 	ankerl::unordered_dense::map<item, std::vector<dyn_child_entry>,
 		item_hash> dyn_child_span;
+	/// The children of the grow hook and the rules over them while the
+	/// recognizer with LR(0) states reads without it, and whether one of
+	/// them completed there, on its own or inside a scanned rule.
+	std::set<size_t> grow_children_ = {};
+	const std::set<size_t>* grow_rules_ = &grow_children_;
+	bool grow_child_completes_ = false;
 	/// Nonterminal ids that are a child in some o.dynamic_grow_nts pair.
 	/// Left empty when on_dynamic_grow is unset, so a registered pair
 	/// with no callback never grows an annotation to fire on. Recomputed
@@ -3012,8 +3020,10 @@ private:
 	std::unique_ptr<lr0_recognizer<C, T>> lr0_ = {};
 	/// The chart of a reject, which the error replay reads before its window.
 	std::unique_ptr<lr0_recognizer<C, T>> lr0_reject_ = {};
-	/// The LR(0) automaton of a start and the regular scan that it reads.
+	/// The LR(0) automaton of a start and the regular scan that it reads,
+	/// and the rules over the children of the grow hook.
 	struct lr0_kept {
+		std::set<size_t> grow_children, grow_rules;
 		std::vector<bool> scanned;
 		std::unique_ptr<lr0_automaton<C, T>> a;
 	};
