@@ -21,6 +21,7 @@
 #include <malloc.h>
 #endif
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -601,6 +602,56 @@ TEST_SUITE("lr0 states: the cases") {
 		g.productions_disable("g"), g.productions_enable("h");
 		CHECK(same("dab ddab\n", "start") > 0);
 		same("c ab\n", "start");
+	}
+
+	TEST_CASE("a guard set that comes back has its states again") {
+		const string src = "start => line+.\n"
+			"line => w (' ' w)* '\\n'.\n"
+			"w => 'a' 'b' | 'a' w 'b'.\n"
+			"w[g] => 'c'.\n"
+			"w[h] => 'd' w.\n";
+		const vector<set<string>> sets{ {}, { "g" }, { "h" }, { "g", "h" } };
+		const vector<string> inputs{ "ab aabb\n", "acb c\n", "dab\n",
+			"dc ab\n", "abb\n", "" };
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, src);
+		parser<char> p(g);
+		auto parse = [](parser<char>& q, const string& in) {
+			return q.parse(in.data(), in.size(),
+				{ .measure_counters = true, .lr0_states = true });
+		};
+		vector<size_t> number(sets.size());
+		// the second and the third round come back to each set
+		for (size_t round = 0; round != 3; ++round)
+			for (size_t i = 0; i != sets.size(); ++i) {
+				g.set_enabled_productions(sets[i]);
+				if (!round) number[i] = g.changes();
+				CHECK(g.changes() == number[i]);
+				CHECK(g.opt().enabled_guards == sets[i]);
+				nonterminals<char> own_nts;
+				grammar<char> own = load(own_nts, src);
+				own.set_enabled_productions(sets[i]);
+				for (const string& in : inputs) {
+					parser<char> fresh(own);
+					auto k = parse(p, in);
+					const string kt = text(k.found ? k.get_bintree() : nullptr);
+					const string ke = error_text(k);
+					auto f = parse(fresh, in);
+					INFO("round " << round << ", set " << i << ": " << in);
+					CHECK(k.found == f.found);
+					CHECK(kt == text(f.found ? f.get_bintree() : nullptr));
+					CHECK(ke == error_text(f));
+					if (round) CHECK(counter(k.report(),
+						"lr0 new states") == 0);
+				}
+			}
+		CHECK(set<size_t>(number.begin(), number.end()).size()
+			== sets.size());
+		// the same set again follows a change of the productions, so its
+		// tables are made again
+		g.set_enabled_productions(sets.back());
+		CHECK(g.changes() > *max_element(number.begin(), number.end()));
+		CHECK(counter(parse(p, inputs[0]).report(), "lr0 new states") > 0);
 	}
 
 	TEST_CASE("a conjunct that completes another group at its origin") {

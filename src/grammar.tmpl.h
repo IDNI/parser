@@ -1080,6 +1080,7 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  negation_prods_(std::move(o.negation_prods_)), G(std::move(o.G)),
 	  runtime_base_(o.runtime_base_),
 	  runtime_nts_(std::move(o.runtime_nts_)), changes_(o.changes_),
+	  last_change_(o.last_change_),
 	  cc_char_prods_(std::move(o.cc_char_prods_)),
 	  cc_char_prod_ids_(std::move(o.cc_char_prod_ids_)),
 	  regular_leaf_prods_(std::move(o.regular_leaf_prods_)),
@@ -1099,7 +1100,9 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  dynamic_idx_(std::move(o.dynamic_idx_)),
 	  pending_(std::move(o.pending_)), active_grow_(o.active_grow_),
 	  cycle_report_(std::move(o.cycle_report_)),
-	  regular_(std::move(o.regular_)), class_tests_(o.class_tests_)
+	  regular_(std::move(o.regular_)), class_tests_(o.class_tests_),
+	  kept_tables_(std::move(o.kept_tables_)),
+	  tables_guards_(std::move(o.tables_guards_))
 {
 	if (!repo) return;
 	auto r = bind_to(*repo);
@@ -1250,10 +1253,35 @@ idni::diagnostics::result<void> grammar<C, T>::set_variant(
 	return r.with_value();
 }
 template <typename C, typename T>
+bool grammar<C, T>::swap_guard_tables(const std::set<std::string>& grds) {
+	auto kept = kept_tables_.find(grds);
+	const bool found = kept != kept_tables_.end();
+	if (!found) {
+		if (kept_tables_.size() >= most_kept_tables) kept_tables_.clear();
+		kept = kept_tables_.try_emplace(grds).first;
+	}
+	auto aside = kept_tables_.extract(kept);
+	auto tables = std::apply([](auto&... t) { return std::tie(t...); },
+		aside.mapped());
+	guard_tables().swap(tables);
+	aside.key() = tables_guards_;
+	// the tables of a new set start from the classes of the one before
+	if (!found) cc_fns = std::get<decltype(cc_fns)&>(tables),
+		cc_active_guards_ = std::get<decltype(cc_active_guards_)&>(tables);
+	kept_tables_.insert(std::move(aside));
+	return found;
+}
+template <typename C, typename T>
 void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
+	// the first call has no tables to keep, and one with the same guards
+	// follows a change of the productions
+	const bool changed = !changes_ || grds == tables_guards_;
+	if (changed) kept_tables_.clear();
+	const bool kept = !changed && swap_guard_tables(grds);
+	opt_.enabled_guards = tables_guards_ = grds;
+	if (kept) return;
 	// the class analysis below changes cc_fns
-	nt_kinds_.clear(), ++changes_;
-	opt_.enabled_guards = grds;
+	nt_kinds_.clear(), changes_ = ++last_change_;
 	std::set<size_t> gids; // ids of enabled guards
 	for (size_t gid = 0; gid != guards.size(); ++gid)
 		if (opt_.enabled_guards.count(guards[gid]))
@@ -2675,7 +2703,7 @@ void grammar<C, T>::link(size_t idx) {
 	// A new dynamic head can change every set that depends on it.
 	if (l.nt() && !first_sets_.empty() && (l.n() >= first_sets_.size()
 		|| !first_sets_[l.n()].unknown)) first_sets_.clear();
-	ntsm[l].insert(idx), ++changes_;
+	ntsm[l].insert(idx), changes_ = ++last_change_, kept_tables_.clear();
 	// keep ntsm_by_nt in sync: predict() reads it instead of ntsm
 	if (l.nt()) {
 		if (ntsm_by_nt.size() <= l.n()) ntsm_by_nt.resize(l.n() + 1);
@@ -2688,7 +2716,8 @@ void grammar<C, T>::retire(size_t idx) {
 	if (auto it = ntsm.find(e.l); it != ntsm.end()) it->second.erase(idx);
 	if (e.l.nt() && e.l.n() < ntsm_by_nt.size())
 		ntsm_by_nt[e.l.n()].erase(idx);
-	e.st = dynamic_entry::state::retired, ++changes_;
+	e.st = dynamic_entry::state::retired, changes_ = ++last_change_;
+	kept_tables_.clear();
 }
 template <typename C, typename T>
 void grammar<C, T>::unpend(size_t idx) {

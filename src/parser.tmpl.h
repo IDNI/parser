@@ -459,8 +459,7 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  dyn_child_ids(std::move(other.dyn_child_ids)),
 	  internal_dynamic_ctx(std::move(other.internal_dynamic_ctx)),
 	  bin_tnt(std::move(other.bin_tnt)), tid(other.tid),
-	  lr0_automata_(std::move(other.lr0_automata_)),
-	  lr0_changes_(other.lr0_changes_)
+	  lr0_automata_(std::move(other.lr0_automata_))
 {
 	MC(cnt = std::move(other.cnt);)
 	if (!repo) return;
