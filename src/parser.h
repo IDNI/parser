@@ -4,6 +4,7 @@
 #ifndef __IDNI__PARSER__PARSER_H__
 #define __IDNI__PARSER__PARSER_H__
 #include <array>
+#include <bitset>
 #include <concepts>
 #include <variant>
 #include <iostream>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <initializer_list>
 #include <map>
+#include <tuple>
 #include <memory>
 #include <optional>
 #include <set>
@@ -692,6 +694,30 @@ private:
 	/// the old classes after a write of cc_fns. The hook of char-classes.
 	void drop_char_class_caches();
 	void compute_nullables();
+	/// What parse_options::first_sets needs to know of a nonterminal.
+	struct first_set {
+		/// The characters with which an item that waits for the
+		/// nonterminal can go on: those its conjuncts begin with, or all
+		/// when it is nullable or has values. Too many are allowed, too
+		/// few are not.
+		std::bitset<256> chars = {};
+		/// A tree of the nonterminal can hold a production with two
+		/// conjuncts that are not negated. The tree builder takes the one
+		/// that comes first in the chart, and the items left out change
+		/// the order there.
+		bool needs_chart_order = false;
+		bool operator==(const first_set&) const = default;
+	};
+	/// The bit of ch in first_set::chars; SIZE_MAX for a terminal that has
+	/// none.
+	static size_t first_index(T ch);
+	/// first_set::chars of one conjunct, by its first literal.
+	std::bitset<256> first_chars(const lits<C, T>& conj) const;
+	/// Computes first_sets_ for the enabled productions.
+	void compute_first_sets();
+	/// False only if an item that waits for nonterminal n cannot go on with
+	/// ch. True for each n while first_sets_ is empty.
+	bool may_begin(size_t n, T ch) const;
 	/**
 	 * Relinks every nonterminal dynamic_idx_ or ctx has an opinion about
 	 * so exactly ctx's values are committed, alongside host values, which
@@ -740,12 +766,15 @@ private:
 	std::map<size_t, size_t> grdm = {};
 	std::vector<std::string> guards = {};
 	std::set<size_t> nullables = {};
+	/// Indexed by nonterminal id. Empty after a change of the productions,
+	/// until the next parse computes them.
+	std::vector<first_set> first_sets_ = {};
 	std::set<size_t> conjunctives = {};
 	std::vector<production> G;
 	/// Number of productions that come from the source grammar. Dynamic
 	/// host values and cached character productions are appended after it.
 	size_t source_productions_ = 0;
-	/// One cached `A => ch` production per derived class and character,
+	/// One cached `A => ch` production per class and character,
 	/// shared by every guard state. Keyed by nonterminal then character.
 	std::map<size_t, std::map<T, size_t>> cc_char_prods_ = {};
 	/// Production indices of the derived class `A => ch` productions, and
@@ -770,6 +799,24 @@ private:
 	/// Enabled source productions of each rule for the current guard
 	/// state, rebuilt whenever the guards or the derived classes change.
 	std::map<size_t, std::vector<size_t>> cc_source_prods_ = {};
+	/// All that set_enabled_productions() derives for a guard set.
+	auto guard_tables() { return std::tie(cc_fns, ntsm, ntsm_by_nt,
+		cc_active_guards_, cc_prod_exprs_, cc_inner_nts_, cc_source_prods_,
+		first_sets_); }
+	using kept_tables = std::tuple<decltype(cc_fns), decltype(ntsm),
+		decltype(ntsm_by_nt), decltype(cc_active_guards_),
+		decltype(cc_prod_exprs_), decltype(cc_inner_nts_),
+		decltype(cc_source_prods_), decltype(first_sets_)>;
+	/// The tables of the guard sets that were enabled before, so a host that
+	/// goes back and forth between guard sets derives each one time. A change
+	/// of the productions drops them.
+	std::map<std::set<std::string>, kept_tables> kept_tables_ = {};
+	static constexpr size_t most_kept_tables = 8;
+	/// The guard set of the tables in use.
+	std::set<std::string> tables_guards_ = {};
+	/// Puts the tables in use aside and takes the kept ones of @p grds, if
+	/// there are any.
+	bool swap_guard_tables(const std::set<std::string>& grds);
 	/// Applies the derived classes to the enabled-production index. Called
 	/// at the end of set_enabled_productions().
 	void apply_derived_char_classes();
@@ -1213,6 +1260,14 @@ public:
 		/// Values this parse can match, and where its confirmed grows
 		/// are kept. Null uses the parser's own internal container.
 		dynamic_context<C>* dynamic_ctx = nullptr;
+		/// Leave out predictions that cannot leave their position with
+		/// the current character (grammar::may_begin). The result is the
+		/// same: a rejected text and one that declares a value
+		/// (options::dynamic_grow_nts) are read again without this. Not
+		/// used for a stream, with garbage collection, binarize or
+		/// measure_each_pos, and where a tree depends on the order of the
+		/// chart (grammar::first_set).
+		bool first_sets = true;
 	};
 	/// Bundled decode + encode for character-terminal conversion.
 	template <typename C2, typename T2>
@@ -1312,50 +1367,50 @@ public:
 		/// result was produced in bintree mode.
 		psptree get_trimmed_forest_tree(const pnode& n) const;
 		psptree get_trimmed_forest_tree(const pnode& n,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree inline_forest_tree_nodes(const psptree& t,
 			psptree& parent) const;
 		psptree inline_forest_tree_nodes(const psptree& t,
-			psptree& parent, const shaping_options opts) const;
+			psptree& parent, const shaping_options& opts) const;
 		psptree inline_forest_tree_paths(const psptree& t) const;
 		psptree inline_forest_tree_paths(const psptree& t,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree inline_forest_tree(psptree& t) const;
 		psptree inline_forest_tree(psptree& t,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree trim_forest_tree_child_terminals(const psptree& t) const;
 		psptree trim_forest_tree_child_terminals(const psptree& t,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree get_shaped_forest_tree() const;
-		psptree get_shaped_forest_tree(const shaping_options opts) const;
+		psptree get_shaped_forest_tree(const shaping_options& opts) const;
 		psptree get_shaped_forest_tree(const pnode& n) const;
 		psptree get_shaped_forest_tree(const pnode& n,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree get_forest_tree();
 		psptree get_forest_tree(const pnode& n);
 
 		/// Legacy names for forest-tree (`psptree`) APIs.
 		psptree get_trimmed_tree(const pnode& n) const;
 		psptree get_trimmed_tree(const pnode& n,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree inline_tree_nodes(const psptree& t, psptree& parent)
 			const;
 		psptree inline_tree_nodes(const psptree& t, psptree& parent,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree inline_tree_paths(const psptree& t) const;
 		psptree inline_tree_paths(const psptree& t,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree inline_tree(psptree& t) const;
 		psptree inline_tree(psptree& t,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree trim_children_terminals(const psptree& t) const;
 		psptree trim_children_terminals(const psptree& t,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree get_shaped_tree() const;
-		psptree get_shaped_tree(const shaping_options opts) const;
+		psptree get_shaped_tree(const shaping_options& opts) const;
 		psptree get_shaped_tree(const pnode& n) const;
 		psptree get_shaped_tree(const pnode& n,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		psptree get_tree();
 		psptree get_tree(const pnode& n);
 
@@ -1365,20 +1420,20 @@ public:
 		/// derive a bintree from the forest when the result was produced in
 		/// forest mode.
 		tref get_trimmed_bintree(tref ref) const;
-		tref get_trimmed_bintree(tref ref, const shaping_options opts) const;
+		tref get_trimmed_bintree(tref ref, const shaping_options& opts) const;
 		tref inline_bintree_nodes(tref t) const;
-		tref inline_bintree_nodes(tref t, const shaping_options opts) const;
+		tref inline_bintree_nodes(tref t, const shaping_options& opts) const;
 		tref inline_bintree_paths(tref t) const;
-		tref inline_bintree_paths(tref t, const shaping_options opts) const;
+		tref inline_bintree_paths(tref t, const shaping_options& opts) const;
 		tref inline_bintree(tref t) const;
-		tref inline_bintree(tref t, const shaping_options opts) const;
+		tref inline_bintree(tref t, const shaping_options& opts) const;
 		tref trim_bintree_child_terminals(tref ref) const;
 		tref trim_bintree_child_terminals(tref ref,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		tref get_shaped_bintree();
-		tref get_shaped_bintree(const shaping_options opts);
+		tref get_shaped_bintree(const shaping_options& opts);
 		tref get_shaped_bintree(tref t);
-		tref get_shaped_bintree(tref t, const shaping_options opts);
+		tref get_shaped_bintree(tref t, const shaping_options& opts);
 		tref get_bintree();
 		/// Returns the bintree rooted at pnode n. In bintree mode this
 		/// searches froot directly and preserves an __AMB__ wrapper when n
@@ -1387,20 +1442,20 @@ public:
 
 		/// Legacy names for bintree (`tref`) APIs.
 		tref get_trimmed_tree2(tref ref) const;
-		tref get_trimmed_tree2(tref ref, const shaping_options opts) const;
+		tref get_trimmed_tree2(tref ref, const shaping_options& opts) const;
 		tref inline_tree_nodes2(tref t) const;
-		tref inline_tree_nodes2(tref t, const shaping_options opts) const;
+		tref inline_tree_nodes2(tref t, const shaping_options& opts) const;
 		tref inline_tree_paths2(tref t) const;
-		tref inline_tree_paths2(tref t, const shaping_options opts) const;
+		tref inline_tree_paths2(tref t, const shaping_options& opts) const;
 		tref inline_tree2(tref t) const;
-		tref inline_tree2(tref t, const shaping_options opts) const;
+		tref inline_tree2(tref t, const shaping_options& opts) const;
 		tref trim_children_terminals2(tref ref) const;
 		tref trim_children_terminals2(tref ref,
-			const shaping_options opts) const;
+			const shaping_options& opts) const;
 		tref get_shaped_tree2();
-		tref get_shaped_tree2(const shaping_options opts);
+		tref get_shaped_tree2(const shaping_options& opts);
 		tref get_shaped_tree2(tref t);
-		tref get_shaped_tree2(tref t, const shaping_options opts);
+		tref get_shaped_tree2(tref t, const shaping_options& opts);
 		tref get_tree2();
 		tref get_tree2(const pnode& n);
 
@@ -1585,6 +1640,12 @@ private:
 	/// Bumped whenever an Earley set loses an item or the grammar or a
 	/// dynamic span annotation changes; see the position loop in _parse.
 	size_t reprocess_epoch_ = 0;
+	/// The value of predict_round_ when all productions of a nonterminal
+	/// (the index) were last predicted.
+	std::vector<size_t> predicted_ = {};
+	/// Bumped at each position and by a growth of the grammar, which can
+	/// add a production to a nonterminal predicted before.
+	size_t predict_round_ = 0;
 		///mapping from to position of end in S for items
 	ankerl::unordered_dense::map<size_t,
 		ankerl::unordered_dense::set<size_t>> fromS;
@@ -1669,15 +1730,20 @@ private:
 	/// with no callback never grows an annotation to fire on. Recomputed
 	/// at the start of each parse.
 	std::set<size_t> dyn_child_ids;
+	/// Whether an item passed a child of o.dynamic_grow_nts in the run with
+	/// parse_options::first_sets.
+	bool declares_value_ = false;
 	/// Used by parse_options::dynamic_ctx when null.
 	dynamic_context<C> internal_dynamic_ctx;
 	/// Merges incoming into dyn_child_span[j]: an entry whose
 	/// (child_nt, from, to) is not already there is appended; a present
 	/// one keeps fired once either side has set it. Never drops an
-	/// entry another derivation already recorded for j.
+	/// entry another derivation already recorded for j. A run with
+	/// parse_options::first_sets records nothing: it ends here (_parse).
 	void merge_dyn_child_span(const item& j,
 		const std::vector<dyn_child_entry>& incoming)
 	{
+		if (po.first_sets) { declares_value_ = true; return; }
 		++reprocess_epoch_;
 		auto it = dyn_child_span.find(j);
 		std::vector<dyn_child_entry> merged = it != dyn_child_span.end()
@@ -1705,7 +1771,7 @@ private:
 		size_t to)
 	{
 		if (!o.on_dynamic_grow) return;
-		++reprocess_epoch_;
+		++reprocess_epoch_, ++predict_round_;
 		auto prev = g.active_grow_;
 		g.active_grow_ = { parent_nt, child_nt };
 		o.on_dynamic_grow(*in_, child_nt, from, to);
@@ -1751,14 +1817,17 @@ private:
 	void retract_item(const item& x, container_t& c);
 	bool nt_still_completed(size_t nt_id, size_t from, size_t set) const;
 	/// Predict the productions of the nonterminal after the dot of `i`.
-	/// `ch` is the character at the item's set; a production whose first
-	/// literal is a terminal or character-class function that cannot
-	/// match it is not predicted (one-character lookahead).
+	/// `ch` is the character at the item's set; a conjunct whose first
+	/// literal cannot begin with it is not predicted (one-character
+	/// lookahead).
 	void predict(const item& i, container_t& t, T ch);
-	/// true iff conjunct `c` of production `p` may start with `ch`.
+	/// true iff conjunct `c` of production `p` may start with `ch`. A first
+	/// literal that is neither a terminal nor a character class counts only
+	/// with parse_options::first_sets.
 	bool first_can_match(size_t p, size_t c, T ch) const;
 	/// Predict, without lookahead, everything predictable at set `n`,
 	/// so an error report lists every alternative the lookahead skipped.
+	/// For a chart made without parse_options::first_sets.
 	void predict_all_at(size_t n);
 	void scan(const item& i, size_t n, T ch);
 	void scan_cc_function(const item& i, size_t n, T ch, container_t& t);

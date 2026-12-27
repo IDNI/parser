@@ -668,6 +668,7 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  ntsm(std::move(o.ntsm)), ntsm_by_nt(std::move(o.ntsm_by_nt)),
 	  grdm(std::move(o.grdm)), guards(std::move(o.guards)),
 	  nullables(std::move(o.nullables)),
+	  first_sets_(std::move(o.first_sets_)),
 	  conjunctives(std::move(o.conjunctives)), G(std::move(o.G)),
 	  source_productions_(o.source_productions_),
 	  cc_char_prods_(std::move(o.cc_char_prods_)),
@@ -678,6 +679,8 @@ grammar<C, T>::grammar(grammar&& o, options_repository* repo)
 	  cc_inner_nts_(std::move(o.cc_inner_nts_)),
 	  cc_excluded_nts_(std::move(o.cc_excluded_nts_)),
 	  cc_source_prods_(std::move(o.cc_source_prods_)),
+	  kept_tables_(std::move(o.kept_tables_)),
+	  tables_guards_(std::move(o.tables_guards_)),
 	  dynamic_(std::move(o.dynamic_)),
 	  dynamic_idx_(std::move(o.dynamic_idx_)),
 	  pending_(std::move(o.pending_)), active_grow_(o.active_grow_)
@@ -777,8 +780,33 @@ options_repository* grammar<C, T>::release_options() {
 	return repo;
 }
 template <typename C, typename T>
+bool grammar<C, T>::swap_guard_tables(const std::set<std::string>& grds) {
+	auto kept = kept_tables_.find(grds);
+	const bool found = kept != kept_tables_.end();
+	if (!found) {
+		if (kept_tables_.size() >= most_kept_tables) kept_tables_.clear();
+		kept = kept_tables_.try_emplace(grds).first;
+	}
+	auto aside = kept_tables_.extract(kept);
+	auto tables = std::apply([](auto&... t) { return std::tie(t...); },
+		aside.mapped());
+	guard_tables().swap(tables);
+	aside.key() = tables_guards_;
+	// the tables of a new set start from the classes of the one before
+	if (!found) cc_fns = std::get<decltype(cc_fns)&>(tables),
+		cc_active_guards_ = std::get<decltype(cc_active_guards_)&>(tables);
+	kept_tables_.insert(std::move(aside));
+	return found;
+}
+template <typename C, typename T>
 void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
-	opt_.enabled_guards = grds;
+	// the first call has no tables to keep, and one with the same guards
+	// follows a change of the productions
+	const bool changed = ntsm.empty() || grds == tables_guards_;
+	if (changed) kept_tables_.clear();
+	const bool kept = !changed && swap_guard_tables(grds);
+	opt_.enabled_guards = tables_guards_ = grds;
+	if (kept) return;
 	std::set<size_t> gids; // ids of enabled guards
 	for (size_t gid = 0; gid != guards.size(); ++gid)
 		if (opt_.enabled_guards.count(guards[gid]))
@@ -793,6 +821,7 @@ void grammar<C, T>::set_enabled_productions(const std::set<std::string>& grds) {
 	}
 	for (const auto& [l, ps] : ntsm) if (l.nt()) ntsm_by_nt[l.n()] = ps;
 	apply_derived_char_classes();
+	first_sets_.clear();
 }
 template <typename C, typename T>
 void grammar<C, T>::derive_char_classes(bool on) {
@@ -920,6 +949,7 @@ void grammar<C, T>::drop_char_class_caches() {
 	for (size_t p = source_productions_; p != G.size(); ++p)
 		if (!dynamic_.contains(p)) cc_char_prod_ids_.insert(p);
 	cc_ps_states_.clear(), cc_active_guards_.clear();
+	cc_char_prods_.clear();
 }
 template <typename C, typename T>
 void grammar<C, T>::host_dynamic_values(const lit<C, T>& l,
@@ -986,24 +1016,20 @@ bool grammar<C, T>::char_class_check(lit<C, T> l, T ch) const
 }
 template <typename C, typename T>
 size_t grammar<C, T>::add_char_class_production(lit<C, T> l, T ch) {
-	// A derived class shares one production per character across guard
-	// states and never links it into the enabled-production index.
-	if (cc_fns.is_derived(l.n())) {
-		auto& by_ch = cc_char_prods_[l.n()];
-		if (auto it = by_ch.find(ch); it != by_ch.end())
-			return cc_fns.ps[l.n()][ch] = it->second;
-		G.push_back(production{ l, { { { { lit<C, T>{ ch } } } } } });
-		size_t idx = G.size() - 1;
-		by_ch[ch] = idx, cc_char_prod_ids_.insert(idx);
-		return cc_fns.ps[l.n()][ch] = idx;
+	// A class has one production per character, whatever guard set is enabled.
+	// That of a derived class is never linked into the enabled-production index.
+	auto [it, fresh] = cc_char_prods_[l.n()].try_emplace(ch, G.size());
+	const size_t idx = it->second;
+	if (fresh) G.push_back(production{ l, { { { { lit<C, T>{ ch } } } } } });
+	if (cc_fns.is_derived(l.n())) cc_char_prod_ids_.insert(idx);
+	else {
+		ntsm[l].insert(idx);
+		if (l.nt()) {
+			if (ntsm_by_nt.size() <= l.n()) ntsm_by_nt.resize(l.n() + 1);
+			ntsm_by_nt[l.n()].insert(idx);
+		}
 	}
-	G.push_back(production{ l, { { { { lit<C, T>{ ch } } } } } });
-	ntsm[G.back().first].insert(G.size() - 1);
-	if (l.nt()) {
-		if (ntsm_by_nt.size() <= l.n()) ntsm_by_nt.resize(l.n() + 1);
-		ntsm_by_nt[l.n()].insert(G.size() - 1);
-	}
-	return cc_fns.ps[l.n()][ch] = G.size() - 1;
+	return cc_fns.ps[l.n()][ch] = idx;
 }
 template <typename T>
 bool cc_expr<T>::operator()(T c) const {
@@ -1392,19 +1418,36 @@ bool grammar<C, T>::is_retired(size_t idx) const {
 template <typename C, typename T>
 void grammar<C, T>::link(size_t idx) {
 	auto& l = dynamic_[idx].l;
-	ntsm[l].insert(idx);
-	// keep ntsm_by_nt in sync: predict() reads it instead of ntsm
-	if (l.nt()) {
-		if (ntsm_by_nt.size() <= l.n()) ntsm_by_nt.resize(l.n() + 1);
-		ntsm_by_nt[l.n()].insert(idx);
-	}
+	// a dynamic production has no guard, so every guard set has it
+	auto add = [&](auto& by_lit, auto& by_nt, auto& first_sets) {
+		// A value can begin with any character. compute_first_sets()
+		// knows it of the nonterminals that had values before; for
+		// another one the sets are too small for the next parse.
+		if (l.nt() && (l.n() >= first_sets.size()
+			|| !first_sets[l.n()].chars.all())) first_sets.clear();
+		by_lit[l].insert(idx);
+		// keep ntsm_by_nt in sync: predict() reads it instead of ntsm
+		if (l.nt()) {
+			if (by_nt.size() <= l.n()) by_nt.resize(l.n() + 1);
+			by_nt[l.n()].insert(idx);
+		}
+	};
+	add(ntsm, ntsm_by_nt, first_sets_);
+	for (auto& [_, t] : kept_tables_)
+		add(std::get<decltype(ntsm)>(t), std::get<decltype(ntsm_by_nt)>(t),
+			std::get<decltype(first_sets_)>(t));
 }
 template <typename C, typename T>
 void grammar<C, T>::retire(size_t idx) {
 	auto& e = dynamic_[idx];
-	if (auto it = ntsm.find(e.l); it != ntsm.end()) it->second.erase(idx);
-	if (e.l.nt() && e.l.n() < ntsm_by_nt.size())
-		ntsm_by_nt[e.l.n()].erase(idx);
+	auto drop = [&](auto& by_lit, auto& by_nt) {
+		if (auto it = by_lit.find(e.l); it != by_lit.end())
+			it->second.erase(idx);
+		if (e.l.nt() && e.l.n() < by_nt.size()) by_nt[e.l.n()].erase(idx);
+	};
+	drop(ntsm, ntsm_by_nt);
+	for (auto& [_, t] : kept_tables_)
+		drop(std::get<decltype(ntsm)>(t), std::get<decltype(ntsm_by_nt)>(t));
 	e.st = dynamic_entry::state::retired;
 }
 template <typename C, typename T>
@@ -1459,6 +1502,85 @@ void grammar<C, T>::compute_nullables() {
 				if (all_nulls(a))
 					nullables.insert(G[n].first.n());
 	} while (k != nullables.size());
+}
+template <typename C, typename T>
+size_t grammar<C, T>::first_index([[maybe_unused]] T ch) {
+	if constexpr (std::is_same_v<T, char>)
+		return static_cast<unsigned char>(ch);
+	else if constexpr (std::is_same_v<T, char32_t>)
+		return ch < 256 ? static_cast<size_t>(ch) : SIZE_MAX;
+	else return SIZE_MAX;
+}
+template <typename C, typename T>
+std::bitset<256> grammar<C, T>::first_chars(const lits<C, T>& conj) const {
+	std::bitset<256> chars;
+	if (conj.empty() || conj[0].is_null()) return chars.set();
+	const lit<C, T>& l = conj[0];
+	if (l.nt()) return l.n() < first_sets_.size()
+		? first_sets_[l.n()].chars : chars.set();
+	if (const size_t k = first_index(l.t()); k != SIZE_MAX) chars.set(k);
+	return chars;
+}
+template <typename C, typename T>
+void grammar<C, T>::compute_first_sets() {
+	first_sets_.assign(nts.size(), first_set{});
+	const size_t size = first_sets_.size();
+	for (size_t n = 0; n != size; ++n) if (is_cc_fn(n)) {
+		auto& chars = first_sets_[n].chars;
+		if constexpr (std::is_same_v<T, char>
+			|| std::is_same_v<T, char32_t>)
+		{
+			// the end of the input is read as 0 or as -1
+			if (is_eof_fn(n)) chars.set(0), chars.set(255);
+			else for (size_t k = 0; k != chars.size(); ++k)
+				chars[k] = !char_class_check(nt(n),
+					static_cast<T>(k));
+		} else chars.set();
+	}
+	auto all = [&](size_t n) { if (n < size) first_sets_[n].chars.set(); };
+	// parser::add() skips a nullable literal, so an item that begins with
+	// one leaves its first position whatever the character is
+	for (size_t n : nullables) all(n);
+	// these have or had values, and a value can begin with anything
+	for (const auto& [name, values] : opt_.dynamic) all(nt(name).n());
+	for (const auto& [l, values] : dynamic_idx_) all(l.n());
+	for (size_t n : cc_excluded_nts_) all(n);
+	const size_t heads = std::min(size, ntsm_by_nt.size());
+	for (bool changed = true; changed; ) {
+		changed = false;
+		for (size_t n = 0; n != heads; ++n) {
+			if (is_cc_fn(n)) continue;
+			first_set next = first_sets_[n];
+			for (size_t p : ntsm_by_nt[n]) {
+				size_t positive = 0;
+				const auto& conjs = G[p].second;
+				// a negated conjunct is predicted like the others
+				for (const auto& conj : conjs) {
+					next.chars |= first_chars(conj);
+					// alone it stands in the tree, like one
+					// that is not negated
+					if (conj.neg && conjs.size() > 1)
+						continue;
+					++positive;
+					for (const auto& l : conj)
+						if (l.nt() && l.n() < size
+							&& first_sets_[l.n()]
+							.needs_chart_order)
+							next.needs_chart_order
+								= true;
+				}
+				if (positive > 1) next.needs_chart_order = true;
+			}
+			if (next == first_sets_[n]) continue;
+			first_sets_[n] = next, changed = true;
+		}
+	}
+}
+template <typename C, typename T>
+bool grammar<C, T>::may_begin(size_t n, T ch) const {
+	const size_t k = first_index(ch);
+	return k == SIZE_MAX || n >= first_sets_.size()
+		|| first_sets_[n].chars[k];
 }
 template <typename C, typename T>
 lit<C, T> grammar<C, T>::nt(size_t n) const { return lit<C, T>(n, &nts); }

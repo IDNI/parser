@@ -1219,4 +1219,83 @@ TEST_CASE("a Unicode class and a plain class swap their names") {
 	CHECK_FALSE(parses<char32_t>(p, "ux"));
 }
 
+// A guard set that comes back takes its tables from before. It reads as in a grammar
+// that had no other set, whatever letters the sets in between have read.
+TEST_CASE("a guard set that comes back reads as in a grammar of its own") {
+	const string src = "@use char classes alpha, digit.\n"
+		"@dynamic name.\n"
+		"start => item+.\n"
+		"item => letter | digit ';' | name '!'.\n"
+		"letter => alpha.\n"
+		"letter[g] => '_'.\n"
+		"letter[h] => '(' alpha ')'.\n"
+		"name => \"9a\".\n";
+	const vector<set<string>> sets{ {}, { "g" }, { "h" }, { "g", "h" } };
+	loaded L = load_tgf(src);
+	REQUIRE(L.g.has_value());
+	parser<char> p(*L.g, default_parser_options<char, char>());
+	for (size_t round = 0; round != 3; ++round)
+		for (size_t i = 0; i != sets.size(); ++i) {
+			// a value that no parse confirms is there in every set until
+			// the next parse ends
+			L.g->add_dynamic_production_from(L.g->nt("name"), "7b");
+			L.g->set_enabled_productions(sets[i]);
+			INFO("round " << round << ", set " << i);
+			CHECK(parses<char>(p, "7b!"));
+			CHECK_FALSE(parses<char>(p, "7b!"));
+			loaded own = load_tgf(src);
+			REQUIRE(own.g.has_value());
+			own.g->set_enabled_productions(sets[i]);
+			parser<char> fresh(*own.g, default_parser_options<char, char>());
+			for (const string& in : vector<string>{ "a", "ab1;", "_",
+				"x_y", "(a)", "(b)_", "9a!", "1;2;z",
+				string("c") + char('d' + i + 4 * round) })
+			{
+				INFO(in);
+				CHECK(parses<char>(p, in) == parses<char>(fresh, in));
+			}
+		}
+}
+
+// Two guard sets read the same letters, each a letter the other one read first.
+TEST_CASE("a letter has one production for all guard sets") {
+	loaded L = load_tgf("@use char class alpha.\n"
+		"start => item+.\nitem => alpha ';'.\nitem[g] => '_' alpha '_'.\n");
+	REQUIRE(L.g.has_value());
+	parser<char> p(*L.g, default_parser_options<char, char>());
+	CHECK(parses<char>(p, "a;"));
+	L.g->set_enabled_productions({ "g" });
+	CHECK(parses<char>(p, "_b_"));
+	const size_t productions = L.g->size();
+	L.g->set_enabled_productions({});
+	CHECK(parses<char>(p, "a;b;"));
+	L.g->set_enabled_productions({ "g" });
+	CHECK(parses<char>(p, "a;b;_a_"));
+	CHECK(L.g->size() == productions);
+}
+
+// The classes are changed while one guard set is enabled. The other one, which was
+// enabled before, reads by the new classes as well.
+TEST_CASE("a change of the classes is there in every guard set") {
+	options_repository repo;
+	options_scope scope(repo);
+	loaded L = load_tgf("@use char classes alpha, digit.\n"
+		"start => alpha+ | '(' digit+ ')'.\nstart[g] => '_'.\n");
+	REQUIRE(L.g.has_value());
+	REQUIRE(L.g->bind_options().has_value());
+	parser<char> p(*L.g, default_parser_options<char, char>());
+	CHECK(parses<char>(p, "ab"));
+	CHECK_FALSE(parses<char>(p, "12"));
+	L.g->set_enabled_productions({ "g" });
+	CHECK(parses<char>(p, "_"));
+	REQUIRE(repo.set_text("char-classes", "alpha as digit, digit as alpha")
+		.has_value());
+	for (const set<string>& guards : { set<string>{ "g" }, set<string>{} }) {
+		L.g->set_enabled_productions(guards);
+		CHECK(parses<char>(p, "12"));
+		CHECK_FALSE(parses<char>(p, "ab"));
+		CHECK(parses<char>(p, "(ab)"));
+	}
+}
+
 #endif // PROJECT_SOURCE_DIR

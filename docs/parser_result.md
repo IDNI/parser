@@ -62,7 +62,7 @@ preferred implementations.
 
 
 ### psptree get_trimmed_forest_tree(const pnode& n) const;
-### psptree get_trimmed_forest_tree(const pnode& n, const shaping_options opts) const;
+### psptree get_trimmed_forest_tree(const pnode& n, const shaping_options& opts) const;
 
 *Legacy name: `get_trimmed_tree` (still available as an alias).*
 
@@ -74,7 +74,7 @@ It also transforms ambiguous nodes as children of `__AMB__` nodes.
 This is called by `get_shaped_forest_tree()`.
 
 ### psptree inline_forest_tree_nodes(const psptree& t, psptree& parent) const;
-### psptree inline_forest_tree_nodes(const psptree& t, psptree& parent, const shaping_options opts) const;
+### psptree inline_forest_tree_nodes(const psptree& t, psptree& parent, const shaping_options& opts) const;
 
 *Legacy name: `inline_tree_nodes` (still available as an alias).*
 
@@ -85,7 +85,7 @@ This is called by `inline_forest_tree()`.
 
 
 ### psptree inline_forest_tree_paths(const psptree& t) const;
-### psptree inline_forest_tree_paths(const psptree& t, const shaping_options opts) const;
+### psptree inline_forest_tree_paths(const psptree& t, const shaping_options& opts) const;
 
 *Legacy name: `inline_tree_paths` (still available as an alias).*
 
@@ -96,7 +96,7 @@ This is called by `inline_forest_tree()`.
 
 
 ### psptree inline_forest_tree(psptree& t) const;
-### psptree inline_forest_tree(psptree& t, const shaping_options opts) const;
+### psptree inline_forest_tree(psptree& t, const shaping_options& opts) const;
 
 *Legacy name: `inline_tree` (still available as an alias).*
 
@@ -108,7 +108,7 @@ This is called by `get_shaped_forest_tree()`.
 
 
 ### psptree trim_forest_tree_child_terminals(const psptree& t) const;
-### psptree trim_forest_tree_child_terminals(const psptree& t, const shaping_options opts) const;
+### psptree trim_forest_tree_child_terminals(const psptree& t, const shaping_options& opts) const;
 
 *Legacy name: `trim_children_terminals` (still available as an alias).*
 
@@ -118,9 +118,9 @@ options provided as an argument.
 This is called by `get_shaped_forest_tree()`.
 
 ### psptree get_shaped_forest_tree() const;
-### psptree get_shaped_forest_tree(const shaping_options opts) const;
+### psptree get_shaped_forest_tree(const shaping_options& opts) const;
 ### psptree get_shaped_forest_tree(const pnode& n) const;
-### psptree get_shaped_forest_tree(const pnode& n, const shaping_options opts) const;
+### psptree get_shaped_forest_tree(const pnode& n, const shaping_options& opts) const;
 
 *Legacy name: `get_shaped_tree` (still available as an alias).*
 
@@ -140,7 +140,7 @@ Extracts the first parse tree from the parsed forest.
 
 
 ### tref get_trimmed_bintree(tref ref) const;
-### tref get_trimmed_bintree(tref ref, const shaping_options opts) const;
+### tref get_trimmed_bintree(tref ref, const shaping_options& opts) const;
 
 *Legacy name: `get_trimmed_tree2` (still available as an alias).*
 
@@ -151,7 +151,7 @@ This is called by `get_shaped_bintree()`.
 
 
 ### tref inline_bintree_nodes(tref t) const;
-### tref inline_bintree_nodes(tref t, const shaping_options opts) const;
+### tref inline_bintree_nodes(tref t, const shaping_options& opts) const;
 
 *Legacy name: `inline_tree_nodes2` (still available as an alias).*
 
@@ -162,7 +162,7 @@ This is called by `inline_bintree()`.
 
 
 ### tref inline_bintree_paths(tref t) const;
-### tref inline_bintree_paths(tref t, const shaping_options opts) const;
+### tref inline_bintree_paths(tref t, const shaping_options& opts) const;
 
 *Legacy name: `inline_tree_paths2` (still available as an alias).*
 
@@ -173,7 +173,7 @@ This is called by `inline_bintree()`.
 
 
 ### tref inline_bintree(tref t) const;
-### tref inline_bintree(tref t, const shaping_options opts) const;
+### tref inline_bintree(tref t, const shaping_options& opts) const;
 
 *Legacy name: `inline_tree2` (still available as an alias).*
 
@@ -185,7 +185,7 @@ This is called by `get_shaped_bintree()`.
 
 
 ### tref trim_bintree_child_terminals(tref ref) const;
-### tref trim_bintree_child_terminals(tref ref, const shaping_options opts) const;
+### tref trim_bintree_child_terminals(tref ref, const shaping_options& opts) const;
 
 *Legacy name: `trim_children_terminals2` (still available as an alias).*
 
@@ -196,9 +196,9 @@ This is called by `get_shaped_bintree()`.
 
 
 ### tref get_shaped_bintree();
-### tref get_shaped_bintree(const shaping_options opts);
+### tref get_shaped_bintree(const shaping_options& opts);
 ### tref get_shaped_bintree(tref t);
-### tref get_shaped_bintree(tref t, const shaping_options opts);
+### tref get_shaped_bintree(tref t, const shaping_options& opts);
 
 *Legacy name: `get_shaped_tree2` (still available as an alias).*
 
