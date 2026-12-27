@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <initializer_list>
 #include <map>
+#include <tuple>
 #include <memory>
 #include <optional>
 #include <set>
@@ -773,7 +774,7 @@ private:
 	/// Number of productions that come from the source grammar. Dynamic
 	/// host values and cached character productions are appended after it.
 	size_t source_productions_ = 0;
-	/// One cached `A => ch` production per derived class and character,
+	/// One cached `A => ch` production per class and character,
 	/// shared by every guard state. Keyed by nonterminal then character.
 	std::map<size_t, std::map<T, size_t>> cc_char_prods_ = {};
 	/// Production indices of the derived class `A => ch` productions, and
@@ -798,6 +799,24 @@ private:
 	/// Enabled source productions of each rule for the current guard
 	/// state, rebuilt whenever the guards or the derived classes change.
 	std::map<size_t, std::vector<size_t>> cc_source_prods_ = {};
+	/// All that set_enabled_productions() derives for a guard set.
+	auto guard_tables() { return std::tie(cc_fns, ntsm, ntsm_by_nt,
+		cc_active_guards_, cc_prod_exprs_, cc_inner_nts_, cc_source_prods_,
+		first_sets_); }
+	using kept_tables = std::tuple<decltype(cc_fns), decltype(ntsm),
+		decltype(ntsm_by_nt), decltype(cc_active_guards_),
+		decltype(cc_prod_exprs_), decltype(cc_inner_nts_),
+		decltype(cc_source_prods_), decltype(first_sets_)>;
+	/// The tables of the guard sets that were enabled before, so a host that
+	/// goes back and forth between guard sets derives each one time. A change
+	/// of the productions drops them.
+	std::map<std::set<std::string>, kept_tables> kept_tables_ = {};
+	static constexpr size_t most_kept_tables = 8;
+	/// The guard set of the tables in use.
+	std::set<std::string> tables_guards_ = {};
+	/// Puts the tables in use aside and takes the kept ones of @p grds, if
+	/// there are any.
+	bool swap_guard_tables(const std::set<std::string>& grds);
 	/// Applies the derived classes to the enabled-production index. Called
 	/// at the end of set_enabled_productions().
 	void apply_derived_char_classes();

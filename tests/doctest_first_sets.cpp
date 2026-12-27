@@ -250,6 +250,22 @@ TEST_CASE("guards") {
 	}
 }
 
+TEST_CASE("a first value while another guard set is enabled") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, "@enable productions first. start => x | typed. "
+		"x[first] => \"ab\". x[second] => \"ba\". typed => \"zz\".");
+	parser_t p(g);
+	const grammar_inspector<char, char> sets(g);
+	const size_t typed = g.nt("typed").n();
+	CHECK(same_answer(p, "zz"));
+	CHECK_FALSE(sets.may_begin(typed, 'c'));
+	g.set_enabled_productions({ "second" });
+	g.add_dynamic_production_from(g.nt("typed"), "ca");
+	g.set_enabled_productions({ "first" });
+	CHECK(read_text(p, "ca", {}).found);
+	CHECK(sets.may_begin(typed, 'c'));
+}
+
 TEST_CASE("a value that a parse gives to a nonterminal") {
 	const string declared = "start => def ' ' use. def => 't' name '='. "
 		"name => 'a' | 'b' | name 'a'. use => typed '!'. typed => \"zz\".";
