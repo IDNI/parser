@@ -654,6 +654,72 @@ TEST_SUITE("lr0 states: the cases") {
 		CHECK(counter(parse(p, inputs[0]).report(), "lr0 new states") > 0);
 	}
 
+	TEST_CASE("the recognizer reads first where a grow hook is set") {
+		using spans = vector<pair<size_t, size_t>>;
+		struct answer {
+			bool found;
+			string tree, error;
+			spans hooked;
+			size_t runs, accepts;
+			bool declared;
+		};
+		// the regular scan reads the child in one go, and no scan reads it
+		const string scanned = "chars => alpha | chars alpha.\n";
+		const string nested = "chars => 'a' 'b' | 'a' chars 'b'.\n";
+		auto ask = [](const string& child, const string& in, bool lr0) {
+			nonterminals<char> nts;
+			grammar<char> g = load(nts, "@use char classes alpha, digit.\n"
+				"start => def | digit+.\n"
+				"def => 't' ' ' chars '=' 'X'.\n" + child);
+			const lit<char> name = g.nt("name");
+			spans hooked;
+			parser<char>::options o;
+			o.dynamic_grow_nts = { { g.nt("def").n(), g.nt("chars").n() } };
+			o.on_dynamic_grow = [&](parser<char>::input& input, size_t,
+				size_t from, size_t to)
+			{
+				hooked.emplace_back(from, to);
+				g.add_dynamic_production_from(name,
+					input.get_terminals(from, to));
+			};
+			parser<char> p(g, o);
+			auto r = p.parse(in.data(), in.size(),
+				{ .measure_counters = true, .lr0_states = lr0 });
+			answer a{ r.found, text(r.found ? r.get_bintree() : nullptr),
+				error_text(r), hooked, counter(r.report(), "lr0 runs"),
+				counter(r.report(), "lr0 accepts"), false };
+			a.declared = p.parse("ab", 2, { .start = name.n(),
+				.lr0_states = lr0 }).found;
+			return a;
+		};
+		for (const string& child : { scanned, nested })
+			for (const char* in : { "123", "t ab=X", "t aabb=X", "t ab=",
+				"t ab=Y", "12x", "t 1=X", "" })
+		{
+			const answer on = ask(child, in, true),
+				off = ask(child, in, false);
+			INFO(child << in);
+			CHECK(on.found == off.found);
+			CHECK(on.tree == off.tree);
+			CHECK(on.error == off.error);
+			CHECK(on.hooked == off.hooked);
+			CHECK(on.declared == off.declared);
+			CHECK(on.runs == 1);
+			CHECK(off.runs == 0);
+		}
+		// no child of the hook completes: the recognizer reads alone
+		const answer number = ask(scanned, "123", true);
+		CHECK(number.accepts == 1);
+		CHECK(number.hooked.empty());
+		// one completes: the item engine reads, with the hook
+		for (const string& child : { scanned, nested }) {
+			const answer def = ask(child, "t ab=X", true);
+			CHECK(def.found);
+			CHECK_FALSE(def.hooked.empty());
+			CHECK(def.declared);
+		}
+	}
+
 	TEST_CASE("a conjunct that completes another group at its origin") {
 		tally t;
 		compare("start => r.\n"

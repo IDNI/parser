@@ -524,6 +524,7 @@ struct lr0_recognizer {
 		// as in regular_predict: Earley takes every continuation
 		if (universal) { r.earley = true; return nullptr; }
 		p.note_scan_span(n, span, ended);
+		if (span && p.grow_rules_->contains(x)) p.grow_child_completes_ = true;
 		p.keep_longest_end(x, r, ends);
 		for (const uint32_t k : ends)
 			// an end alone reaches no set, so reach stays
@@ -597,6 +598,7 @@ struct lr0_recognizer {
 		}
 	}
 	void complete(size_t x, size_t from) {
+		if (p.grow_children_.contains(x)) p.grow_child_completes_ = true;
 		if (p.any_conj) p.note_done(x, from);
 		if (x == start_nt && from == 0 && last) accepted = true;
 		if (from == n) {
@@ -1021,6 +1023,9 @@ lr0_automaton<C, T>& parser<C, T>::lr0_automaton_of(size_t start) {
 	if (lr0_automata_.size() >= most_kept_automata
 		&& !lr0_automata_.contains(key)) lr0_automata_.clear();
 	lr0_kept& k = lr0_automata_[key];
+	if (k.grow_children != grow_children_) k.grow_children = grow_children_,
+		k.grow_rules = g.nonterminals_over(grow_children_);
+	grow_rules_ = &k.grow_rules;
 	if (!k.a || k.scanned != scanned) {
 		k.scanned = scanned;
 		k.a = std::make_unique<lr0_automaton<C, T>>(g,

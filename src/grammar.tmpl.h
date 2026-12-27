@@ -3509,6 +3509,24 @@ std::set<size_t> grammar<C, T>::reachable_productions(const lit<C, T>& l) const{
 }
 
 template <typename C, typename T>
+std::set<size_t> grammar<C, T>::nonterminals_over(std::set<size_t> nts) const {
+	auto reads_one = [&](size_t prod) {
+		for (const auto& a : G[prod].second)
+			for (const auto& y : a)
+				if (y.nt() && nts.contains(y.n())) return true;
+		return false;
+	};
+	for (bool more = !nts.empty(); more; ) {
+		more = false;
+		for (const auto& [l, prods] : ntsm)
+			if (l.nt() && !nts.contains(l.n())
+				&& std::ranges::any_of(prods, reads_one))
+					more = nts.insert(l.n()).second;
+	}
+	return nts;
+}
+
+template <typename C, typename T>
 std::set<size_t> grammar<C, T>::unreachable_productions(const lit<C, T>& l)
 	const
 {

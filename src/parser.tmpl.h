@@ -2511,6 +2511,28 @@ parser<C, T>::result parser<C, T>::_parse() {
 	if (!o.dynamic_grow_nts.empty())
 		if (auto s = g.sync_dynamic_context(*dyn_ctx); s.has_error())
 			report_.append(std::move(s).report());
+	// The recognizer with LR(0) states fires no grow hook. An input that it
+	// accepts, and in which no child of the hook completes, needs none. So
+	// the pairs are laid aside while it reads. A nullable child completes
+	// everywhere, and its hook stays.
+	struct laid_aside {
+		std::set<std::pair<size_t, size_t>>& nts;
+		std::set<std::pair<size_t, size_t>> aside = {};
+		bool swap() { return nts.swap(aside), true; }
+		~laid_aside() { if (!aside.empty()) swap(); }
+	} grow{ o.dynamic_grow_nts };
+	grow_children_.clear(), grow_child_completes_ = false;
+	dyn_child_span.clear();
+	if (o.on_dynamic_grow && !o.dynamic_grow_nts.empty()
+		&& !po.lr0_check && std::ranges::none_of(o.dynamic_grow_nts,
+			[&](const auto& pair) {
+				return g.nullable(g.nt(pair.second)); })
+		&& grow.swap())
+	{
+		if (lr0_applies()) for (const auto& [p, c] : grow.aside)
+			grow_children_.insert(c);
+		else grow.swap();
+	}
 
 	lit<C, T> start_lit;
 	bool too_long = false;
@@ -2829,10 +2851,6 @@ parser<C, T>::result parser<C, T>::_parse() {
 		}
 		~suffix_sources() { if (on) gr.use_suffix_sources(false); }
 	};
-	// an exact probe starts where the old body starts no P, so a grow hook
-	// gets the calls of the old body only from the old body
-	const suffix_sources hooked{ g,
-		o.on_dynamic_grow && !o.dynamic_grow_nts.empty() };
 	// An accept of the recognizer gives the result and the tree. A reject
 	// replays the item engine for the error report.
 	std::optional<bool> lr0_found;
@@ -2844,6 +2862,17 @@ parser<C, T>::result parser<C, T>::_parse() {
 		auto _ = report_.open_if(po.measure_scopes, label::lr0_recognizer);
 		lr0_found = lr0_recognize();
 	}
+	if (!grow.aside.empty() && (!lr0_found.value_or(false)
+		|| grow_child_completes_))
+	{
+		if (lr0_found.value_or(false)) in_->rewind();
+		lr0_found.reset(), lr0_.reset(), lr0_reject_.reset(), cycle_ = {};
+		grow.swap();
+	}
+	// an exact probe starts where the old body starts no P, so a grow hook
+	// gets the calls of the old body only from the old body
+	const suffix_sources hooked{ g,
+		o.on_dynamic_grow && !o.dynamic_grow_nts.empty() };
 	const bool lr0_only = lr0_found && !po.lr0_check;
 	// the first run of the item engine gives the error of a cycle, and the
 	// error of a parse without a replay
