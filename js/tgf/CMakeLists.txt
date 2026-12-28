@@ -21,6 +21,7 @@ set(TGF_STANDALONE_SOURCES
     ${TOP_SRC}/src/tgf/main.cpp
     ${TOP_SRC}/src/parser.cpp
     ${TOP_SRC}/src/format/tgf/tgf.cpp
+    ${TOP_SRC}/src/utility/options.cpp
 )
 
 add_executable(tgf_standalone ${TGF_STANDALONE_SOURCES})

@@ -5,7 +5,7 @@
 #
 #   store-remote.sh tag <dep> <id>
 #   store-remote.sh has <store-root> <dep>/<id>
-#   store-remote.sh pull <store-root> <dep>/<id>
+#   store-remote.sh pull <store-root> <dep>/<id> [<prefix-out-file>]
 #   store-remote.sh push <store-root> <dep>/<id>
 #   store-remote.sh local-entries <store-root>
 #
@@ -122,7 +122,8 @@ store_remote_has() {
 # Pull one entry and import it. The tar is staged and imported by
 # store-transport.sh, which verifies the manifest and every file mode.
 store_remote_pull() {
-	local store_root="$1" entry="$2" dep id ref tmp tar
+	local store_root="$1" entry="$2" prefix_out="${3:-}" dep id ref tmp tar
+	local import_args=()
 	store_remote_configured || return 1
 	dep="${entry%%/*}"; id="${entry##*/}"
 	ref="$(store_remote_ref "$dep" "$id")"
@@ -139,7 +140,11 @@ store_remote_pull() {
 		rm -rf "$tmp"
 		return 1
 	fi
-	if ! "$TRANSPORT" import "$tar" "$store_root" "$entry" >&2; then
+	if [ -n "$prefix_out" ]; then
+		import_args=(--prefix-out "$prefix_out")
+	fi
+	if ! "$TRANSPORT" import ${import_args[@]+"${import_args[@]}"} \
+			"$tar" "$store_root" "$entry" >&2; then
 		rm -rf "$tmp"
 		return 1
 	fi
@@ -215,8 +220,9 @@ has)
 	store_remote_has "$2" "$3"
 	;;
 pull)
-	[ "$#" -eq 3 ] || { echo "usage: store-remote.sh pull <store-root> <dep>/<id>" >&2; exit 2; }
-	store_remote_pull "$2" "$3"
+	{ [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } || {
+		echo "usage: store-remote.sh pull <store-root> <dep>/<id> [<prefix-out-file>]" >&2; exit 2; }
+	store_remote_pull "$2" "$3" "${4:-}"
 	;;
 push)
 	[ "$#" -eq 3 ] || { echo "usage: store-remote.sh push <store-root> <dep>/<id>" >&2; exit 2; }

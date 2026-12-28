@@ -5,12 +5,15 @@
 #   [<option>...] -P <this file>
 
 # -DC_LAUNCHER=<launcher> and -DCXX_LAUNCHER=<launcher> give the SDK build the
-# launchers of the outer build. -DUNORDERED_DENSE_SOURCE=<dir> gives it the
-# source of unordered_dense.
+# launchers of the outer build. -DUNORDERED_DENSE_PREFIX=<dir> gives it a store
+# package of unordered_dense, else -DUNORDERED_DENSE_SOURCE=<dir> its source.
 
 # native: the SDK has no net library. Its consumer includes
 # net/line_transport.h, net/line_address.h and net/request_budget.h, links
 # only the core library and runs is_loopback_host and a request budget.
+
+# -DSDK_MEASURE=ON builds the native SDK with the measures. The default has no
+# measures.
 
 # line_server_asio.h includes Boost, so the SDK does not install it.
 
@@ -88,6 +91,11 @@ endforeach()
 
 if(MODE STREQUAL "native")
 	set(SDK_BUILD_TARGETS tauparser_static)
+	# The tests build tgf, which turns the measures on for the library. With the
+	# same defines the compiler cache reuses the library objects of that build.
+	if(SDK_MEASURE)
+		set(SDK_EXTRA_ARGS -DTAU_PARSER_MEASURE=ON)
+	endif()
 else()
 	set(SDK_EXTRA_ARGS "-DCMAKE_TOOLCHAIN_FILE=${_toolchain}"
 		-DTAU_PARSER_BUILD_NET=ON)
@@ -148,6 +156,9 @@ if(NOT EXISTS "${_include}/request_budget.h")
 endif()
 if(EXISTS "${_include}/line_server_asio.h")
 	message(FATAL_ERROR "sdk-consumer: net/line_server_asio.h is installed")
+endif()
+if(EXISTS "${_include}/line_server_seam.h")
+	message(FATAL_ERROR "sdk-consumer: net/line_server_seam.h is installed")
 endif()
 
 if(MODE STREQUAL "native")

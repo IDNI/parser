@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Prints the 20 slowest build steps of a preset from its .ninja_log, the sum
-# and the count of all steps, the CMake version, one C++ compile rule, and the
-# ccache counts of the job.
+# Prints the 20 slowest steps of a preset's .ninja_log, the sum and count of all
+# steps, the CMake version, one C++ compile rule and the job's ccache counts.
 # Usage: scripts/ci-build-times.sh <preset>
 set -u
 DEV_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

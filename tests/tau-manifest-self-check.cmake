@@ -315,6 +315,55 @@ if(UNIX)
 		"${CMAKE_COMMAND}" -P "${_verify_child}" "${_mpath}" "${_pkg}"
 		"0000000000000000000000000000000000000000000000000000000000000000")
 
+	# --- a schema 2 manifest with files --------------------------------------
+	# A schema 2 entry has no mode field. It must verify, and a changed byte
+	# must fail with the same error as schema 3.
+	file(READ "${_mpath}" _s2_json)
+	string(JSON _s2_json SET "${_s2_json}" "schema" "2")
+	_tau_manifest_scan_prefix("${_pkg}" FALSE _s2_outputs)
+	string(JSON _s2_json SET "${_s2_json}" "outputs" "${_s2_outputs}")
+	string(JSON _s2_mode ERROR_VARIABLE _s2_no_mode
+		GET "${_s2_json}" "outputs" "include/x.h" "mode")
+	if(_s2_no_mode STREQUAL "NOTFOUND")
+		tau_fail("the schema 2 outputs carry a file mode")
+	endif()
+	set(_s2_path "${_root}/pkg-schema2.json")
+	file(WRITE "${_s2_path}" "${_s2_json}\n")
+	tau_manifest_verify("${_s2_path}" "${_pkg}" "${_pkg_id}")
+	file(WRITE "${_pkg}/include/x.h" "heAder")
+	foreach(_s2_manifest IN ITEMS "${_s2_path}" "${_mpath}")
+		execute_process(COMMAND "${CMAKE_COMMAND}" -P "${_verify_child}"
+				"${_s2_manifest}" "${_pkg}" "${_pkg_id}"
+			RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+		if(_rc EQUAL 0 OR NOT _err MATCHES
+				"tau-manifest: output record mismatch for 'include/x.h'")
+			tau_fail("a changed byte under ${_s2_manifest}: rc=${_rc} ${_err}")
+		endif()
+	endforeach()
+	file(WRITE "${_pkg}/include/x.h" "header")
+
+	# --- a mode that is not octal --------------------------------------------
+	# A fake GNU stat prints a quote in the mode. The scan must stop before
+	# the quote reaches the JSON text.
+	set(_fake_bin "${_root}/fake-stat-bin")
+	file(MAKE_DIRECTORY "${_fake_bin}")
+	file(WRITE "${_fake_bin}/stat"
+		"#!/bin/sh\n"
+		"shift 2\n"
+		"for p in \"$@\"; do printf '6\"4 %s\\n' \"$p\"; done\n")
+	file(CHMOD "${_fake_bin}/stat" PERMISSIONS OWNER_READ OWNER_WRITE
+		OWNER_EXECUTE)
+	execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+			"PATH=${_fake_bin}:$ENV{PATH}"
+			"${CMAKE_COMMAND}" -P "${_map_child}" "${_pkg}"
+		RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+	# CMake wraps a long error message at word boundaries.
+	string(REGEX REPLACE "[ \n]+" " " _err_line "${_err}")
+	if(_rc EQUAL 0 OR NOT _err_line MATCHES
+			"tau-manifest: stat gave the mode '6\"4' for '[^']*/\\.hidden', which is not octal")
+		tau_fail("a mode that is not octal: rc=${_rc} ${_err}")
+	endif()
+
 	# --- identity recomputation ----------------------------------------------
 	# a write whose id does not match its fields is rejected
 	set(_mw_child "${_root}/mismatch-write.cmake")

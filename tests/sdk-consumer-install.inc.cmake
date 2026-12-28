@@ -42,11 +42,19 @@ if(DEFINED CXX_COMPILER_LAUNCHER AND NOT CXX_COMPILER_LAUNCHER STREQUAL "")
 		"-DCMAKE_CXX_COMPILER_LAUNCHER=${CXX_COMPILER_LAUNCHER}")
 endif()
 
-set(_sdk_args -DTAU_PARSER_BUILD_NET=OFF)
+# The outer build gives the unordered_dense source or prefix, so a fetch is a
+# fault. SDK_EXTRA_ARGS comes later, so its value of an option wins.
+set(_sdk_args -DTAU_PARSER_BUILD_NET=OFF -DTAU_PARSER_DONT_USE_FTXUI=ON
+	-DFETCHCONTENT_FULLY_DISCONNECTED=ON)
 if(DEFINED SDK_EXTRA_ARGS)
 	list(APPEND _sdk_args ${SDK_EXTRA_ARGS})
 endif()
-if(UNORDERED_DENSE_SOURCE AND EXISTS "${UNORDERED_DENSE_SOURCE}")
+# The store prefix gives the include path of the outer build, so the compiler
+# cache reuses its objects.
+if(UNORDERED_DENSE_PREFIX AND EXISTS "${UNORDERED_DENSE_PREFIX}")
+	list(APPEND _sdk_args
+		"-DTAU_PARSER_UNORDERED_DENSE_PREFIX=${UNORDERED_DENSE_PREFIX}")
+elseif(UNORDERED_DENSE_SOURCE AND EXISTS "${UNORDERED_DENSE_SOURCE}")
 	list(APPEND _sdk_args
 		"-DFETCHCONTENT_SOURCE_DIR_UNORDERED_DENSE=${UNORDERED_DENSE_SOURCE}")
 endif()
@@ -71,7 +79,6 @@ else()
 		-DTAU_PARSER_BUILD_TGF=${_build_tgf}
 		-DTAU_PARSER_BUILD_TESTS=OFF
 		-DTAU_PARSER_BUILD_EXAMPLES=OFF
-		-DTAU_PARSER_DONT_USE_FTXUI=ON
 		-DTAU_PARSER_LTO=OFF)
 	sdk_consumer_run("the SDK build" "${CMAKE_COMMAND}" --build "${_build}"
 		--target ${SDK_BUILD_TARGETS} --config Release --parallel "${JOBS}")

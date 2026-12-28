@@ -210,6 +210,33 @@ stays the same. `ON` in a native build is a configure error.
 test programs with `/O1` in place of `/O2`. The library and
 `bench_enhancements` keep `/O2`. Another compiler ignores the option.
 
+`TAU_PARSER_TESTS_O1` (default `OFF`, gcc, clang and em++ only) builds the
+test programs of `tests/` with `-O1` in place of `-O3`. With em++, the test
+programs also link with `-O1`. The libraries, the programs that ship and
+`bench_enhancements` keep `-O3`. The CI test runs set it `ON` in
+`.github/workflows/test-release.yml` and in the test stages of the
+`Dockerfile`. A local build keeps `OFF`. cl and clang-cl ignore the option.
+
+`TAU_PARSER_TEST_SDK_MEASURE` (default `OFF`) builds the SDK of the test
+`sdk_consumer_no_net` with `TAU_PARSER_MEASURE=ON`. The compiler cache then
+reuses the library objects of the main build. `OFF` tests the SDK as a user
+of the library gets it. Only the job `Windows x86_64 · tests (cl)` runs the
+test with `ON`, because this job is near 40 minutes with an empty cache. On
+arm64, the job `Windows arm64 · tests (scripts)` runs the test with `OFF`.
+With `ON`, the test has no ctest label `script_job`. So the job
+`Windows x86_64 · tests (scripts)` also sets the option, and both x86_64 jobs
+have the same test list. The option does not change the library of the main
+build or the store id of a package.
+
+`TAU_PARSER_TEST_SDK_MAIN_SETTINGS` (default `OFF`) builds the SDK of the test
+`sdk_generate_parser_consumer` with the FTXUI and serve settings of the main
+build. The compiler cache then reuses the `tgf` objects of the main build.
+`OFF` builds this SDK without FTXUI and without serve. Only the job
+`Windows x86_64 · tests (cl)` sets it `ON`. The job
+`Windows arm64 · tests (cl)` builds the SDK without FTXUI with cl. The option
+needs `TAU_PARSER_DEPS_FROM_STORE=ON`. It does not change the main build or
+the store id of a package.
+
 `TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
 benchmark with the tests. No test runs it. The `-ci-tests` presets set it
 `OFF`.
@@ -223,8 +250,9 @@ composed by the public presets above; see [`CMakePresets.json`](../CMakePresets.
   (`release-packages`, `release-w64-packages`, `release-w64-packages-zip`).
 - **`run`** — `ctest` when the name contains `test`, ends with `-all`, or is
   `all` (not used on packaging presets); otherwise runs `tgf` (args after `--`).
-  `run` builds the preset and then runs ctest. A direct `ctest` call runs the
-  binaries that the build tree holds.
+  `run` builds the preset and then runs ctest. ctest also gets the args after
+  `--`, for example `./dev preset release-tests run -- -LE examples`. A direct
+  `ctest` call runs the binaries that the build tree holds.
 - A test build also builds the examples. `-DTAU_PARSER_BUILD_EXAMPLES=OFF`
   builds a test tree without the examples, and `ctest -LE examples` runs
   every case except the example cases.
@@ -300,9 +328,12 @@ prefix.
 
 - A hit checks each file of the entry against its manifest, and it never calls
   the producer.
-- In the mode `producer`, a miss builds into a new staging entry beside the
-  entry. Then `dep_ensure` writes the manifest of the full tree and publishes
-  the entry in one step.
+- In the mode `producer`, a miss builds into the staging entry
+  `<id>.staging-claimed` beside the entry. Then `dep_ensure` writes the
+  manifest of the full tree and publishes the entry in one step. Only the
+  holder of the claim of the id uses this path, and the build starts with an
+  empty folder. The path is the same for each build of the id, so the
+  compile commands are equal and the compiler cache can hit.
 - A partial or corrupt entry, or a file with a wrong digest, is an error.
   `dep_ensure` never builds such an entry again.
 
@@ -600,7 +631,35 @@ objects.
 The source is the local parser tree. So the identity records the source
 commit and a content hash of the tree. Changes that are not committed go into
 the tree hash. The recipe does not read the Tau commit, the Tau tree or
-`TAU_BAS`.
+`TAU_BAS`. The tree hash does not include the `CCACHE_DIR` folder and the
+`CCACHE_LOGFILE` file when they are in the tree, because each compile
+changes them.
+
+The producer of the `tgf` package compiles with its staging folder as the
+ccache base folder (`CCACHE_BASEDIR`). The staging folder name holds the
+identity, so the base folder makes the compile commands of each identity
+equal. Then ccache reuses the objects of an earlier commit. The producer of
+the `parser-sdk` package compiles with no base folder. A base folder changes
+the `__FILE__` strings of the Boost headers in the net archive. Both values
+replace the `CCACHE_BASEDIR` of the caller only for the producer build.
+
+In `.github/workflows/test-release.yml`, the job `Windows x86_64 · host tgf`
+builds the `tgf` package of the cl test job and publishes it. It runs only
+when the guard allows a publish, because a test job reads only the remote
+store. The test job does not wait for it. Near the end of the build, the
+target `tau_test_host_tgf` takes the package from the remote store. When the
+package is not there, the target builds it. So the job has
+`continue-on-error: true`, and its failure does not fail the run. Both jobs
+run `tests/tau-deps-host-tgf-self-check.cmake` in the same compiler
+environment. They give the arguments that move the id in the same way, so
+both compute the same id. The compiler path and the launcher can differ,
+because the id does not hold them.
+`tests/release-workflow-self-check.sh host-tgf` checks this.
+
+The flags of a caller (`-DTAU_DEP_CFLAGS`, `-DTAU_DEP_CXXFLAGS`) hold its
+release flags. So the producer clears `CMAKE_<LANG>_FLAGS_RELEASE`, and each
+flag comes one time. With cl and clang-cl, the producer then gets the compile
+commands of the outer build. With no flags, the CMake release flags stay.
 
 ## doctest
 
@@ -760,6 +819,46 @@ no such run exists and when it cannot read the runs.
 
 `tests/release-workflow-self-check.sh ci-runs` checks these rules. It runs the
 step of the nightly and the two status steps with a fake `gh`.
+
+## The script tests of Windows
+
+Two jobs of `test-release.yml` run the tests of each Windows cl build:
+
+| x86_64 job | arm64 job | Tests |
+|---|---|---|
+| `Windows x86_64 · tests (scripts)` | `Windows arm64 · tests (scripts)` | each test with the ctest label `script_job` |
+| `Windows x86_64 · tests (cl)` | `Windows arm64 · tests (cl)` | each other test |
+
+The tests with the label take long and need no output of the main build. They
+are scripts for the store, the dependencies, the presets and the CI. On arm64,
+`sdk_consumer_no_net` also has the label, because it builds its own library.
+On x86_64, that test reuses the objects of the main build, so it has no label
+and stays in the cl job. The option `TAU_PARSER_TEST_SDK_MEASURE` decides this.
+
+A script job only configures the preset, then it runs `ctest -L script_job`.
+Both jobs of a pair configure with the same options and start after the
+environment job of their architecture. Only `TAU_PARSER_TEST_SDK_MAIN_SETTINGS`
+can differ, because it changes no test list. Each other job runs all tests.
+
+Each script job has its own compiler cache. It reads the store entry of its
+runner and never saves one. It ends first, so its entry would hold no package
+of the other jobs.
+
+A new test has no label, so it runs in the cl job. To add a test to the group:
+
+1. Make sure that the test reads no target and no generated file of the build.
+   It can read the source tree, the configure results and its own work folder.
+2. Add its name to a call of `tau_set_script_job_tests` in
+   `tests/CMakeLists.txt`, after its `add_test`. The workflow needs no change.
+3. Configure, then run `ctest -N -L script_job` in the build folder. The list
+   must hold the test.
+
+The test `test_workflow_script_job` runs
+`tests/release-workflow-self-check.sh script-job <ctest> <build folder>`. It
+checks for each architecture that each test runs in exactly one of the two
+jobs, and that both jobs have the same setup and the same options. It also
+checks that the group is not empty, that no condition can skip the tests of
+the two jobs, and that no new job selects or excludes tests.
 
 ## Testing
 

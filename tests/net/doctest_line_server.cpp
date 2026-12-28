@@ -1112,6 +1112,14 @@ TEST_SUITE("line server: named pipe") {
 		void set(size_t ms) { line_server_test_linger_ms(ms); }
 	};
 	static constexpr size_t long_linger_ms = 60000;
+	// The fault count is one count for the process. A stop can come before
+	// the server uses it, so the count must not reach the next test.
+	struct pipe_faults {
+		pipe_faults() = default;
+		~pipe_faults() { line_server_test_fail_pipe_creates(0); }
+		pipe_faults(const pipe_faults&) = delete;
+		pipe_faults& operator=(const pipe_faults&) = delete;
+	};
 
 	static std::string pipe_name(const char* tag) {
 		return std::string("\\\\.\\pipe\\line_server_") + tag + "_"
@@ -1307,6 +1315,7 @@ TEST_SUITE("line server: named pipe") {
 
 	TEST_CASE("the listener keeps its pipe name when a create fails") {
 		const std::string name = pipe_name("keeps");
+		pipe_faults faults;
 		const connect_target target{
 			.kind = line_transport_kind::local_socket, .path = name };
 		line_server_options o;
@@ -1352,6 +1361,7 @@ TEST_SUITE("line server: named pipe") {
 
 	TEST_CASE("a refused pipe keeps the pipe name after its close") {
 		const std::string name = pipe_name("lingers");
+		pipe_faults faults;
 		pipe_linger linger(long_linger_ms);
 		const connect_target target{
 			.kind = line_transport_kind::local_socket, .path = name };
@@ -1412,6 +1422,7 @@ TEST_SUITE("line server: named pipe") {
 
 	TEST_CASE("a stop closes a refused pipe and keeps its answer") {
 		const std::string name = pipe_name("stops");
+		pipe_faults faults;
 		pipe_linger linger(long_linger_ms);
 		const connect_target target{
 			.kind = line_transport_kind::local_socket, .path = name };

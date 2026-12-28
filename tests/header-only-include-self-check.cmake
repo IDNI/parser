@@ -34,7 +34,11 @@ function(run what)
 endfunction()
 
 set(_dense_arg "")
-if(UNORDERED_DENSE_SOURCE AND EXISTS "${UNORDERED_DENSE_SOURCE}")
+# In store mode the source is empty, and only the prefix keeps the network out.
+if(UNORDERED_DENSE_PREFIX AND EXISTS "${UNORDERED_DENSE_PREFIX}")
+	set(_dense_arg
+		"-DTAU_PARSER_UNORDERED_DENSE_PREFIX=${UNORDERED_DENSE_PREFIX}")
+elseif(UNORDERED_DENSE_SOURCE AND EXISTS "${UNORDERED_DENSE_SOURCE}")
 	set(_dense_arg
 		"-DUNORDERED_DENSE_SOURCE=${UNORDERED_DENSE_SOURCE}")
 endif()
@@ -88,7 +92,9 @@ int main() {
 }
 ]=])
 
-set(_compilers "-DCMAKE_CXX_COMPILER=${CXX}")
+# The outer build gives the unordered_dense source or prefix, so a fetch is a
+# fault.
+set(_compilers "-DCMAKE_CXX_COMPILER=${CXX}" -DFETCHCONTENT_FULLY_DISCONNECTED=ON)
 if(CC)
 	list(APPEND _compilers "-DCMAKE_C_COMPILER=${CC}")
 endif()
