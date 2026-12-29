@@ -17,7 +17,11 @@
 #include <iomanip>
 #include <map>
 #include <new>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -37,11 +41,14 @@ std::atomic<std::size_t> new_calls = 0;
 std::atomic<std::size_t> new_bytes = 0;
 std::atomic<bool> count_new = false;
 std::atomic<std::size_t> fail_at = 0;
+// the bytes in use since the scope started, and their peak
+std::atomic<std::ptrdiff_t> live_bytes = 0, peak_bytes = 0;
 
 struct allocation_scope {
 	explicit allocation_scope(std::size_t nth) {
 		new_calls = 0;
 		new_bytes = 0;
+		live_bytes = peak_bytes = 0;
 		fail_at = nth;
 		count_new = true;
 	}
@@ -51,10 +58,29 @@ struct allocation_scope {
 	}
 };
 
+std::ptrdiff_t usable_size([[maybe_unused]] void* p) noexcept {
+#ifdef __GLIBC__
+	return static_cast<std::ptrdiff_t>(malloc_usable_size(p));
+#else
+	return 0;
+#endif
+}
+
 void* allocate(std::size_t n) noexcept {
 	if (count_new && ++new_calls == fail_at) return nullptr;
-	if (count_new) new_bytes += n;
-	return std::malloc(n ? n : 1);
+	void* p = std::malloc(n ? n : 1);
+	if (count_new && p) {
+		new_bytes += n;
+		const std::ptrdiff_t live = live_bytes += usable_size(p);
+		for (std::ptrdiff_t peak = peak_bytes; live > peak
+			&& !peak_bytes.compare_exchange_weak(peak, live); ) {}
+	}
+	return p;
+}
+
+void release(void* p) noexcept {
+	if (count_new && p) live_bytes -= usable_size(p);
+	std::free(p);
 }
 
 } // namespace lr0_alloc
@@ -79,12 +105,18 @@ void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmismatched-new-delete"
 #endif
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete(void* p) noexcept { lr0_alloc::release(p); }
+void operator delete(void* p, std::size_t) noexcept { lr0_alloc::release(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept {
+	lr0_alloc::release(p);
+}
+void operator delete[](void* p) noexcept { lr0_alloc::release(p); }
+void operator delete[](void* p, std::size_t) noexcept {
+	lr0_alloc::release(p);
+}
+void operator delete[](void* p, const std::nothrow_t&) noexcept {
+	lr0_alloc::release(p);
+}
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
@@ -572,6 +604,202 @@ TEST_SUITE("lr0 states: the cases") {
 		same("c ab\n", "start");
 	}
 
+	TEST_CASE("a guard set that comes back has its states again") {
+		const string src = "start => line+.\n"
+			"line => w (' ' w)* '\\n'.\n"
+			"w => 'a' 'b' | 'a' w 'b'.\n"
+			"w[g] => 'c'.\n"
+			"w[h] => 'd' w.\n";
+		const vector<set<string>> sets{ {}, { "g" }, { "h" }, { "g", "h" } };
+		const vector<string> inputs{ "ab aabb\n", "acb c\n", "dab\n",
+			"dc ab\n", "abb\n", "" };
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, src);
+		parser<char> p(g);
+		auto parse = [](parser<char>& q, const string& in) {
+			return q.parse(in.data(), in.size(),
+				{ .measure_counters = true, .lr0_states = true });
+		};
+		vector<size_t> number(sets.size());
+		// the second and the third round come back to each set
+		for (size_t round = 0; round != 3; ++round)
+			for (size_t i = 0; i != sets.size(); ++i) {
+				g.set_enabled_productions(sets[i]);
+				if (!round) number[i] = g.changes();
+				CHECK(g.changes() == number[i]);
+				CHECK(g.opt().enabled_guards == sets[i]);
+				nonterminals<char> own_nts;
+				grammar<char> own = load(own_nts, src);
+				own.set_enabled_productions(sets[i]);
+				for (const string& in : inputs) {
+					parser<char> fresh(own);
+					auto k = parse(p, in);
+					const string kt = text(k.found ? k.get_bintree() : nullptr);
+					const string ke = error_text(k);
+					auto f = parse(fresh, in);
+					INFO("round " << round << ", set " << i << ": " << in);
+					CHECK(k.found == f.found);
+					CHECK(kt == text(f.found ? f.get_bintree() : nullptr));
+					CHECK(ke == error_text(f));
+					if (round) CHECK(counter(k.report(),
+						"lr0 new states") == 0);
+				}
+			}
+		CHECK(set<size_t>(number.begin(), number.end()).size()
+			== sets.size());
+		// the same set again follows a change of the productions, so its
+		// tables are made again
+		g.set_enabled_productions(sets.back());
+		CHECK(g.changes() > *max_element(number.begin(), number.end()));
+		CHECK(counter(parse(p, inputs[0]).report(), "lr0 new states") > 0);
+	}
+
+	TEST_CASE("a name that is gone leaves the states from before it") {
+		const string src = "@dynamic name; kind.\n"
+			"start => line+.\n"
+			"line => (name | kind | w) '\\n'.\n"
+			"name => 'x'.\n"
+			"kind => 'q'.\n"
+			"w => 'a' 'b' | 'a' w 'b'.\n"
+			"w[g] => 'c'.\n";
+		const vector<set<string>> sets{ {}, { "g" } };
+		const vector<string> inputs{ "ab\n", "zz\naabb\n", "acb\n", "y\n",
+			"zz" };
+		// the names, and the kinds: zz is one and then the other
+		using names = pair<set<string>, set<string>>;
+		const vector<names> declared{ {}, { { "zz" }, {} },
+			{ {}, { "zz" } }, { { "y", "zz" }, {} } };
+		// a parse takes the names of its context where a hook is set
+		auto hooked = [](grammar<char>& of) {
+			parser<char>::options o;
+			o.dynamic_grow_nts = { { of.nt("line").n(), of.nt("name").n() } };
+			o.on_dynamic_grow = [](parser<char>::input&, size_t, size_t,
+				size_t) {};
+			return o;
+		};
+		struct answer { bool found; string tree, error; size_t fresh; };
+		auto ask = [](parser<char>& q, const string& in, const names& with) {
+			grammar<char>& of = q.get_grammar();
+			dynamic_context<char> ctx;
+			ctx.values[of.nt("name").n()] = with.first;
+			ctx.values[of.nt("kind").n()] = with.second;
+			parser<char>::parse_options o;
+			o.measure_counters = o.lr0_states = true, o.dynamic_ctx = &ctx;
+			auto r = q.parse(in.data(), in.size(), o);
+			return answer{ r.found, text(r.found ? r.get_bintree() : nullptr),
+				error_text(r), counter(r.report(), "lr0 new states") };
+		};
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, src);
+		parser<char> p(g, hooked(g));
+		vector<size_t> number;
+		string as_name, as_kind;
+		for (size_t round = 0; round != 3; ++round)
+			for (size_t i = 0; i != declared.size() * sets.size(); ++i) {
+				const names& with = declared[i / sets.size()];
+				g.set_enabled_productions(sets[i % sets.size()]);
+				nonterminals<char> own_nts;
+				grammar<char> own = load(own_nts, src);
+				own.set_enabled_productions(sets[i % sets.size()]);
+				for (const string& in : inputs) {
+					parser<char> fresh(own, hooked(own));
+					const answer k = ask(p, in, with), f = ask(fresh, in, with);
+					INFO("round " << round << ", state " << i << ": " << in);
+					CHECK(k.found == f.found);
+					CHECK(k.tree == f.tree);
+					CHECK(k.error == f.error);
+					if (round) CHECK(k.fresh == 0);
+					if (in != inputs[1]) continue;
+					CHECK(k.found == (i >= sets.size()));
+					if (i == 2) as_name = k.tree;
+					if (i == 4) as_kind = k.tree;
+				}
+				if (!round) number.push_back(g.changes());
+				CHECK(g.changes() == number[i]);
+			}
+		CHECK(set<size_t>(number.begin(), number.end()).size()
+			== number.size());
+		CHECK(as_name != as_kind);
+		// more names at once than states are kept
+		nonterminals<char> many_nts;
+		grammar<char> many = load(many_nts, src);
+		parser<char> q(many, hooked(many));
+		names twenty;
+		for (char c = 'a'; c != 'u'; ++c) twenty.first.insert(string(3, c));
+		CHECK(ask(q, "ab\n", {}).fresh > 0);
+		const size_t before = many.changes();
+		CHECK(ask(q, "ttt\nab\n", twenty).found);
+		CHECK(many.changes() != before);
+		CHECK(ask(q, "ab\n", {}).fresh == 0);
+		CHECK(many.changes() == before);
+	}
+
+	TEST_CASE("the recognizer reads first where a grow hook is set") {
+		using spans = vector<pair<size_t, size_t>>;
+		struct answer {
+			bool found;
+			string tree, error;
+			spans hooked;
+			size_t runs, accepts;
+			bool declared;
+		};
+		// the regular scan reads the child in one go, and no scan reads it
+		const string scanned = "chars => alpha | chars alpha.\n";
+		const string nested = "chars => 'a' 'b' | 'a' chars 'b'.\n";
+		auto ask = [](const string& child, const string& in, bool lr0) {
+			nonterminals<char> nts;
+			grammar<char> g = load(nts, "@use char classes alpha, digit.\n"
+				"start => def | digit+.\n"
+				"def => 't' ' ' chars '=' 'X'.\n" + child);
+			const lit<char> name = g.nt("name");
+			spans hooked;
+			parser<char>::options o;
+			o.dynamic_grow_nts = { { g.nt("def").n(), g.nt("chars").n() } };
+			o.on_dynamic_grow = [&](parser<char>::input& input, size_t,
+				size_t from, size_t to)
+			{
+				hooked.emplace_back(from, to);
+				g.add_dynamic_production_from(name,
+					input.get_terminals(from, to));
+			};
+			parser<char> p(g, o);
+			auto r = p.parse(in.data(), in.size(),
+				{ .measure_counters = true, .lr0_states = lr0 });
+			answer a{ r.found, text(r.found ? r.get_bintree() : nullptr),
+				error_text(r), hooked, counter(r.report(), "lr0 runs"),
+				counter(r.report(), "lr0 accepts"), false };
+			a.declared = p.parse("ab", 2, { .start = name.n(),
+				.lr0_states = lr0 }).found;
+			return a;
+		};
+		for (const string& child : { scanned, nested })
+			for (const char* in : { "123", "t ab=X", "t aabb=X", "t ab=",
+				"t ab=Y", "12x", "t 1=X", "" })
+		{
+			const answer on = ask(child, in, true),
+				off = ask(child, in, false);
+			INFO(child << in);
+			CHECK(on.found == off.found);
+			CHECK(on.tree == off.tree);
+			CHECK(on.error == off.error);
+			CHECK(on.hooked == off.hooked);
+			CHECK(on.declared == off.declared);
+			CHECK(on.runs == 1);
+			CHECK(off.runs == 0);
+		}
+		// no child of the hook completes: the recognizer reads alone
+		const answer number = ask(scanned, "123", true);
+		CHECK(number.accepts == 1);
+		CHECK(number.hooked.empty());
+		// one completes: the item engine reads, with the hook
+		for (const string& child : { scanned, nested }) {
+			const answer def = ask(child, "t ab=X", true);
+			CHECK(def.found);
+			CHECK_FALSE(def.hooked.empty());
+			CHECK(def.declared);
+		}
+	}
+
 	TEST_CASE("a conjunct that completes another group at its origin") {
 		tally t;
 		compare("start => r.\n"
@@ -857,6 +1085,53 @@ void sweep_twice(const parser<char>::parse_options& po) {
 	sweep(p, words_input, po, tree);
 }
 
+string all_levels(const parser<char>::result& r) {
+	using error = parser<char>::error;
+	string s;
+	for (auto lv : { error::INFO_BASIC, error::INFO_DETAILED,
+		error::INFO_ROOT_CAUSE })
+		s += r.parse_error.to_str(lv) + "\n---\n";
+	return s;
+}
+
+// Fails each allocation of a rejected parse in turn, until a parse needs no
+// more, and runs `after` on the same parser after each failure.
+template <typename F>
+void sweep_reject(parser<char>& p, const string& in,
+	const parser<char>::parse_options& po, const string& want, F&& after)
+{
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		bool escaped = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		string got;
+		try {
+			lr0_alloc::allocation_scope allocations(nth);
+			auto r = diagnostics::guarded<bool>([&] {
+				diagnostics::result<bool> R;
+				auto pr = p.parse(in.data(), in.size(), po);
+				R.append(std::move(pr.report()));
+				if (!pr.found) got = all_levels(pr);
+				return R;
+			}, code::internal_error,
+				diagnostics::code_name(code::internal_error));
+			calls = lr0_alloc::new_calls;
+			oom = r.report().first_error_code() == code::out_of_memory;
+		} catch (const std::bad_alloc&) {
+			escaped = true;
+		}
+		REQUIRE_FALSE(escaped);
+		if (calls < nth) {
+			CHECK_FALSE(oom);
+			CHECK(got == want);
+			return;
+		}
+		REQUIRE(oom);
+		after();
+	}
+}
+
 } // namespace
 
 TEST_SUITE("lr0 states: allocation failure") {
@@ -880,6 +1155,137 @@ TEST_CASE("each failed allocation in a compaction gives out_of_memory") {
 	}
 	sweep_twice(po);
 }
+
+// Each pair of positions holds an e, so the replay from the window reads the
+// waiters of each origin before it from the recognizer.
+TEST_CASE("each failed allocation of a replay from the window gives out_of_memory") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts,
+		"start => e.\ne => e '|' e | e '&' e | 'a'.\n");
+	parser<char> p(g);
+	const string good = "a&a|a&a|a&a|a";
+	const string bad = good + ')';
+	const parser<char>::parse_options po{ .lr0_states = true };
+	string want;
+	{
+		auto measured = po;
+		measured.measure_counters = true;
+		auto r = p.parse(bad.data(), bad.size(), measured);
+		REQUIRE_FALSE(r.found);
+		want = all_levels(r);
+		const size_t positions = counter(r.report(),
+			"error replay positions");
+		CHECK(positions > 0);
+		CHECK(positions < 5);
+	}
+	sweep_reject(p, bad, po, want, [&] {
+		CHECK(all_levels(p.parse(bad.data(), bad.size(), po)) == want);
+		CHECK(p.parse(good.data(), good.size(), po).found);
+	});
+}
+
+// A conjunction keeps each end of a scan only in the window of a replay.
+TEST_CASE("a failed allocation in a replay leaves no window for the next parse") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, "@use char classes alpha.\n"
+		"start => stmt ('.' stmt)*.\nstmt => word & ~bad.\n"
+		"bad => 'x' 'x'.\nword => alpha+.\n");
+	parser<char> p(g);
+	const string good = "ab.cd.ef", bad = "ab.cd.!";
+	const parser<char>::parse_options po{ .measure_counters = true,
+		.lr0_states = true };
+	auto dropped = [&] {
+		auto r = p.parse(good.data(), good.size(), po);
+		REQUIRE(r.found);
+		return counter(r.report(), "regular longest end dropped ends");
+	};
+	const size_t want_dropped = dropped();
+	REQUIRE(want_dropped > 0);
+	string want;
+	{
+		auto r = p.parse(bad.data(), bad.size(), po);
+		REQUIRE_FALSE(r.found);
+		want = all_levels(r);
+		CHECK(counter(r.report(), "error replay positions") > 0);
+	}
+	sweep_reject(p, bad, po, want, [&] {
+		CHECK(dropped() == want_dropped);
+	});
+}
+
+#ifdef __GLIBC__
+// Without the first sets and the scan, the item engine parses from 0 after
+// a reject, so the recognizer must not stay beside its chart.
+TEST_CASE("a reject with no replay frees the recognizer before the item engine") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, "start => e.\ne => e '|' e | 'a'.\n");
+	string in = "a";
+	for (size_t k = 0; k != 200; ++k) in += "|a";
+	in += ')';
+	auto peak = [&](bool lr0) {
+		parser<char> p(g);
+		lr0_alloc::allocation_scope count(0);
+		auto r = p.parse(in.data(), in.size(), { .first_sets = false,
+			.regular_scan = false, .lr0_states = lr0 });
+		CHECK_FALSE(r.found);
+		return static_cast<size_t>(lr0_alloc::peak_bytes.load());
+	};
+	const size_t item_engine = peak(false), both = peak(true);
+	INFO("peak bytes: item engine " << item_engine << ", with lr0 " << both);
+	CHECK(both * 10 < item_engine * 11);
+}
+
+// The bytes in use at the end of the recognition of a reject.
+std::ptrdiff_t bytes_after_reject(grammar<char>& g, const string& in,
+	parser<char>::parse_options po)
+{
+	parser<char> p(g);
+	std::ptrdiff_t live = -1;
+	po.lr0_states = true;
+	// the first parse fills the caches of the grammar, which are no bytes
+	// of a parse
+	CHECK_FALSE(parser<char>(g).parse(in.data(), in.size(), po).found);
+	po.on_recognition_end = [&live](const parser<char>&) {
+		live = lr0_alloc::live_bytes; };
+	lr0_alloc::allocation_scope count(0);
+	auto r = p.parse(in.data(), in.size(), po);
+	CHECK_FALSE(r.found);
+	return live;
+}
+
+// Only a replay reads the recognizer of a reject. recognize_only never runs
+// one, so it gives the bytes of a parse that keeps no recognizer.
+TEST_CASE("a reject with no replay keeps no recognizer") {
+	const string rules = "e => e '|' e | 'a'.\n";
+	string in = "a";
+	for (size_t k = 0; k != 200; ++k) in += "|a";
+	constexpr std::ptrdiff_t slack = 4096;
+	SUBCASE("the error search is off") {
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, "start => e.\n" + rules);
+		const auto off = bytes_after_reject(g, in + ')',
+			{ .find_error = false });
+		const auto recognize = bytes_after_reject(g, in + ')',
+			{ .recognize_only = true });
+		CAPTURE(off);
+		CAPTURE(recognize);
+		CHECK(off < recognize + slack);
+	}
+	SUBCASE("a lookahead has no valid check") {
+		nonterminals<char> nts;
+		grammar<char> g = load(nts, "@use char class any.\n"
+			"start => e 'q' !>bc any*.\nbc => 'b' 'c'.\n"
+			"bc[g] => 'b' bc 'c'.\n" + rules);
+		g.productions_enable("g");
+		const auto failed = bytes_after_reject(g, in + "qbd", {});
+		const auto recognize = bytes_after_reject(g, in + "qbd",
+			{ .recognize_only = true });
+		CAPTURE(failed);
+		CAPTURE(recognize);
+		CHECK(failed < recognize + slack);
+	}
+}
+#endif
 
 // The sweep of a parse reaches the print only at some failures, and a stream
 // insert of the STL turns a failed allocation into a stream state.
@@ -1019,6 +1425,32 @@ TEST_CASE("a parse with the counters off has no head node") {
 		CHECK(by_head(r.report(), "conjunction attempts by head").empty());
 		CHECK(by_head(r.report(), "conjunction failures by head").empty());
 		CHECK(by_head(r.report(), "lr0 fallback items by head").empty());
+	}
+}
+
+// No origin with waiters dies before the error, so the chart of a reject is
+// largest there. Only the kept sets of the window can then move the peak,
+// and they hold far less than 100 kb.
+TEST_CASE("the chart peak of the recognizer is never below its chart") {
+	nonterminals<char> nts;
+	grammar<char> g = load(nts, "start => e.\ne => e '|' e | 'a'.\n");
+	parser<char> p(g);
+	string good = "a";
+	for (size_t k = 0; k != 400; ++k) good += "|a";
+	for (const bool accept : { false, true }) {
+		CAPTURE(accept);
+		const string in = accept ? good : good + ')';
+		auto r = p.parse(in.data(), in.size(), { .measure_counters = true,
+			.lr0_states = true });
+		REQUIRE(r.found == accept);
+		REQUIRE(counter(r.report(), "lr0 runs") == 1);
+		const size_t chart = counter(r.report(), "lr0 chart kb");
+		const size_t peak = counter(r.report(), "lr0 chart peak kb");
+		CAPTURE(chart);
+		CAPTURE(peak);
+		CHECK(chart > 0);
+		CHECK(peak >= chart);
+		if (!accept) CHECK(peak < chart + 100);
 	}
 }
 

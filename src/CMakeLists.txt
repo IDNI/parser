@@ -170,6 +170,14 @@ if(WIN32)
 	list(APPEND TAU_PARSER_LIBS bcrypt)
 endif()
 
+# A translation unit that instantiates the parser templates has more sections
+# than a COFF object takes, so each consumer with cl or clang-cl needs /bigobj.
+function(tauparser_consumer_options target)
+	if(MSVC)
+		target_compile_options(${target} INTERFACE /bigobj)
+	endif()
+endfunction()
+
 if(TAU_PARSER_BUILD_HEADER_ONLY)
 	add_library(tauparser INTERFACE)
 	target_include_directories(tauparser INTERFACE
@@ -179,6 +187,7 @@ if(TAU_PARSER_BUILD_HEADER_ONLY)
 	)
 	target_compile_definitions(tauparser INTERFACE TAU_PARSER_BUILD_HEADER_ONLY)
 	tauparser_setup(tauparser INTERFACE "")
+	tauparser_consumer_options(tauparser)
 	target_link_libraries(tauparser INTERFACE ${TAU_PARSER_LIBS})
 else()
 	if(TAU_PARSER_BUILD_STATIC_LIBRARY)
@@ -200,6 +209,7 @@ else()
 			$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 		)
 		tauparser_setup(tauparser_static PUBLIC "")
+		tauparser_consumer_options(tauparser_static)
 		target_link_libraries(tauparser_static PUBLIC ${TAU_PARSER_LIBS})
 	endif()
 
@@ -214,6 +224,7 @@ else()
 			$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 		)
 		tauparser_setup(tauparser_shared PUBLIC "")
+		tauparser_consumer_options(tauparser_shared)
 		target_link_libraries(tauparser_shared PUBLIC ${TAU_PARSER_LIBS})
 	endif()
 

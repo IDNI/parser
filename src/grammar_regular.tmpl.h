@@ -17,7 +17,8 @@ regular_info<T>& grammar<C, T>::regular() const { return regular(start); }
 
 template <typename C, typename T>
 regular_info<T>& grammar<C, T>::regular(const lit<C, T>& from) const {
-	auto [it, fresh] = regular_.try_emplace(from.nt() ? from.n() : SIZE_MAX);
+	auto [it, fresh] = regular_.try_emplace(
+		{ changes(), from.nt() ? from.n() : SIZE_MAX });
 	if (!fresh) return it->second;
 #ifdef __cpp_exceptions
 	// a failed allocation keeps no partial analysis
@@ -35,8 +36,10 @@ regular_info<T>& grammar<C, T>::regular(const lit<C, T>& from) const {
 
 template <typename C, typename T>
 void grammar<C, T>::adopt_regular(const grammar& prototype) {
-	for (const auto& [start_nt, ri] : prototype.regular_)
-		regular_.try_emplace(start_nt, ri);
+	// the number of a state is local to each grammar
+	const size_t from = prototype.changes(), to = changes();
+	for (const auto& [key, ri] : prototype.regular_)
+		if (key.first == from) regular_.try_emplace({ to, key.second }, ri);
 }
 
 template <typename C, typename T>

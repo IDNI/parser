@@ -937,6 +937,8 @@ public:
 	/// The TGF form of the literal rule n, for example "select"/i.
 	std::string icase_form(size_t n) const;
 	std::set<size_t> reachable_productions(const lit<C, T>& l) const;
+	/// The nonterminals of @p nts and those whose enabled rules reach one.
+	std::set<size_t> nonterminals_over(std::set<size_t> nts) const;
 	std::set<size_t> unreachable_productions(const lit<C, T>& l) const;
 	/// Returns one entry for each nullable recursive production: the head
 	/// symbol and the index of the production that recurses.
@@ -952,8 +954,9 @@ public:
 	/// nonterminal id. A rule that uses a complement, also in a group or in
 	/// a complement, stays with Earley.
 	const std::vector<bool>& regular_dfa_rules(const lit<C, T>& from) const;
-	/// Takes each kept regular analysis of a grammar with the same
-	/// productions, so the first parse from that start computes no analysis.
+	/// Takes each kept regular analysis of the state in use of a grammar
+	/// with the same productions, so the first parse from that start
+	/// computes no analysis.
 	void adopt_regular(const grammar& prototype);
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 	/// The number of regular analyses that this grammar computed.
@@ -977,9 +980,15 @@ public:
 		std::ostream& os) const;
 	/// Guard name of production @p p, or nullptr when it is not guarded.
 	const std::string* production_guard(size_t p) const;
-	/// The count of the changes of the enabled productions. A parser keeps
-	/// what it derives from them while the count stays the same.
-	size_t changes() const { return changes_; }
+	/// The number of the state of the enabled productions. Each change makes
+	/// a new number. A guard set that was enabled before has its old one
+	/// again, and so has the grammar once a dynamic production is gone. So
+	/// what a parser derives from the productions is right for them whenever
+	/// the number is the same.
+	size_t changes() const {
+		if (unnumbered_) number_state();
+		return changes_;
+	}
 	/// Prints a production rule with index p into ostream os. With
 	/// @p source, each conjunct prints in its source form.
 	std::ostream& print_production(std::ostream& os,
@@ -1269,7 +1278,19 @@ private:
 	/// The names that a parse adds, apart from the shared table nts. Made
 	/// on first use, so a grammar whose parses add no name makes no table.
 	std::unique_ptr<nonterminals<C, T>> runtime_nts_;
-	size_t changes_ = 0;
+	mutable size_t changes_ = 0;
+	/// The last number that changes_ got.
+	mutable size_t last_change_ = 0;
+	/// The number of a guard set with the dynamic productions linked in it,
+	/// and those that are linked now. Once a name is gone, the grammar has
+	/// the number from before it again.
+	mutable std::map<std::pair<std::set<std::string>, std::set<size_t>>,
+		size_t> numbers_ = {};
+	std::set<size_t> linked_ = {};
+	/// A dynamic production came or went since changes_ was found. Many can
+	/// come and go at once, and only the state that is asked for counts.
+	mutable bool unnumbered_ = false;
+	void number_state() const;
 	/// One cached `A => ch` production per derived class and character,
 	/// shared by every guard state. Keyed by nonterminal then character.
 	std::map<size_t, std::map<T, size_t>> cc_char_prods_ = {};
@@ -1393,14 +1414,15 @@ private:
 		{ static_cast<size_t>(-1), static_cast<size_t>(-1) };
 	/// The errors and the warnings that check_negation_cycles() keeps.
 	idni::diagnostics::report cycle_report_ = {};
-	/// The results of regular() by the start nonterminal, SIZE_MAX for a
-	/// start that is not a nonterminal. A node of the map does not move.
-	mutable std::map<size_t, regular_info<T>> regular_ = {};
+	/// The results of regular() by the number of the state of the grammar
+	/// and the start nonterminal, SIZE_MAX for a start that is not a
+	/// nonterminal. A node of the map does not move.
+	mutable std::map<std::pair<size_t, size_t>, regular_info<T>> regular_ = {};
 #ifdef TAU_PARSER_MEASURE_COUNTERS
 	mutable size_t regular_analyses_ = 0;
 #endif
-	/// The code point tests of all class sets. A grammar change clears
-	/// regular_, so a parse counts its own tests from this sum.
+	/// The code point tests of all class sets. A parse counts its own tests
+	/// from this sum.
 	mutable size_t class_tests_ = 0;
 	/// The results of start_has_negation_only() and of
 	/// negation_only_errors() for the count changes_ in
@@ -1430,6 +1452,33 @@ private:
 	template <typename L, typename S>
 	void compute_longest(regular_info<T>& ri, L& look_set, S& chars_of)
 		const;
+	/// All that set_enabled_productions() derives for a guard set.
+	auto guard_tables() { return std::tie(cc_fns, ntsm, ntsm_by_nt,
+		lookaround_nullables_, lookaround_components_,
+		lookaround_component_members_, first_sets_, nt_kinds_,
+		cc_active_guards_, cc_prod_exprs_, class_exprs_, cc_inner_nts_,
+		cc_source_prods_, lookahead_rejects_, long_lookaheads_,
+		cycle_report_); }
+	using kept_tables = std::tuple<decltype(cc_fns), decltype(ntsm),
+		decltype(ntsm_by_nt), decltype(lookaround_nullables_),
+		decltype(lookaround_components_),
+		decltype(lookaround_component_members_), decltype(first_sets_),
+		decltype(nt_kinds_), decltype(cc_active_guards_),
+		decltype(cc_prod_exprs_), decltype(class_exprs_),
+		decltype(cc_inner_nts_), decltype(cc_source_prods_),
+		decltype(lookahead_rejects_), decltype(long_lookaheads_),
+		decltype(cycle_report_)>;
+	/// The tables of the guard sets that were enabled before, so a host that
+	/// goes back and forth between guard sets derives each one time. A change
+	/// of the productions drops them, but for dynamic ones, which every set
+	/// links.
+	std::map<std::set<std::string>, kept_tables> kept_tables_ = {};
+	static constexpr size_t most_kept_tables = 8;
+	/// The guard set of the tables in use.
+	std::set<std::string> tables_guards_ = {};
+	/// Puts the tables in use aside and takes the kept ones of @p grds, if
+	/// there are any.
+	bool swap_guard_tables(const std::set<std::string>& grds);
 	/// The repository of the bound options, or null when none is bound.
 	options_repository* options_repo_ = nullptr;
 };
@@ -1570,6 +1619,12 @@ struct lr0_automaton {
 	size_t transitions() const { return n_transitions; }
 	std::string item_text(std::uint64_t x) const;
 	std::vector<std::string> state_text(uint32_t s) const;
+	static size_t prod_of(std::uint64_t x) {
+		return static_cast<size_t>(x >> 32);
+	}
+	static size_t dot_of(std::uint64_t x) {
+		return static_cast<size_t>(x & UINT32_MAX);
+	}
 private:
 	struct items_hash {
 		size_t operator()(const std::vector<std::uint64_t>& v) const {
@@ -1581,12 +1636,6 @@ private:
 	static constexpr uint8_t unknown_kind = UINT8_MAX;
 	static std::uint64_t pack(size_t prod, size_t dot) {
 		return std::uint64_t(prod) << 32 | dot;
-	}
-	static size_t prod_of(std::uint64_t x) {
-		return static_cast<size_t>(x >> 32);
-	}
-	static size_t dot_of(std::uint64_t x) {
-		return static_cast<size_t>(x & UINT32_MAX);
 	}
 	const lits<C, T>& body(std::uint64_t x) const { return g[prod_of(x)][0]; }
 	static bool closes(std::uint64_t key);
@@ -1920,6 +1969,9 @@ public:
 			std::string prod_body;
 			/// Back track information to higher derivations
 			std::vector<_exp_prod> bktrk;
+			/// An earlier line of expv has the same item from another
+			/// origin, and with it also the same items in bktrk.
+			bool same_item = false, same_chain = false;
 		} exp_prod_t;
 
 		/// List of expected token and respective productions
@@ -2618,6 +2670,11 @@ private:
 	size_t lr0_reach_ = 0;
 	/// The replay counts its items in the window when the parse measures.
 	bool count_replay_ = false;
+	/// The item engine of a replay from the window reads the waiters of an
+	/// origin before seed_end_ from the rejected recognizer, once.
+	size_t seed_end_ = 0;
+	std::vector<bool> seeded_;
+	void seed_waiters(size_t d);
 	/// the current position
 	size_t pos_ = 0;
 	/// the character at the current position, and whether the input ends
@@ -2755,6 +2812,12 @@ private:
 	/// Cleared at the start of each parse.
 	ankerl::unordered_dense::map<item, std::vector<dyn_child_entry>,
 		item_hash> dyn_child_span;
+	/// The children of the grow hook and the rules over them while the
+	/// recognizer with LR(0) states reads without it, and whether one of
+	/// them completed there, on its own or inside a scanned rule.
+	std::set<size_t> grow_children_ = {};
+	const std::set<size_t>* grow_rules_ = &grow_children_;
+	bool grow_child_completes_ = false;
 	/// Nonterminal ids that are a child in some o.dynamic_grow_nts pair.
 	/// Left empty when on_dynamic_grow is unset, so a registered pair
 	/// with no callback never grows an annotation to fire on. Recomputed
@@ -2989,16 +3052,20 @@ private:
 	/// The chart of the recognizer with LR(0) states, which the build
 	/// reads in place of S.
 	std::unique_ptr<lr0_recognizer<C, T>> lr0_ = {};
-	/// The LR(0) automaton of a start and the regular scan that it reads.
+	/// The chart of a reject, which the error replay reads before its window.
+	std::unique_ptr<lr0_recognizer<C, T>> lr0_reject_ = {};
+	/// The LR(0) automaton of a start and the regular scan that it reads,
+	/// and the rules over the children of the grow hook.
 	struct lr0_kept {
+		std::set<size_t> grow_children, grow_rules;
 		std::vector<bool> scanned;
 		std::unique_ptr<lr0_automaton<C, T>> a;
 	};
-	/// The automata of the starts for the grammar changes lr0_changes_.
+	/// The automata by the number of the state of the grammar and the start.
 	/// A parse makes only the states that it reads, so the next parse
 	/// reads them again.
-	ankerl::unordered_dense::map<size_t, lr0_kept> lr0_automata_ = {};
-	size_t lr0_changes_ = 0;
+	std::map<std::pair<size_t, size_t>, lr0_kept> lr0_automata_ = {};
+	static constexpr size_t most_kept_automata = 8;
 	lr0_automaton<C, T>& lr0_automaton_of(size_t start);
 	/// The error texts of each literal and each rule name for the grammar
 	/// changes error_texts_changes_, so failed parses format each one time.
