@@ -14,6 +14,7 @@
 #include <charconv>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -173,6 +174,40 @@ TEST_CASE("timeout") {
 	transport->close();
 }
 
+TEST_CASE("stop") {
+	auto current = limits();
+	// a read that misses the stop ends at this timeout
+	current.timeout_seconds = 3;
+	const double start = emscripten_get_now();
+	current.stop = [start] { return emscripten_get_now() - start >= 200; };
+	auto transport = connected(current);
+	read_failed(*transport, read_status::stopped);
+	CHECK(emscripten_get_now() - start >= 200);
+	CHECK(emscripten_get_now() - start < 1500);
+	read_failed(*transport, read_status::closed);
+	check_connection_lost(transport->send_line("late"));
+	transport->close();
+}
+
+TEST_CASE("stop-timeout") {
+	auto current = limits();
+	current.timeout_seconds = 1;
+	const double start = emscripten_get_now();
+	auto asks = std::make_shared<int>(0);
+	// the stop after 4 s is the own bound of a read that misses its timeout
+	current.stop = [start, asks] {
+		++*asks;
+		return emscripten_get_now() - start >= 4000;
+	};
+	auto transport = connected(current);
+	read_failed(*transport, read_status::timeout);
+	CHECK(*asks >= 1);
+	CHECK(emscripten_get_now() - start >= 900);
+	CHECK(emscripten_get_now() - start < 3000);
+	read_failed(*transport, read_status::closed);
+	transport->close();
+}
+
 TEST_CASE("refused") { check_connect_failure(); }
 TEST_CASE("upgrade-refusal") { check_connect_failure(); }
 TEST_CASE("wss-refusal") { check_connect_failure(true); }
@@ -217,10 +252,11 @@ int main(int argc, char** argv) {
 		std::cerr << "invalid peer port\n";
 		return 2;
 	}
-	const std::array<std::string_view, 15> modes{
+	const std::array<std::string_view, 17> modes{
 		"echo", "binary", "early", "immediate-close", "queued-limits",
 		"exact", "oversize", "utf8-limit", "timeout", "refused",
-		"upgrade-refusal", "close-no-answer", "delayed", "wss-refusal", "canned"};
+		"upgrade-refusal", "close-no-answer", "delayed", "wss-refusal", "canned",
+		"stop", "stop-timeout"};
 	if (std::find(modes.begin(), modes.end(), argv[2]) == modes.end()) {
 		std::cerr << "invalid peer mode\n";
 		return 2;

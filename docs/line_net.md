@@ -110,6 +110,85 @@ connection.
 - After the close of the peer, each read gives the next line in the buffer. When no line is left, it gives `closed`.
 - These rules apply with each `timeout_seconds`, also with 0.
 
+## The time limits
+
+`line_limits` has three time limits, in seconds.
+
+- `connect_timeout_seconds` limits the name lookup with the connect of a tcp and a WebSocket target. The lookup
+  and all addresses of the host share this one time. At the limit, `line_connect()` closes the socket, tries no
+  next address and gives its error. The system cannot cancel a name lookup, so a slow lookup ends later on a
+  thread of its own, and its result is dropped.
+- At most `line_lookup_cap` (4) name lookups of the process run at the same time, because a lookup that hangs
+  keeps its thread until the system gives up. A connect that finds the cap full waits for a free place within its
+  own `connect_timeout_seconds`. At the limit, it gives the error of a late lookup. With 0, the connect waits for a
+  place with no end. A connect to a host whose lookup already runs takes the result of that lookup with its own
+  port and needs no place. This is also true for another port of the same host. When the system gives no thread
+  for a lookup, `line_connect()` gives the error of a failed lookup and throws nothing. A host that the system
+  reads as an IP address needs no lookup thread and takes no place, so it connects also when the cap is full. The
+  system reads it with `AI_NUMERICHOST`, so the address is the same as the lookup gives. Examples are `127.0.0.1`,
+  `::1` and `fe80::1%1`.
+- `connect_timeout_seconds` also limits the connect to a local socket on Unix. On Linux, this connect waits while
+  the accept queue of the server is full. At the limit, `line_connect()` gives its error. A signal does not end
+  the wait. With 0, the connect waits with no end. macOS refuses the connect at once when the queue is full, and
+  Windows refuses the open at once when each pipe instance is in use.
+- The TLS handshake and the WebSocket handshake each get the time of `connect_timeout_seconds` again.
+  `line_client_open()` also uses it for the send of its request and for the read of the hello, each with the full
+  time. `timeout_seconds` applies only after the hello.
+- `timeout_seconds` limits each read and each write. With 0, they wait with no end.
+- `close_timeout_seconds` limits the wait for the close message of the peer.
+- A native transport adds each limit to the time of `std::chrono::steady_clock`. A limit past the latest time of
+  that clock, for example `SIZE_MAX`, waits with no end, as 0 does. The clock holds about 292 years. The browser
+  transport computes its deadline in a JavaScript number, so each limit there gives a deadline.
+
+`peer_closed()` uses none of these limits. It takes only the bytes that are already there. A WebSocket peer that
+sends without a pause always has bytes there, so the native transport ends the check after `line_stop_tick`
+(50 ms) and gives `false`. The next `read_line()` continues the same message, so no byte is lost.
+
+A TLS peer can send records with no application data without a pause, for example session tickets. BoringSSL
+reads such records until it has application data. So the TLS transport also ends the check after
+`line_stop_tick` and gives `false`. BoringSSL keeps each record that it read, and the next `read_line()` reads on.
+
+## The stop of a read
+
+`line_limits::stop` is a `std::function<bool()>`. It lets a caller end a `read_line()` that waits, for example
+when the user stops an evaluation.
+
+- With an empty function, `read_line()` waits as before, with no tick.
+- With a function, the wait wakes each `line_stop_tick` (50 ms) and asks the function once. The first ask comes
+  one tick after the start, so a line that is already on the way still reads. 50 ms ends a stop before a person
+  sees a delay, and an idle read wakes only 20 times a second.
+- True ends the read with `read_status::stopped` and closes the connection at once. The close sends no TLS
+  `close_notify` and no WebSocket close frame, and waits for none. The answer of the stopped request can still
+  come, so the connection cannot serve a next request. The next read gives `closed`, and a send gives
+  `io_error`.
+- A throw of the function closes the connection the same way. Then the exception leaves `read_line()`.
+- The function applies only to `read_line()`. A connect, a send and a close do not ask it.
+- `timeout_seconds` still applies. The first of the two ends the read.
+- One `read_line()` keeps one deadline and one tick over all its waits. A stream read drops a line over
+  `max_line` in many waits, one for each full buffer. A peer that fills the buffer faster than one tick still
+  gets the ask, and the read still ends at its `timeout_seconds`.
+- A stop and a timeout of a native transport close the socket first. So a peer that sends fast cannot hold the
+  end of the read. A timeout sends no `close_notify` and no close frame, as a stop.
+- The next tick starts after the function returns. A slow function delays the stop and the timeout, but the read
+  still takes a line that comes.
+- `read_status::stopped` is its own value, so the caller tells a stop apart from a timeout or a lost connection.
+  `line_client_open()` and the REPL client give the error `code::stopped` with the message `net_read_stopped`.
+- The browser WebSocket transport asks the function in the same tick: its JavaScript wait returns to C++ at each
+  tick. A stop releases the socket at once and does not wait for its close event.
+
+Set or change the function with `set_limits()`. The transport keeps a copy, and it asks the copy on the thread
+that calls `read_line()`.
+
+Each `read_line()` makes its own copy of the function when it starts, and asks only that copy. So the function
+can call `set_limits()` on the same transport during the wait:
+
+- The read that runs keeps the function that it started with. The new function applies from the next read.
+- The stream transports make the read buffer for a new `max_line` after the wait, because the wait still uses the
+  old buffer. The new `max_line` already applies to the line of the read that runs.
+- A function that keeps state in its captures gets a fresh copy of that state in each read. Keep shared state
+  behind a pointer.
+- The function must not call `read_line()`, a send or `close()` of the same transport.
+
 ## The errors
 
 | Message constant | Code | When |

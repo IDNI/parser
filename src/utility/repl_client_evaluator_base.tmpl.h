@@ -113,6 +113,8 @@ void repl_client_evaluator_base<P, S, O, E>::read_failed(
 		rep.error(diagnostics::code::io_error, messages::net_read_timeout);
 	else if (status == read_status::too_long)
 		rep.error(diagnostics::code::out_of_range, messages::net_line_too_long);
+	else if (status == read_status::stopped)
+		rep.error(diagnostics::code::stopped, messages::net_read_stopped);
 	else rep.error(diagnostics::code::io_error, messages::connection_gone);
 }
 

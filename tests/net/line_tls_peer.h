@@ -73,7 +73,9 @@ class line_tls_peer {
 			error = bounded([this, &input](auto done) {
 				ba::async_read(beast::get_lowest_layer(*ws), ba::buffer(input), done);
 			});
-			if (error == ba::error::eof) error.clear();
+			// a close of the client during its read is a reset on Windows
+			if (error == ba::error::eof
+					|| error == ba::error::connection_reset) error.clear();
 			return;
 		}
 		error = bounded([this](auto done) {

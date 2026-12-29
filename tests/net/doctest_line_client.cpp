@@ -219,6 +219,34 @@ TEST_SUITE("line client: open") {
 		CHECK(std::chrono::steady_clock::now() - t0
 			< std::chrono::seconds(10));
 	}
+	TEST_CASE("a stop ends the wait for the hello with code::stopped") {
+		using namespace std::chrono_literals;
+		tcp_peer p;
+		p.start([](tcp::socket& s) {
+			peer_read(s);
+			peer_read(s);
+		});
+		connect_options opt;
+		opt.target = tcp_target(p.port());
+		// line_client_open reads the hello with the connect timeout, so a
+		// read that misses the stop ends after 3 s with no code::stopped
+		opt.limits.connect_timeout_seconds = 3;
+		const auto t0 = std::chrono::steady_clock::now();
+		opt.limits.stop = [t0] {
+			return std::chrono::steady_clock::now() - t0 > 200ms;
+		};
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		const auto took = std::chrono::steady_clock::now() - t0;
+		CHECK_FALSE(r.has_value());
+		CHECK(r.report().first_error_code() == diagnostics::code::stopped);
+		CHECK(printed(r.report()).find(
+			parser_strings::messages::net_read_stopped)
+			!= std::string::npos);
+		CHECK_FALSE(hello);
+		CHECK(took >= 200ms);
+		CHECK(took < 2s);
+	}
 	TEST_CASE("a connect that gets no answer ends at the connect timeout") {
 		connect_options opt;
 		// TEST-NET-1 is never routed, so the connect waits or fails

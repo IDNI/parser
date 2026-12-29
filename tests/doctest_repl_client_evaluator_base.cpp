@@ -420,7 +420,9 @@ TEST_CASE("client lost send closes and resets the link") {
 }
 
 TEST_CASE("client failed read closes and retains the specific error") {
-	for (const auto status : { read_status::closed, read_status::timeout, read_status::too_long }) {
+	for (const auto status : { read_status::closed, read_status::timeout, read_status::too_long,
+			read_status::stopped }) {
+		CAPTURE(static_cast<int>(status));
 		std::ostringstream out;
 		auto peer = std::make_shared<peer_state>();
 		test_client client(out, peer);
@@ -430,7 +432,8 @@ TEST_CASE("client failed read closes and retains the specific error") {
 		auto result = client.exchange("request", answer);
 		CHECK_FALSE(result.has_value());
 		CHECK(result.report().first_error_code() == (status == read_status::too_long
-			? dg::code::out_of_range : dg::code::io_error));
+			? dg::code::out_of_range : status == read_status::stopped
+			? dg::code::stopped : dg::code::io_error));
 		CHECK(peer->closes == 1);
 		CHECK(peer->destroyed == 1);
 		CHECK(client.transport() == nullptr);

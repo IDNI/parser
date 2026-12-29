@@ -153,7 +153,8 @@ These events close the link:
 
 - `open()` fails, or `open()` starts again.
 - A send finds that the connection is gone.
-- A read of an answer fails: a closed connection, a timeout or a line that is too long.
+- A read of an answer fails: a closed connection, a timeout, a line that is too long, or a stop of
+  `line_limits::stop`. A stop gives the error `code::stopped`.
 - An answer has the status `quit`.
 - In the REPL, one result of an answer has the status `quit`.
 - The destructor runs.

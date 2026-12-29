@@ -68,6 +68,8 @@ enum class code : uint16_t {
 	entropy_unavailable      = 22,
 	locked                   = 23,
 	link_refused             = 24,
+	/// The caller asked a running step to stop, for example a read.
+	stopped                  = 25,
 
 	// 01 band — warnings
 	/// A warning message.
