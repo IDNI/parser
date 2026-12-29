@@ -1035,11 +1035,13 @@ _tau_dep_ensure_claim_age() {
 
 # Take away the claim $1 whose owner file held $2 when it is older than $3
 # seconds. Only one rename can win. A claim with a new owner text goes back.
+# The rename holds the lock of the publish, so a take never falls inside it.
 _tau_dep_ensure_take_stale() {
 	local _tau_dep_ensure_take_dir _tau_dep_ensure_take_seen="" _tau_dep_ensure_take_age
 	local _tau_dep_ensure_take_owner
 	_tau_dep_ensure_take_dir="$(mktemp -d "${1}.stale.XXXXXX")" || return 1
-	if ! mv "$1" "${_tau_dep_ensure_take_dir}/claim" 2>/dev/null; then
+	if ! cmake -P "${__devrc_dir}/../cmake/tau-store.cmake" take-claim "$1" \
+			"${_tau_dep_ensure_take_dir}/claim" >/dev/null 2>&1; then
 		rmdir "$_tau_dep_ensure_take_dir"
 		return 1
 	fi
@@ -1451,9 +1453,10 @@ EOF
 		return 1
 	fi
 	dep_note "${_tau_dep_ensure_tag}: publishing to the local store"
+	# A take after the check above makes the publish fail under its lock.
 	if ! _tau_dep_ensure_published="$(cmake -P "$_tau_dep_ensure_store_cmake" publish \
 			"$_tau_dep_ensure_prefix" "$_tau_dep_ensure_dep" "$_tau_dep_ensure_id" \
-			"$_tau_dep_ensure_staging")"; then
+			"$_tau_dep_ensure_staging" "$_tau_dep_ensure_own_text")"; then
 		echo "dep_ensure: cannot publish ${_tau_dep_ensure_dep} ${_tau_dep_ensure_id}" >&2
 		_tau_dep_ensure_cleanup
 		return 1

@@ -1056,6 +1056,33 @@ grep -q "another run took the producer claim" "$SCRATCH/taken-ok.err" \
 	|| fail "18c: the run removed the claim of the new owner"
 rm -r "$taken_dir/${taken_id}.claim" "$taken_dir/${taken_id}.staging-claimed"
 
+# 18d. a take after the claim check of the run and before the publish rename
+# publishes nothing. The stub takes the claim right before the publish.
+cmake() {
+	if [ "${3:-}" = publish ] && [ "${5:-}" = takendep ] \
+			&& [ ! -e "$SCRATCH/publish-take.done" ]; then
+		: > "$SCRATCH/publish-take.done"
+		rm -rf "$taken_dir/${taken_id}.claim"
+		mkdir "$taken_dir/${taken_id}.claim"
+		printf 'otherhost 4646\n%s\n' "$(date +%s)" > "$taken_dir/${taken_id}.claim/owner"
+	fi
+	command cmake "$@"
+}
+dep_ensure taken_late_out producer takendep "$TAKEN_BLOCK" fake_producer \
+	2>"$SCRATCH/taken-late.err"
+taken_late_rc=$?
+unset -f cmake
+[ -e "$SCRATCH/publish-take.done" ] || fail "18d: the stub did not take the claim"
+[ "$taken_late_rc" -ne 0 ] || fail "18d: a run with a claim taken before the publish rename published its build"
+[ ! -e "$taken_dir/$taken_id" ] || fail "18d: a run with a claim taken before the publish rename published the entry"
+grep -q "another run took the claim" "$SCRATCH/taken-late.err" \
+	|| { cat "$SCRATCH/taken-late.err" >&2; fail "18d: the late take was not reported"; }
+[ -d "$taken_dir/${taken_id}.staging-claimed" ] \
+	|| fail "18d: the run removed the staging folder of the new claim owner"
+[ "$(sed -n '1p' "$taken_dir/${taken_id}.claim/owner" 2>/dev/null)" = "otherhost 4646" ] \
+	|| fail "18d: the run removed the claim of the new owner"
+rm -r "$taken_dir/${taken_id}.claim" "$taken_dir/${taken_id}.staging-claimed"
+
 # A child resolved only by a producer still needs a use marker on a hit.
 nested_child_block="$(printf 'dep=nested-child\nsource=child')"
 nested_child_id="$(bridge_id "$nested_child_block")"

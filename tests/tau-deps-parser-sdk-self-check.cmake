@@ -142,6 +142,18 @@ expect("the manifest field unicode_version" "${_value}" 16.0.0)
 string(JSON _value GET "${unicode16_manifest}" fields lto_fat)
 expect("the manifest field lto_fat with LTO OFF" "${_value}" OFF)
 
+# C4: the identity and the configure give the standard of the compile feature.
+file(STRINGS "${SOURCE}/cmake/target_setup.cmake" _feature
+	REGEX "target_compile_features\\(.*cxx_std_[0-9]+")
+if(NOT _feature MATCHES "^[^;]*cxx_std_([0-9]+)[^;]*$")
+	message(FATAL_ERROR "tau-deps parser-sdk: target_setup.cmake has no "
+		"single cxx_std_<n> compile feature")
+endif()
+set(_std "${CMAKE_MATCH_1}")
+string(JSON _value GET "${unicode16_manifest}" fields cxx_standard)
+expect("the manifest field cxx_standard" "${_value}" "${_std}")
+expect_arg(unicode16_args CMAKE_CXX_STANDARD "${_std}")
+
 # C3: LTO ON with LTO_FAT OFF gives thin LTO.
 resolve(lto_thin)
 string(JSON _value GET "${lto_thin_manifest}" fields lto_fat)
