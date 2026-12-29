@@ -1,0 +1,7 @@
+# An inlined derived class of the text keeps the node of its derivation.
+@use char class any, digit.
+@inline char classes, u.
+start => x.
+x => u n | n n.
+u => any & ~digit.
+n => 'n' 'n'.

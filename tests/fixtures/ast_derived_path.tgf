@@ -1,0 +1,6 @@
+# A path inline below a derived class of the text.
+@use char class any, digit.
+@inline u > any.
+start => w.
+w => u+.
+u => any & ~digit.

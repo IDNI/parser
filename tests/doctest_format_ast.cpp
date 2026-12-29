@@ -16,8 +16,12 @@
 #include "ast_amb_parser_ast.generated.h"
 #include "ast_alts_parser_ast.generated.h"
 #include "ast_api_parser_ast.generated.h"
+#include "ast_derived_parser_ast.generated.h"
+#include "ast_derived_path_parser_ast.generated.h"
+#include "ast_derived_trim_parser_ast.generated.h"
 #include "format/tgf/tgf.h"
 #include "tgf/parser_gen.h"
+#include "shaping_projection.h"
 
 #include <filesystem>
 #include <fstream>
@@ -41,6 +45,9 @@ namespace ma = ast_mutual_parser_ast;
 namespace aa = ast_amb_parser_ast;
 namespace lt = ast_alts_parser_ast;
 namespace api = ast_api_parser_ast;
+namespace da = ast_derived_parser_ast;
+namespace dp = ast_derived_path_parser_ast;
+namespace dt = ast_derived_trim_parser_ast;
 namespace ps = idni::parser_strings;
 
 namespace {
@@ -64,6 +71,8 @@ using strings = vector<string>;
 
 template <typename V>
 concept has_val = requires(const V& v) { v.val(); };
+template <typename V>
+concept has_text = requires(const V& v) { v.text(); };
 template <typename V>
 concept has_a = requires(const V& v) { v.a(); };
 template <typename V>
@@ -412,6 +421,25 @@ TEST_SUITE("format ast: literals and paths") {
 		check_alts<lt::start_view>();
 	}
 
+	TEST_CASE("an inlined derived class reads the node of its derivation") {
+		const auto [root, keep] = parse<ast_derived_parser>("znn");
+		const auto x = must(da::start_view::from(root)).x();
+		CHECK(x.alt_0().has_value());
+		CHECK_FALSE(x.alt_1().has_value());
+		const auto [other, keep2] = parse<ast_derived_parser>("nnnn");
+		const auto y = must(da::start_view::from(other)).x();
+		CHECK_FALSE(y.alt_0().has_value());
+		CHECK(y.alt_1().has_value());
+	}
+
+	TEST_CASE("a path inline below a derived class reads its path end") {
+		const auto [root, keep] = parse<ast_derived_path_parser>("ab");
+		const auto w = must(dp::start_view::from(root)).w();
+		CHECK(w.size() == 2);
+		REQUIRE(w.at(0).has_value());
+		CHECK(w.at(0)->terminals() == "a");
+	}
+
 	TEST_CASE("each @api shape gives its accessors") {
 		struct views {
 			using start = api::start_view;
@@ -482,6 +510,15 @@ TEST_SUITE("format ast: the generator") {
 		const string text = read_file(r.value().back());
 		for (const auto& f : r.value()) filesystem::remove(f);
 		return { printed.str(), text };
+	}
+
+	TEST_CASE("a trim below the derivation of a derived class") {
+		CHECK_FALSE(has_text<dt::q_view>);
+		const auto [warnings, text] = generated("fa_derived_trim_parser",
+			read_file(string(FIXTURES_DIR) + "/ast_derived_trim.tgf"));
+		CHECK(warnings.find(string(ps::messages::ast_lost_string_body))
+			!= string::npos);
+		CHECK(text.find("q_view::text()") == string::npos);
 	}
 
 	TEST_CASE("a conditional path gives a warning and a raw parent") {
@@ -1323,36 +1360,36 @@ TEST_SUITE("format ast: the generator") {
 		for (const auto& r : rows) check_row(r);
 	}
 
-	using writer = ast_writer<char, char>;
-	using wkind = writer::kind;
+	using projection = shaping_projection<char, char>;
+	using pkind = projection::kind;
 
 	TEST_CASE("a loop count with no upper bound saturates") {
 		// start => a a a a a a | a a a a a a start start start start, with
 		// start inlined: the upper count grows by four times in each round
-		writer::item six{ .k = wkind::seq };
+		projection::item six{ .k = pkind::seq };
 		for (int i = 0; i != 6; ++i)
-			six.sub.push_back({ .k = wkind::field, .id = 2 });
-		writer::item branch = six;
+			six.sub.push_back({ .k = pkind::field, .id = 2 });
+		projection::item branch = six;
 		for (int i = 0; i != 4; ++i)
-			branch.sub.push_back({ .k = wkind::lost, .id = 1, .loop = true });
-		const writer::item top{ .k = wkind::alt, .sub = { six, branch } };
-		const auto c = writer::count_loops(top, 1, 2);
+			branch.sub.push_back({ .k = pkind::lost, .id = 1, .loop = true });
+		const projection::item top{ .k = pkind::alt, .sub = { six, branch } };
+		const auto c = projection::count_loops(top, 1, 2);
 		CHECK(c.lo == 6);
-		CHECK(c.hi == writer::many);
+		CHECK(c.hi == projection::many);
 	}
 
 	TEST_CASE("two inlines in each other count one node") {
 		// start => p, p => a | 'x' q, q => a | 'y' p, with p and q inlined
-		const writer::item a{ .k = wkind::seq,
-			.sub = { { .k = wkind::field, .id = 4 } } };
-		writer::item q{ .k = wkind::alt, .inl = 3, .sub = { a,
-			{ .k = wkind::seq, .sub = { { .k = wkind::term, .codes = { 'y' } },
-				{ .k = wkind::lost, .id = 2, .loop = true } } } } };
-		writer::item p{ .k = wkind::alt, .inl = 2, .sub = { a,
-			{ .k = wkind::seq, .sub = { { .k = wkind::term,
+		const projection::item a{ .k = pkind::seq,
+			.sub = { { .k = pkind::field, .id = 4 } } };
+		projection::item q{ .k = pkind::alt, .inl = 3, .sub = { a,
+			{ .k = pkind::seq, .sub = { { .k = pkind::term, .codes = { 'y' } },
+				{ .k = pkind::lost, .id = 2, .loop = true } } } } };
+		projection::item p{ .k = pkind::alt, .inl = 2, .sub = { a,
+			{ .k = pkind::seq, .sub = { { .k = pkind::term,
 				.codes = { 'x' } }, q } } } };
-		const writer::item top{ .k = wkind::seq, .sub = { p } };
-		const auto c = writer::count_loops(top, 1, 4);
+		const projection::item top{ .k = pkind::seq, .sub = { p } };
+		const auto c = projection::count_loops(top, 1, 4);
 		CHECK(c.lo == 1);
 		CHECK(c.hi == 1);
 	}
