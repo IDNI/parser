@@ -239,8 +239,10 @@ programs also link with `-O1`. The libraries, the programs that ship and
 `sdk_consumer_no_net` with `TAU_PARSER_MEASURE=ON`. The compiler cache then
 reuses the library objects of the main build. `OFF` tests the SDK as a user
 of the library gets it. Only the job `Windows x86_64 · tests (cl)` runs the
-test with `ON`, because this job is near 40 minutes with an empty cache. On
-arm64, the job `Windows arm64 · tests (scripts)` runs the test with `OFF`.
+test with `ON`. Before the SDKs reused the main objects, this job took 36.7
+minutes with an empty cache. With the reuse, it takes about 29 to 34 minutes,
+and a slow runner can take 40. On arm64, the job
+`Windows arm64 · tests (scripts)` runs the test with `OFF`.
 With `ON`, the test has no ctest label `script_job`. So the job
 `Windows x86_64 · tests (scripts)` also sets the option, and both x86_64 jobs
 have the same test list. The option does not change the library of the main
@@ -254,6 +256,8 @@ build. The compiler cache then reuses the `tgf` objects of the main build.
 `Windows arm64 · tests (cl)` builds the SDK without FTXUI with cl. The option
 needs `TAU_PARSER_DEPS_FROM_STORE=ON`. It does not change the main build or
 the store id of a package.
+The test `test_workflow_host_tgf` refuses a `set()` of this option or of
+`TAU_PARSER_TEST_SDK_MEASURE` in a CMake file.
 
 `TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
 benchmark with the tests. No test runs it. The `-ci-tests` presets set it
@@ -945,7 +949,9 @@ The test `test_workflow_script_job` runs
 checks for each architecture that each test runs in exactly one of the two
 jobs, and that both jobs have the same setup and the same options. It also
 checks that the group is not empty, that no condition can skip the tests of
-the two jobs, and that no new job selects or excludes tests.
+the two jobs, and that no new job selects or excludes tests. The whole test
+step of each cl job must have the expected text, and only the preset
+`_wasm-threads-tests` may select its tests with a filter.
 
 ## Testing
 

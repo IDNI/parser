@@ -26,14 +26,21 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKFLOW="${SCRIPT_DIR}/../.github/workflows/release-packages.yml"
-TEST_WORKFLOW="${SCRIPT_DIR}/../.github/workflows/test-release.yml"
-NIGHTLY_WORKFLOW="${SCRIPT_DIR}/../.github/workflows/nightly-packages.yml"
-LOGIN_ACTION="${SCRIPT_DIR}/../.github/actions/tool-cache-login/action.yml"
-DOCKERFILE="${SCRIPT_DIR}/../Dockerfile"
-TESTS_CMAKE="${SCRIPT_DIR}/CMakeLists.txt"
-PRESETS="${SCRIPT_DIR}/../CMakePresets.json"
-MAIN_CMAKE="${SCRIPT_DIR}/../CMakeLists.txt"
+# Sets the paths of the checked files below the folder $1. A fixture gives a
+# changed copy of the files.
+repo_paths() {
+	REPO_DIR="$1"
+	WORKFLOW_DIR="${REPO_DIR}/.github/workflows"
+	WORKFLOW="${WORKFLOW_DIR}/release-packages.yml"
+	TEST_WORKFLOW="${WORKFLOW_DIR}/test-release.yml"
+	NIGHTLY_WORKFLOW="${WORKFLOW_DIR}/nightly-packages.yml"
+	LOGIN_ACTION="${REPO_DIR}/.github/actions/tool-cache-login/action.yml"
+	DOCKERFILE="${REPO_DIR}/Dockerfile"
+	TESTS_CMAKE="${REPO_DIR}/tests/CMakeLists.txt"
+	PRESETS="${REPO_DIR}/CMakePresets.json"
+	MAIN_CMAKE="${REPO_DIR}/CMakeLists.txt"
+}
+repo_paths "${SCRIPT_DIR}/.."
 # A test run of a job, also with the preset in a job variable.
 PRESET_RUN='(\./dev preset ([^ $]+|\$\{\{ env\.[A-Z_]+ \}\}) run|ctest --preset ([^ $]+|\$\{\{ env\.[A-Z_]+ \}\}))( |$)'
 
@@ -718,6 +725,47 @@ preset_inherits() {
 	' "$PRESETS"
 }
 
+# Prints each set() of the variable $1 in the CMake files of the repository. A
+# set() can turn on an option that each job gives as OFF. CMake reads a command
+# name in each case.
+cmake_sets() {
+	find "$REPO_DIR" -mindepth 1 -type d \( -name '.?*' -o -name 'build*' -o -name external \
+		-o -name tau-lang -o -name node_modules \) -prune -o \( -name CMakeLists.txt -o -name '*.cmake' \) -type f \
+		-exec grep -HnE "(^|[^A-Za-z0-9_])[sS][eE][tT][[:space:]]*\([[:space:]]*(CACHE\{)?$1([[:space:]]|[)}])" {} +
+}
+
+# Copies the files that the checks read to the folder $1.
+fixture_copy() {
+	local file
+	for file in .github/workflows CMakePresets.json CMakeLists.txt Dockerfile tests/CMakeLists.txt; do
+		mkdir -p "$1/$(dirname "$file")" && cp -R "$REPO_DIR/$file" "$1/$file" \
+			|| fail "cannot copy $file to $1"
+	done
+}
+
+# Runs the check $1 on a copy of the files. With the edit function $3, the
+# check must refuse the changed file $2 with the text $4. Else it must pass.
+fixture_case() {
+	local check="$1" file="${2:-}" edit="${3:-}" want="${4:-}" dir got
+	if [ -z "${fixture_root:-}" ]; then
+		fixture_root="$(mktemp -d)" || fail "cannot make a temporary folder"
+		trap 'rm -rf "$fixture_root"' EXIT
+	fi
+	dir="$(mktemp -d "$fixture_root/case.XXXXXX")" || fail "cannot make a fixture folder"
+	fixture_copy "$dir"
+	if [ -z "$edit" ]; then
+		got="$( (repo_paths "$dir"; "$check") 2>&1 >/dev/null)" \
+			|| fail "$check refuses the unchanged files:"$'\n'"$got"
+		return
+	fi
+	"$edit" "$dir/$file" >"$dir/$file.new" && mv "$dir/$file.new" "$dir/$file" \
+		|| fail "cannot change $file with $edit"
+	got="$( (repo_paths "$dir"; "$check") 2>&1 >/dev/null)" \
+		&& fail "$check passes the fixture $edit"
+	grep -qF -- "$want" <<<"$got" \
+		|| fail "$check refuses the fixture $edit with another fault."$'\n'"Expected:"$'\n'"$want"$'\n'"Got:"$'\n'"$got"
+}
+
 # The default SDK has no measures, so each other native job must build it so.
 # The preset of the cl job also serves the arm64 job. The script job has no such
 # SDK, but the option decides which job runs its test.
@@ -747,10 +795,12 @@ check_sdk_measure() {
 		|| fail "tests/CMakeLists.txt gives -DSDK_MEASURE in another way."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$uses"
 	count="$(workflow_job "$TEST_JOB" | grep -cE '^          - compiler: cl[[:space:]]*$')"
 	[ "$count" -eq 1 ] || fail "$TEST_JOB has $count legs with cl, expected 1"
-	uses="$(grep -hF "$option" "${SCRIPT_DIR}"/../.github/workflows/*.yml \
+	uses="$(grep -hF "$option" "$WORKFLOW_DIR"/*.yml \
 		"$PRESETS" "$DOCKERFILE")"
 	[ "$(grep -c . <<<"$uses")" -eq 2 ] \
 		|| fail "a job other than $TEST_JOB and its script job, a preset or an image sets $option:"$'\n'"$uses"
+	uses="$(cmake_sets "$option")"
+	[ -z "$uses" ] || fail "a CMake file sets $option:"$'\n'"$uses"
 }
 
 # The default SDK of sdk_generate_parser_consumer has no FTXUI. The arm64 cl
@@ -762,10 +812,12 @@ check_sdk_main_settings() {
 	line="-D$option=\${{ matrix.compiler == 'cl' && 'ON' || 'OFF' }} \\"
 	grep -qxF "            $line" <<<"$(job_step "$(workflow_job "$TEST_JOB")" "Build and test")" \
 		|| fail "the step 'Build and test' of $TEST_JOB must have the line: $line"
-	uses="$(grep -hF "$option" "${SCRIPT_DIR}"/../.github/workflows/*.yml \
+	uses="$(grep -hF "$option" "$WORKFLOW_DIR"/*.yml \
 		"$PRESETS" "$DOCKERFILE")"
 	[ "$(grep -c . <<<"$uses")" -eq 1 ] \
 		|| fail "more than one job, preset or image sets $option:"$'\n'"$uses"
+	uses="$(cmake_sets "$option")"
+	[ -z "$uses" ] || fail "a CMake file sets $option:"$'\n'"$uses"
 	# Without the option, the target gives the SDK no setting of this build.
 	uses="$(awk '
 		/^[[:space:]]*(#.*)?$/ { next }
@@ -777,6 +829,18 @@ check_sdk_main_settings() {
 	line+='set(_tau_test_sdk_main_args -DSDK_MAIN_SETTINGS=ON'$'\n''${_tau_test_sdk_main_args}'
 	[ "$uses" = "$line" ] \
 		|| fail "tests/CMakeLists.txt gives -DSDK_MAIN_SETTINGS in another way."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$uses"
+}
+
+# Each job gives the options as OFF, so a set() in a CMake file must be found.
+fixture_set_main_settings() { cat "$1"; echo 'set(TAU_PARSER_TEST_SDK_MAIN_SETTINGS ON)'; }
+fixture_set_measure() { cat "$1"; echo 'set(TAU_PARSER_TEST_SDK_MEASURE ON CACHE BOOL "" FORCE)'; }
+check_sdk_fixtures() {
+	fixture_case check_sdk_measure
+	fixture_case check_sdk_measure tests/CMakeLists.txt fixture_set_measure \
+		"a CMake file sets TAU_PARSER_TEST_SDK_MEASURE"
+	fixture_case check_sdk_main_settings
+	fixture_case check_sdk_main_settings CMakeLists.txt fixture_set_main_settings \
+		"a CMake file sets TAU_PARSER_TEST_SDK_MAIN_SETTINGS"
 }
 
 # The cl test job resolves the host tgf package in its target
@@ -905,6 +969,7 @@ check_host_tgf() {
 	value="$(preset_field "$preset" CMAKE_C_COMPILER)"
 	grep -qF -- "-DCC=$value " <<<"$host_run" \
 		|| fail "$HOST_TGF_JOB has another C compiler than '$value' of $preset"
+	check_sdk_fixtures
 	check_sdk_measure
 	check_sdk_main_settings
 	echo "release-workflow self-check: the host tgf job passed" >&2
@@ -1016,10 +1081,11 @@ check_job_always_tests() {
 }
 
 # The script job runs the tests with the label, and the cl job runs the rest.
-# $1 script job, $2 cl job, $3 start of the cache prefixes, $4 last line of the
-# step 'Build and test' of the cl job, $5 options of the script job.
+# $1 script job, $2 cl job, $3 start of the cache prefixes, $4 lines of the
+# step 'Build and test' of the cl job after its first command line, $5 options
+# of the script job.
 check_script_pair() {
-	local script_job="$1" cl_job="$2" caches="$3" last="$4" options="$5"
+	local script_job="$1" cl_job="$2" caches="$3" cl_lines="$4" options="$5"
 	local script cl script_run cl_run step line prefix other_prefix
 	script="$(workflow_job "$script_job")"
 	cl="$(workflow_job "$cl_job")"
@@ -1039,8 +1105,11 @@ check_script_pair() {
 	[ "$script_run" = "$line" ] \
 		|| fail "the step 'Build and test' of $script_job is not as expected."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$script_run"
 	cl_run="$(job_step "$cl" "Build and test")"
-	[ "$(tail -n 1 <<<"$cl_run")" = "$last" ] \
-		|| fail "the last line of the step 'Build and test' of $cl_job must be:$last"
+	line="      - name: Build and test"$'\n'"        run: |"$'\n'
+	line+="          ./dev preset \${{ env.PRESET }} run -DTAU_BUILD_JOBS=\${{ env.TAU_BUILD_JOBS }} \\"$'\n'
+	line+="$cl_lines"
+	[ "$cl_run" = "$line" ] \
+		|| fail "the step 'Build and test' of $cl_job is not as expected."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$cl_run"
 	grep -qxF "          - compiler: cl" <<<"$cl" || fail "$cl_job has no leg with cl"
 	# An option can decide which tests exist and which ones have the label.
 	[ "$(cl_arguments "$script_run")" = "$(cl_arguments "$cl_run")" ] \
@@ -1085,16 +1154,20 @@ check_script_pair() {
 		|| fail "another job has the cache prefix $prefix"
 }
 
-# Both jobs of a pair use one regex for the label and one set of options, so
-# ctest divides the tests.
-check_script_job() {
-	local ctest="$1" build="$2" file uses count exclude all with without twice sdk
-	for file in "$TEST_WORKFLOW" "$DOCKERFILE" "$PRESETS" "$build/CMakeCache.txt"; do
+# The checks of the script jobs that read only the files of the repository.
+check_script_files() {
+	local file uses count exclude cl_on lines
+	for file in "$TEST_WORKFLOW" "$DOCKERFILE" "$PRESETS"; do
 		[ -f "$file" ] || fail "missing $file"
 	done
 	exclude="\${{ matrix.compiler == 'cl' && '-- -LE $SCRIPT_LABEL' || '' }}"
+	cl_on="\${{ matrix.compiler == 'cl' && 'ON' || 'OFF' }}"
+	lines="            -DTAU_PARSER_DEPS_FROM_STORE=ON \\"$'\n'
+	lines+="            -DTAU_PARSER_TEST_SDK_MEASURE=$cl_on \\"$'\n'
+	lines+="            -DTAU_PARSER_TEST_SDK_MAIN_SETTINGS=$cl_on \\"$'\n'
+	lines+="            $exclude"
 	check_script_pair windows-msvc-scripts windows-msvc ccache-windows-x86_64- \
-		"            $exclude" \
+		"$lines" \
 		"-DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_TEST_SDK_MEASURE=ON"
 	check_script_pair windows-arm64-msvc-scripts windows-arm64-msvc ccache-windows-arm64- \
 		"            -DTAU_PARSER_DEPS_FROM_STORE=ON $exclude" \
@@ -1103,12 +1176,67 @@ check_script_job() {
 	# Another job that selects or excludes tests, or a filter in a preset, can
 	# leave tests out. The wasm browser stage selects its tests by name.
 	uses="$(grep -hE -- "$SCRIPT_LABEL|[[:space:]'\"](-LE|-E|-L|-R|-I|--label-exclude|--exclude-regex|--label-regex|--tests-regex|--tests-information)([[:space:]=]|\$)" \
-		"${SCRIPT_DIR}"/../.github/workflows/*.yml "$DOCKERFILE" "$PRESETS" \
+		"$WORKFLOW_DIR"/*.yml "$DOCKERFILE" "$PRESETS" \
 		| grep -vE '^[[:space:]]*#|grep -E')"
 	count="$(grep -c . <<<"$uses")"
 	[ "$count" -eq 6 ] \
 		|| fail "expected 6 lines that select or exclude tests, found $count:"$'\n'"$uses"
 	! grep -qE '"exclude"[[:space:]]*:' "$PRESETS" || fail "a preset excludes tests"
+	# A file list of the presets is a list, a test filter is an object. A name
+	# inside a filter is no name of a preset.
+	uses="$(awk '
+		{
+			s = $0
+			while (match(s, /"name"[[:space:]]*:[[:space:]]*"[^"]*"|"filter"|"include"[[:space:]]*:[[:space:]]*([{]|$)|[{}]/)) {
+				t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+				if (t == "{") depth++
+				else if (t == "}") { depth--; if (in_filter && depth <= filter_depth) in_filter = 0 }
+				else if (t == "\"filter\"") { in_filter = 1; filter_depth = depth }
+				else if (t ~ /^"include"/) { print name; if (t ~ /[{]$/) depth++ }
+				else if (!in_filter) {
+					name = t; sub(/^"name"[[:space:]]*:[[:space:]]*"/, "", name); sub(/"$/, "", name)
+				}
+			}
+		}
+	' "$PRESETS")"
+	[ "$uses" = "_wasm-threads-tests" ] \
+		|| fail "only _wasm-threads-tests may select its tests in a preset, found:"$'\n'"$uses"
+}
+
+# An exit before the tests, in the step 'Build and test' of the cl job
+# $FIXTURE_JOB.
+fixture_cl_exit() {
+	awk -v job="  $FIXTURE_JOB:" '
+		/^  [A-Za-z0-9_-]+:/ { in_job = ($0 == job) }
+		{ print }
+		in_job && step && $0 == "        run: |" { print "          exit 0"; step = 0 }
+		{ step = in_job && ($0 == "      - name: Build and test") }
+	' "$1"
+}
+fixture_x64_cl_exit() { FIXTURE_JOB=windows-msvc fixture_cl_exit "$1"; }
+fixture_arm64_cl_exit() { FIXTURE_JOB=windows-arm64-msvc fixture_cl_exit "$1"; }
+# A test filter in a preset other than _wasm-threads-tests.
+fixture_preset_include() {
+	awk '{ print } !done && /"name": "devel-wasm-tests",/ {
+		print "\t\t\t\"filter\": { \"include\": { \"name\": \"doctest\" } },"; done = 1 }' "$1"
+}
+check_script_fixtures() {
+	fixture_case check_script_files
+	fixture_case check_script_files .github/workflows/test-release.yml fixture_x64_cl_exit \
+		"the step 'Build and test' of windows-msvc is not as expected"
+	fixture_case check_script_files .github/workflows/test-release.yml fixture_arm64_cl_exit \
+		"the step 'Build and test' of windows-arm64-msvc is not as expected"
+	fixture_case check_script_files CMakePresets.json fixture_preset_include \
+		"only _wasm-threads-tests may select its tests in a preset"
+}
+
+# Both jobs of a pair use one regex for the label and one set of options, so
+# ctest divides the tests.
+check_script_job() {
+	local ctest="$1" build="$2" all with without twice sdk
+	[ -f "$build/CMakeCache.txt" ] || fail "missing $build/CMakeCache.txt"
+	check_script_fixtures
+	check_script_files
 
 	# The lists that ctest makes of the configured tests.
 	all="$(ctest_names "$ctest" "$build")"
