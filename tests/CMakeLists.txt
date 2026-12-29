@@ -1920,6 +1920,10 @@ if(TAU_TEST_BASH)
 	add_test(NAME argon2_producer
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/argon2-producer-self-check.sh")
+	# Without the check, each Windows DLL with argon2.lib can export its API.
+	add_test(NAME argon2_no_exports
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/argon2-no-exports-self-check.sh")
 	# Transport round-trip and its failure paths: export, import, verify, a
 	# forced mode loss, a truncated archive, a content corruption, and a missing
 	# expected entry.

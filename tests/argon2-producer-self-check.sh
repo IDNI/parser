@@ -1,7 +1,7 @@
 #!/bin/bash
-# Hermetic self-check for the option guards and the known answer check of the
-# Argon2 producer. A fake cmake, a fake ninja and a fake compiler drive the
-# real target scripts. Each source is local, so no run downloads anything.
+# Hermetic self-check for the option guards, the known answer check and the
+# /EXPORT refusal of the Argon2 producer. A fake cmake, ninja and compiler drive
+# the real target scripts. Each source is local, so no run downloads anything.
 
 set -u
 unset TAU_STORE_REMOTE
@@ -29,7 +29,8 @@ FAKE_BIN="$SCRATCH/bin"
 mkdir -p "$FAKE_BIN"
 # With TAU_FAKE_GENKAT_EXIT, the configure passes and the build writes a
 # genkat with that exit code, so the run reaches the known answer check.
-# genkat ends its line with CRLF, as on Windows.
+# genkat ends its line with CRLF, as on Windows. The library of the build
+# holds an /EXPORT directive.
 cat > "$FAKE_BIN/cmake" <<EOF
 #!/bin/sh
 [ "\$1" = "-P" ] && exec "$REAL_CMAKE" "\$@"
@@ -43,6 +44,9 @@ printf 'Hash function: Argon2id\r\n'
 exit "\$TAU_FAKE_GENKAT_EXIT"
 GENKAT
 	chmod +x "\$2/genkat"
+	for lib in libargon2.a argon2.lib; do
+		printf ' /EXPORT:argon2_ctx' > "\$2/\$lib"
+	done
 	exit 0
 fi
 echo "fake cmake: no build" >&2
@@ -61,6 +65,7 @@ esac
 exit 0
 EOF
 chmod +x "$FAKE_BIN/cmake" "$FAKE_BIN/ninja" "$FAKE_BIN/cc"
+cp "$FAKE_BIN/cc" "$FAKE_BIN/clang-cl"
 export PATH="$FAKE_BIN:$PATH"
 unset CMAKE
 
@@ -142,6 +147,20 @@ grep -qF "dep-argon2: kats/argon2id OK" "$SCRATCH/err" \
 	|| fail "a CRLF answer: no match of kats/argon2id: $(cat "$SCRATCH/err")"
 grep -qxF "dep-argon2: genkat id 16 differs from kats/argon2id_v16" "$SCRATCH/err" \
 	|| fail "a missing known answer: no difference error: $(cat "$SCRATCH/err")"
+
+# With a compiler that takes MSVC options, the producer refuses a library with
+# an /EXPORT directive.
+cp "$GENKAT_SOURCE/kats/argon2id" "$GENKAT_SOURCE/kats/argon2id_v16"
+git -C "$GENKAT_SOURCE" add kats \
+	&& git -C "$GENKAT_SOURCE" -c user.name=check -c user.email=check@invalid \
+		commit -q -m kats_v16 \
+	|| fail "cannot add the second known answer"
+GENKAT_COMMIT="$(git -C "$GENKAT_SOURCE" rev-parse HEAD)"
+TAU_FAKE_GENKAT_EXIT=0 run_producer "$HOST_TARGET" "-DTAU_DEP_CC=$FAKE_BIN/clang-cl" \
+	"-DARGON2_SOURCE=$GENKAT_SOURCE" "-DARGON2_COMMIT=$GENKAT_COMMIT"
+[ "$rc" -ne 0 ] || fail "an /EXPORT directive: the run passed"
+grep -qE '^dep-argon2: (libargon2\.a|argon2\.lib) holds an /EXPORT directive$' "$SCRATCH/err" \
+	|| fail "an /EXPORT directive: no error: $(cat "$SCRATCH/err")"
 
 # Each target with a toolchain file needs a Linux host.
 if [ "$(dep_host_os)" = "linux" ]; then
