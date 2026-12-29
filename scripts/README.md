@@ -31,6 +31,7 @@ All of the following may appear **in any order** on the command line
 | `-v` | verbose build |
 | `--target NAME` | build only these targets: repeat the flag, or give several names separated by commas, for example `--target tgf,doctest_tgf` |
 | `--keep-cache` | preset only: keep the CMake cache of the build directory instead of a fresh configure |
+| `--keep-going` | preset and legacy builds: go on after a failed compile, so one build shows every compile error; the build still fails |
 | `-G NAME` | sets `GENERATOR` (not `DEV_CMAKE`); legacy build defaults to Ninja; preset uses preset generator unless `-G` is passed |
 | preset name (e.g. `release-tests`) | preset to configure |
 | `run` | after preset build: run tests or `tgf` |
@@ -75,6 +76,20 @@ to CMake as usual.
 CMake configure also reads `$ENV{TAU_BUILD_JOBS}` when the cache value is `0`
 (see [`CMakeLists.txt`](../CMakeLists.txt)). A machine-local
 [`CMakeLocalLists.txt`](../CMakeLocalLists.txt) may override this.
+
+## Show every compile error (`--keep-going`)
+
+A build stops soon after the first failed compile. With `--keep-going`, or with
+`TAU_BUILD_KEEP_GOING=1` in the environment, it builds all that it can and then
+fails:
+
+```bash
+./dev preset release-tests --keep-going
+TAU_BUILD_KEEP_GOING=1 ./dev debug
+```
+
+`./dev` gives `-k 0` to Ninja and `-k` to Make. For another generator it adds
+nothing and prints one line that names the generator.
 
 ## Dual build directories
 

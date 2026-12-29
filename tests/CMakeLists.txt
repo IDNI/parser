@@ -1999,6 +1999,11 @@ if(TAU_TEST_BASH)
 	add_test(NAME preset_python
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/preset-python-self-check.sh")
+	# The keep-going argument of ./dev on each build line, with a fake cmake on
+	# PATH.
+	add_test(NAME dev_keep_going
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/dev-keep-going-self-check.sh")
 	# The release workflow must pin a new tag to the built commit.
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"
@@ -2049,7 +2054,8 @@ if(TAU_TEST_BASH)
 	tau_set_script_job_tests(tau_dep_ensure dep_cmake_package
 		tau_store_identity tau_store_remote tau_store_transport
 		dep_scrub_baked_paths store_prefix_identity audit_store_paths
-		preset_python specialize_wrapper_library_kind specialize_help)
+		preset_python specialize_wrapper_library_kind specialize_help
+		dev_keep_going)
 	# Two jobs share the tests, so each test must run in exactly one of them.
 	add_test(NAME test_workflow_script_job
 		COMMAND "${TAU_TEST_BASH}"

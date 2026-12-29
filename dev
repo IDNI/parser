@@ -9,6 +9,8 @@ help() {
 	echo ""
 	echo "  -D options may appear anywhere; see scripts/README.md"
 	echo "  TAU_BUILD_JOBS: -D, env, or auto (half of CPU cores)"
+	echo "  --keep-going, or TAU_BUILD_KEEP_GOING=1 in the environment: a preset"
+	echo "    or legacy build goes on after an error and shows all compile errors"
 	echo "  preset Python: -DPython_EXECUTABLE or -DPython3_EXECUTABLE"
 	echo "    (an absolute path), else TAU_PYTHON, else a found Python 3.12"
 	echo ""
