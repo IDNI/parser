@@ -423,6 +423,30 @@ if(TAU_PARSER_BORINGSSL_PREFIX)
 		tauparser_install_tls_licenses(Documentation)
 	endif()
 endif()
+set(TAU_PARSER_CONFIG_BUNDLED_ARGON2 OFF)
+tau_parser_argon2_archive(TAU_PARSER_CONFIG_ARGON2_LIBRARY "${MSVC}")
+if(TAU_PARSER_ARGON2_PREFIX)
+	set(TAU_PARSER_CONFIG_BUNDLED_ARGON2 ON)
+	if(TAU_PARSER_INSTALL)
+		set(_argon2_archive
+			"${TAU_PARSER_ARGON2_PREFIX}/lib/${TAU_PARSER_CONFIG_ARGON2_LIBRARY}")
+		if(NOT EXISTS "${_argon2_archive}")
+			message(FATAL_ERROR
+				"The Argon2 package has no archive: '${_argon2_archive}'")
+		endif()
+		install(FILES "${_argon2_archive}"
+			DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT "Library")
+		install(FILES "${TAU_PARSER_ARGON2_PREFIX}/include/argon2.h"
+			DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT "Library")
+		set(_argon2_license
+			"${TAU_PARSER_ARGON2_PREFIX}/share/licenses/argon2/LICENSE")
+		if(NOT EXISTS "${_argon2_license}")
+			message(FATAL_ERROR
+				"The argon2 package has no license file: ${_argon2_license}")
+		endif()
+		tauparser_install_license(argon2 "${_argon2_license}" Documentation)
+	endif()
+endif()
 write_basic_package_version_file(
 	"${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
 	VERSION "${version}"

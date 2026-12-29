@@ -66,6 +66,14 @@ if(@TAU_PARSER_CONFIG_BUNDLED_TLS@)
 	endif()
 endif()
 
+# An outer Argon2::Argon2 target replaces the bundled archive.
+if("@TAU_PARSER_CONFIG_BUNDLED_ARGON2@" AND NOT TARGET Argon2::Argon2)
+	add_library(Argon2::Argon2 STATIC IMPORTED)
+	set_target_properties(Argon2::Argon2 PROPERTIES
+		IMPORTED_LOCATION "@PACKAGE_CMAKE_INSTALL_LIBDIR@/@TAU_PARSER_CONFIG_ARGON2_LIBRARY@"
+		INTERFACE_INCLUDE_DIRECTORIES "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@")
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/@PROJECT_NAME@Targets.cmake")
 
 check_required_components(@PROJECT_NAME@)

@@ -156,7 +156,8 @@ helper_build_hash_for() {
 
 collect_parser_helper_hashes() {
 	local dep recipe common hash
-	for dep in boost-headers ftxui unordered-dense boringssl parser-sdk parser-wasm; do
+	for dep in boost-headers ftxui unordered-dense boringssl argon2 parser-sdk \
+			parser-wasm; do
 		case "$dep" in
 			parser-wasm)
 				recipe="$PARSER_ROOT/scripts/dep/wasm32-emscripten/${dep}.sh"

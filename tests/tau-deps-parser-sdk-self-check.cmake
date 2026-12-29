@@ -20,14 +20,14 @@ file(COPY "${SOURCE}/scripts" "${SOURCE}/cmake" "${SOURCE}/LICENSE.md"
 	"${SOURCE}/NOTICE.txt" DESTINATION "${_stub}")
 file(GLOB _dep_dirs LIST_DIRECTORIES true "${_stub}/scripts/dep/*")
 foreach(_dir IN LISTS _dep_dirs)
-	foreach(_dep IN ITEMS ftxui unordered-dense boost-headers boringssl)
+	foreach(_dep IN ITEMS ftxui unordered-dense boost-headers boringssl argon2)
 		if(EXISTS "${_dir}/${_dep}.sh")
 			configure_file("${SOURCE}/tests/fake-dep-producer.sh"
 				"${_dir}/${_dep}.sh" COPYONLY)
 		endif()
 	endforeach()
 endforeach()
-foreach(_dep IN ITEMS ftxui unordered-dense boost-headers boringssl)
+foreach(_dep IN ITEMS ftxui unordered-dense boost-headers boringssl argon2)
 	file(WRITE
 		"${_stub}/fake-packages/${_dep}/fake-${_dep}/prefix/include/${_dep}.h"
 		"fake\n")
