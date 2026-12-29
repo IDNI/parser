@@ -1351,6 +1351,7 @@ tgf_tool::tgf_tool() {
 	bind("treemr", gen.treemr);
 	bind("builders", gen.builders);
 	bind("ast", gen.ast);
+	bind("printer", gen.printer);
 	bind("decoder", gen.decoder);
 	bind("encoder", gen.encoder);
 #ifdef TAU_PARSER_BUILD_SERVE
@@ -1507,7 +1508,7 @@ static int gen_command(tgf_tool& tool, tgf_repl_evaluator& re) {
 		// the texts of the load, so gen reads no file
 		auto lg = [&] {
 			describe_rules_scope describe(tool.gen.builders
-				|| tool.gen.ast);
+				|| tool.gen.ast || tool.gen.printer);
 			return tgf<char, T>::from_string(nts, re.source(),
 				re.grammar_sources());
 		}();

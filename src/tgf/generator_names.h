@@ -40,6 +40,14 @@ inline bool is_cpp_keyword(std::string_view s) {
 	return std::binary_search(words.begin(), words.end(), s);
 }
 
+/// The base of a generated name for the rule @p id with the name @p n. C++
+/// reserves a name with `__` or with a leading `_`.
+inline std::string rule_word(const std::string& n, std::size_t id) {
+	if (n.starts_with('_') || n.find("__") != std::string::npos)
+		return "rule_" + std::to_string(id);
+	return n;
+}
+
 class generator_names {
 public:
 	void reset(std::set<std::string> seed) {
@@ -54,7 +62,20 @@ public:
 		return n;
 	}
 
+	/// A free name for @p want with no `__`, also after a suffix
+	std::string take_plain(const std::string& want) {
+		std::string n = take(fold(want));
+		while (n.find("__") != std::string::npos) n = take(fold(n));
+		return n;
+	}
+
 private:
+	static std::string fold(std::string s) {
+		for (std::size_t i; (i = s.find("__")) != std::string::npos;)
+			s.erase(i, 1);
+		return s;
+	}
+
 	std::set<std::string> names_;
 };
 
