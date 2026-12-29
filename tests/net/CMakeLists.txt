@@ -32,6 +32,11 @@ if(EMSCRIPTEN)
 		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0
 		-sJSPI -Wno-experimental)
 	target_include_directories(${N} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+	# The pthreads test presets select only the label "threads".
+	if(TAU_PARSER_WASM_PTHREADS)
+		tau_parser_thread_test(doctest_line_address)
+		tau_parser_thread_test(doctest_line_transport_wasm)
+	endif()
 	return()
 endif()
 
