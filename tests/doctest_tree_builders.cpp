@@ -102,7 +102,8 @@ string read_file(const string& path) {
 
 parser_gen_options gen_options(const string& name, bool builders) {
 	parser_gen_options o;
-	o.output_dir = filesystem::temp_directory_path().string() + "/";
+	// the temporary folder of macOS and Windows ends with a separator
+	o.output_dir = (filesystem::temp_directory_path() / "").string();
 	o.name = name;
 	o.builders = builders;
 	return o;

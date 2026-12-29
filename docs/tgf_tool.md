@@ -17,8 +17,8 @@ Global options (apply to any command):
 
 ```
         --help             -h      detailed information about options
-        --version          -v      print version and exit
         --license          -L      print license and exit
+        --version          -v      print version and exit
 ```
 
 where command can be one of:
@@ -39,6 +39,7 @@ tgf <tgf file> [ repl ] [ <options> ]
                                    enables auto-disambiguation (default: true)
         --char-classes             character classes, an entry is a class, class as name or range as name
         --colors           -c      use terminal colors (default: true)
+        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --derive-char-classes
                                    scan rules that match one character as character classes (default: true)
         --dont-trim-terminals-of
@@ -61,6 +62,7 @@ tgf <tgf file> [ repl ] [ <options> ]
         --json             -J      print and read JSON (default: false)
         --legacy-repl      -X      use the legacy terminal REPL (default: false)
         --measure          -m      measure parse time and counters, turns every measure flag on (default: false)
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --nodisambig-list          nonterminals whose ambiguity is kept
         --print-ambiguity  -a      print ambiguous nodes (default: true)
         --print-graphs     -p      print the parsed graph (default: true)
@@ -71,8 +73,6 @@ tgf <tgf file> [ repl ] [ <options> ]
         --regular-longest-end
                                    give only the longest end of a scan that the grammar proves (default: true)
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
-        --negation-prefix          test a negation with a free tail once for each start (default: true)
-        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --session                  session id of a tgf serve session
         --start            -s      starting literal (default: start)
         --stop-on-error            stop a text at its first failed statement (default: false)
@@ -96,6 +96,7 @@ tgf <tgf file> gen [ <options> ]
         --builders                 write a header with a make_ function for each rule (default: false)
         --char-classes             character classes, an entry is a class, class as name or range as name
         --char-type        -C      input character type (e.g. char, char32_t) (default: char)
+        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --decoder          -d      decoder function
         --depfile                  write the grammar files as a depfile of the parser
         --derive-char-classes
@@ -118,6 +119,7 @@ tgf <tgf file> gen [ <options> ]
         --json             -J      print and read JSON (default: false)
         --name             -n      name of the generated parser struct
         --namespace        -N      namespace for the generated parser
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --nodisambig-list  -A      nonterminals whose ambiguity is kept
         --output           -o      output file for the parser
         --output-dir       -O      output directory
@@ -125,8 +127,6 @@ tgf <tgf file> gen [ <options> ]
         --regular                  nonterminals that must be regular
         --regular-except           regular nonterminals that the DFA scan skips
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
-        --negation-prefix          test a negation with a free tail once for each start (default: true)
-        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --source-data              write the grammar texts as C++ data for a specialized binary
         --start            -s      starting literal (default: start)
         --terminal-type    -T      terminal character type (e.g. char, char32_t) (default: char)
@@ -143,6 +143,9 @@ tgf <tgf file> gen [ <options> ]
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
 For more information about decoder and encoder functions see [recoders](recoders.md)
+
+`--output` is the header file. `gen` uses an absolute path as it is and puts a relative path in the output directory.
+`--output-dir` is the folder of each other written file. The default is the folder of the grammar file.
 
 A rule with the name of a member of the parser struct `<name>`, for example `tree` or `name`, is reached through `<name>_nonterminals`, for example `treemr_parser_nonterminals::name`.
 A rule with the name of a C macro, for example `EOF`, `NULL` or `errno`, or of a GNU keyword such as `typeof` gives a header that does not compile.
@@ -169,6 +172,7 @@ tgf <tgf file> parse [ <options> ]
         --build-shaping            apply the trim of the grammar shaping during the tree build (default: false)
         --char-classes             character classes, an entry is a class, class as name or range as name
         --colors           -c      use terminal colors (default: true)
+        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --derive-char-classes
                            -d      scan rules that match one character as character classes (default: true)
         --dont-trim-terminals-of
@@ -190,7 +194,10 @@ tgf <tgf file> parse [ <options> ]
         --input            -i      parse input from a file or STDIN if -
         --input-expression -e      parse input from a provided string
         --json             -J      print and read JSON (default: false)
+        --lr0-check                with lr0-states, also run the item engine and compare (default: false)
+        --lr0-states               recognize with LR(0) states and build the tree from them (default: true)
         --measure          -m      measure parse time and counters, turns every measure flag on (default: false)
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --nodisambig-list          nonterminals whose ambiguity is kept
         --print-ambiguity  -a      print ambiguous nodes (default: true)
         --print-graphs     -p      print the parsed graph (default: true)
@@ -205,9 +212,12 @@ tgf <tgf file> parse [ <options> ]
         --regular-longest-end
                                    give only the longest end of a scan that the grammar proves (default: true)
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
-        --negation-prefix          test a negation with a free tail once for each start (default: true)
-        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
+        --regular-span-direct
+                                   build the tree of a scanned span from its rules with their DFA (default: true)
+        --regular-span-direct-check
+                                   with regular-span-direct, also parse each span and compare (default: false)
         --start            -s      starting literal (default: start)
+        --stop-at-dead             stop a failed parse at the first position where no item is alive, so a stream keeps the rest of its input. For a stream or a decoded input, input length then gives the read position (default: true)
         --tree-path        -P      parse tree path: bintree or forest (default: bintree)
         --trim                     nonterminals to trim from the tree
         --trim-children            nonterminals whose children are trimmed
@@ -303,6 +313,7 @@ tgf <tgf file> grammar [ <options> ]
                            -C      print the derived character class report (default: false)
         --char-classes             character classes, an entry is a class, class as name or range as name
         --colors           -c      use terminal colors (default: true)
+        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --derive-char-classes
                                    scan rules that match one character as character classes (default: true)
         --dont-trim-terminals-of
@@ -321,13 +332,12 @@ tgf <tgf file> grammar [ <options> ]
                                    inline character classes (default: false)
         --json             -J      print and read JSON (default: false)
         --measure          -m      measure parse time and counters, turns every measure flag on (default: false)
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --nodisambig-list          nonterminals whose ambiguity is kept
         --nullable         -N      report nullable recursive productions (default: false)
         --regular                  nonterminals that must be regular
         --regular-except           regular nonterminals that the DFA scan skips
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
-        --negation-prefix          test a negation with a free tail once for each start (default: true)
-        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --start            -s      starting literal (default: start)
         --trim                     nonterminals to trim from the tree
         --trim-children            nonterminals whose children are trimmed
@@ -346,6 +356,7 @@ tgf <tgf file> test [ <options> ]
         --auto-disambiguate
                                    enables auto-disambiguation (default: true)
         --char-classes             character classes, an entry is a class, class as name or range as name
+        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --derive-char-classes
                                    scan rules that match one character as character classes (default: true)
         --dont-trim-terminals-of
@@ -361,12 +372,12 @@ tgf <tgf file> test [ <options> ]
         --inline                   tree paths to inline, each written as a > b
         --inline-char-classes
                                    inline character classes (default: false)
+        --json             -J      print and read JSON (default: false)
+        --negation-prefix          test a negation with a free tail once for each start (default: true)
         --nodisambig-list          nonterminals whose ambiguity is kept
         --regular                  nonterminals that must be regular
         --regular-except           regular nonterminals that the DFA scan skips
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
-        --negation-prefix          test a negation with a free tail once for each start (default: true)
-        --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --start                    starting literal (default: start)
         --trim                     nonterminals to trim from the tree
         --trim-children            nonterminals whose children are trimmed
@@ -661,17 +672,26 @@ A list option can be additionally updated by `add` and `del` commands.
   dynamic                   default values for a @dynamic nonterminal, each entry written as name=value   list
   variants                  profiles of enabled productions, each entry written as name=guard             list
   variant                   the selected profile of enabled productions                                   text
+  api                       the public API of the rules, each entry written as name, or as name: shape key=value ...   list
 ```
 
 ### parse options
 
 ```
+  first-sets                skip predictions with a first-character set that cannot match                 flag
+  regular-end-filter        advance past a scanned end only when the next character fits                  flag
+  regular-longest-end       give only the longest end of a scan that the grammar proves                   flag
+  lr0-states                recognize with LR(0) states and build the tree from them                      flag
+  lr0-check                 with lr0-states, also run the item engine and compare                         flag
+  regular-span-direct       build the tree of a scanned span from its rules with their DFA                flag
+  regular-span-direct-check with regular-span-direct, also parse each span and compare                    flag
+  recognize-only            give only whether the input parses, with no tree and no error                 flag
+  find-error                look for the error of a rejected input                                        flag
+  stop-at-dead              stop a failed parse at the first position where no item is alive, so a stream keeps the rest of its input. For a stream or a decoded input, input length then gives the read position   flag
   build-shaping             apply the trim of the grammar shaping during the tree build                   flag
   gc                        enable garbage collection                                                     flag
   gc-lag                    garbage collection lag                                                        number
   max-length                maximum input length (0 = unlimited)                                          number
-  recognize-only            give only whether the input parses, with no tree and no error                 flag
-  find-error                look for the error of a rejected input                                        flag
   measure                   measure parse time and counters, turns every measure flag on                  flag
   measure-each-pos          measure parse time at each position                                           flag
   measure-forest            measure forest building time                                                  flag
@@ -681,8 +701,6 @@ A list option can be additionally updated by `add` and `del` commands.
   debug                     print debug diagnostics                                                       flag
   error-verbosity           parse error verbosity: basic, detailed, root-cause                            text
   tree-path                 parse tree path: bintree or forest                                            text
-  regular-end-filter        advance past a scanned end only when the next character fits                  flag
-  regular-longest-end       give only the longest end of a scan that the grammar proves                   flag
 ```
 
 With `measure-counters` on, the report also gives the scopes `conjunction attempts by head`, `conjunction failures by head` and `lr0 fallback items by head`.

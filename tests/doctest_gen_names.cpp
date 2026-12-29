@@ -242,7 +242,7 @@ TEST_SUITE("parser_gen: ASCII sources") {
 		CHECK(non_ascii_at(f.source) == string::npos);
 		for (const string c : { "U'a'", "U'\\xE9'", "U'\\x20AC'",
 			"U'\\x1F600'", "U'\"'", "U'\\''", "U'\\\\'", "U'\\x1'",
-			"U'\x7F'" })
+			"U'\\x7F'" })
 		{
 			CAPTURE(c);
 			CHECK(f.header.find(c) != string::npos);
