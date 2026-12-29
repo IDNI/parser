@@ -1,0 +1,6 @@
+# The main file of a generated parser with a used file in a subfolder.
+# This file has the escape profile tgf, and the used file has json.
+@use "lib/escapes.tgf".
+start => item+.
+item  => "\x41" | smile | digit | word.
+word  => 'a'..'z'+.

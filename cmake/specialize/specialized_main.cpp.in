@@ -3,13 +3,15 @@
 
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "@SPEC_GENERATED_HEADER@"
 #include "tgf/tgf_cli.h"
 
 // separate literals: adjacent ones would join into one long literal
-static constexpr const char* grammar_parts[] = {
-@SPEC_GRAMMAR_PARTS@};
+static constexpr const char* grammar_parts[][2] = {
+#include "@SPEC_SOURCE_DATA@"
+};
 
 static_assert(std::is_base_of_v<
 	idni::tgf_repl_evaluator::parser_type,
@@ -17,8 +19,11 @@ static_assert(std::is_base_of_v<
 
 int main(int argc, char** argv) {
 	std::string grammar_source;
-	for (const char* part : grammar_parts) grammar_source += part;
+	idni::tgf_repl_evaluator::source_map used_sources;
+	for (const auto& [name, part] : grammar_parts)
+		(*name ? used_sources[name] : grammar_source) += part;
 	auto& parser = @SPEC_PARSER_NAME@::instance();
 	return idni::tgf_specialized_run(argc, argv, parser,
-		"@SPEC_DISPLAY_NAME@", grammar_source.c_str());
+		"@SPEC_DISPLAY_NAME@", grammar_source.c_str(),
+		std::move(used_sources));
 }

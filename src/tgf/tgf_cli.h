@@ -44,6 +44,7 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	using tree = tgf_repl_parser::tree;
 	/// The texts of the used files of a grammar by their logical names
 	using source_map = std::map<std::string, std::string>;
+	using identity_map = std::map<std::string, std::string>;
 
 	explicit tgf_repl_evaluator(std::string tgf_file);
 	tgf_repl_evaluator(std::string tgf_file, options opt);
@@ -56,6 +57,13 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	tgf_repl_evaluator(parser_type& parser,
 		std::string grammar_filename,
 		std::string grammar_source,
+		options opt);
+	/// A built-in grammar with the texts of its used files, so gen of
+	/// the grammar reads no file.
+	tgf_repl_evaluator(parser_type& parser,
+		std::string grammar_filename,
+		std::string grammar_source,
+		source_map sources,
 		options opt);
 	/// Unbinds the grammar options, also of a grammar it does not own,
 	/// and the options of tgf_repl_option_set().
@@ -90,6 +98,10 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// The texts of the used files of the loaded grammar. A server sends
 	/// them with grammar_text(), so a child loads them with no file read.
 	[[nodiscard]] const source_map& grammar_sources() const noexcept;
+	/// The files that the load of the grammar read: the identity of each
+	/// text by its logical name, the main text with an empty name. Empty
+	/// for a load from text.
+	[[nodiscard]] const identity_map& grammar_identities() const noexcept;
 	/// Mark the stored text of the loaded grammar as the source of a
 	/// reload, so a reload reads no file. A built-in grammar keeps its own
 	/// source. The grammar name stays.
@@ -227,6 +239,7 @@ private:
 	std::string tgf_filename;
 	std::string grammar_source;
 	source_map used_sources;
+	identity_map source_identities;
 
 	std::unique_ptr<nonterminals_type> owned_nts;
 	std::unique_ptr<grammar_type> owned_g;
@@ -272,11 +285,13 @@ private:
 	mutable htref text_tree_;
 };
 
-/// Specialized parser entry point (compiled-in grammar; no load/reload)
+/// Specialized parser entry point (compiled-in grammar; no load/reload).
+/// @p used_sources holds the texts of the used files by their logical names.
 int tgf_specialized_run(int argc, char** argv,
 	tgf_repl_evaluator::parser_type& parser,
 	const char* display_name,
-	const char* grammar_source);
+	const char* grammar_source,
+	tgf_repl_evaluator::source_map used_sources = {});
 
 /// An extra command of a session child. It sees each request before the
 /// tgf commands and gives its answer, or nullptr to leave the request to

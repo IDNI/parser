@@ -1,0 +1,3 @@
+# The main file of a specialized grammar with a used file in a subfolder.
+@use "lib/word.tgf".
+start => word (' ' word)*.
