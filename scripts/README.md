@@ -254,6 +254,8 @@ build. The compiler cache then reuses the `tgf` objects of the main build.
 `Windows arm64 · tests (cl)` builds the SDK without FTXUI with cl. The option
 needs `TAU_PARSER_DEPS_FROM_STORE=ON`. It does not change the main build or
 the store id of a package.
+The test `test_workflow_host_tgf` refuses a `set()` of this option or of
+`TAU_PARSER_TEST_SDK_MEASURE` in a CMake file.
 
 `TAU_PARSER_BUILD_BENCH` (default `ON`) builds the `bench_enhancements`
 benchmark with the tests. No test runs it. The `-ci-tests` presets set it
@@ -945,7 +947,9 @@ The test `test_workflow_script_job` runs
 checks for each architecture that each test runs in exactly one of the two
 jobs, and that both jobs have the same setup and the same options. It also
 checks that the group is not empty, that no condition can skip the tests of
-the two jobs, and that no new job selects or excludes tests.
+the two jobs, and that no new job selects or excludes tests. The whole test
+step of each cl job must have the expected text, and only the preset
+`_wasm-threads-tests` may select its tests with a filter.
 
 ## Testing
 
