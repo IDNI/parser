@@ -210,5 +210,5 @@ TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 ctest --test-dir build/rele
 `tests/doctest_grammar_threads.cpp` parses on four threads, each with its own grammar: a binarized grammar and
 a grammar with char classes. `tests/doctest_forest_threads.cpp` builds parse forests on two and three threads,
 and moves forest node handles to another thread and past the end of their thread.
-`tests/net/doctest_line_server.cpp` runs a worker that posts its reply. A run under the sanitizer needs much more
+`tests/net/doctest_line_server_limits.cpp` runs a worker that posts its reply. A run under the sanitizer needs much more
 memory than a normal run, so run one test at a time.

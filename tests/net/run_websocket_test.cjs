@@ -10,7 +10,7 @@ const modes = [
     'echo', 'binary', 'early', 'immediate-close', 'queued-limits',
     'exact', 'oversize', 'utf8-limit', 'timeout', 'refused',
     'upgrade-refusal', 'close-no-answer', 'delayed', 'wss-refusal', 'canned',
-    'stop', 'stop-timeout'
+    'stop', 'stop-timeout', 'challenge'
 ];
 const children = new Set();
 

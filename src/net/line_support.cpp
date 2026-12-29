@@ -108,20 +108,26 @@ diagnostics::result<fs::file_ostream> open_session(const std::string& dir,
 
 } // namespace line_log
 
-diagnostics::result<std::string> new_session_id(const random_source& source)
+diagnostics::result<std::string> random_hex(size_t n,
+	const random_source& source)
 {
 	diagnostics::result<std::string> res;
-	std::array<std::byte, 16> bytes{};
+	std::vector<std::byte> bytes(n);
 	auto random = source ? source(bytes) : os_random_bytes(bytes);
 	if (!random.has_value()) {
 		res.report().append(std::move(random).report());
 		return res;
 	}
 	std::string out;
-	out.reserve(32);
+	out.reserve(2 * n);
 	append_hex(out, bytes);
 	res.emplace(std::move(out));
 	return res;
+}
+
+diagnostics::result<std::string> new_session_id(const random_source& source)
+{
+	return random_hex(16, source);
 }
 
 #ifndef _WIN32

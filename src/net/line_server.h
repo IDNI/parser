@@ -108,7 +108,8 @@ struct line_session {
 	/// 128 random bits as 32 lowercase hex characters.
 	std::string id;
 	peer_info peer{};
-	/// True after the peer check and authenticate accepted it.
+	/// True after the peer check and authenticate or
+	/// authenticate_challenge accepted it.
 	bool authenticated = false;
 	/// Time of the last line in or out, for the idle timeout.
 	std::chrono::steady_clock::time_point last_traffic{};
@@ -116,8 +117,9 @@ struct line_session {
 };
 
 /// Limits of failed logins, for each transport kind. Each first line that
-/// authenticate refuses counts. The wait refuses every client of that kind,
-/// also one with a right proof, and one that was open before the limit.
+/// authenticate or authenticate_challenge refuses counts. The wait refuses
+/// every client of that kind, also one with a right proof, and one that was
+/// open before the limit.
 struct login_limits {
 	/// After this many failures the server refuses new connections of
 	/// that kind for the wait time.
@@ -297,6 +299,11 @@ struct line_server_options {
 	/// holds a proof that the program checks here, never the token itself.
 	std::function<bool(tref first_line, const peer_info& peer)>
 		authenticate{};
+	/// Set, the server sends a challenge first. This function gets its nonce
+	/// as the 64 hex characters of the line, and checks the first line as
+	/// authenticate does. docs/line_server.md gives the limits.
+	std::function<bool(tref first_line, const peer_info& peer,
+		std::string_view nonce)> authenticate_challenge{};
 	/// Makes the handler of a new session. Must be set.
 	std::function<std::unique_ptr<session_handler>(
 		const line_session& session)> make_handler{};
@@ -309,8 +316,9 @@ struct line_server_options {
 	/// program prints them. Empty prints nothing. The call runs on the io
 	/// loop.
 	std::function<void(std::string_view line)> on_output{};
-	/// The random bytes of each session id. Empty takes os_random_bytes. A
-	/// failed fill refuses the connection with the report of the source.
+	/// The random bytes of each session id and each challenge. Empty takes
+	/// os_random_bytes. A failed fill refuses the connection with the report
+	/// of the source.
 	random_source session_random{};
 };
 

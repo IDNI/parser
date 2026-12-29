@@ -247,6 +247,8 @@ struct server_connection : std::enable_shared_from_this<server_connection> {
 	fs::file_ostream log;
 	bool log_ok = false;
 	connection_sink sink{ *this };
+	// The nonce of authenticate_challenge until the first line uses it.
+	std::string challenge;
 	// true after a last message, while the server drops what still comes
 	bool lingering = false;
 	size_t drained = 0;
@@ -268,6 +270,7 @@ struct server_connection : std::enable_shared_from_this<server_connection> {
 	void handle_ws_message();
 	void handle_line(std::string& l);
 	void handle_first_line(std::string& l);
+	bool accepts(tref first);
 	void handle_text(std::string& l);
 	bool start_session();
 	diagnostics::result<tref> parse_line(std::string& l);
@@ -693,17 +696,16 @@ void server_connection::handle_first_line(std::string& l) {
 	}
 	const auto& opt = srv->opt;
 	const tref first = req.value();
+	const bool login = opt.authenticate || opt.authenticate_challenge;
 	// A connection opened before the limit was reached must not guess.
-	if (opt.authenticate && srv->refusing(session.peer.kind)) {
+	if (login && srv->refusing(session.peer.kind)) {
 		srv->log_event(login_event("login-wait", session.peer.kind,
 			session.id), nullptr);
 		refuse(diagnostics::code::out_of_range,
 			parser_strings::messages::net_login_wait);
 		return;
 	}
-	if (opt.authenticate
-		&& !opt.authenticate(first, session.peer))
-	{
+	if (login && !accepts(first)) {
 		srv->count_failure(session.peer.kind);
 		srv->log_event(login_event("login-refused", session.peer.kind,
 			session.id), nullptr);
@@ -717,6 +719,15 @@ void server_connection::handle_first_line(std::string& l) {
 	in_handler = true;
 	session.handler->on_open(first, sink);
 	in_handler = false;
+}
+
+// The nonce leaves the connection before the check, so it gets one try.
+bool server_connection::accepts(tref first) {
+	const auto& opt = srv->opt;
+	if (opt.authenticate) return opt.authenticate(first, session.peer);
+	const std::string nonce = std::exchange(challenge, {});
+	return !nonce.empty()
+		&& opt.authenticate_challenge(first, session.peer, nonce);
 }
 
 // False refuses the connection.
@@ -2070,11 +2081,24 @@ void line_server::on_accept(conn_socket sock, peer_info peer) {
 		return;
 	}
 	c->session.id = std::move(sid).value();
+	if (opt.authenticate_challenge) {
+		auto nonce = random_hex(32, opt.session_random);
+		if (!nonce.has_value()) {
+			c->refuse(std::move(nonce).report());
+			return;
+		}
+		c->challenge = std::move(nonce).value();
+	}
 	connections[c->session.id] = c;
 	start_idle_timer();
 	if (opt.raw_lines) {
 		if (!c->start_session()) return;
 		c->log_session_event("new");
+	}
+	if (!c->challenge.empty()) {
+		json_gc_pause pause;
+		c->send_line(jt::build_object({ jt::build_pair("challenge",
+			jt::build_string(c->challenge)) }));
 	}
 	c->start();
 }
@@ -2084,6 +2108,12 @@ bool line_server::start() {
 	if (opt.raw_lines && opt.authenticate)
 		report.error(diagnostics::code::invalid_argument,
 			parser_strings::messages::net_raw_lines_authenticate);
+	if (opt.raw_lines && opt.authenticate_challenge)
+		report.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::net_raw_lines_challenge);
+	if (opt.authenticate && opt.authenticate_challenge)
+		report.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::net_authenticate_challenge_twice);
 	if (opt.raw_line_ends && !opt.raw_lines)
 		report.error(diagnostics::code::invalid_argument,
 			parser_strings::messages::net_raw_line_ends_needs_raw_lines);

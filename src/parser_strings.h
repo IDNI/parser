@@ -701,6 +701,12 @@ struct messages {
 	static constexpr sv net_raw_lines_authenticate =
 		"raw_lines and authenticate do not go together, "
 		"a raw line server has no login line";
+	static constexpr sv net_raw_lines_challenge =
+		"raw_lines and authenticate_challenge do not go together, "
+		"a raw line server has no login line";
+	static constexpr sv net_authenticate_challenge_twice =
+		"authenticate and authenticate_challenge do not go together, "
+		"set one login check only";
 	static constexpr sv net_raw_line_ends_needs_raw_lines =
 		"raw_line_ends needs raw_lines, a JSON line has no line end";
 	static constexpr sv net_line_too_long      =
@@ -709,6 +715,17 @@ struct messages {
 		"The connection is gone";
 	static constexpr sv net_line_has_line_end  =
 		"The line holds a line end or a NUL byte";
+	static constexpr sv net_challenge_missing  =
+		"The server sent no challenge line before the connect timeout, "
+		"so the client sends no proof";
+	static constexpr sv net_challenge_expected =
+		"The first line of the server is no challenge line, so the client "
+		"sends no proof";
+	static constexpr sv net_challenge_answer_not_object =
+		"The answer to the challenge is no JSON object";
+	static constexpr sv net_challenge_unexpected =
+		"The server sent a challenge line, and the client has no "
+		"answer_challenge";
 	static constexpr sv net_read_timeout       =
 		"No line arrived before the read timeout";
 	static constexpr sv net_read_stopped       =

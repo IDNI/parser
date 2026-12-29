@@ -48,6 +48,11 @@ diagnostics::result<fs::file_ostream> open_session(const std::string& dir,
 
 } // namespace line_log
 
+/// @p n random bytes from @p source as 2 * @p n lowercase hex characters.
+/// An empty source takes os_random_bytes.
+diagnostics::result<std::string> random_hex(size_t n,
+	const random_source& source = {});
+
 /// 128 random bits from @p source as 32 lowercase hex characters. An empty
 /// source takes os_random_bytes.
 diagnostics::result<std::string> new_session_id(
