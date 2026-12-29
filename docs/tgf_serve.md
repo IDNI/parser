@@ -377,8 +377,10 @@ the report of the server once and never stops it.
 A REPL on a socket runs code for any client, so the server listens on
 `127.0.0.1` only. A remote user needs an SSH tunnel. Any local user can
 open a new session, and only the session id protects an attached session.
-The id is a secret of the server and of the client: the server logs it and
-the client prints it, so do not share them.
+The id gives access to its session. It is not a secret in the sense of
+[secrets](secrets.md): the parser reads it in the `attach` line, the server
+logs it and the client prints it. So do not share the logs or the output of
+the client.
 
 On POSIX a session child is a fork of the spawner, not of the server. The
 spawner starts before the first listener, so it never holds a request, a

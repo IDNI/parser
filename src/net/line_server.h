@@ -115,10 +115,9 @@ struct line_session {
 	std::unique_ptr<session_handler> handler;
 };
 
-/// Limits of failed logins, for each transport kind. A wrong token
-/// counts as one failure. The wait refuses every client of that kind,
-/// also a client with the right token, and also a connection that was
-/// open before the limit was reached.
+/// Limits of failed logins, for each transport kind. Each first line that
+/// authenticate refuses counts. The wait refuses every client of that kind,
+/// also one with a right proof, and one that was open before the limit.
 struct login_limits {
 	/// After this many failures the server refuses new connections of
 	/// that kind for the wait time.
@@ -293,8 +292,9 @@ struct line_server_options {
 	/// request line, for example max_depth. A raw_lines server reads no
 	/// JSON, so this option does not apply to it.
 	format::json::read_options read{};
-	/// Checks the first line of a connection after the peer check. False
-	/// counts a failed login and closes it. Empty accepts.
+	/// Checks the first line after the peer check. False counts a failed
+	/// login and closes. Empty accepts. The JSON parser read the line, so it
+	/// holds a proof that the program checks here, never the token itself.
 	std::function<bool(tref first_line, const peer_info& peer)>
 		authenticate{};
 	/// Makes the handler of a new session. Must be set.

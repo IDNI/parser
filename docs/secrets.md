@@ -324,3 +324,8 @@ closes can show.
 - Wipe the own copy of the text with `idni::wipe` after `copy_of`.
 - Read `locked()` and `no_dump()`, and warn when one of them is false. A
   program that forks also reads `wiped_on_fork()`.
+- Never give a secret to the parser. Read the raw bytes into
+  `secret_bytes` outside the parser, and give the parser only a name, a
+  path or a value that is no secret. The parse option `quote_input` false
+  keeps the input out of a syntax error, but it makes no parse of a secret
+  safe.

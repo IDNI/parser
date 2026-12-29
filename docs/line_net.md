@@ -15,9 +15,16 @@ because each side can check the user of the other side.
 
 ## The rule
 
-A local client sends its requests only to a server of the expected user. A request can carry a secret, for example
-a token, so a server of another user must not get it. The server accepts only a client of its own user. No option
+A local client sends its requests only to a server of the expected user. A request and its answer are private to the
+user, so a server of another user must not get them. The server accepts only a client of its own user. No option
 turns off the check of the client side.
+
+No request carries a secret. The JSON parser reads each line of a server without `raw_lines`, also the first line
+that `authenticate` gets. So a login sends a proof, for example an HMAC over a nonce, and never the token itself. The
+library has no code for the proof. The program makes it in the client and checks it in `authenticate`. The server
+sends no nonce: before the first line it sends only the error line of a refused connection. So the client makes the
+nonce. The program must refuse a nonce that it got before, because a session log can hold the proof. The page
+[secrets](secrets.md) has the rule.
 
 ## The expected user
 

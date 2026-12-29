@@ -752,7 +752,7 @@ line_result local_connect(const connect_target& target,
 	if (opened == INVALID_HANDLE_VALUE)
 		return failed(parser_strings::messages::connect_server_failed);
 	unique_handle h(opened);
-	// A request can carry a secret, so a server of another user gets none.
+	// A request is private to the user, so no other user's server gets one.
 	const auto user = pipe_server_user(h.get());
 	PSID actual = token_user_sid(user);
 	if (!actual)
@@ -784,7 +784,7 @@ line_result local_connect(const connect_target& target,
 	error_code ec;
 	t->sock.connect(ba::local::stream_protocol::endpoint(path), ec);
 	if (ec) return failed(parser_strings::messages::connect_server_failed);
-	// A request can carry a secret, so a server of another user gets none.
+	// A request is private to the user, so no other user's server gets one.
 	const auto user = peer_user(t->sock.native_handle());
 	if (!user || *user != *expected) {
 		t->sock.close(ec);

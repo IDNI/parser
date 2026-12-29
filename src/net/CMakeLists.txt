@@ -2,7 +2,8 @@
 # The browser client uses the browser WebSocket API.
 if(EMSCRIPTEN)
 	add_library(tauparser_net STATIC
-		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport_browser.cpp")
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport_browser.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/line_client.cpp")
 else()
 	# The Windows test copy in tests/net shares these objects. It links its
 	# own fault unit in place of line_server_seam.cpp, so the shipped library
