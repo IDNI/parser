@@ -26,6 +26,7 @@
 #include <thread>
 #include "ankerl/unordered_dense.h"
 #include "../defs.h"
+#include "tree_lock.h"
 #include "tree_types.h"
 
 namespace idni {
@@ -283,13 +284,13 @@ struct bintree {
 	};
 
 	// Protects M() and gc_callbacks; shared for reads, exclusive for writes/gc.
-	static std::shared_mutex& mutex() {
-		static std::shared_mutex value;
+	static tree_lock& mutex() {
+		static tree_lock value;
 		return value;
 	}
 	// A lock of mutex() that holds nothing while tree_store_lock is off.
-	static std::shared_lock<std::shared_mutex> read_lock();
-	static std::unique_lock<std::shared_mutex> write_lock();
+	static std::shared_lock<tree_lock> read_lock();
+	static std::unique_lock<tree_lock> write_lock();
 
 	/**
 	 * @brief Garbage collect tree nodes

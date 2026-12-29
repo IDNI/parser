@@ -283,6 +283,7 @@ list(APPEND DOCTESTS
 	json_threads THREADS
 	forest_threads THREADS
 	grammar_threads THREADS
+	tree_lock THREADS
 )
 
 list(APPEND DOCTESTS
