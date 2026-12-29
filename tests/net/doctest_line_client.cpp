@@ -261,3 +261,171 @@ TEST_SUITE("line client: open") {
 			< std::chrono::seconds(10));
 	}
 }
+
+namespace {
+
+const std::string test_nonce(64, 'a');
+const std::string challenge_line = "{\"challenge\":\"" + test_nonce + "\"}\n";
+
+// A client with an answer that gives the made-up proof "p:<nonce>", and
+// that counts its calls.
+connect_options challenge_client(uint16_t port, int& calls,
+	std::string& nonce)
+{
+	connect_options opt;
+	opt.target = tcp_target(port);
+	opt.limits.connect_timeout_seconds = 2;
+	opt.answer_challenge = [&calls, &nonce](std::string_view n)
+		-> diagnostics::result<htref>
+	{
+		++calls;
+		nonce = std::string(n);
+		diagnostics::result<htref> r;
+		return r.with_value(json::tree::geth(json::tree::build_object({
+			json::tree::build_pair("proof",
+				json::tree::build_string("p:" + nonce)) })));
+	};
+	return opt;
+}
+
+bool reports(const diagnostics::report& rep, std::string_view message) {
+	return printed(rep).find(message) != std::string::npos;
+}
+
+} // namespace
+
+TEST_SUITE("line client: challenge") {
+	TEST_CASE("answer_challenge gets the nonce, its fields follow open_fields") {
+		tcp_peer p;
+		std::string got;
+		p.start([&got](tcp::socket& s) {
+			peer_write(s, challenge_line);
+			got = peer_read(s);
+			peer_write(s, "{\"hello\":true}\n");
+		});
+		int calls = 0;
+		std::string nonce;
+		auto opt = challenge_client(p.port(), calls, nonce);
+		opt.open_fields = json::tree::geth(json::tree::build_object({
+			json::tree::build_pair("session",
+				json::tree::build_string("abc")) }));
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		REQUIRE(r.has_value());
+		REQUIRE(hello);
+		CHECK(json::tree::get(hello).to_str() == "{\"hello\":true}");
+		r.value()->close();
+		p.wait();
+		CHECK(calls == 1);
+		CHECK(nonce == test_nonce);
+		CHECK(got == "{\"cmd\":\"new\",\"session\":\"abc\",\"proof\":\"p:"
+			+ test_nonce + "\"}");
+	}
+	TEST_CASE("a server with no challenge: the connect timeout, no proof sent") {
+		tcp_peer p;
+		std::string got;
+		p.start([&got](tcp::socket& s) { got = peer_read(s); });
+		int calls = 0;
+		std::string nonce;
+		auto opt = challenge_client(p.port(), calls, nonce);
+		opt.limits.connect_timeout_seconds = 1;
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		CHECK_FALSE(r.has_value());
+		CHECK(reports(r.report(),
+			parser_strings::messages::net_challenge_missing));
+		p.wait();
+		CHECK(got == "<error>");
+		CHECK(calls == 0);
+		CHECK_FALSE(hello);
+	}
+	TEST_CASE("a first line that is no challenge: an error, no proof sent") {
+		for (const std::string first : {
+				std::string("{\"status\":\"error\"}\n"),
+				std::string("{\"challenge\":\"abc\"}\n"),
+				"{\"challenge\":\"" + test_nonce + "\",\"x\":1}\n",
+				"{\"challenge\":\"" + std::string(64, 'A') + "\"}\n" }) {
+			CAPTURE(first);
+			tcp_peer p;
+			std::string got;
+			p.start([&got, &first](tcp::socket& s) {
+				peer_write(s, first);
+				got = peer_read(s);
+			});
+			int calls = 0;
+			std::string nonce;
+			auto opt = challenge_client(p.port(), calls, nonce);
+			htref hello;
+			auto r = line_client_open(opt, "new", hello);
+			CHECK_FALSE(r.has_value());
+			CHECK(reports(r.report(),
+				parser_strings::messages::net_challenge_expected));
+			p.wait();
+			CHECK(got == "<error>");
+			CHECK(calls == 0);
+			CHECK_FALSE(hello);
+		}
+	}
+	TEST_CASE("a failed answer_challenge: its report, nothing sent") {
+		tcp_peer p;
+		std::string got;
+		p.start([&got](tcp::socket& s) {
+			peer_write(s, challenge_line);
+			got = peer_read(s);
+		});
+		connect_options opt;
+		opt.target = tcp_target(p.port());
+		opt.answer_challenge = [](std::string_view) {
+			diagnostics::result<htref> r;
+			return r.with_error(diagnostics::code::runtime_error,
+				"the made-up key is gone");
+		};
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		CHECK_FALSE(r.has_value());
+		CHECK(reports(r.report(), "the made-up key is gone"));
+		p.wait();
+		CHECK(got == "<error>");
+		CHECK_FALSE(hello);
+	}
+	TEST_CASE("an answer that is no object: an error, nothing sent") {
+		tcp_peer p;
+		std::string got;
+		p.start([&got](tcp::socket& s) {
+			peer_write(s, challenge_line);
+			got = peer_read(s);
+		});
+		connect_options opt;
+		opt.target = tcp_target(p.port());
+		opt.answer_challenge = [](std::string_view) {
+			diagnostics::result<htref> r;
+			return r.with_value(json::tree::geth(
+				json::tree::build_string("proof")));
+		};
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		CHECK_FALSE(r.has_value());
+		CHECK(reports(r.report(),
+			parser_strings::messages::net_challenge_answer_not_object));
+		p.wait();
+		CHECK(got == "<error>");
+	}
+	TEST_CASE("no answer_challenge and a challenge line: an error, no hello") {
+		tcp_peer p;
+		std::string got;
+		p.start([&got](tcp::socket& s) {
+			peer_write(s, challenge_line);
+			got = peer_read(s);
+		});
+		connect_options opt;
+		opt.target = tcp_target(p.port());
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		CHECK_FALSE(r.has_value());
+		CHECK(reports(r.report(),
+			parser_strings::messages::net_challenge_unexpected));
+		CHECK_FALSE(hello);
+		p.wait();
+		CHECK(got == "{\"cmd\":\"new\"}");
+	}
+}

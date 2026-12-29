@@ -3,6 +3,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT
 #include "quiet_doctest.h"
+#include "net/line_client.h"
 #include "net/line_transport.h"
 #include "parser_strings.h"
 #include "line_send_check.h"
@@ -239,6 +240,30 @@ TEST_CASE("canned") {
 	}
 }
 
+TEST_CASE("challenge") {
+	connect_options opt;
+	opt.target = target();
+	opt.limits = limits();
+	std::string seen;
+	opt.answer_challenge = [&seen](std::string_view nonce)
+		-> diagnostics::result<htref>
+	{
+		namespace json = format::json;
+		seen = std::string(nonce);
+		diagnostics::result<htref> r;
+		return r.with_value(json::tree::geth(json::tree::build_object({
+			json::tree::build_pair("proof",
+				json::tree::build_string("p:" + seen)) })));
+	};
+	htref hello;
+	auto r = line_client_open(opt, "open", hello);
+	REQUIRE(r.has_value());
+	REQUIRE(hello);
+	CHECK(seen == std::string(64, 'b'));
+	CHECK(format::json::tree::get(hello).to_str() == "{\"status\":\"ok\"}");
+	r.value()->close();
+}
+
 int main(int argc, char** argv) {
 	if (argc != 3) {
 		std::cerr << "usage: doctest_line_websocket_wasm port mode\n";
@@ -252,11 +277,11 @@ int main(int argc, char** argv) {
 		std::cerr << "invalid peer port\n";
 		return 2;
 	}
-	const std::array<std::string_view, 17> modes{
+	const std::array<std::string_view, 18> modes{
 		"echo", "binary", "early", "immediate-close", "queued-limits",
 		"exact", "oversize", "utf8-limit", "timeout", "refused",
 		"upgrade-refusal", "close-no-answer", "delayed", "wss-refusal", "canned",
-		"stop", "stop-timeout"};
+		"stop", "stop-timeout", "challenge"};
 	if (std::find(modes.begin(), modes.end(), argv[2]) == modes.end()) {
 		std::cerr << "invalid peer mode\n";
 		return 2;

@@ -318,6 +318,24 @@ closes can show.
   of `v`, the high digit first. A width above 16 gives leading zeros.
 - `hex_digits` and `hex_digits_upper` are the two digit tables.
 
+## A login proof
+
+A line server never gets a token. A program sends a proof over a nonce, for
+example an HMAC with its key. [line net](line_net.md) gives the protocol.
+
+- With `authenticate_challenge` on the server and `answer_challenge` on the
+  client, the server makes the nonce. A nonce is valid for one try on its
+  own connection.
+- The nonce is the text of the 64 hex characters of the challenge line.
+  The proof covers that text, not the 32 random bytes.
+- The key of the proof stays in `secret_bytes` in the program. The library
+  holds no key and no proof code.
+- Compare a proof in constant time, for example with
+  `constant_time_equal` or `CRYPTO_memcmp`. A compare with `==` can show
+  the length of the right prefix in its time.
+- A live relay of a proof stays possible through a false server. So a
+  server that is not on the loopback needs TLS.
+
 ## The duty of a consumer
 
 - Call `harden_process()` one time at the start, and print its warnings.

@@ -93,6 +93,20 @@ int serve(websocket_stream& ws, std::string_view mode) {
 			if (ec) return fail("WebSocket write failed");
 		}
 	}
+	if (mode == "challenge") {
+		// The made-up proof of the client is "p:" and the nonce.
+		const std::string nonce(64, 'b');
+		if (!send(ws, "{\"challenge\":\"" + nonce + "\"}"))
+			return fail("challenge failed");
+		beast::flat_buffer buffer;
+		ws.read(buffer, ec);
+		if (ec || !ws.got_text()) return fail("expected a proof line");
+		const bool right = beast::buffers_to_string(buffer.data())
+			== "{\"cmd\":\"open\",\"proof\":\"p:" + nonce + "\"}";
+		if (!send(ws, right ? "{\"status\":\"ok\"}" : "{\"status\":\"error\"}"))
+			return fail("proof answer failed");
+		return wait_close(ws);
+	}
 	if (mode == "close-no-answer") {
 		std::this_thread::sleep_for(2s);
 		return 0;
@@ -158,11 +172,11 @@ int refuse_upgrade(tcp::socket& socket) {
 } // namespace
 
 int main(int argc, char** argv) {
-	const std::array<std::string_view, 17> modes{
+	const std::array<std::string_view, 18> modes{
 		"echo", "binary", "early", "immediate-close", "queued-limits",
 		"exact", "oversize", "utf8-limit", "timeout", "refused",
 		"upgrade-refusal", "close-no-answer", "delayed", "wss-refusal", "canned",
-		"stop", "stop-timeout"};
+		"stop", "stop-timeout", "challenge"};
 	if (argc < 2) return fail("usage: line_websocket_peer mode [reply-file]");
 	const std::string_view mode(argv[1]);
 	if (std::find(modes.begin(), modes.end(), mode) == modes.end()

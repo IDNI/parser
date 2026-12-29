@@ -26,6 +26,8 @@
                 }
                 this.readyState = 1;
                 this.emit('open');
+                if (this.mode === 10)
+                    this.emit('message', {data: '{"challenge":"' + 'c'.repeat(64) + '"}'});
                 if (this.mode === 5) {
                     this.emit('message', {data: 'first'});
                     this.emit('message', {data: 'second'});
@@ -48,6 +50,12 @@
             if (this.mode === 6 || this.readyState !== 1)
                 throw new Error('hidden send detail');
             test.sent = text;
+            if (this.mode === 10) {
+                // The made-up proof of the client is "p:" and the nonce.
+                const right = text === '{"cmd":"new","proof":"p:' + 'c'.repeat(64) + '"}';
+                this.emit('message', {data: right ? '{"status":"ok"}' : '{"status":"error"}'});
+                return;
+            }
             if (this.mode === 7 || this.mode === 8) {
                 this.bufferedAmount = 8;
                 setTimeout(() => { test.ticks++; }, 0);

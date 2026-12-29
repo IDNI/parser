@@ -3,7 +3,9 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
+#include "net/line_client.h"
 #include "net/line_server.h"
+#include "net/line_challenge_test.h"
 #include "net/line_transport.h"
 #include "net/line_client_test.h"
 #include "line_tls_peer.h"
@@ -926,5 +928,74 @@ TEST_SUITE("line server: tls on websocket") {
 		tcp_client over(loopback(port));
 		CHECK(over.at_eof(700));
 		CHECK(s.sessions.load() == 0);
+	}
+}
+
+namespace {
+
+// The made-up proof check, only over TLS.
+line_server_options challenge_tls(line_server_options o) {
+	o.authenticate_challenge = [](tref first, const peer_info& peer,
+		std::string_view nonce)
+	{
+		const std::string* p = format::json::string_member(first, "proof");
+		return peer.secure && p && !p->empty()
+			&& *p == line_challenge_test::test_proof(nonce);
+	};
+	return o;
+}
+
+// The open of a client with the made-up answer at @p to.
+void check_client_open(const connect_target& to) {
+	connect_options opt;
+	opt.target = to;
+	opt.limits = trusted_limits();
+	opt.answer_challenge = line_challenge_test::answer_proof;
+	htref hello;
+	auto r = line_client_open(opt, "open", hello);
+	REQUIRE(r.has_value());
+	REQUIRE(hello);
+	CHECK(jt::get(hello).to_str().find("\"status\":\"ok\"")
+		!= std::string::npos);
+	r.value()->close();
+}
+
+} // namespace
+
+TEST_SUITE("line server: challenge over tls") {
+	TEST_CASE("the challenge comes after the handshake, a right proof opens a session") {
+		tls_server s(challenge_tls(tls_options()));
+		const uint16_t port = s.port();
+		{
+			// no byte goes to a client that does not start the handshake
+			tcp_client c(loopback(port));
+			CHECK(c.read_to_end(1000).empty());
+		}
+		auto result = line_connect(secure_tcp(port), trusted_limits());
+		REQUIRE(result.has_value());
+		auto& link = *result.value();
+		std::string l;
+		REQUIRE(link.read_line(l) == read_status::ok);
+		const std::string nonce = line_challenge_test::nonce_of(l);
+		REQUIRE_FALSE(nonce.empty());
+		CHECK(link.send_line("{\"cmd\":\"open\",\"proof\":\""
+			+ line_challenge_test::test_proof(nonce) + "\"}").has_value());
+		REQUIRE(link.read_line(l) == read_status::ok);
+		CHECK(l.find("\"status\":\"ok\"") != std::string::npos);
+		link.close();
+		CHECK(wait_until([&] { return s.closes.load() == 1; }));
+		CHECK(s.secure_sessions.load() == 1);
+	}
+	TEST_CASE("a client over TLS: answer_challenge gets the nonce and opens a session") {
+		tls_server s(challenge_tls(tls_options()));
+		check_client_open(secure_tcp(s.port()));
+		CHECK(wait_until([&] { return s.closes.load() == 1; }));
+		CHECK(s.secure_sessions.load() == 1);
+	}
+	TEST_CASE("a client over wss: answer_challenge gets the nonce and opens a session") {
+		tls_server s(challenge_tls(wss_options()));
+		check_client_open(wss(s.port()));
+		CHECK(wait_until([&] { return s.closes.load() == 1; }));
+		CHECK(s.secure_sessions.load() == 1);
 	}
 }

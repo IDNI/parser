@@ -566,4 +566,42 @@ TEST_SUITE("browser transport: line client") {
 		CHECK_FALSE(hello);
 		CHECK(test_clean());
 	}
+	TEST_CASE("answer_challenge gets the nonce and its proof opens a session") {
+		reset(10);
+		connect_options opt;
+		opt.target = websocket_target();
+		std::string seen;
+		opt.answer_challenge = [&seen](std::string_view nonce)
+			-> diagnostics::result<htref>
+		{
+			namespace json = format::json;
+			seen = std::string(nonce);
+			diagnostics::result<htref> r;
+			return r.with_value(json::tree::geth(json::tree::build_object({
+				json::tree::build_pair("proof",
+					json::tree::build_string("p:" + seen)) })));
+		};
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		REQUIRE(r.has_value());
+		REQUIRE(hello);
+		CHECK(seen == std::string(64, 'c'));
+		CHECK(format::json::tree::get(hello).to_str() == "{\"status\":\"ok\"}");
+		r.value()->close();
+		CHECK(test_clean());
+	}
+	TEST_CASE("no answer_challenge and a challenge: an error and no hello") {
+		reset(10);
+		connect_options opt;
+		opt.target = websocket_target();
+		htref hello;
+		auto r = line_client_open(opt, "new", hello);
+		CHECK_FALSE(r.has_value());
+		std::ostringstream os;
+		r.report().print(os, term::colors(false));
+		CHECK(os.str().find(parser_strings::messages::net_challenge_unexpected)
+			!= std::string::npos);
+		CHECK_FALSE(hello);
+		CHECK(test_clean());
+	}
 }

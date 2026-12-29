@@ -24,7 +24,8 @@ if(EMSCRIPTEN)
 	set_tests_properties(${N} PROPERTIES TIMEOUT 120)
 	set(N "doctest_line_websocket_wasm")
 	add_executable(${N} "${N}.cpp"
-		"${PROJECT_SOURCE_DIR}/src/net/line_transport_browser.cpp")
+		"${PROJECT_SOURCE_DIR}/src/net/line_transport_browser.cpp"
+		"${PROJECT_SOURCE_DIR}/src/net/line_client.cpp")
 	tauparser_emcc_setup(${N})
 	target_compile_options(${N} PRIVATE
 		-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)

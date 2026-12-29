@@ -21,10 +21,27 @@ turns off the check of the client side.
 
 No request carries a secret. The JSON parser reads each line of a server without `raw_lines`, also the first line
 that `authenticate` gets. So a login sends a proof, for example an HMAC over a nonce, and never the token itself. The
-library has no code for the proof. The program makes it in the client and checks it in `authenticate`. The server
-sends no nonce: before the first line it sends only the error line of a refused connection. So the client makes the
-nonce. The program must refuse a nonce that it got before, because a session log can hold the proof. The page
-[secrets](secrets.md) has the rule.
+library has no code for the proof. The program makes it in the client and checks it in the server.
+
+A server with `authenticate_challenge` makes the nonce. It sends `{"challenge":"<64 hex digits>"}` as its first line.
+The nonce is the text of these 64 hex characters. A client with `connect_options::answer_challenge` reads this line
+first. The function gets the nonce and gives the proof fields, and the client sends them in its first line.
+
+- The nonce is valid for one try on its own connection. A refused proof closes the connection and counts in the login
+  limits. So a proof that a false server keeps is of no use on the real server later.
+- A client with `answer_challenge` sends no proof when the first line is no challenge, or when no line comes before
+  `connect_timeout_seconds`. The open then fails with a clear error.
+- A client with no `answer_challenge` that gets a challenge line fails with a clear error and takes it as no hello.
+  Its first line holds no answer to the challenge. When `authenticate_challenge` refuses that line, the refusal
+  counts in the login limits.
+- A live relay stays possible: a false server can pass the challenge of the real server to the client at the same time,
+  and pass the proof back. The challenge does not stop it. So a server that is not on the loopback needs TLS, and the
+  client checks the certificate.
+- The program compares a proof in constant time.
+
+A server with `authenticate` sends no nonce: before the first line it sends only the error line of a refused
+connection. So the client makes the nonce. The program must then refuse a nonce that it got before, because a session
+log can hold the proof. The page [secrets](secrets.md) has the rule.
 
 ## The expected user
 

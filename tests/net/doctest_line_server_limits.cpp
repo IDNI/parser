@@ -6,6 +6,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
+#include "net/line_client.h"
 #include "net/line_server.h"
 #include "net/line_server_asio.h"
 #include "net/line_transport.h"
@@ -542,5 +543,91 @@ TEST_SUITE("line server: challenge") {
 		CHECK(c.read_line(300).empty());
 		c.send("{\"cmd\":\"open\"}");
 		CHECK(c.read_line() == "{\"cmd\":\"open\",\"status\":\"ok\"}");
+	}
+}
+
+static std::string report_text(const diagnostics::report& rep) {
+	std::ostringstream os;
+	rep.print(os, term::colors(false));
+	return os.str();
+}
+
+// A client of the server at @p target with the made-up answer.
+static connect_options challenge_client(connect_target target) {
+	connect_options opt;
+	opt.target = std::move(target);
+	opt.limits.connect_timeout_seconds = 10;
+	opt.answer_challenge = answer_proof;
+	return opt;
+}
+
+// The open of @p opt gives the echo of the right proof as its hello.
+static void check_open(const connect_options& opt) {
+	htref hello;
+	auto r = line_client_open(opt, "open", hello);
+	REQUIRE_MESSAGE(r.has_value(), report_text(r.report()));
+	REQUIRE(hello);
+	const std::string text = jt::get(hello).to_str();
+	CHECK(has(text, "\"status\":\"ok\""));
+	CHECK(has(text, "\"proof\":\""));
+	r.value()->close();
+}
+
+TEST_SUITE("line client: challenge with a server") {
+	TEST_CASE("tcp: answer_challenge gets the nonce and its proof opens a session") {
+		server_thread s(challenge_options(tcp_options()));
+		check_open(challenge_client({ .kind = line_transport_kind::tcp,
+			.host = "127.0.0.1", .port = s.tcp_port() }));
+		CHECK(wait_for(s.closes, 1));
+		CHECK_FALSE(has(s.out.text(), "login-refused"));
+	}
+#ifndef _WIN32
+	TEST_CASE("local socket: answer_challenge gets the nonce and its proof opens a session") {
+		const std::string path =
+			line_client_test::socket_path("line_client_challenge");
+		std::filesystem::remove(path);
+		auto o = challenge_options(tcp_options());
+		o.listen = { { line_transport_kind::local_socket, path, 0 } };
+		server_thread s(o);
+		REQUIRE_FALSE(s.wait_listening(1).empty());
+		check_open(challenge_client({
+			.kind = line_transport_kind::local_socket, .path = path }));
+	}
+#endif
+	TEST_CASE("websocket: answer_challenge gets the nonce and its proof opens a session") {
+		server_thread s(challenge_options(ws_options()));
+		check_open(challenge_client({ .kind = line_transport_kind::websocket,
+			.host = "127.0.0.1", .port = s.tcp_port(), .ws_path = "/ws" }));
+	}
+	TEST_CASE("a client with no answer and a server with a challenge: an error") {
+		server_thread s(challenge_options(tcp_options()));
+		connect_options opt;
+		opt.target = { .kind = line_transport_kind::tcp,
+			.host = "127.0.0.1", .port = s.tcp_port() };
+		htref hello;
+		auto r = line_client_open(opt, "open", hello);
+		CHECK_FALSE(r.has_value());
+		CHECK(has(report_text(r.report()),
+			parser_strings::messages::net_challenge_unexpected));
+		CHECK_FALSE(hello);
+	}
+	TEST_CASE("a client with an answer and a server with no challenge: an error") {
+		std::atomic<int> handlers{ 0 };
+		auto o = tcp_options();
+		o.make_handler = [&handlers](const line_session&) {
+			++handlers;
+			return std::unique_ptr<session_handler>{};
+		};
+		server_thread s(o);
+		auto opt = challenge_client({ .kind = line_transport_kind::tcp,
+			.host = "127.0.0.1", .port = s.tcp_port() });
+		opt.limits.connect_timeout_seconds = 1;
+		htref hello;
+		auto r = line_client_open(opt, "open", hello);
+		CHECK_FALSE(r.has_value());
+		CHECK(has(report_text(r.report()),
+			parser_strings::messages::net_challenge_missing));
+		CHECK_FALSE(hello);
+		CHECK(handlers.load() == 0);
 	}
 }

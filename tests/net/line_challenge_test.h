@@ -53,6 +53,13 @@ inline std::string nonce_of(const std::string& line) {
 	return *n;
 }
 
+// The answer_challenge of a client with the made-up key.
+inline diagnostics::result<htref> answer_proof(std::string_view nonce) {
+	diagnostics::result<htref> r;
+	return r.with_value(jt::geth(jt::build_object({ jt::build_pair("proof",
+		jt::build_string(test_proof(nonce))) })));
+}
+
 } // namespace line_challenge_test
 
 #endif // __IDNI__PARSER__TESTS__NET__LINE_CHALLENGE_TEST_H__
