@@ -51,16 +51,11 @@ _dep_boost_download() {
 }
 
 _dep_boost_digest() {
-	local archive="$1" actual
-	if command -v sha256sum > /dev/null 2>&1; then
-		read -r actual _ < <(sha256sum "$archive") || return 1
-	elif command -v shasum > /dev/null 2>&1; then
-		read -r actual _ < <(shasum -a 256 "$archive") || return 1
-	else
-		echo "dep-boost-headers: neither sha256sum nor shasum is available" >&2
+	local archive="$1"
+	if ! dep_sha256 "$archive"; then
+		echo "dep-boost-headers: cannot compute the SHA-256 of ${archive##*/}" >&2
 		return 1
 	fi
-	printf '%s' "$actual"
 }
 
 # Producer callback. $1 is the staging prefix. The download lives in a

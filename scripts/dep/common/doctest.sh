@@ -45,12 +45,8 @@ _dep_doctest_download() {
 _dep_doctest_fetch() {
 	local path="$1" file="$2" expected="$3" actual
 	_dep_doctest_download "${DOCTEST_URL}/${path}" "$file" || return 1
-	if command -v sha256sum > /dev/null 2>&1; then
-		read -r actual _ < <(sha256sum "$file") || return 1
-	elif command -v shasum > /dev/null 2>&1; then
-		read -r actual _ < <(shasum -a 256 "$file") || return 1
-	else
-		echo "dep-doctest: neither sha256sum nor shasum is available" >&2
+	if ! actual="$(dep_sha256 "$file")"; then
+		echo "dep-doctest: cannot compute the SHA-256 of ${path}" >&2
 		return 1
 	fi
 	if [ "$actual" != "$expected" ]; then
