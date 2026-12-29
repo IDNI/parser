@@ -49,7 +49,7 @@ grammar and a `load` command installs one.
 | `--write-timeout N` | 30 | Close a connection that makes no write progress on its queued output for N seconds. The deadline restarts on every completed write. 0 disables the deadline. |
 | `--first-line-timeout N` | 30 | Close a connection that sends no first line within N seconds. 0 disables the deadline. |
 | `--max-pending N` | 16 | Refuse a new connection while N connections have sent no first line. |
-| `--max-open-requests N` | 64 | Stop the read of a client while N of its requests wait for an answer of the child. The read also stops while `--max-line` bytes wait for the child. |
+| `--max-open-requests N` | 64 | Stop the read of a client while N of its requests wait for an answer of the child. The child never gets more than N open requests from client requests. A re-attach adds one request for the hello. The rest of a read of the client waits for an answer. The read also stops while `--max-line` bytes wait for the child. |
 | `--max-answer N` | 16 MiB | Largest answer line of a child in bytes. A longer line ends the session. `connect` refuses a longer answer. |
 | `--max-stderr-line N` | 1 MiB | Largest stderr line of a child in bytes. The log keeps the first N bytes of a longer line and drops its tail. |
 | `--detached-buffer N` | 16 MiB | Child answers in bytes that a session keeps while no client is attached. |
