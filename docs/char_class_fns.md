@@ -116,6 +116,13 @@ The library has common [character classes](charclasses.md). A helper function re
 { "unicode_xid_continue", charclasses::unicode::isxid_continue<T> }
 ```
 
+The parser matches `eof` only at the end of the input, by position. `any`
+never matches there. So a class such as `any & ~ascii` never takes the end
+of the input, and in a `char` grammar it takes a byte 0xFF.
+
+A terminal 0 is a normal member of a class: a NUL byte of `char`, U+0000 of
+`char32_t` or `false` of `bool`. The end of the input is never a terminal 0.
+
 The names without a prefix are the plain classes. They answer as `<cctype>`
 in the C locale, also for `char32_t`.
 The names with the prefix `unicode_` are the Unicode classes.
@@ -154,20 +161,26 @@ grammar g(nts, ps, nts("start"), cc);
 ```
 
 
-## code point ranges
+## code point and byte ranges
 
 ### result\<size_t> add_char_class_range(char_class_fns\<T>& cc, nonterminals\<C, T>& nts, char32_t lo, char32_t hi, const std::string& name = {});
 
-This function adds the class of the code points from `lo` to `hi`, both included.
+This function adds the class of the terminal values from `lo` to `hi`, both included: code points for `char32_t`, bytes for `char`.
 The value is the id of the class nonterminal.
-The predicate is `lo <= c && c <= hi`. The parser uses it as any other class.
+The predicate is `lo <= c && c <= hi`, with unsigned values. So a `char` range can cross 0x7F/0x80.
+The parser uses it as any other class.
 
 An empty `name` gives the name `__E_range_<lo>_<hi>`, with each bound in hex.
 For example, the range from U+0061 to U+007A has the name `__E_range_0061_007A`.
 The same range gets the same name each time. Shaping inlines a node of this name.
 
 Only `char` and `char32_t` terminals take a range.
-A `char` range ends at U+007F or below. A `char32_t` range ends at U+10FFFF or below.
+A `char32_t` range holds code points and ends at U+10FFFF or below.
+A `char` range holds bytes and ends at 0xFF or below.
+A `char` range with an end above 0x7F is a byte range. Its name and its texts use `0xHH` ends.
+For example, the bytes from 0x80 to 0xBF give the name `__E_range_x80_xBF`.
+A `char` range at or below 0x7F keeps the `U+` texts, because there a byte and a code point are equal.
+In TGF, a `char` grammar writes a byte range as `'\x80'..'\xBF'`. See [terminals](tau_grammar_format.md#terminals).
 
 These are errors, and `cc` does not change:
 - `lo` is above `hi`.
@@ -186,7 +199,11 @@ auto emoji = add_char_class_range<char, char32_t>(cc, nts, 0x1F600, 0x1F64F);
 A range is not a derived class. The grammar keeps it when `derive-char-classes` changes.
 
 The grammar option `char-classes` writes a range as the entry `U+0061..U+007A as lower_latin`.
+It writes a byte range as the entry `0x80..0xBF as __E_range_x80_xBF`.
 An entry without `as name` gets the name `__E_range_<lo>_<hi>`.
+With `char` terminals, an entry has two `0xHH` ends or two `U+` ends at or below U+007F.
+A `U+` end above U+007F names a code point, not a byte, so such an entry is an error.
+With other terminals, an entry has `U+` ends only.
 The parser generator writes the bounds of each range.
 The generated parser adds each range again with `char_class_fns::range()`.
 

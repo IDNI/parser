@@ -27,6 +27,17 @@ Returns `true` if the input reached the end of file or a `size` stated in `parse
 The end is a position. Every byte before it is input, also a NUL and a
 byte 0xFF. Only an `eof` value that a caller sets to a character value
 (see `parse_options::eof`) also ends the input at that character.
+This is true for each source: a pointer, a file and a stream.
+
+### C at(size_t p);
+
+Returns the character at the position `p`. A stream input seeks to `p`
+for the read, and then goes back to its read position.
+
+### bool tavail(size_t p);
+
+Returns `true` when the terminal at the position `p` exists. The end is a
+position here too, so a byte 0xFF in a stream is input.
 
 ## example
 

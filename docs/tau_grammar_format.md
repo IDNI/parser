@@ -58,11 +58,33 @@ A range is a character class with the name `__E_range_<lo>_<hi>`, for example `_
 Shaping inlines this node, so the parse tree shows only the terminal.
 The grammar option `char-classes` gets the entry `U+0061..U+007A as __E_range_0061_007A`.
 
-These are errors, and the load gives no grammar. Each error names the range, its line and its column.
+A grammar with `char` terminals has a range of bytes. Each end is one byte, as a single terminal of the same text gives it.
+Write a byte above 0x7F with a `\x` escape: `'\x80'..'\xBF'`.
+A raw character above U+007F, for example `'é'`, and an escape such as `'\u00E9'` give two or more UTF-8 bytes, so they are no end.
+A range with an end above 0x7F has a byte name and a byte entry: `__E_range_x80_xBF` and `0x80..0xBF as __E_range_x80_xBF`.
+A range with both ends at or below 0x7F keeps the `U+` name and entry.
+This grammar takes each UTF-8 sequence of RFC 3629 with `char` terminals:
+```
+utf8_tail => '\x80'..'\xBF'.
+utf8_1    => '\x00'..'\x7F'.
+utf8_2    => '\xC2'..'\xDF' utf8_tail.
+utf8_3    => '\xE0' '\xA0'..'\xBF' utf8_tail
+           | '\xE1'..'\xEC' utf8_tail utf8_tail
+           | '\xED' '\x80'..'\x9F' utf8_tail
+           | '\xEE'..'\xEF' utf8_tail utf8_tail.
+utf8_4    => '\xF0' '\x90'..'\xBF' utf8_tail utf8_tail
+           | '\xF1'..'\xF3' utf8_tail utf8_tail utf8_tail
+           | '\xF4' '\x80'..'\x8F' utf8_tail utf8_tail.
+utf8_char => utf8_1 | utf8_2 | utf8_3 | utf8_4.
+```
+In a grammar with `char32_t` terminals, `'\x80'` is the code point U+0080.
+The `tgf` tool uses `char32_t` terminals in `parse` and `repl`, and in `gen` with `--utf8`. `gen` with no `--utf8` makes a parser with `char` terminals.
+
+These are errors, and the load gives no grammar. Each error names the range in the label `value`, and its line and its column.
 - The first end is above the second end.
 - An end is not one Unicode scalar value, for example `'\uD800'`.
-- A grammar with `char` terminals has an end above U+007F. Use `char32_t` terminals for a Unicode range.
-  The `tgf` tool uses `char32_t` terminals in `parse` and `repl`, and in `gen` with `--utf8`.
+- A grammar with `char` terminals has an end that is not one byte, for example `'é'` or `'\u00E9'`.
+  Each such end is one error. The label `from` gives a bad first end, and the label `to` gives a bad second end.
 
 Put the suffix `/i` directly after a string or a character terminal, with no space, to match each ASCII letter in both cases.
 ```
@@ -162,6 +184,8 @@ num_end    => digit+ !>(alpha | '_' | '.').
 after_word => ident <word_char '('.
 hex_end    => xdigit+ !>'g'..'z'.
 ```
+The terminal `'\x00'` is a normal argument. `>'\x00'` does not match at the end of the input, and `<'\x00'` does not match at the start.
+
 The argument of a lookahead can be one of these forms, or a regular rule that can match more than one character.
 A string of more than one character is such a rule.
 

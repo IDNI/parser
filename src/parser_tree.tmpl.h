@@ -182,6 +182,8 @@ std::string parser<C, T>::tree::get_terminals() const {
 		if (n && get(n).is_t() && !get(n).value.first.is_null()) {
 			T t = get(n).value.first.t();
 			if constexpr (std::is_same_v<T, char>) ss << t;
+			// to_string gives no text for the code point 0
+			else if (t == T(0)) ss << '\0';
 			else ss << to_string(t);
 		}
 		return true;

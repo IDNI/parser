@@ -186,18 +186,36 @@ char32_t code_point_of(T c) {
 		return static_cast<unsigned char>(c);
 	else return static_cast<char32_t>(c);
 }
-/// The text `U+XXXX..U+YYYY` of the bounds of a range class.
+/// The text `0xHH` of the byte @p c, with at least two hex digits.
+inline std::string byte_text(char32_t c) {
+	size_t width = 2;
+	while (width < 8 && (c >> (4 * width)) != 0) ++width;
+	std::string text = "0x";
+	append_hex(text, c, width, true);
+	return text;
+}
+/// A `char` range with an end above 0x7F holds bytes, not code points.
+/// A range at or below 0x7F keeps its code point texts and its name.
+template <typename T>
+bool is_byte_range(char32_t lo, char32_t hi) {
+	return std::is_same_v<T, char> && std::max(lo, hi) > 0x7F;
+}
+/// The text of an end of a range: `0xHH` in a byte range, else `U+XXXX`.
+inline std::string range_end_text(char32_t c, bool bytes) {
+	return bytes ? byte_text(c) : code_point_text(c);
+}
+/// The text `U+XXXX..U+YYYY` or `0xHH..0xHH` of the bounds of a range class.
 template <typename T>
 std::string range_text(const std::pair<T, T>& b) {
-	return code_point_text(code_point_of(b.first)) + ".."
-		+ code_point_text(code_point_of(b.second));
+	const char32_t lo = code_point_of(b.first), hi = code_point_of(b.second);
+	const bool bytes = is_byte_range<T>(lo, hi);
+	return range_end_text(lo, bytes) + ".." + range_end_text(hi, bytes);
 }
-/// The code point of a text `U+XXXX`, at most six hex digits.
-inline std::optional<char32_t> code_point_from_text(std::string_view t) {
-	if (t.size() < 3 || t.size() > 8 || t.substr(0, 2) != "U+")
-		return std::nullopt;
+/// The value of the hex digits @p t, at most eight digits.
+inline std::optional<char32_t> hex_from_text(std::string_view t) {
+	if (t.empty() || t.size() > 8) return std::nullopt;
 	char32_t c = 0;
-	for (char h : t.substr(2)) {
+	for (char h : t) {
 		int d = h >= '0' && h <= '9' ? h - '0'
 			: h >= 'A' && h <= 'F' ? h - 'A' + 10
 			: h >= 'a' && h <= 'f' ? h - 'a' + 10 : -1;
@@ -205,6 +223,17 @@ inline std::optional<char32_t> code_point_from_text(std::string_view t) {
 		c = (c << 4) | static_cast<char32_t>(d);
 	}
 	return c;
+}
+/// The code point of a text `U+XXXX`, at most six hex digits.
+inline std::optional<char32_t> code_point_from_text(std::string_view t) {
+	if (t.size() < 3 || t.size() > 8 || t.substr(0, 2) != "U+")
+		return std::nullopt;
+	return hex_from_text(t.substr(2));
+}
+/// The byte of a text `0xHH`, exactly two hex digits.
+inline std::optional<char32_t> byte_from_text(std::string_view t) {
+	if (t.size() != 4 || t.substr(0, 2) != "0x") return std::nullopt;
+	return hex_from_text(t.substr(2));
 }
 
 inline constexpr std::string_view char_class_as = " as ";
@@ -252,10 +281,19 @@ diagnostics::result<char_class_fns<T>> char_classes_codec<C, T>::from_value(
 		if (const size_t dots = cc.find(char_class_range_dots);
 			dots != std::string::npos)
 		{
-			const std::string_view c(cc);
-			auto lo = code_point_from_text(c.substr(0, dots));
-			auto hi = code_point_from_text(
-				c.substr(dots + char_class_range_dots.size()));
+			const std::string_view c(cc),
+				lo_text = c.substr(0, dots),
+				hi_text = c.substr(dots + char_class_range_dots.size());
+			auto lo = code_point_from_text(lo_text);
+			auto hi = code_point_from_text(hi_text);
+			// a U+ end above 0x7F names a code point, and a char class
+			// holds bytes, so a char range above 0x7F is written as 0xHH
+			if constexpr (std::is_same_v<T, char>) {
+				if ((lo && *lo > 0x7F) || (hi && *hi > 0x7F))
+					lo.reset(), hi.reset();
+				else if (!lo && !hi) lo = byte_from_text(lo_text),
+					hi = byte_from_text(hi_text);
+			}
 			if (!lo || !hi || (as != std::string::npos
 				&& name.empty()))
 			{
