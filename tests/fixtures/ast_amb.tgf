@@ -1,0 +1,5 @@
+# An ambiguous rule: the shaped tree keeps an ambiguity node.
+@ambiguous start.
+start => a | b.
+a     => 'x'.
+b     => 'x'.

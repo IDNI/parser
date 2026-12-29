@@ -1,0 +1,5 @@
+# An inlined start rule that is a child of itself. The node inline keeps
+# the root, so the path replaces each root with its node a.
+@inline start, start > a.
+start => a | 'x' start.
+a     => "aa".

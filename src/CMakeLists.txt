@@ -24,6 +24,7 @@ set(TAU_PARSER_HEADERS
 	recoders.h
 	recoders.impl.h
 	tgf/generator_names.h
+	tgf/ast_gen.h
 	format/tgf/tgf.h
 	format/tgf/tgf_sources.h
 	format/tgf/tgf_parser.generated.h

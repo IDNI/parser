@@ -1,0 +1,10 @@
+
+# The JSON policy of the AST views. The build appends these lines to
+# src/format/json/json.tgf and writes json_ast_api.tgf.
+@api object :map, key=q_str, value=value, duplicates=last.
+@api arr :list, element=value.
+@api q_str :string, decode=json.
+@api number :number, type=double.
+@api true_sym :bool_true.
+@api false_sym :bool_false.
+@api null_sym :null.

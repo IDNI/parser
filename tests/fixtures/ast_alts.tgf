@@ -1,0 +1,4 @@
+# Alternatives whose fixed fields differ: one accessor for each alternative.
+start => a a | a b | 'x'.
+a     => 'a'.
+b     => 'b'.
