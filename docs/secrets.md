@@ -262,7 +262,7 @@ secret. Each key comes as a `std::string` of an FTXUI event. This library
 wipes its own copies of these strings in the dialog. It also wipes the
 keys that it keeps during an evaluation, when a question or the end of the
 REPL drops them. FTXUI does not wipe its copies. A signal that FTXUI does
-not catch, for example SIGHUP, and a SIGTSTP reach the handler of the
+not catch, for example SIGQUIT, and a SIGTSTP reach the handler of the
 program before the dialog wipes its part of the secret.
 
 The keys typed before the dialog opens go to no statement, not to the

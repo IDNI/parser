@@ -1,6 +1,8 @@
 // Runs a program as a job, as a shell with job control does, so a test can
 // check the stop report of the kernel with no shell between them. Use: helper
 // --inherit-sigchld|--reset-sigchld BOUND_MS PAUSE_MS PROGRAM [ARGS...]
+// With --reset-sigchld, the helper continues a stop only after its SIGCHLD.
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -26,6 +28,12 @@ void sleep_ms(long ms) {
 	timespec left{ ms / 1000, (ms % 1000) * 1000000L };
 	while (nanosleep(&left, &left) != 0 && errno == EINTR) {}
 }
+
+// macOS reports a stop to waitpid before it suspends the task, and a SIGCONT
+// in that time leaves the task suspended. Its SIGCHLD comes after the suspend.
+std::atomic<int> sigchld_count{ 0 };
+static_assert(std::atomic<int>::is_always_lock_free);
+void on_sigchld(int) { ++sigchld_count; }
 
 // Only the group of the own child is a target, never the group of the helper.
 void end_job(int tty, pid_t own, pid_t job) {
@@ -65,7 +73,13 @@ int main(int argc, char** argv) {
 			: chld.sa_handler == SIG_DFL ? "SIG_DFL" : "handler",
 		(chld.sa_flags & SA_NOCLDSTOP) ? "set" : "not set",
 		sigismember(&mask, SIGTSTP) ? "blocked" : "not blocked");
-	if (reset_sigchld) set_action(SIGCHLD, SIG_DFL);
+	if (reset_sigchld) {
+		struct sigaction sa {};
+		sa.sa_handler = on_sigchld;
+		sa.sa_flags = SA_RESTART;
+		sigemptyset(&sa.sa_mask);
+		sigaction(SIGCHLD, &sa, nullptr);
+	}
 	// the helper takes the terminal back from the background, which needs
 	// an ignored SIGTTOU, as in an interactive shell
 	for (int sig : tty_signals) set_action(sig, SIG_IGN);
@@ -89,12 +103,24 @@ int main(int argc, char** argv) {
 	const auto end = std::chrono::steady_clock::now()
 		+ std::chrono::milliseconds(bound_ms);
 	int status = 0;
+	// the SIGCHLD count at the last SIGCONT
+	int continued_at = 0;
 	for (;;) {
 		// a poll, so the result does not depend on a SIGCHLD wakeup
 		const pid_t got = waitpid(job, &status, WUNTRACED | WNOHANG);
 		if (got == job && WIFSTOPPED(status)) {
 			std::fprintf(stderr, "helper: stop seen signal=%d\n",
 				WSTOPSIG(status));
+			while (reset_sigchld && sigchld_count == continued_at) {
+				if (std::chrono::steady_clock::now() >= end) {
+					std::fprintf(stderr, "helper: bound reached before "
+						"the SIGCHLD of the stop\n");
+					end_job(tty, own, job);
+					return 124;
+				}
+				sleep_ms(1);
+			}
+			continued_at = sigchld_count;
 			tcsetpgrp(tty, own);
 			sleep_ms(pause_ms);
 			tcsetpgrp(tty, job);

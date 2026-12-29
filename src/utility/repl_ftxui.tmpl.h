@@ -18,6 +18,7 @@
 #include <sstream>
 #include <streambuf>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -102,6 +103,108 @@ inline void watch_dialog_signals() {
 		::sigaction(s, &own, nullptr);
 	}
 }
+
+// FTXUI gives the terminal back only for its own signals. A SIGHUP takes
+// the exit of a SIGTERM, and comes again after the screen ends.
+inline std::atomic<bool> hangup_seen{ false };
+inline std::atomic<void (*)(int)> hangup_exit{ nullptr };
+// signal handlers read it and dialog_next, so a lock would be unsafe
+static_assert(std::atomic<void (*)(int)>::is_always_lock_free);
+struct hangup_watch {
+	// Before the screen starts, so a second SIGHUP gives back this mode.
+	hangup_watch() {
+		mode_kept_ = ::tcgetattr(STDIN_FILENO, &mode_) == 0;
+		master_ = secret_prompt_detail::stdin_is_master();
+	}
+	// After the install of the screen, so SIGTERM has the handler of FTXUI.
+	void watch() {
+		struct sigaction term{}, own{};
+		if (::sigaction(SIGTERM, nullptr, &term) != 0
+			|| (term.sa_flags & SA_SIGINFO)
+			|| term.sa_handler == SIG_DFL || term.sa_handler == SIG_IGN)
+			return;
+		if (::sigaction(SIGHUP, nullptr, &old_) != 0) return;
+		// nohup ignores it, and the screen must keep it so
+		if (!(old_.sa_flags & SA_SIGINFO) && old_.sa_handler == SIG_IGN)
+			return;
+		hangup_exit = term.sa_handler;
+		hangup_seen = false;
+		own.sa_handler = on_hangup;
+		sigemptyset(&own.sa_mask);
+		own.sa_flags = SA_RESTART;
+		watched_ = ::sigaction(SIGHUP, &own, nullptr) == 0;
+	}
+	// The end of the screen can wait for a command that does not stop, so
+	// a second SIGHUP gives the terminal back and goes on at once.
+	static void on_hangup(int) {
+		if (!hangup_seen.exchange(true)) {
+			dialog_signalled = true;
+			if (auto record = hangup_exit.load()) record(SIGTERM);
+			return;
+		}
+		const int error = errno;
+		// in_foreground() calls ptsname, which a signal handler must not
+		const pid_t group = ::tcgetpgrp(STDIN_FILENO);
+		if (master_ || group < 0 || group == ::getpgrp()) {
+			write_screen_end();
+			if (mode_kept_) secret_prompt_detail::set_terminal_mode(mode_);
+		}
+		::sigaction(SIGHUP, &old_, nullptr);
+		// this raise takes the place of the raise of pass_on()
+		hangup_seen = false;
+		std::raise(SIGHUP);
+		errno = error;
+	}
+	// The handler from before gets the SIGHUP after the screen ends. The
+	// default action ends the process.
+	void pass_on() {
+		if (!std::exchange(watched_, false)) return;
+		::sigaction(SIGHUP, &old_, nullptr);
+		hangup_exit = nullptr;
+		if (hangup_seen.exchange(false)) std::raise(SIGHUP);
+	}
+	// An exception must not lose a SIGHUP that came.
+	~hangup_watch() { pass_on(); }
+private:
+	// The end of a TerminalOutput screen with no mouse, before the cursor
+	// shape. The screen can still run, so its own end is missing, and a
+	// frame that the signal cuts can leave a style.
+	static constexpr std::string_view screen_end = "\x1b[0m\x1b[?7h\x1b[?25h";
+	// std::to_string allocates, which a signal handler must not
+	static void write_screen_end() {
+		char text[screen_end.size() + 16];
+		size_t n = sizeof text;
+		text[--n] = 'q';
+		text[--n] = ' ';
+		long long shape = cursor_reset_shape();
+		const bool negative = shape < 0;
+		if (negative) shape = -shape;
+		do text[--n] = static_cast<char>('0' + shape % 10);
+		while (shape /= 10);
+		if (negative) text[--n] = '-';
+		text[--n] = '[';
+		text[--n] = '\x1b';
+		n -= screen_end.size();
+		std::copy(screen_end.begin(), screen_end.end(), text + n);
+		fs::detail::write_all(STDOUT_FILENO,
+			std::string_view(text + n, sizeof text - n));
+	}
+	static int cursor_reset_shape() {
+#ifdef FTXUI_HAS_CURSOR_RESET_SHAPE
+		// a signal handler reads it, so a lock would be unsafe
+		static_assert(std::atomic<int>::is_always_lock_free);
+		return ftxui::ScreenInteractive::CursorResetShape().load();
+#else
+		// an unpatched FTXUI keeps the reported shape private
+		return 0;
+#endif
+	}
+	// on_hangup reads them, and hangup_seen publishes them to its thread
+	static inline termios mode_{};
+	static inline struct sigaction old_{};
+	static inline bool mode_kept_ = false, master_ = false;
+	bool watched_ = false;
+};
 #endif
 
 inline std::mutex& repl_stream_mutex() {
@@ -629,11 +732,27 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 
 	end_requested_ = false;
 	loop_running_ = true;
-	screen.Loop(root);
+#ifndef _WIN32
+	hangup_watch hangup;
+#endif
+	{
+		Loop loop(&screen, root);
+#ifndef _WIN32
+		hangup.watch();
+#endif
+		loop.Run();
+#ifndef _WIN32
+		// no screen counts the exit any more, so pass_on() takes a SIGHUP
+		hangup_exit = nullptr;
+#endif
+	}
 	loop_running_ = false;
 	eval_widget_.shutdown();
 	drop_typed_keys();
 	screen_ = nullptr;
+#ifndef _WIN32
+	hangup.pass_on();
+#endif
 	diagnostics::result<int> res;
 	res.report().append(std::move(history_report_));
 	history_report_ = {};

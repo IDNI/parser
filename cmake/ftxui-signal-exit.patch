@@ -1,6 +1,8 @@
+diff --git a/include/ftxui/component/receiver.hpp b/include/ftxui/component/receiver.hpp
+index 55189cf..ebaab6f 100644
 --- a/include/ftxui/component/receiver.hpp
 +++ b/include/ftxui/component/receiver.hpp
-@@ -80,7 +80,7 @@
+@@ -80,7 +80,7 @@ class ReceiverImpl {
    bool Receive(T* t) {
      while (senders_ || !queue_.empty()) {
        std::unique_lock<std::mutex> lock(mutex_);
@@ -9,7 +11,7 @@
          notifier_.wait(lock);
        }
        if (queue_.empty()) {
-@@ -125,7 +125,12 @@
+@@ -125,7 +125,12 @@ class ReceiverImpl {
    }
 
    void ReleaseSender() {
@@ -23,9 +25,32 @@
      notifier_.notify_one();
    }
 
+diff --git a/include/ftxui/component/screen_interactive.hpp b/include/ftxui/component/screen_interactive.hpp
+index a2909fc..2ccf29c 100644
 --- a/include/ftxui/component/screen_interactive.hpp
 +++ b/include/ftxui/component/screen_interactive.hpp
-@@ -95,6 +95,7 @@
+@@ -19,6 +19,9 @@
+ #include "ftxui/dom/selection.hpp"             // for SelectionOption
+ #include "ftxui/screen/screen.hpp"             // for Screen
+
++// An unpatched FTXUI has no ScreenInteractive::CursorResetShape().
++#define FTXUI_HAS_CURSOR_RESET_SHAPE 1
++
+ namespace ftxui {
+ class ComponentBase;
+ class Loop;
+@@ -43,6 +46,10 @@ class ScreenInteractive : public Screen {
+   // Return the currently active screen, nullptr if none.
+   static ScreenInteractive* Active();
+
++  // The cursor shape that the bottom screen gives back at its end. A signal
++  // handler can read it, so it can end the screen in the same way.
++  static const std::atomic<int>& CursorResetShape();
++
+   // Start/Stop the main loop.
+   void Loop(Component);
+   void Exit();
+@@ -95,6 +102,7 @@ class ScreenInteractive : public Screen {
    void Signal(int signal);
 
    ScreenInteractive* suspended_screen_ = nullptr;
@@ -33,9 +58,21 @@
    enum class Dimension {
      FitComponent,
      Fixed,
+diff --git a/src/ftxui/component/screen_interactive.cpp b/src/ftxui/component/screen_interactive.cpp
+index 77d164a..9f968f4 100644
 --- a/src/ftxui/component/screen_interactive.cpp
 +++ b/src/ftxui/component/screen_interactive.cpp
-@@ -505,6 +505,9 @@
+@@ -71,6 +71,9 @@ void RequestAnimationFrame() {
+ namespace {
+
+ ScreenInteractive* g_active_screen = nullptr;  // NOLINT
++// A signal handler reads it, so a lock would be unsafe.
++std::atomic<int> g_cursor_reset_shape{1};  // NOLINT
++static_assert(std::atomic<int>::is_always_lock_free);
+
+ void Flush() {
+   // Emscripten doesn't implement flush. We interpret zero as flush.
+@@ -505,6 +508,9 @@ bool ScreenInteractive::HasQuitted() {
 
  // private
  void ScreenInteractive::PreMain() {
@@ -45,7 +82,7 @@
    // Suspend previously active screen:
    if (g_active_screen) {
      std::swap(suspended_screen_, g_active_screen);
-@@ -521,6 +524,9 @@
+@@ -521,6 +527,9 @@ void ScreenInteractive::PreMain() {
    // This screen is now active:
    g_active_screen = this;
    g_active_screen->Install();
@@ -55,7 +92,7 @@
 
    previous_animation_time_ = animation::Clock::now();
  }
-@@ -541,6 +547,9 @@
+@@ -541,6 +550,9 @@ void ScreenInteractive::PostMain() {
      Uninstall();
      std::swap(g_active_screen, suspended_screen_);
      g_active_screen->Install();
@@ -65,7 +102,7 @@
    } else {
      Uninstall();
 
-@@ -559,9 +568,14 @@
+@@ -559,9 +571,14 @@ void ScreenInteractive::PostMain() {
  /// @param fn The function to decorate.
  Closure ScreenInteractive::WithRestoredIO(Closure fn) {  // NOLINT
    return [this, fn] {
@@ -80,7 +117,39 @@
    };
  }
 
-@@ -1050,6 +1064,11 @@
+@@ -595,6 +612,11 @@ ScreenInteractive* ScreenInteractive::Active() {
+   return g_active_screen;
+ }
+
++// static
++const std::atomic<int>& ScreenInteractive::CursorResetShape() {
++  return g_cursor_reset_shape;
++}
++
+ // private
+ void ScreenInteractive::Install() {
+   frame_valid_ = false;
+@@ -619,6 +641,9 @@ void ScreenInteractive::Install() {
+     std::cout << "\033[?25h";  // Enable cursor.
+     std::cout << "\033[" + std::to_string(cursor_reset_shape_) + " q";
+   });
++  if (!suspended_screen_) {
++    g_cursor_reset_shape = cursor_reset_shape_;
++  }
+
+   // Install signal handlers to restore the terminal state on exit. The default
+   // signal handlers are restored on exit.
+@@ -792,6 +817,9 @@ void ScreenInteractive::HandleTask(Component component, Task& task) {
+
+       if (arg.is_cursor_shape()) {
+         cursor_reset_shape_= arg.cursor_shape();
++        if (!suspended_screen_) {
++          g_cursor_reset_shape = cursor_reset_shape_;
++        }
+         return;
+       }
+
+@@ -1050,6 +1078,11 @@ void ScreenInteractive::Signal(int signal) {
  #if !defined(_WIN32)
    if (signal == SIGTSTP) {
      Post([&] {
