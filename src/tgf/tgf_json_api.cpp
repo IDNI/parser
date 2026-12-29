@@ -72,6 +72,43 @@ static diagnostics::result<std::string> required_string_field(
 	return optional_string_field(q, name);
 }
 
+// A logical name of a source bundle names a file relative to the main text,
+// on each system: no root, no drive and no NUL byte.
+static bool valid_source_name(const std::string& n) {
+	if (n.empty() || n.find('\0') != std::string::npos) return false;
+	if (n.front() == '/' || n.front() == '\\') return false;
+	return !(n.size() >= 2 && n[1] == ':'
+		&& std::isalpha(static_cast<unsigned char>(n[0])));
+}
+
+// The optional member sources of @p q: an object from a logical name to the
+// text of that used file. An absent member gives no texts.
+static diagnostics::result<tgf_repl_evaluator::source_map> sources_field(
+	tref q)
+{
+	using map = tgf_repl_evaluator::source_map;
+	const tref f = jt::get(q).find(tp::sources);
+	if (!f) return ok_result(map{});
+	if (!jt::get(f).is_object()) return diagnostics::error<map>(
+		code::invalid_argument,
+		parser_strings::messages::invalid_field_type);
+	map texts;
+	for (const jt& kv : jt::get(f).children_trees()) {
+		const std::string& name = kv.get_string();
+		if (!valid_source_name(name)) {
+			diagnostics::result<map> r;
+			return r.with_error(code::invalid_argument,
+				parser_strings::messages::invalid_source_name,
+				{ { parser_strings::label::name, name } });
+		}
+		if (!jt::get(kv.first()).is_string()) return diagnostics::error<map>(
+			code::invalid_argument,
+			parser_strings::messages::invalid_field_type);
+		texts.emplace(name, jt::get(kv.first()).get_string());
+	}
+	return ok_result(std::move(texts));
+}
+
 // Convert a structured request into the canonical REPL text. Every field
 // check runs before any text is built.
 static diagnostics::result<std::string> request_to_src(
@@ -308,7 +345,12 @@ static std::pair<tref, cmd_status> handle_request(
 		if (!source.has_value())
 			return { json_error_response(id, state_value(re),
 				source.report()), cmd_status::error };
-		auto data = re.load_source_data(name.value(), source.value());
+		auto sources = sources_field(q);
+		if (!sources.has_value())
+			return { json_error_response(id, state_value(re),
+				sources.report()), cmd_status::error };
+		auto data = re.load_source_data(name.value(), source.value(),
+			std::move(sources).value());
 		auto rep = re.take_report();
 		cmd_status st = tgf_repl_evaluator_base::report_status(rep);
 		return { json_result_response(st, cmd.value(), data,
@@ -409,16 +451,20 @@ static diagnostics::report apply_init(tgf_repl_evaluator& re,
 		} else {
 			auto name = required_string_field(g, tp::name);
 			auto source = required_string_field(g, tp::source);
+			auto sources = sources_field(g);
 			if (!name.has_value()) r.append(name.report());
 			else if (!source.has_value())
 				r.append(source.report());
+			else if (!sources.has_value())
+				r.append(sources.report());
 			else if (re.has_fixed_grammar()) {
 				// A built-in grammar is kept, like the normal
 				// load of a fixed-grammar evaluator.
 				r.warning(parser_strings::messages::
 					loading_grammars_unavailable);
 			} else {
-				re.load_source(name.value(), source.value());
+				re.load_source(name.value(), source.value(),
+					std::move(sources).value());
 				r.append(re.take_report());
 			}
 		}

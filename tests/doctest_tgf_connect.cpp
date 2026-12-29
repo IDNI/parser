@@ -878,6 +878,101 @@ TEST_CASE("connect: an attach skips a buffered line that is no JSON") {
 	CHECK_FALSE(remote.take_report().has_error());
 }
 
+// A grammar file g.tgf that uses lib/w.tgf, in a new folder. The path of g.tgf.
+static std::string write_two_file_grammar(const std::string& main_text,
+	const std::string& used_text)
+{
+	const std::string path = write_temp_grammar(main_text);
+	const auto lib = std::filesystem::path(path).parent_path() / "lib";
+	std::filesystem::create_directories(lib);
+	std::ofstream(lib / "w.tgf", std::ios::binary) << used_text;
+	return path;
+}
+
+// The one line that a fake server got for a load of @p path.
+static std::string sent_load(const std::string& path, std::string& out) {
+	auto peer = std::make_shared<fake_peer>();
+	peer->answers = { fake_hello, R"({"id":3,"cmd":"load","status":"ok"})" };
+	std::ostringstream sink;
+	fake_client remote(sink, peer, true);
+	REQUIRE(remote.open_session(client_of({})));
+	std::istringstream in(R"({"id":3,"cmd":"load","file":")" + path
+		+ "\"}\n");
+	CHECK(remote.run_json(in) == 0);
+	out = sink.str();
+	return peer->sent.size() == 1 ? peer->sent[0] : std::string();
+}
+
+static const std::string two_file_main = "@use \"lib/w.tgf\".\nstart => w+.\n";
+static const std::string two_file_used = "w => 'w' | 'v'.\n";
+
+TEST_CASE("connect --json: a load sends the texts of the used files") {
+	const std::string path = write_two_file_grammar(two_file_main,
+		two_file_used);
+	std::string out;
+	const std::string sent = sent_load(path, out);
+	remove_temp_grammar(path);
+	REQUIRE_FALSE(sent.empty());
+	const auto req = parse_line(sent);
+	CHECK(member(req, "cmd")->get_string() == "load");
+	CHECK(member(req, "name")->get_string() == path);
+	CHECK(member(req, "source")->get_string() == two_file_main);
+	CHECK(member(req, "file") == nullptr);
+	auto sources = member(req, "sources");
+	REQUIRE(sources != nullptr);
+	REQUIRE(sources->is_object());
+	CHECK(sources->get_children().size() == 1);
+	const std::string name = std::filesystem::path("lib/w.tgf")
+		.lexically_normal().string();
+	REQUIRE(member(*sources, name) != nullptr);
+	CHECK(member(*sources, name)->get_string() == two_file_used);
+}
+
+TEST_CASE("connect --json: a load of a grammar with no used file sends no sources") {
+	const std::string path = write_temp_grammar("start => 'a'.\n");
+	std::string out;
+	const std::string sent = sent_load(path, out);
+	remove_temp_grammar(path);
+	CHECK(sent == R"({"id":3,"cmd":"load","name":")" + path
+		+ R"(","source":"start => 'a'.\n"})");
+}
+
+TEST_CASE("connect --json: a missing used file gives the error of the loader") {
+	const std::string path = write_temp_grammar(
+		"@use \"lib/none.tgf\".\nstart => 'a'.\n");
+	std::string out;
+	const std::string sent = sent_load(path, out);
+	remove_temp_grammar(path);
+	CHECK(sent.empty());
+	const auto lines = lines_of(out);
+	REQUIRE(lines.size() == 2);
+	const auto error = parse_line(lines[1]);
+	CHECK(member(error, "id")->get_number() == 3);
+	CHECK(member(error, "status")->get_string() == "error");
+	CHECK(lines[1].find("none.tgf") != std::string::npos);
+}
+
+TEST_CASE("connect: a grammar of two files loads and parses on a server") {
+	serve_fixture f;
+	std::ostringstream sink;
+	repl_client_evaluator remote(sink, repl_options(false, false));
+	REQUIRE(open_local(remote, f.bound_port(), ""));
+	const std::string path = write_two_file_grammar(two_file_main,
+		two_file_used);
+	auto lr = remote.eval("load \"" + path + "\"");
+	REQUIRE(lr.has_value());
+	CHECK(lr.value() == 0);
+	CHECK(sink.str().find("loaded:") != std::string::npos);
+	CHECK(sink.str().find("missing") == std::string::npos);
+	sink.str("");
+	sink.clear();
+	auto pr = remote.eval("parse \"wvw\"");
+	REQUIRE(pr.has_value());
+	CHECK(pr.value() == 0);
+	CHECK(sink.str() == local_text(path, { "parse \"wvw\"" }));
+	remove_temp_grammar(path);
+}
+
 TEST_CASE("connect --json: the hello line is written one time") {
 	auto peer = std::make_shared<fake_peer>();
 	peer->answers = { fake_version, fake_hello };

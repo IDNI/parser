@@ -60,6 +60,23 @@ is `'a'..'z'`. An escape in the TGF text needs its `\` doubled:
 
 A reversed range such as `'z'..'a'` gives a response with the status
 `error` and the report.
+
+A `load` with `source` can also take `sources`: an object from the
+logical name of each used file to its text. A logical name is the path of
+the used file from the folder of the main text, as an `@use "PATH"` of the
+main text or of another used file gives it:
+
+    {"id":7,"cmd":"load","name":"g.tgf","source":"@use \"lib/d.tgf\".\nstart => d.","sources":{"lib/d.tgf":"d => '0'..'9'."}}
+
+The server reads no file for such a load. A used file with no member in
+`sources` gives the error `Imported source is missing` with its name.
+A member that is not a string is `Invalid field type`. A name that is
+empty, that starts with `/` or `\`, that starts with a drive such as
+`C:`, or that holds a NUL byte is `A source name must be relative, not
+empty and with no NUL byte`. The request size limit, `--max-line` of
+`tgf serve`, counts the whole line, so it counts `sources` too.
+A reload of such a grammar loads the kept texts again.
+
 `hello` asks for a fresh `hello` object.
 
 `id` is optional and is echoed in the response. A structured request
@@ -311,8 +328,9 @@ A null node is skipped. The schema is
 - `repl --json --session <id>` sets the session id that the `hello`
   line reports.
 - `repl --json --init-stdin` reads one init line before the `hello`
-  line. The line is `{"init":{"grammar":{"name":..,"source":..}|null,
-  "start":..,"options":{..}}}`. The loop applies the options of the
+  line. The line is `{"init":{"grammar":{"name":..,"source":..,
+  "sources":{..}}|null, "start":..,"options":{..}}}`. `sources` is
+  optional and holds the texts of the used files, as in `load`. The loop applies the options of the
   owner `load` first, then the grammar from `name` and `source`, then
   the start symbol and the other option values. Then it writes its
   first `hello` with them. A bad init line puts its

@@ -30,6 +30,12 @@ A file that does not open gives an `io_error` with its absolute path in `path` a
 `@use "PATH".` loads another grammar file, see [@use](tau_grammar_format.md#use).
 A file loader reads each used file through the file layer.
 A string loader reads no file, so its `@use "PATH"` gives the error `Imported source is missing`.
+`from_string(nts, text, sources)` takes a source bundle: a map from the logical name of each used file to its text.
+A logical name is the path of the used file from the folder of the main text, in the normal form of `fs::lexically_normal`.
+The load reads no file. A used file with no text in the map gives `Imported source is missing`.
+`from_file(nts, filename, measure, &loaded)` gives the texts that the load read in `loaded`, so a later load from them reads no file.
+`collect_file(filename)` gives the same texts and builds no grammar. It reads the used files with the rules of `from_file`, so a cycle, a missing file and a syntax error give the same errors.
+`tgf_sources<C>` in `format/tgf/tgf_sources.h` holds `collect_file`, `source_bundle` and the walk of the used files. It has its own object in the library, so a program that calls `tgf_sources<char>::collect_file` links no grammar loader.
 Each error of a used file names that file in `path`.
 
 Both functions create the nonterminal symbol table. The grammar owns it.

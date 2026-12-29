@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <istream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -41,6 +42,8 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	using nonterminals_type = nonterminals<char_type, terminal_type>;
 	using grammar_type = parser_type::grammar_type;
 	using tree = tgf_repl_parser::tree;
+	/// The texts of the used files of a grammar by their logical names
+	using source_map = std::map<std::string, std::string>;
 
 	explicit tgf_repl_evaluator(std::string tgf_file);
 	tgf_repl_evaluator(std::string tgf_file, options opt);
@@ -84,6 +87,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// the grammar file. Empty when no grammar is loaded. A server sends
 	/// it to a session child so the child starts with the same grammar.
 	[[nodiscard]] std::string grammar_text() const;
+	/// The texts of the used files of the loaded grammar. A server sends
+	/// them with grammar_text(), so a child loads them with no file read.
+	[[nodiscard]] const source_map& grammar_sources() const noexcept;
 	/// Mark the stored text of the loaded grammar as the source of a
 	/// reload, so a reload reads no file. A built-in grammar keeps its own
 	/// source. The grammar name stays.
@@ -107,8 +113,10 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	bool reload(const std::string& new_tgf_file);
 
 	/// Load a grammar from text and adopt it. @p name is a label for the
-	/// grammar in state and hello. A later reload reloads the stored text.
-	bool load_source(const std::string& name, const std::string& text);
+	/// grammar in state and hello. @p sources holds the texts of its used
+	/// files. A later reload reloads the stored texts.
+	bool load_source(const std::string& name, const std::string& text,
+		source_map sources = {});
 	/// Load a grammar file and adopt it, without printing. On success
 	/// tgf_filename names @p filename.
 	bool load_file(const std::string& filename);
@@ -118,7 +126,7 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	bool load_file_source(const std::string& filename);
 	/// Data of the load command from source text: {"grammar", "loaded"}.
 	tref load_source_data(const std::string& name,
-		const std::string& text);
+		const std::string& text, source_map sources = {});
 	/// Data of the reload command: reload the stored text of a
 	/// source-backed grammar, else the file @p filename. No data when a
 	/// fixed grammar or the path rule refuses it.
@@ -218,6 +226,7 @@ private:
 	bool grammar_from_source = false;
 	std::string tgf_filename;
 	std::string grammar_source;
+	source_map used_sources;
 
 	std::unique_ptr<nonterminals_type> owned_nts;
 	std::unique_ptr<grammar_type> owned_g;
@@ -227,10 +236,11 @@ private:
 	std::vector<std::pair<std::string, option_value>> argv_values;
 	/// True once argv is written, so a load knows its variant.
 	bool argv_written = false;
-	/// Build the grammar of @p text and adopt it under the name @p name.
-	/// A source-backed grammar reloads from its text, else from its file.
+	/// Build the grammar of @p text and @p sources, or of the file @p name,
+	/// and adopt it under the name @p name. A source-backed grammar
+	/// reloads from its texts, else from its files.
 	bool adopt_grammar(const std::string& name, std::string text,
-		bool from_source);
+		source_map sources, bool from_source);
 	/// Report "server path" and return false when paths are forbidden.
 	bool paths_allowed();
 	/// Data of the load command for a file: {"grammar", "loaded"}.
