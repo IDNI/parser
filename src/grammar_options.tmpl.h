@@ -5,6 +5,8 @@
 #define __IDNI__PARSER__GRAMMAR_OPTIONS_TMPL_H__
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <iterator>
 #include <optional>
 #include <string_view>
@@ -437,6 +439,162 @@ inline diagnostics::result<std::string> variant_codec::from_value(
 			ps::messages::unknown_variant,
 			{ { ps::label::name, *name } });
 	return r.with_value(*name);
+}
+
+/// The options of one api shape. An empty name is no option.
+struct api_shape_spec {
+	std::string_view name;
+	std::array<std::string_view, 2> required;
+	std::array<std::string_view, 1> optional;
+};
+
+inline constexpr std::array<api_shape_spec, 8> api_shapes = { {
+	{ "map", { "key", "value" }, { "duplicates" } },
+	{ "list", { "element" }, {} },
+	{ "string", {}, { "decode" } },
+	{ "number", { "type" }, {} },
+	{ "bool_true", {}, {} },
+	{ "bool_false", {}, {} },
+	{ "null", {}, {} },
+	{ "raw", {}, {} },
+} };
+
+/// True for a rule name: a letter or `_`, then letters, digits or `_`.
+inline bool is_api_rule_name(std::string_view s) {
+	auto word = [](char c) {
+		return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+	};
+	return !s.empty() && !std::isdigit(static_cast<unsigned char>(s[0]))
+		&& std::ranges::all_of(s, word);
+}
+
+/// The message for a bad @p value of the option @p key, or nullopt.
+inline std::optional<std::string_view> api_value_fault(std::string_view key,
+	std::string_view value)
+{
+	namespace ps = parser_strings;
+	if (key == "decode") {
+		if (value == "text" || value == "json") return std::nullopt;
+		return ps::messages::api_unknown_profile;
+	}
+	const bool ok = key == "duplicates" ? value == "keep" || value == "last"
+		: key == "type" ? value == "double"
+		: is_api_rule_name(value);
+	if (ok) return std::nullopt;
+	return ps::messages::api_bad_value;
+}
+
+inline std::optional<api_problem> read_api_override(std::string_view shape,
+	const std::vector<std::string>& options, api_override& out)
+{
+	namespace ps = parser_strings;
+	if (shape.empty()) {
+		if (!options.empty())
+			return api_problem{ ps::messages::api_form, options.front() };
+		out = {};
+		return std::nullopt;
+	}
+	const auto spec = std::ranges::find(api_shapes, shape,
+		&api_shape_spec::name);
+	if (spec == api_shapes.end())
+		return api_problem{ ps::messages::api_unknown_shape,
+			std::string(shape) };
+	auto takes = [](const auto& keys, std::string_view key) {
+		return std::ranges::find(keys, key) != keys.end();
+	};
+	api_override o{ std::string(shape), {} };
+	for (const std::string& opt : options) {
+		const size_t eq = opt.find('=');
+		const std::string_view text(opt);
+		std::string key = option_trim(text.substr(0, eq));
+		std::string value = eq == std::string::npos ? std::string()
+			: option_trim(text.substr(eq + 1));
+		if (key.empty() || value.empty())
+			return api_problem{ ps::messages::api_form, opt };
+		if (!takes(spec->required, key) && !takes(spec->optional, key))
+			return api_problem{ ps::messages::api_unknown_option, key };
+		if (o.options.contains(key))
+			return api_problem{ ps::messages::api_option_twice, key };
+		if (auto fault = api_value_fault(key, value))
+			return api_problem{ *fault, key };
+		o.options.emplace(std::move(key), std::move(value));
+	}
+	for (std::string_view key : spec->required)
+		if (!key.empty() && !o.options.contains(std::string(key)))
+			return api_problem{ ps::messages::api_missing_option,
+				std::string(key) };
+	out = std::move(o);
+	return std::nullopt;
+}
+
+inline std::string api_entry(const std::string& target, const api_override& o)
+{
+	if (o.shape.empty()) return target;
+	std::string entry = target + ": " + o.shape;
+	for (const auto& [key, value] : o.options)
+		entry += " " + key + "=" + value;
+	return entry;
+}
+
+template <typename C, typename T>
+option_value api_codec<C, T>::to_value(const overrides& m) const {
+	option_list out;
+	for (const auto& [id, o] : m)
+		out.push_back(api_entry(to_std_string(nts->get(id)), o));
+	return out;
+}
+
+template <typename C, typename T>
+diagnostics::result<typename api_codec<C, T>::overrides>
+	api_codec<C, T>::from_value(const option_value& v) const
+{
+	namespace ps = parser_strings;
+	diagnostics::result<overrides> r;
+	const option_list* entries = option_list_of(v, r.report());
+	if (!entries) return r;
+	overrides out;
+	for (const std::string& entry : *entries) {
+		const size_t colon = entry.find(':');
+		const std::string_view text(entry);
+		std::string target = option_trim(text.substr(0, colon));
+		std::vector<std::string> words;
+		if (colon != std::string::npos)
+			for (size_t i = colon + 1; i < entry.size();) {
+				const size_t end = std::min(entry.find_first_of(" \t", i),
+					entry.size());
+				if (end > i) words.emplace_back(entry, i, end - i);
+				i = end + 1;
+			}
+		if (target.empty() || (colon != std::string::npos && words.empty()))
+		{
+			option_bad_entry(r.report(), "api", entry);
+			continue;
+		}
+		const std::string shape = words.empty() ? std::string()
+			: words.front();
+		if (!words.empty()) words.erase(words.begin());
+		api_override o;
+		if (auto p = read_api_override(shape, words, o)) {
+			r.error(diagnostics::code::invalid_argument, p->message,
+				{ { ps::label::target, target },
+				  { ps::label::option, p->option } });
+			continue;
+		}
+		auto id = nonterminal_id(*nts, target, r.report());
+		if (!id) continue;
+		if (accepts && !accepts(*id)) {
+			r.error(diagnostics::code::invalid_argument,
+				ps::messages::api_unknown_target,
+				{ { ps::label::target, target } });
+			continue;
+		}
+		if (!out.emplace(*id, std::move(o)).second)
+			r.error(diagnostics::code::invalid_argument,
+				ps::messages::api_target_twice,
+				{ { ps::label::target, target } });
+	}
+	if (r.has_error()) return r;
+	return r.with_value(std::move(out));
 }
 
 } // namespace detail

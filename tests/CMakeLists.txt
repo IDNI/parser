@@ -252,6 +252,7 @@ set(DOCTESTS
 	treemr
 	tgf
 	rule_descriptions
+	tgf_api_directive
 	tgf_cli
 	char_classes
 	tgf_json_api

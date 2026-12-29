@@ -135,6 +135,7 @@
 				"dynamic",
 				"variants",
 				"variant",
+				"api",
 				"gc",
 				"gc-lag",
 				"max-length",
@@ -213,7 +214,8 @@
 				"highlight",
 				"highlight-variant",
 				"dynamic",
-				"variants"
+				"variants",
+				"api"
 			]
 		},
 		"options": {
@@ -329,6 +331,9 @@
 				},
 				"variant": {
 					"type": "string"
+				},
+				"api": {
+					"$ref": "#/$defs/string_list"
 				},
 				"gc": {
 					"type": "boolean"
