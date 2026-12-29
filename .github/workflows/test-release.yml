@@ -931,10 +931,9 @@ jobs:
           printf '%s' "$STORE_TOKEN" | oras login "${TAU_STORE_REMOTE%%/*}" \
             -u "${{ github.actor }}" --password-stdin
 
-      # Git Bash runs ./dev, and the preset carries the compiler choice.
-      # Only the cl leg can take more than 40 minutes with an empty cache, so
-      # its test SDKs reuse the objects of the main build. The job
-      # windows-msvc-scripts runs the tests that this leg leaves out.
+      # Git Bash runs ./dev. Before the SDKs reused the main objects, the cl leg
+      # took 36.7 minutes with an empty cache. With the reuse, it takes 29 to 34
+      # minutes, and 40 on a slow runner. windows-msvc-scripts runs the rest.
       - name: Build and test
         run: |
           ./dev preset ${{ env.PRESET }} run -DTAU_BUILD_JOBS=${{ env.TAU_BUILD_JOBS }} \

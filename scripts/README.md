@@ -239,8 +239,10 @@ programs also link with `-O1`. The libraries, the programs that ship and
 `sdk_consumer_no_net` with `TAU_PARSER_MEASURE=ON`. The compiler cache then
 reuses the library objects of the main build. `OFF` tests the SDK as a user
 of the library gets it. Only the job `Windows x86_64 · tests (cl)` runs the
-test with `ON`, because this job is near 40 minutes with an empty cache. On
-arm64, the job `Windows arm64 · tests (scripts)` runs the test with `OFF`.
+test with `ON`. Before the SDKs reused the main objects, this job took 36.7
+minutes with an empty cache. With the reuse, it takes about 29 to 34 minutes,
+and a slow runner can take 40. On arm64, the job
+`Windows arm64 · tests (scripts)` runs the test with `OFF`.
 With `ON`, the test has no ctest label `script_job`. So the job
 `Windows x86_64 · tests (scripts)` also sets the option, and both x86_64 jobs
 have the same test list. The option does not change the library of the main
