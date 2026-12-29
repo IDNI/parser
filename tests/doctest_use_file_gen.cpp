@@ -19,8 +19,8 @@ using namespace idni;
 
 namespace {
 
-// fixtures/use_file_gen with the text of lib/escapes.tgf at its directive,
-// in the profile tgf
+// the rules of start of fixtures/use_file_gen with the text of
+// lib/escapes.tgf at its directive, in the profile tgf
 const string joined =
 	"smile => \"\\U0001F600\".\n"
 	"digit => '0'..'9'.\n"
@@ -78,6 +78,16 @@ TEST_CASE("a generated parser of a used file gives the joined results") {
 	CHECK(parse_from(gen, "word", "_").found);
 	CHECK(parse_from(gen, "word", "ab").found);
 	CHECK_FALSE(parse_from(gen, "start", "\\x41").found);
+}
+
+TEST_CASE("a generated parser names a rule of a file used as x") {
+	auto& gen = use_file_gen_parser::instance();
+	CHECK(gen.get_grammar().nt("x::word").n()
+		== use_file_gen_parser_nonterminals::x__word);
+	CHECK(parse_from(gen, "x::word", "##").found);
+	CHECK(parse_from(gen, "tag", "!#").found);
+	CHECK_FALSE(parse_from(gen, "tag", "!").found);
+	CHECK_FALSE(parse_from(gen, "start", "#").found);
 }
 
 TEST_CASE("a generated parser of a used file holds no fixture path") {
