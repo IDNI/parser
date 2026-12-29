@@ -215,6 +215,7 @@ Click on a type name in this list to see the detailed documentation of its API:
 - [`forest::tree`](docs/forest_tree.md) - a tree extracted from a graph
 - [`syntax_highlighting`](docs/syntax_highlighting.md) - the highlight tokens of a text, with the token types of the `@highlight` directives of its grammar
 - [`treemr`](docs/treemr.md) - tree matcher: a pattern language to match, search and replace nodes of a parse tree
+- [`tree_builder`](docs/tree_builders.md) - builds an interned tree from the bottom up, with node values
 - [`tgf`](docs/tgf.md) - Tau Grammar Format parser - reads a grammar in TGF format from a string or a file. An alternative way to describe a grammar instead of creating it programmatically.
 - [`measure`](docs/measure.md) - simple struct for measuring time
 - [`idni::fs`](docs/filesystem.md) - portable file layer, with `temp_file` for an RAII temporary file and `memory_map` for a memory-mapped file

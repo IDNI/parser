@@ -110,6 +110,7 @@
 				"stop-at-dead",
 				"build-shaping",
 				"unproductive-error",
+				"describe-rules",
 				"auto-disambiguate",
 				"nodisambig-list",
 				"trim-terminals",
@@ -170,6 +171,7 @@
 				"stop-at-dead",
 				"build-shaping",
 				"unproductive-error",
+				"describe-rules",
 				"auto-disambiguate",
 				"trim-terminals",
 				"inline-char-classes",
@@ -251,6 +253,9 @@
 					"type": "boolean"
 				},
 				"unproductive-error": {
+					"type": "boolean"
+				},
+				"describe-rules": {
 					"type": "boolean"
 				},
 				"auto-disambiguate": {
@@ -406,6 +411,7 @@
 				"stop-at-dead",
 				"build-shaping",
 				"unproductive-error",
+				"describe-rules",
 				"auto-disambiguate",
 				"nodisambig-list",
 				"trim-terminals",

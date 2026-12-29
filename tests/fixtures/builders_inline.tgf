@@ -1,0 +1,8 @@
+@inline factor.
+@inline paren > expr.
+@use char classes digit.
+start  => expr.
+expr   => (expr '+' term):add | (expr '-' term):sub | term.
+term   => (term '*' factor):mul | factor.
+factor => ('(' expr ')'):paren | number.
+number => digit+.

@@ -293,6 +293,21 @@ private:
 			const source_unit* unit;
 		};
 		std::vector<negation_only_place> negation_only_places_{};
+		using element = rule_element<C, T>;
+		using form = typename element::form;
+		/// The rule descriptions, null unless describe-rules is true
+		std::shared_ptr<rule_descriptions<C, T>> descs_{};
+		/// An open list of alternatives. A muted frame takes no element,
+		/// so a later conjunct of a conjunction does not show.
+		struct rec_frame {
+			std::vector<rule_alternative<C, T>>* alts = nullptr;
+			std::string guard = {};
+			size_t cur = 0;
+			bool mute = false;
+		};
+		std::vector<rec_frame> frames_{};
+		/// The element of the last term or factor
+		std::optional<element> last_{};
 		/// The @escape profile of the terminals, by its name
 		std::string escape_name_ = "tgf";
 		idni::escapes::profile string_profile_ = idni::escapes::tgf_string;
@@ -326,6 +341,9 @@ private:
 				if (diag && diag->has_error()) return;
 			} else for (const auto& st : (t || tgf_parser::statement)())
 				pieces.push_back({ 0, st });
+			if (!descs_ && idni::options().find("describe-rules")
+				&& idni::options().get<bool>("describe-rules"))
+					descs_ = std::make_shared<rule_descriptions<C, T>>();
 			// each directive writes its option into own_ at once, and the
 			// bind in g() pushes the values into the grammar
 			keep(own_.declare(grammar_option_set()));
@@ -487,6 +505,7 @@ private:
 			grammar<C, T> gr(nts_handle, ps,
 				prods_t(nts(own_.get<std::string>("start"))), cc, {},
 				diag);
+			if (descs_) gr.set_descriptions(descs_);
 			// the bind pushes the directives through the codec, which
 			// reports a name the grammar does not have
 			{
@@ -1191,12 +1210,83 @@ private:
 				sym.back().guard = guard;
 				// DBG(std::cout << "sym: (" << sym << ") guard: " << guard << "\n";)
 			}
+			const bool rec = descs_ != nullptr;
+			if (rec) frames_.push_back({ .alts = &describe(sym).alts,
+				.guard = guard });
 			alternation(sym, t | tgf_parser::alternation);
+			if (rec) frames_.pop_back();
 		}
 		void alternation(const prods_t& sym, const trv& t) {
 			//print_node(std::cout << "alternation: ", t.value()) << "\n";
-			for (auto& c : (t || tgf_parser::conjunction)())
+			for (auto& c : (t || tgf_parser::conjunction)()) {
+				if (recording()) open_alternative();
 				ps(sym, conjunction(sym, c));
+			}
+		}
+		bool recording() const { return descs_ && !frames_.empty(); }
+		rule_description<C, T>& describe(const prods_t& head) {
+			const lit_t l = head.to_lit();
+			auto& d = (*descs_)[l.n()];
+			d.head = l;
+			return d;
+		}
+		void open_alternative() {
+			auto& f = frames_.back();
+			f.alts->push_back({ .guard = f.guard });
+			f.cur = f.alts->size() - 1;
+		}
+		void append_last() {
+			if (!recording() || !last_) return;
+			auto& f = frames_.back();
+			if (!f.mute)
+				(*f.alts)[f.cur].elements.push_back(std::move(*last_));
+			last_.reset();
+		}
+		/// A group in an optional, a repeat, a lookahead or a negation gives
+		/// its alternatives directly.
+		void wrap_last(form k, uint8_t min = 0) {
+			if (!recording() || !last_) return;
+			element e{ .f = k, .min = min };
+			if (last_->f == form::group) e.alts = std::move(last_->alts);
+			else e.alts.push_back({ .elements = { std::move(*last_) } });
+			last_ = std::move(e);
+		}
+		template <typename F>
+		prods_t record_group(form k, uint8_t min, F lower) {
+			if (!recording()) return lower();
+			element e{ .f = k, .min = min };
+			frames_.push_back({ .alts = &e.alts });
+			prods_t r = lower();
+			frames_.pop_back();
+			last_ = std::move(e);
+			return r;
+		}
+		prods_t record_symbol(prods_t p) {
+			if (recording()) last_ = element{ .sym = p.to_lit() };
+			return p;
+		}
+		/// A range gives the nonterminal of its class.
+		prods_t record_terminal(prods_t p) {
+			if (!recording()) return p;
+			element e{ .f = form::terminal };
+			// the empty string "" gives no production
+			const auto* d = p.empty() ? nullptr : &top<C, T>(p);
+			if (d && d->size() == 1 && d->begin()->size() == 1) {
+				const auto& ls = *d->begin()->begin();
+				if (ls.size() == 1 && ls[0].nt())
+					e = element{ .sym = ls[0] };
+				else for (const auto& l : ls) e.text.push_back(l);
+			}
+			last_ = std::move(e);
+			return p;
+		}
+		/// A label is a rule of its own. A group gives its alternatives.
+		void describe_label(const prods_t& nt) {
+			auto& d = describe(nt);
+			if (last_->f == form::group)
+				for (auto& a : last_->alts) d.alts.push_back(std::move(a));
+			else d.alts.push_back({ .elements = { std::move(*last_) } });
+			last_ = element{ .label = true, .sym = nt.to_lit() };
 		}
 		prods_t optional(const prods_t& sym, const prods_t& t)
 		{
@@ -1476,11 +1566,11 @@ private:
 			auto c = t | trv::first;
 			auto nt = c | trv::nonterminal;
 			if (nt == tgf_parser::terminal_hex)
-				return terminal_hex(c);
+				return record_terminal(terminal_hex(c));
 			if (nt == tgf_parser::terminal_range)
-				return terminal_range(c);
-			prods_t r = nt == tgf_parser::terminal_char
-				? terminal_char(c) : terminal_string(c);
+				return record_terminal(terminal_range(c));
+			prods_t r = record_terminal(nt == tgf_parser::terminal_char
+				? terminal_char(c) : terminal_string(c));
 			return (t | tgf_parser::icase).has_value() ? icase(r) : r;
 		}
 		prods_t term(const prods_t& sym, const trv& t) {
@@ -1490,13 +1580,19 @@ private:
 			switch (x | trv::nonterminal) {
 			case tgf_parser::sym: {
 				auto s = dir_arg_text(x);
-				if (s == "null") return nul;
-				return prods_t(nts(s));
+				if (s == "null") return record_symbol(nul);
+				return record_symbol(prods_t(nts(s)));
 			}
-			case tgf_parser::terminal:       return terminal(x);
-			case tgf_parser::group:          return group(sym, x);
-			case tgf_parser::optional_group: return optional_group(sym, x);
-			case tgf_parser::repeat_group:   return repeat_group(sym, x);
+			case tgf_parser::terminal: return terminal(x);
+			case tgf_parser::group:
+				return record_group(form::group, 0,
+					[&] { return group(sym, x); });
+			case tgf_parser::optional_group:
+				return record_group(form::optional, 0,
+					[&] { return optional_group(sym, x); });
+			case tgf_parser::repeat_group:
+				return record_group(form::repeat, 1,
+					[&] { return repeat_group(sym, x); });
 			default: assert(false);
 			}
 			return {};
@@ -1506,7 +1602,9 @@ private:
 			auto f = t | tgf_parser::factor;
 			auto s = dir_arg_text(t | tgf_parser::sym);
 			auto nt = nts(s);
+			last_.reset();
 			ps(nt, factor(sym, f));
+			if (recording() && last_) describe_label(prods_t(nt));
 			return nt;
 		}
 		prods_t factor(const prods_t& sym, const trv& t,
@@ -1544,6 +1642,17 @@ private:
 				&& nt != tgf_parser::not_behind
 				&& nt != tgf_parser::behind)
 					warn_lookahead_only(sym);
+			switch (nt) {
+			case tgf_parser::optional:       wrap_last(form::optional); break;
+			case tgf_parser::repeat:         wrap_last(form::repeat, 1); break;
+			case tgf_parser::none_or_repeat: wrap_last(form::repeat); break;
+			case tgf_parser::neg:            wrap_last(form::negation); break;
+			case tgf_parser::not_ahead:
+			case tgf_parser::ahead:
+			case tgf_parser::not_behind:
+			case tgf_parser::behind:         wrap_last(form::lookahead); break;
+			default: break;
+			}
 			switch (nt) {
 			case tgf_parser::optional:       return optional(sym, trm);
 			case tgf_parser::repeat:         return repeat(sym, trm);
@@ -1620,7 +1729,11 @@ private:
 			//print_node(std::cout << "concatenation: ", t.value()) << "\n";
 			auto fs = (t || tgf_parser::factor)();
 			prods_t r{};
-			for (auto& f : fs) r = r + factor(sym, f, fs.size() > 1);
+			for (auto& f : fs) {
+				last_.reset();
+				r = r + factor(sym, f, fs.size() > 1);
+				append_last();
+			}
 			return r;
 		}
 		/// True when @p t, a concatenation, is one negation of a term
@@ -1637,9 +1750,22 @@ private:
 			//print_node(std::cout << "conjunction: ", t.value()) << "\n";
 			prods_t r{};
 			bool negations_only = true;
-			for (auto& c : (t || tgf_parser::concatenation)()) {
-				negations_only = negations_only && lone_negation(c);
-				r &= concatenation(sym, c);
+			auto cs = (t || tgf_parser::concatenation)();
+			// the description keeps the first positive conjunct, which
+			// gives the children of the node
+			size_t kept = 0;
+			while (kept < cs.size() && lone_negation(cs[kept])) ++kept;
+			if (kept == cs.size()) kept = 0;
+			const bool rec = recording();
+			if (rec && cs.size() > 1)
+				(*frames_.back().alts)[frames_.back().cur]
+					.conjunction = true;
+			for (size_t i = 0; i != cs.size(); ++i) {
+				negations_only = negations_only && lone_negation(cs[i]);
+				const bool mute = rec ? frames_.back().mute : false;
+				if (rec && i != kept) frames_.back().mute = true;
+				r &= concatenation(sym, cs[i]);
+				if (rec) frames_.back().mute = mute;
 			}
 			// the positive conjunct gives the span the negations check, and
 			// the start is known only at the end of the load

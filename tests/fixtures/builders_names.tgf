@@ -1,0 +1,11 @@
+# Rule names that clash with the names of the generated builders, and
+# the two forms of the parameter table with terminals only.
+start  => clash | triple | class | flag | count.
+clash  => ch_ 'x'.
+ch_    => 'a'.
+triple => a a a_0.
+a      => 'a'.
+a_0    => 'b'.
+class  => 'c' a.
+flag   => 'f' '!'?.
+count  => 'n' '-'*.

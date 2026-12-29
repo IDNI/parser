@@ -44,6 +44,7 @@
 
 #include "parser_strings.h"
 #include "grammar_options.h"
+#include "grammar_description.h"
 
 #define DEFAULT_BINARIZE false
 #define DEFAULT_INCR_GEN_FOREST false
@@ -1015,6 +1016,14 @@ public:
 	/// The table's handle. It owns the table only when the grammar created
 	/// it. A caller-provided table gives a handle that owns nothing.
 	std::shared_ptr<nonterminals<C, T>> nts_ptr() const { return nts_handle_; }
+	/// The rule descriptions of a TGF load with describe-rules, or null.
+	const std::shared_ptr<const rule_descriptions<C, T>>& descriptions()
+		const { return descriptions_; }
+	void set_descriptions(
+		std::shared_ptr<const rule_descriptions<C, T>> d)
+	{
+		descriptions_ = std::move(d);
+	}
 	// Bottom-up derivation fixpoint.
 	// seeds: (nonterminal_literal, position) pairs representing known memberships.
 	// Returns: set of all derivable (literal, span) pairs via unit-rule closure.
@@ -1145,6 +1154,7 @@ private:
 	/// Owns the table when the grammar was built without a caller-provided
 	/// one. Aliases the caller's table otherwise.
 	std::shared_ptr<nonterminals<C, T>> nts_handle_;
+	std::shared_ptr<const rule_descriptions<C, T>> descriptions_ = {};
 	nonterminals<C, T>& nts;
 	lit<C, T> start;
 	char_class_fns<T> cc_fns = {};
@@ -2084,6 +2094,11 @@ public:
 	};
 
 	/// Result of the parse call.
+	/// The shape steps of a parse result, for a tree with no result, as a
+	/// built tree. A non null @p rep gets one measure scope for each step.
+	static tref shape(tref t, const shaping_options& opts,
+		const symbol_type& amb = {},
+		idni::diagnostics::report* rep = nullptr);
 	struct result {
 		using label = idni::parser_strings::label;
 		/// True if the parse was successful
@@ -2183,16 +2198,20 @@ public:
 		/// derive a bintree from the forest when the result was produced in
 		/// forest mode.
 		tref get_trimmed_bintree(tref ref) const;
-		tref get_trimmed_bintree(tref ref, const shaping_options& opts) const;
+		static tref get_trimmed_bintree(tref ref,
+			const shaping_options& opts);
 		tref inline_bintree_nodes(tref t) const;
 		tref inline_bintree_nodes(tref t, const shaping_options& opts) const;
+		static tref inline_bintree_nodes(tref t,
+			const shaping_options& opts, const lit<C, T>& amb);
 		tref inline_bintree_paths(tref t) const;
-		tref inline_bintree_paths(tref t, const shaping_options& opts) const;
+		static tref inline_bintree_paths(tref t,
+			const shaping_options& opts);
 		tref inline_bintree(tref t) const;
 		tref inline_bintree(tref t, const shaping_options& opts) const;
 		tref trim_bintree_child_terminals(tref ref) const;
-		tref trim_bintree_child_terminals(tref ref,
-			const shaping_options& opts) const;
+		static tref trim_bintree_child_terminals(tref ref,
+			const shaping_options& opts);
 		tref get_shaped_bintree();
 		tref get_shaped_bintree(const shaping_options& opts);
 		tref get_shaped_bintree(tref t);
