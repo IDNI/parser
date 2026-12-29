@@ -589,7 +589,14 @@ TEST_CASE("connect -c false prints a server error without colors") {
 TEST_CASE("connect: prints the answers buffered before an attach") {
 	std::string dir = tgf_serve_test::make_temp_dir(
 		"tgf_connect_buffered_");
+#ifdef TAU_TEST_HAS_TEST_CHILD
+	// The child holds the answer until the server detaches the client.
+	serve_fixture f(16, 100000, dir, false, "", {},
+		tgf_serve_test::test_child_binary_path());
+	tgf_serve_test::child_hold hold;
+#else
 	serve_fixture f(16, 100000, dir, false);
+#endif
 	std::string id;
 	{
 		// A raw client starts a session, asks for a parse of a few
@@ -619,6 +626,9 @@ TEST_CASE("connect: prints the answers buffered before an attach") {
 		auto sid = member(h, "session");
 		REQUIRE(sid != nullptr);
 		id = sid->get_string();
+#ifdef TAU_TEST_HAS_TEST_CHILD
+		send(hold.request(0));
+#endif
 		std::string digits(200, '1');
 		send("{\"id\":1,\"cmd\":\"parse\",\"input\":\""
 			+ digits + "\"}");
@@ -627,7 +637,7 @@ TEST_CASE("connect: prints the answers buffered before an attach") {
 	// Poll the session log until the parse answer is logged as an `out`
 	// line after the `detach` event. The session detaches first, so that
 	// order means the answer is held for the next attach.
-	bool buffered = false;
+	bool detached = false, released = false, buffered = false;
 	auto deadline = std::chrono::steady_clock::now()
 		+ std::chrono::seconds(10);
 	while (!buffered && std::chrono::steady_clock::now() < deadline) {
@@ -651,12 +661,21 @@ TEST_CASE("connect: prints the answers buffered before an attach") {
 					answer_at = line_no;
 				++line_no;
 			}
+			if (detach_at >= 0) detached = true;
 			if (detach_at >= 0 && answer_at > detach_at)
 				buffered = true;
 			if (buffered) break;
 		}
-		if (!buffered) std::this_thread::yield();
+		if (detached && !released) {
+			released = true;
+#ifdef TAU_TEST_HAS_TEST_CHILD
+			hold.release();
+#endif
+		}
+		if (!buffered)
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
 	}
+	CHECK(detached);
 	CHECK(buffered);
 
 	std::ostringstream sink;

@@ -9,11 +9,9 @@
 
 namespace idni {
 
-/// Split @p data into lines. A line over @p limit is reported once through
-/// @p on_too_long, then its tail is dropped up to the next newline, so the
-/// kept bytes stay bounded by the limit. After each call of @p on_line or
-/// @p on_too_long, a true @p stop ends the split. The result is the count
-/// of the used bytes, and the caller keeps the rest for a later call.
+/// Split @p data into lines. A line over @p limit goes once to @p on_too_long
+/// with its first @p limit bytes, and its tail is dropped. A true @p stop ends
+/// the split. It gives the count of used bytes. The caller keeps the rest.
 template <typename String, typename OnLine, typename OnTooLong, typename Stop>
 inline size_t feed_lines(String& line, bool& dropping, size_t limit,
 	const char* data, size_t n, OnLine on_line, OnTooLong on_too_long,
@@ -32,9 +30,9 @@ inline size_t feed_lines(String& line, bool& dropping, size_t limit,
 			continue;
 		}
 		if (limit != 0 && line.size() >= limit) {
-			line.clear();
 			dropping = true;
-			on_too_long();
+			on_too_long(line);
+			line.clear();
 			if (stop()) return i + 1;
 			continue;
 		}
