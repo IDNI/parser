@@ -14,7 +14,19 @@ With `line_server_options::raw_lines`, the server gives each line to `session_ha
 - Raw lines have no login line. So a tcp or websocket host other than the loopback makes a server open to the network. The caller chooses this.
 - `authenticate`, the login limits and `first_line_timeout_seconds` do not apply, and `on_open` does not run.
 - An empty line also reaches the handler.
-- The start refuses `raw_lines` with `authenticate`.
+- The start refuses `raw_lines` with `authenticate` or with `authenticate_challenge`.
+
+## Challenge
+
+With `line_server_options::authenticate_challenge`, the server sends the line `{"challenge":"<64 hex digits>"}` first. The client answers with its first line. `authenticate_challenge` gets that line, the peer and the nonce. The nonce is the text of the 64 hex characters of the challenge line, not the 32 bytes. So a proof covers that text.
+
+- The nonce is 32 random bytes from `session_random`, or from `os_random_bytes` when it is empty. A failed fill refuses the connection with one error line that holds the report of the source.
+- On a secure address, the challenge comes after the TLS handshake. On a WebSocket address, it is the first message after the upgrade.
+- Each connection has its own nonce. The nonce is valid for one try on its connection. A refused proof closes the connection.
+- A connection with no accepted proof counts in `max_pending` and has the first line timeout. It makes no handler.
+- A refused proof counts in the login limits, as a refusal of `authenticate` does. In a login wait, a new connection gets no challenge.
+- The start refuses `authenticate_challenge` with `authenticate` or with `raw_lines`.
+- The program compares a proof in constant time, for example with `CRYPTO_memcmp`, so the time of a refusal tells nothing about the right proof.
 
 ## Refusals
 
@@ -46,7 +58,7 @@ With `raw_line_ends` on a `local_socket` or `tcp` address, `on_text` gets each l
 
 ## Session ids
 
-- Each session id is 128 random bits from `session_random`, or from `os_random_bytes` when it is empty.
+- Each session id is 128 random bits from `session_random`, or from `os_random_bytes` when it is empty. The nonce of a challenge comes from the same source.
 - A failed fill refuses the connection with one error line that holds the report of the source. With `os_random_bytes`, the code is `entropy_unavailable`.
 
 ## Replies of a worker

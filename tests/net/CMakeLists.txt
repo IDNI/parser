@@ -46,6 +46,7 @@ set(NET_DOCTESTS
 	line_transport
 	line_tls
 	line_server
+	line_server_limits
 	line_client
 	line_support
 	tls_trust
@@ -90,6 +91,8 @@ target_compile_definitions(doctest_tls_trust PRIVATE
 tau_parser_use_boringssl(doctest_tls_trust PRIVATE)
 
 tau_parser_use_boringssl(doctest_line_tls PRIVATE)
+# The challenge tests compute an HMAC proof.
+tau_parser_use_boringssl(doctest_line_server_limits PRIVATE)
 tau_parser_use_boringssl(doctest_line_transport PRIVATE)
 target_compile_definitions(doctest_line_transport PRIVATE
 	LINE_TLS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tls")
@@ -101,7 +104,8 @@ target_compile_definitions(doctest_line_tls PRIVATE
 set_tests_properties(doctest_line_tls PROPERTIES TIMEOUT 120)
 # COST: the seconds on the slowest CI runner, as in tests/CMakeLists.txt.
 set_tests_properties(doctest_line_tls PROPERTIES COST 51)
-set_tests_properties(doctest_line_server PROPERTIES COST 56)
+set_tests_properties(doctest_line_server PROPERTIES COST 32)
+set_tests_properties(doctest_line_server_limits PROPERTIES COST 27)
 set_tests_properties(doctest_line_transport PROPERTIES COST 24)
 
 add_executable(line_tls_peer line_tls_peer.cpp)

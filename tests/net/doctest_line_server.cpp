@@ -9,9 +9,11 @@
 #include "net/line_transport.h"
 #include "net/line_client_test.h"
 #include "net/line_test_peer.h"
+#include "net/line_server_test.h"
 #include "parser_strings.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <csignal>
 #include <cstring>
@@ -45,43 +47,10 @@ using jt = format::json::tree;
 using line_client_test::tcp_client;
 namespace ba = boost::asio;
 using ba::ip::tcp;
+using namespace line_server_test;
 
 // The server runs on a second thread, and both threads make trees.
 [[maybe_unused]] static const bool tree_lock_on = (tree_store_lock = true);
-
-// A stream buffer that the server thread writes and the test reads.
-// xsputn of stringbuf calls overflow, so the mutex is recursive.
-struct locked_buf : std::stringbuf {
-	std::recursive_mutex m;
-	std::string text() {
-		std::lock_guard lock(m);
-		return str();
-	}
-protected:
-	int_type overflow(int_type c) override {
-		std::lock_guard lock(m);
-		return std::stringbuf::overflow(c);
-	}
-	std::streamsize xsputn(const char* s, std::streamsize n) override {
-		std::lock_guard lock(m);
-		return std::stringbuf::xsputn(s, n);
-	}
-};
-
-// Answers each line with the request plus "status":"ok".
-struct echo_handler : session_handler {
-	explicit echo_handler(std::atomic<int>& c) : closes(c) {}
-	std::atomic<int>& closes;
-	void on_open(tref first_line, reply_sink& out) override {
-		out.write(jt::set_member(first_line, "status",
-			jt::build_string("ok")));
-	}
-	void on_line(tref request, reply_sink& out) override {
-		out.write(jt::set_member(request, "status",
-			jt::build_string("ok")));
-	}
-	void on_close() override { ++closes; }
-};
 
 // Keeps the sink of on_open and answers each line 50 ms later, from a
 // timer on the io loop of the server.
@@ -110,104 +79,8 @@ struct deferred_handler : session_handler {
 	}
 };
 
-// A server on a thread of the test, with its output lines captured.
-struct server_thread {
-	locked_buf out;
-	std::thread thread;
-	std::atomic<bool> done{ false };
-	std::optional<int> value;
-	std::string report_text;
-	std::atomic<int> closes{ 0 };
 
-	explicit server_thread(line_server_options o) {
-		if (!o.make_handler)
-			o.make_handler = [this](const line_session&) {
-				return std::make_unique<echo_handler>(closes);
-			};
-		o.on_output = [this, output = std::move(o.on_output)](
-			std::string_view line) {
-			std::lock_guard lock(out.m);
-			out.sputn(line.data(), static_cast<std::streamsize>(
-				line.size()));
-			out.sputc('\n');
-			if (output) output(line);
-		};
-		thread = std::thread([this, o] {
-			auto r = line_server_run(o);
-			if (r.has_value()) value = r.value();
-			std::ostringstream os;
-			r.report().print(os, term::colors(false));
-			report_text = os.str();
-			done = true;
-		});
-	}
-	~server_thread() { stop(); }
 
-	// The output lines once @p n "listening" lines are there.
-	std::vector<std::string> wait_listening(size_t n,
-			std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
-		auto deadline = std::chrono::steady_clock::now() + timeout;
-		for (;;) {
-			std::vector<std::string> lines, hits;
-			std::istringstream is(out.text());
-			for (std::string l; std::getline(is, l); ) {
-				lines.push_back(l);
-				if (l.find("listening") != std::string::npos)
-					hits.push_back(l);
-			}
-			if (hits.size() >= n || done
-					|| std::chrono::steady_clock::now() > deadline)
-				return lines;
-			std::this_thread::sleep_for(std::chrono::milliseconds(5));
-		}
-	}
-
-	// The port of the first tcp address, from the json listening line.
-	uint16_t tcp_port() {
-		for (const auto& l : wait_listening(1)) {
-			auto v = jt::get(std::string_view(l));
-			if (!v.has_value()) continue;
-			tref li = jt::get(v.value()).find("listening");
-			if (!li) continue;
-			tref p = jt::get(li).find("port");
-			if (p) return static_cast<uint16_t>(jt::get(p).get_number());
-		}
-		FAIL("no listening port");
-		return 0;
-	}
-
-	// A stop before the run starts would be lost, so it repeats.
-	void stop() { line_test::join_within(thread, done, line_server_stop); }
-};
-
-static line_server_options tcp_options() {
-	line_server_options o;
-	o.listen = { { line_transport_kind::tcp, "", 0 } };
-	o.json = true;
-	return o;
-}
-
-// The port of the listener of the kind @p kind, among @p listeners.
-static uint16_t listening_port(server_thread& s, std::string_view kind,
-	size_t listeners = 2)
-{
-	for (const auto& l : s.wait_listening(listeners)) {
-		auto v = jt::get(std::string_view(l));
-		if (!v.has_value()) continue;
-		tref li = jt::get(v.value()).find("listening");
-		const std::string* k = li ? format::json::string_member(li, "kind")
-			: nullptr;
-		if (!k || *k != kind) continue;
-		if (tref p = jt::get(li).find("port"))
-			return static_cast<uint16_t>(jt::get(p).get_number());
-	}
-	FAIL("no listening port of the kind " << kind);
-	return 0;
-}
-
-static tcp::endpoint loopback(uint16_t port) {
-	return { ba::ip::make_address("127.0.0.1"), port };
-}
 
 // Answers each raw line with its bytes, with "\r" and "\n" as text.
 struct line_end_handler : session_handler {
@@ -245,19 +118,7 @@ static std::string answer_with(const connect_target& target, line_end end) {
 	return l;
 }
 
-static bool wait_for(const std::atomic<int>& v, int want) {
-	auto deadline = std::chrono::steady_clock::now()
-		+ std::chrono::seconds(10);
-	while (v.load() != want) {
-		if (std::chrono::steady_clock::now() > deadline) return false;
-		std::this_thread::sleep_for(std::chrono::milliseconds(5));
-	}
-	return true;
-}
 
-static bool has(const std::string& line, std::string_view part) {
-	return line.find(part) != std::string::npos;
-}
 
 // A fresh folder name under the temp folder. The folder does not exist.
 static std::filesystem::path unique_temp_dir(const std::string& prefix) {
@@ -701,46 +562,7 @@ TEST_SUITE("line server: tcp") {
 #endif
 }
 
-static line_server_options ws_options(std::string ws_path = "/ws") {
-	line_server_options o;
-	o.listen = { { .kind = line_transport_kind::websocket, .port = 0,
-		.ws_path = std::move(ws_path) } };
-	o.json = true;
-	return o;
-}
 
-static std::unique_ptr<line_transport> ws_connect(uint16_t port,
-	size_t max_line = 0)
-{
-	auto t = line_connect({ .kind = line_transport_kind::websocket,
-		.host = "127.0.0.1", .port = port, .ws_path = "/ws" },
-		{ .max_line = max_line, .timeout_seconds = 10 });
-	REQUIRE(t.has_value());
-	return std::move(t.value());
-}
-
-// A raw upgrade request, so the test sees the HTTP answer of a refusal.
-static std::string upgrade_request(std::string_view target,
-	std::string_view origin)
-{
-	std::string r = "GET " + std::string(target) + " HTTP/1.1\r\n"
-		"Host: 127.0.0.1\r\n"
-		"Upgrade: websocket\r\n"
-		"Connection: Upgrade\r\n"
-		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-		"Sec-WebSocket-Version: 13\r\n";
-	if (!origin.empty()) r += "Origin: " + std::string(origin) + "\r\n";
-	return r + "\r\n";
-}
-
-// The rest of an HTTP answer, up to the close of the server.
-// One masked text frame of up to 125 bytes. The mask key 0 leaves the
-// payload as it is.
-static std::string text_frame(const std::string& payload) {
-	REQUIRE(payload.size() <= 125);
-	return std::string{ '\x81', char(0x80 | payload.size()),
-		0, 0, 0, 0 } + payload;
-}
 
 // Answers each line with the request and a large "pad" member.
 struct large_reply_handler : session_handler {
@@ -753,12 +575,6 @@ struct large_reply_handler : session_handler {
 	void on_close() override { ++closes; }
 };
 
-static std::string read_to_close(tcp_client& c) {
-	const auto deadline = std::chrono::steady_clock::now()
-		+ std::chrono::seconds(10);
-	while (c.read_until(deadline)) {}
-	return c.in_buf;
-}
 
 static std::atomic<int> program_sigterms{ 0 };
 static void count_sigterm(int) { ++program_sigterms; }
@@ -1586,305 +1402,6 @@ TEST_SUITE("line server: login limits") {
 #endif
 }
 
-// Answers each line with a JSON string of @p size bytes and counts the lines.
-struct big_reply_handler : session_handler {
-	big_reply_handler(std::atomic<int>& l, size_t size)
-		: lines(l), reply("\"" + std::string(size, 'x') + "\"") {}
-	std::atomic<int>& lines;
-	std::string reply;
-	void on_line(tref, reply_sink& out) override {
-		++lines;
-		out.write(reply);
-	}
-};
-
-// Asks for the close in on_line and records whether on_close ran inside.
-struct closing_handler : session_handler {
-	explicit closing_handler(std::atomic<int>& r) : result(r) {}
-	std::atomic<int>& result;
-	bool inside = false;
-	void on_line(tref, reply_sink& out) override {
-		inside = true;
-		out.close();
-		inside = false;
-	}
-	void on_close() override { result = inside ? 1 : 2; }
-};
-
-// Answers each line from a thread of its own through line_server_post.
-struct posting_handler : session_handler {
-	std::shared_ptr<std::atomic<reply_sink*>> sink
-		= std::make_shared<std::atomic<reply_sink*>>(nullptr);
-	std::vector<std::thread> workers;
-	void on_open(tref, reply_sink& out) override {
-		*sink = &out;
-	}
-	void on_line(tref, reply_sink&) override {
-		workers.emplace_back([s = sink] {
-			std::this_thread::sleep_for(std::chrono::milliseconds(20));
-			line_server_post([s] {
-				if (reply_sink* o = s->load()) o->write(
-					jt::build_object({ jt::build_pair("posted",
-						jt::build_string("yes")) }));
-			});
-		});
-	}
-	void on_close() override { *sink = nullptr; }
-	~posting_handler() override {
-		for (auto& w : workers) w.join();
-	}
-};
-
-// The worker reads its reply as JSON inside a gc pause, keeps it with an
-// htref, runs a gc and posts the handle. The request goes to it as text.
-struct reading_worker_handler : session_handler {
-	std::shared_ptr<std::atomic<reply_sink*>> sink
-		= std::make_shared<std::atomic<reply_sink*>>(nullptr);
-	std::vector<std::thread> workers;
-	void on_open(tref, reply_sink& out) override {
-		*sink = &out;
-	}
-	void on_line(tref request, reply_sink&) override {
-		const std::string* cmd = format::json::string_member(request, "cmd");
-		const std::string text = "{\"done\":\"" + (cmd ? *cmd : std::string())
-			+ "\",\"list\":[1,2,{\"x\":\"y\"}]}";
-		workers.emplace_back([s = sink, text] {
-			htref reply;
-			{
-				bintree<format::json::node>::gc_pause pause;
-				auto r = jt::get(std::string_view(text));
-				if (r.has_value()) reply = jt::geth(r.value());
-			}
-			jt::gc();
-			line_server_post([s, reply] {
-				reply_sink* o = s->load();
-				if (!o) return;
-				if (reply) o->write(reply->get());
-				else o->write(std::string("{\"read\":\"failed\"}"));
-			});
-		});
-	}
-	void on_close() override { *sink = nullptr; }
-	~reading_worker_handler() override {
-		for (auto& w : workers) w.join();
-	}
-};
-
-// Records the events that the server gives with handler_logs.
-struct event_handler : session_handler {
-	explicit event_handler(std::atomic<int>& e) : events(e) {}
-	std::atomic<int>& events;
-	void on_server_event(tref ev) override {
-		const std::string* name = format::json::string_member(ev, "event");
-		if (name && *name == "line-too-long") ++events;
-	}
-};
-
-static std::string binary_frame(const std::string& payload) {
-	REQUIRE(payload.size() <= 125);
-	return std::string{ '\x82', char(0x80 | payload.size()),
-		0, 0, 0, 0 } + payload;
-}
-
-TEST_SUITE("line server: limits") {
-	TEST_CASE("a connection with no first line is closed after the timeout") {
-		auto o = tcp_options();
-		o.first_line_timeout_seconds = 1;
-		server_thread s(o);
-		tcp_client c(loopback(s.tcp_port()));
-		CHECK(c.at_eof(5000));
-		CHECK(has(s.out.text(), "\"event\":\"first-line-timeout\""));
-	}
-	TEST_CASE("max_pending: a silent connection takes the place") {
-		auto o = tcp_options();
-		o.max_pending = 1;
-		server_thread s(o);
-		const uint16_t port = s.tcp_port();
-		tcp_client first(loopback(port));
-		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		tcp_client second(loopback(port));
-		CHECK(has(second.read_line(), "the server takes no more sessions"));
-		CHECK(second.at_eof(5000));
-		first.send("{\"cmd\":\"open\"}");
-		CHECK(has(first.read_line(), "\"status\":\"ok\""));
-		tcp_client third(loopback(port));
-		third.send("{\"cmd\":\"open\"}");
-		CHECK(has(third.read_line(), "\"status\":\"ok\""));
-	}
-	TEST_CASE("max_pending counts a websocket upgrade in flight") {
-		auto o = ws_options();
-		o.max_pending = 1;
-		server_thread s(o);
-		const uint16_t port = s.tcp_port();
-		tcp_client first(loopback(port));
-		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		tcp_client second(loopback(port));
-		second.send_raw(upgrade_request("/ws", ""));
-		CHECK(second.read_line() == "HTTP/1.1 503 Service Unavailable");
-	}
-	TEST_CASE("idle_timeout_seconds ends a quiet session") {
-		auto o = tcp_options();
-		o.idle_timeout_seconds = 1;
-		server_thread s(o);
-		tcp_client c(loopback(s.tcp_port()));
-		c.send("{\"cmd\":\"open\"}");
-		CHECK(has(c.read_line(), "\"status\":\"ok\""));
-		CHECK(c.at_eof(5000));
-		CHECK(has(s.out.text(), "\"event\":\"idle-timeout\""));
-	}
-	TEST_CASE("idle_timeout_by_kind: a quiet websocket ends, tcp has none") {
-		auto o = tcp_options();
-		o.listen.push_back({ .kind = line_transport_kind::websocket,
-			.port = 0, .ws_path = "/ws" });
-		o.idle_timeout_seconds = 1;
-		o.idle_timeout_by_kind.tcp = 0;
-		o.idle_timeout_by_kind.websocket = 2;
-		server_thread s(o);
-		tcp_client c(loopback(listening_port(s, "tcp")));
-		c.send("{\"cmd\":\"open\"}");
-		CHECK(has(c.read_line(), "\"status\":\"ok\""));
-		auto w = ws_connect(listening_port(s, "websocket"));
-		std::string l;
-		CHECK(w->send_line("{\"cmd\":\"open\"}").has_value());
-		REQUIRE(w->read_line(l) == read_status::ok);
-		const auto start = std::chrono::steady_clock::now();
-		CHECK(w->read_line(l) == read_status::closed);
-		const auto quiet = std::chrono::steady_clock::now() - start;
-		CHECK(quiet >= std::chrono::milliseconds(1500));
-		CHECK(quiet < std::chrono::seconds(8));
-		// past the one second of idle_timeout_seconds, tcp stays open
-		c.send("{\"id\":2}");
-		CHECK(has(c.read_line(), "\"id\":2"));
-	}
-	TEST_CASE("close_timeout_seconds bounds the close handshake") {
-		for (const bool close_time : { true, false }) {
-			CAPTURE(close_time);
-			auto o = ws_options();
-			o.idle_timeout_seconds = 1;
-			o.upgrade_timeout_seconds = close_time ? 30 : 4;
-			if (close_time) o.close_timeout_seconds = 1;
-			server_thread s(o);
-			tcp_client c(loopback(s.tcp_port()));
-			c.send_raw(upgrade_request("/ws", ""));
-			CHECK(c.read_line() == "HTTP/1.1 101 Switching Protocols");
-			c.send_raw(text_frame("{\"cmd\":\"open\"}"));
-			// The client never answers the close frame of the idle end.
-			const auto start = std::chrono::steady_clock::now();
-			const std::string rest = read_to_close(c);
-			const auto took = std::chrono::steady_clock::now() - start;
-			CHECK(c.eof_seen);
-			CHECK(rest.find('\x88') != std::string::npos);
-			if (close_time) CHECK(took < std::chrono::seconds(4));
-			else CHECK(took >= std::chrono::seconds(4));
-		}
-	}
-	TEST_CASE("a client that does not read stops the read of its lines") {
-		std::atomic<int> lines{ 0 };
-		auto o = tcp_options();
-		o.max_output_bytes = 64 * 1024;
-		o.write_timeout_seconds = 0;
-		o.make_handler = [&lines](const line_session&) {
-			return std::make_unique<big_reply_handler>(lines,
-				256 * 1024);
-		};
-		server_thread s(o);
-		tcp_client c(loopback(s.tcp_port()));
-		c.send("{\"cmd\":\"open\"}");
-		// The lines span many reads, and the pause holds between two reads.
-		std::string many;
-		const std::string pad(1000, 'p');
-		for (int i = 0; i != 100; ++i)
-			many += "{\"cmd\":\"x\",\"pad\":\"" + pad + "\"}\n";
-		c.send_raw(many);
-		std::this_thread::sleep_for(std::chrono::milliseconds(500));
-		CHECK(lines.load() < 100);
-		auto deadline = std::chrono::steady_clock::now()
-			+ std::chrono::seconds(30);
-		size_t got = 0;
-		while (got != 100 && std::chrono::steady_clock::now() < deadline)
-			if (!c.read_line(1000).empty()) ++got;
-		CHECK(got == 100);
-		CHECK(lines.load() == 100);
-	}
-	TEST_CASE("a close asked in on_line runs on_close after on_line") {
-		std::atomic<int> result{ 0 };
-		auto o = tcp_options();
-		o.make_handler = [&result](const line_session&) {
-			return std::make_unique<closing_handler>(result);
-		};
-		server_thread s(o);
-		tcp_client c(loopback(s.tcp_port()));
-		c.send("{\"cmd\":\"open\"}");
-		c.send("{\"cmd\":\"bye\"}");
-		CHECK(c.at_eof(5000));
-		CHECK(wait_for(result, 2));
-	}
-	TEST_CASE("line_server_post answers from another thread") {
-		auto o = tcp_options();
-		o.make_handler = [](const line_session&) {
-			return std::make_unique<posting_handler>();
-		};
-		server_thread s(o);
-		tcp_client c(loopback(s.tcp_port()));
-		c.send("{\"cmd\":\"open\"}");
-		c.send("{\"cmd\":\"work\"}");
-		CHECK(c.read_line() == "{\"posted\":\"yes\"}");
-	}
-	TEST_CASE("a worker reads its reply in a pause and posts the htref") {
-		auto o = tcp_options();
-		o.make_handler = [](const line_session&) {
-			return std::make_unique<reading_worker_handler>();
-		};
-		server_thread s(o);
-		tcp_client c(loopback(s.tcp_port()));
-		c.send("{\"cmd\":\"open\"}");
-		c.send("{\"cmd\":\"work\"}");
-		CHECK(c.read_line()
-			== "{\"done\":\"work\",\"list\":[1,2,{\"x\":\"y\"}]}");
-	}
-	TEST_CASE("line_server_post with no running server is false") {
-		CHECK_FALSE(line_server_post([] {}));
-	}
-	TEST_CASE("handler_logs: a long line reaches the handler as an event") {
-		std::atomic<int> events{ 0 };
-		auto o = tcp_options();
-		o.handler_logs = true;
-		o.max_line = 16;
-		o.make_handler = [&events](const line_session&) {
-			return std::make_unique<event_handler>(events);
-		};
-		server_thread s(o);
-		tcp_client c(loopback(s.tcp_port()));
-		c.send("{\"cmd\":\"open\"}");
-		c.send(std::string(64, 'x'));
-		CHECK(has(c.read_line(), "\"status\":\"error\""));
-		CHECK(wait_for(events, 1));
-		CHECK(has(s.out.text(), "\"event\":\"line-too-long\""));
-	}
-	TEST_CASE("a binary websocket message gets the error and the close") {
-		server_thread s(ws_options());
-		tcp_client c(loopback(s.tcp_port()));
-		c.send_raw(upgrade_request("/ws", ""));
-		CHECK(c.read_line() == "HTTP/1.1 101 Switching Protocols");
-		c.send_raw(text_frame("{\"cmd\":\"open\"}"));
-		c.send_raw(binary_frame("{\"cmd\":\"x\"}"));
-		const std::string rest = read_to_close(c);
-		CHECK(has(rest, "\"status\":\"error\""));
-		// the close frame of the server
-		CHECK(rest.find('\x88') != std::string::npos);
-	}
-#ifndef _WIN32
-	TEST_CASE("the run gives the SIGPIPE handler of the program back") {
-		auto mine = +[](int) {};
-		auto before = std::signal(SIGPIPE, mine);
-		{
-			server_thread s(tcp_options());
-			s.tcp_port();
-		}
-		CHECK(std::signal(SIGPIPE, before) == mine);
-	}
-#endif
-}
 
 // Answers each raw line with "got:" and the line, and counts on_line.
 struct text_handler : session_handler {
