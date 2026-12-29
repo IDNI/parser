@@ -663,11 +663,16 @@ consumer.
   `genkat id 16` with `kats/argon2id` and `kats/argon2id_v16`. A failed
   `genkat` or a difference stops the producer. A cross target writes one
   note and runs no known answer test.
+- For cl and clang-cl, the producer defines `A2_VISCTL`, so a DLL that links
+  `argon2.lib` does not export the Argon2 API. `A2_VISCTL` needs
+  `__attribute__`, which cl does not have. So cl also gets `/FI` with a header
+  that defines it as empty. The producer stops when the library holds an
+  `/EXPORT` directive. The test `argon2_no_exports` checks this search.
 - The test `argon2_producer` runs the target scripts with a fake compiler. It
   checks that the producer stops with no `-DTAU_DEP_CC`, with a bad
   `-DTAU_DEP_MODE`, with a toolchain target that has no
-  `-DTAU_DEP_TOOLCHAIN` and with a `genkat` that fails. It builds and
-  downloads nothing.
+  `-DTAU_DEP_TOOLCHAIN`, with a `genkat` that fails and with an `/EXPORT`
+  directive in the library. It builds and downloads nothing.
 - The package holds `<prefix>/lib/libargon2.a`, or `argon2.lib` with MSVC,
   `<prefix>/include/argon2.h` and `<prefix>/share/licenses/argon2/LICENSE`.
 - The library holds no build path. GCC, Clang and emcc build with

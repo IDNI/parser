@@ -32,6 +32,18 @@ _dep_argon2_cmake_project() {
 	set(ARGON2_SOURCES "" CACHE STRING "The library sources in ARGON2_SOURCE")
 	option(ARGON2_GENKAT "Build genkat" OFF)
 	list(TRANSFORM ARGON2_SOURCES PREPEND "${ARGON2_SOURCE}/")
+	# With _MSC_VER, argon2.h exports its API from each DLL that links the
+	# library. Only A2_VISCTL turns this off.
+	if(MSVC)
+		add_compile_definitions(A2_VISCTL)
+	endif()
+	# A2_VISCTL needs __attribute__, which cl does not have. clang-cl has it,
+	# and its own headers use it.
+	if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+		file(WRITE "${CMAKE_BINARY_DIR}/no_attribute.h"
+			"#define __attribute__(x)\n")
+		add_compile_options("/FI${CMAKE_BINARY_DIR}/no_attribute.h")
+	endif()
 	add_library(argon2 STATIC ${ARGON2_SOURCES})
 	target_include_directories(argon2 PRIVATE
 		"${ARGON2_SOURCE}/include" "${ARGON2_SOURCE}/src")
@@ -98,6 +110,20 @@ _dep_argon2_check_kats() {
 	return 0
 }
 
+# An /EXPORT directive in the library exports the symbol from each DLL that
+# links it. The directives are plain text in the .drectve sections.
+_dep_argon2_check_no_exports() {
+	local lib="$1" rc=0
+	grep -a -i -q '[/-]export:' "$lib" || rc=$?
+	case "$rc" in
+		1) dep_note "dep-argon2: no /EXPORT directive in ${DEP_ARGON2_LIB}" ;;
+		0) echo "dep-argon2: ${DEP_ARGON2_LIB} holds an /EXPORT directive" >&2
+			return 1 ;;
+		*) echo "dep-argon2: cannot read ${lib}" >&2
+			return 1 ;;
+	esac
+}
+
 # Producer callback. $1 is the staging prefix. The source and build trees live
 # beside it, outside the package prefix, and are removed before success.
 _dep_argon2_producer() {
@@ -141,6 +167,10 @@ _dep_argon2_producer() {
 		_dep_argon2_check_kats "$src" "$build" || { rm -rf "$work"; return 1; }
 	else
 		dep_note "dep-argon2: ${DEP_ARGON2_TARGET} is a cross build: no known answer tests"
+	fi
+	if dep_compiler_takes_msvc_options "$DEP_ARGON2_CC"; then
+		_dep_argon2_check_no_exports "${build}/${DEP_ARGON2_LIB}" \
+			|| { rm -rf "$work"; return 1; }
 	fi
 	mkdir -p "$staging_prefix/lib" "$staging_prefix/include" \
 		"$staging_prefix/share/licenses/argon2"
