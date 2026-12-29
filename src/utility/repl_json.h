@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "utility/diagnostics.h"
+#include "utility/line_break.h"
 #include "utility/repl_result.h"
 #include "format/json/json.h"
 
@@ -79,7 +80,9 @@ std::vector<cmd_result> json_eval_results_of(tref response);
 
 /// Read one line of at most @p max_line bytes into @p line. The bytes
 /// past the limit are dropped up to the next newline and set
-/// @p too_long. A CR stays in the line. False only at the end of @p in
+/// @p too_long. One CR right before the newline does not count toward
+/// the limit and is not part of the line, but a lone CR is a byte of
+/// the line. The read returns false only at the end of @p in
 /// with no line.
 bool json_read_line(std::istream& in, std::string& line,
 	size_t max_line, bool& too_long);

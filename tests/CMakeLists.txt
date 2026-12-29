@@ -270,6 +270,10 @@ if(TARGET tgf_connect_core AND NOT EMSCRIPTEN)
 	list(APPEND DOCTESTS tgf_connect_core)
 endif()
 
+if(TARGET tauparser_net AND NOT EMSCRIPTEN)
+	list(APPEND DOCTESTS repl_client_evaluator_base)
+endif()
+
 # The JSON document tree on the tree library, and its reads on threads.
 list(APPEND DOCTESTS
 	json_tree THREADS
@@ -336,6 +340,9 @@ foreach(X IN LISTS DOCTESTS)
 		endif()
 	elseif(X STREQUAL "tgf_connect_core")
 		set(_test_core tgf_connect_core)
+		tauparser_setup(${N} PRIVATE ${_test_core})
+	elseif(X STREQUAL "repl_client_evaluator_base")
+		set(_test_core tauparser_net)
 		tauparser_setup(${N} PRIVATE ${_test_core})
 	elseif(X STREQUAL "tgf_json_api" OR X STREQUAL "tgf_serve"
 			OR X STREQUAL "tgf_connect")
@@ -453,7 +460,8 @@ foreach(X IN LISTS DOCTESTS)
 			OR ${N} STREQUAL "doctest_treemr"
 			OR ${N} STREQUAL "doctest_first_sets"
 			OR ${N} STREQUAL "doctest_error_replay"
-			OR ${N} STREQUAL "doctest_repl_evaluator_base")
+			OR ${N} STREQUAL "doctest_repl_evaluator_base"
+			OR ${N} STREQUAL "doctest_repl_client_evaluator_base")
 			AND NOT EMSCRIPTEN AND NOT TAU_PARSER_BUILD_HEADER_ONLY)
 		target_link_libraries(${N} PRIVATE tgf_generated_parsers)
 	endif()

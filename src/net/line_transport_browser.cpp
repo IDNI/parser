@@ -243,6 +243,16 @@ EM_JS(void, browser_ws_release, (int handle), {
 	if (api) api.release(api.handles.get(handle));
 });
 
+EM_JS(int, browser_ws_peer_closed, (int handle), {
+	const api = Module['tau_line_websockets'];
+	const s = api.handles.get(handle);
+	if (!s || !s.active) return 1;
+	if (s.queue.length || s.current) return 0;
+	if (s.closed || s.terminal === 2) return 1;
+	if (s.socket && s.socket.readyState === 3) return 1;
+	return 0;
+});
+
 struct browser_websocket_transport final : line_transport {
 	browser_websocket_transport(int handle, const line_limits& limits)
 		: handle_(handle), limits_(limits) {}
@@ -251,6 +261,9 @@ struct browser_websocket_transport final : line_transport {
 	bool write_line(std::string_view line) override {
 		return browser_ws_send(handle_, line.data(), line.size(),
 			limits_.timeout_seconds) == 1;
+	}
+	bool peer_closed() override {
+		return browser_ws_peer_closed(handle_) == 1;
 	}
 	read_status read_line(std::string& line) override {
 		line.clear();
