@@ -23,7 +23,6 @@
 #include "tgf_cli.h"
 #include "format/json/json.h"
 #include "utility/diagnostics.h"
-#include "utility/escapes.h"
 
 namespace idni {
 
@@ -50,10 +49,6 @@ static bool is_symbol(std::string_view s) {
 		if (!(std::isalnum(c) || s[i] == '_')) return false;
 	}
 	return true;
-}
-
-static std::string quote(std::string_view s) {
-	return "\"" + escapes::encode(s, escapes::tgf_string) + "\"";
 }
 
 // An absent field gives an empty text, a field of another type an error.
@@ -95,14 +90,6 @@ static diagnostics::result<std::string> request_to_src(
 	};
 	const size_t nt = tgf_repl_evaluator_base::command_of(cmd);
 	if (!nt) return unknown();
-
-	if (nt == rp::parse_cmd || nt == rp::parse_file_cmd
-			|| nt == rp::load_cmd) {
-		const char* field = nt == rp::parse_cmd ? tp::input : tp::file;
-		auto s = required_string_field(q, field);
-		if (!s.has_value()) return s;
-		return ok_result(cmd + " " + quote(s.value()));
-	}
 
 	if (nt == rp::start_cmd || nt == rp::igrammar_cmd
 			|| nt == rp::unreachable_cmd) {
@@ -327,6 +314,19 @@ static std::pair<tref, cmd_status> handle_request(
 		return { json_result_response(st, cmd.value(), data,
 			state_value(re), rep, id), st };
 	}
+	// The input and the file go to the evaluator as they are: in REPL text
+	// a '#' starts a comment.
+	if (nt == rp::parse_cmd || nt == rp::parse_file_cmd
+			|| nt == rp::load_cmd) {
+		auto arg = required_string_field(q,
+			nt == rp::parse_cmd ? tp::input : tp::file);
+		if (!arg.has_value())
+			return { json_error_response(id, state_value(re),
+				arg.report()), cmd_status::error };
+		const cmd_result r = re.run(nt, arg.value());
+		return { json_result_response(r.status, r.cmd, r.data->get(),
+			state_value(re), r.report, id), cmd_status::ok };
+	}
 	if (nt == rp::set_cmd || nt == rp::add_cmd || nt == rp::del_cmd) {
 		auto [data, rep] = option_request(re, nt, q);
 		cmd_status st = tgf_repl_evaluator_base::report_status(rep);
@@ -387,6 +387,19 @@ static diagnostics::report apply_init(tgf_repl_evaluator& re,
 				parser_strings::messages::invalid_field_type);
 		else max_line = static_cast<size_t>(jt::get(m).get_number());
 	}
+	const tref o = init.find(tp::options);
+	const bool options_ok = o && jt::get(o).is_object();
+	auto apply_options = [&](bool load_rules) {
+		if (!options_ok) return;
+		for (const jt& kv : jt::get(o).children_trees()) {
+			auto spec = idni::options().find(kv.get_string());
+			if ((spec && spec->owner == "load") == load_rules)
+				apply_init_option(re, kv.get_string(),
+					kv.first(), r);
+		}
+	};
+	// the load rules act on the grammar load of the init line
+	apply_options(true);
 	// The grammar key is null with no grammar and absent for a built-in
 	// grammar, which the child already has and keeps.
 	if (tref g = init.find(tp::grammar); g && !jt::get(g).is_null()) {
@@ -416,16 +429,10 @@ static diagnostics::report apply_init(tgf_repl_evaluator& re,
 				parser_strings::messages::invalid_field_type);
 		} else apply_init_option(re, "start", s, r);
 	}
-	if (tref o = init.find(tp::options); o && !jt::get(o).is_null()) {
-		if (!jt::get(o).is_object()) {
-			r.error(diagnostics::code::invalid_argument,
-				parser_strings::messages::invalid_field_type);
-		} else {
-			for (const jt& kv : jt::get(o).children_trees())
-				apply_init_option(re, kv.get_string(),
-					kv.first(), r);
-		}
-	}
+	if (o && !jt::get(o).is_null() && !options_ok)
+		r.error(diagnostics::code::invalid_argument,
+			parser_strings::messages::invalid_field_type);
+	apply_options(false);
 	return r;
 }
 

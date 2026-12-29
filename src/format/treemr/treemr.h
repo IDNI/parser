@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -189,6 +190,11 @@ struct matcher {
 	bool  search(tref root, match_result& m,
 		ambig_mode mode = ambig_mode::FORBID) const;
 	std::vector<match_result> search_all(tref root,
+		ambig_mode mode = ambig_mode::FORBID) const;
+	// Like search_all(), but a root gives one match for each node that
+	// capture 1 can bind, not only the first one. With no capture a root
+	// gives one match, as in search_all().
+	std::vector<match_result> search_each(tref root,
 		ambig_mode mode = ambig_mode::FORBID) const;
 
 	// One post-order pass: every node that matches as a root is replaced

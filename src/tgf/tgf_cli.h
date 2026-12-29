@@ -11,6 +11,7 @@
 #include <ostream>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -108,6 +109,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// Load a grammar from text and adopt it. @p name is a label for the
 	/// grammar in state and hello. A later reload reloads the stored text.
 	bool load_source(const std::string& name, const std::string& text);
+	/// Load a grammar file and adopt it, without printing. On success
+	/// tgf_filename names @p filename.
+	bool load_file(const std::string& filename);
 	/// Load a grammar from the bytes of @p filename and keep those bytes
 	/// as the source. A server uses this so a session and a reload see the
 	/// bytes of the load, not a later change of the file.
@@ -126,6 +130,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// Run one request text and return the data of each statement.
 	/// Call it inside a json gc_pause when another thread can run a gc.
 	eval_result run(const std::string& src);
+	/// Run parse, parse file or load with @p argument as it is. No REPL
+	/// text comes between, so a '#', a quote or a line end stays data.
+	cmd_result run(size_t nt, std::string_view argument);
 
 	/// Every session option and its value as one object, in the order
 	/// of the declaration.
@@ -133,6 +140,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 
 	/// Data of parse: the parts of @p r that the print options select.
 	tref parsed(parser_type::result& r);
+	/// With @p on, a parse keeps its tree for render_text() and not as
+	/// the JSON member "tree" of its data.
+	void print_tree_as_text(bool on) { tree_as_text_ = on; }
 	tref parse(const char* input, size_t size);
 	tref parse(std::istream& instream);
 	tref parse(const std::string& infile);
@@ -175,6 +185,9 @@ struct tgf_repl_evaluator : tgf_repl_evaluator_base {
 	/// Declare parser_option_set() and give each parse option its default,
 	/// before the first parser of the evaluator binds.
 	void reset_parse_options();
+	/// Declare grammar_option_set() and give each option of the owner load
+	/// its default, before the first load of the evaluator.
+	void reset_load_options();
 	/// The option values that argv gave, written again after each load.
 	void set_argv_values(
 		std::vector<std::pair<std::string, option_value>> values);
@@ -214,10 +227,6 @@ private:
 	std::vector<std::pair<std::string, option_value>> argv_values;
 	/// True once argv is written, so a load knows its variant.
 	bool argv_written = false;
-
-	/// Load a grammar file and adopt it, without printing. On success
-	/// tgf_filename names @p filename.
-	bool load_file(const std::string& filename);
 	/// Build the grammar of @p text and adopt it under the name @p name.
 	/// A source-backed grammar reloads from its text, else from its file.
 	bool adopt_grammar(const std::string& name, std::string text,
@@ -226,6 +235,13 @@ private:
 	bool paths_allowed();
 	/// Data of the load command for a file: {"grammar", "loaded"}.
 	tref load_file_data(const std::string& filename);
+	/// Data of parse file and of load for a file, or nullptr when the
+	/// path rule or a fixed grammar refuses it.
+	tref parse_file_command(const std::string& filename);
+	tref load_command(const std::string& filename);
+	/// The result of the command @p nt with the data of @p body, in the
+	/// timed scope of the command.
+	cmd_result run_command(size_t nt, const std::function<tref()>& body);
 	/// Warn and return false when the grammar is fixed.
 	bool loads_allowed();
 	/// The {"grammar", "loaded"} data of a load of @p name.
@@ -236,6 +252,14 @@ private:
 	cmd_result run_statement(const trv& s) override;
 	void on_parsed(tgf_repl_parser::result& r) override;
 	void end_answer() override;
+	void render_parse_tree(std::ostream& os) const override;
+
+	/// A text print reads the parser tree, so the parse builds no JSON
+	/// tree of its whole tree.
+	bool tree_as_text_ = false;
+	/// The shaped tree of the last parse with tree_as_text_, until its
+	/// print.
+	mutable htref text_tree_;
 };
 
 /// Specialized parser entry point (compiled-in grammar; no load/reload)

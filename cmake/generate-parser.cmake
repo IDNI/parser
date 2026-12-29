@@ -20,8 +20,9 @@ cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 # UTF8 passes --utf8 to `tgf gen`, so the parser reads UTF-8 code points.
 # Example: generate_parser(turtle.tgf UTF8 TGF_ARGS --namespace rdf)
 
-# TGF_ARGS go to `tgf gen` as they are. Do not give --name, --output or
-# --output-dir, because the target expects the default file names.
+# TGF_ARGS go to `tgf gen` as they are, for example --unproductive-error. Do
+# not give --name, --output or --output-dir, because the target expects the
+# default file names.
 function(generate_parser tgf_filename)
 	cmake_parse_arguments(PARSE_ARGV 1 _gp "UTF8" "" "TGF_ARGS")
 	if(_gp_UNPARSED_ARGUMENTS)

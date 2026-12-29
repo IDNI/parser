@@ -8,7 +8,7 @@ is the anchored operation, `search` is the unanchored one.
 | operation   | question it answers                                  | entry points |
 |-------------|------------------------------------------------------|--------------|
 | **match**   | does `root` itself match the pattern?                | `match`      |
-| **search**  | does the pattern match somewhere below `root`?        | `search`, `search_all` |
+| **search**  | does the pattern match somewhere below `root`?        | `search`, `search_all`, `search_each` |
 | **replace** | rewrite every match into something new               | `replace`, `replace_if`, `replace_until`, `replace_fixpoint`, `trim`, `trim_top` |
 
 The pattern language is itself a TGF grammar (`treemr.tgf`). A pattern
@@ -395,6 +395,22 @@ for (const match_result& mt : sel) {
 
 `search_all` returns one `match_result` per match site, so `(cell)`
 against `"1,2,3"` gives three results, each with its own captured cell.
+
+A match site is a root, and `search_all` gives one match for each root:
+the first one. So `row > (',')` against `"1,2,3"` gives one result, the
+first `','`.
+
+`search_each` gives one match for each node that capture 1 can bind at
+a root. Capture 1 binds a new node in each match of that root, so
+`row > (',')` gives two results.
+
+A pattern with no capture gives one match for each root, as `search_all`
+does. The syntax highlighting uses `search_each`.
+
+```cpp
+auto m   = matcher_for<char, char>(nts, "row > (',')").value();
+auto sel = m.search_each(root);   // "1,2,3": both ',' nodes
+```
 
 ---
 

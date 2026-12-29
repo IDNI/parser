@@ -5,6 +5,7 @@
 #define __IDNI__PARSER__TGF__TGF_REPL_EVALUATOR_BASE_H__
 
 #include <cstddef>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -108,6 +109,15 @@ struct tgf_repl_evaluator_base : repl_evaluator_base<tgf_repl_parser,
 protected:
 	/// The {"grammar","start","char_classes"} state of the session.
 	virtual tref state() const = 0;
+	/// Prints the tree of the last parse that kept no tree in its data.
+	virtual void render_parse_tree(std::ostream&) const {}
+	/// One node line of the printed parse tree, @p l tabs deep. A
+	/// nonterminal has an @p id.
+	static void render_tree_line(std::ostream& os, const term::colors& TC,
+		size_t l, const std::string& label, std::optional<long long> id,
+		long long begin, long long end);
+	/// The label of a terminal node with the text @p text.
+	static std::string terminal_label(const std::string& text);
 	/// The status of state() and "tgf>".
 	std::string prompt_text() const override;
 

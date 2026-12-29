@@ -48,8 +48,9 @@ toggle_cmd     => ("tog" | "toggle")             :toggle_sym __ option_name.
 enable_cmd     => ("en" | "enable")              :enable_sym __ option_name.
 disable_cmd    => ("dis" | "disable")            :disable_sym __ option_name.
 
+# A '"' starts a quoted_string, so a '#' in the quotes is no comment.
 parse_input            => quoted_string
-                        | (printable | '\t')+:parse_input_char_seq.
+                        | !>'"' (printable | '\t')+:parse_input_char_seq.
 
 help_arg               => grammar_sym | igrammar_sym | unreachable_sym
                         | start_sym | parse_sym | parse_file_sym
