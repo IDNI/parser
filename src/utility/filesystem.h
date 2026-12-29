@@ -144,6 +144,18 @@ result<bool> create_private_dirs_below(const path& start, const path& relative);
  */
 result<bool> create_private_dirs(const path& p);
 
+/// The absolute path of a local file with no ".", no ".." and no link, so
+/// two paths of one file give one name. A missing tail keeps its text. An
+/// error has code::io_error, label::path and label::error_number.
+result<path> canonical(const path& p);
+
+/// @p p with its "." and ".." parts resolved by the text only.
+path lexically_normal(const path& p);
+
+/// @p name in the folder of @p file, or @p name when it is absolute or when
+/// @p file is empty. This call reads no file.
+path beside(const path& file, const path& name);
+
 /// Replaces a leading "~" or "~/" of the UTF-8 path @p p by the home
 /// folder: HOME, or USERPROFILE on Windows. docs/filesystem.md gives the
 /// errors.
