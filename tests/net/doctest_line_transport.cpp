@@ -2339,14 +2339,18 @@ static bool fast_send(Socket& s, std::string_view bytes) {
 	return !ec;
 }
 
-// A flood leaves megabytes in the socket buffers at a pause, and a slow
-// machine reads them for seconds. The cases check only peer_closed.
+// After a flood, the client reads the bytes that wait in the socket buffers.
+// A slow machine reads small frames with a payload for seconds.
 static constexpr size_t flood_rest_seconds = 30;
 
 // The time limit of the peer starts before the connect. So it also holds the
 // connect, the flood of 4 s and the peer_closed calls before the read.
 static constexpr std::chrono::seconds flood_peer_limit{
 	flood_rest_seconds + 15 };
+
+// A fixed send buffer bounds the frames that wait at the pause on the side
+// of the peer.
+static constexpr int flood_send_buffer = 64 * 1024;
 
 // A short gap in the flood also ends a poll that has no time bound. One pair
 // of calls can miss that fault, so the check takes several pairs. The pause
@@ -2537,8 +2541,11 @@ TEST_SUITE("line transport: stop") {
 				false } })
 		{
 			INFO(std::string(row.name));
+			const size_t block_size = row.has_payload ? flood_send_buffer
+				: 256 * 1024;
 			std::string block;
-			while (block.size() < 256 * 1024) block += row.frame;
+			while (block.size() + row.frame.size() <= block_size)
+				block += row.frame;
 			auto line = std::make_shared<fast_line>();
 			std::unique_ptr<tcp_peer> p(make_tcp_peer());
 			p->limit = flood_peer_limit;
@@ -2546,6 +2553,9 @@ TEST_SUITE("line transport: stop") {
 				beast::websocket::stream<tcp::socket&> ws(s);
 				error_code ec;
 				ws.accept(ec);
+				if (!ec && row.has_payload)
+					s.set_option(ba::socket_base::send_buffer_size(
+						flood_send_buffer), ec);
 				if (ec || !fast_send(s, row.first)) return;
 				const auto end = clock::now() + 4s;
 				line->go = true;
