@@ -45,6 +45,7 @@ set(NET_DOCTESTS
 	line_address
 	fd_passing
 	line_transport
+	line_websocket_read
 	line_tls
 	line_server
 	line_server_limits
@@ -96,6 +97,9 @@ tau_parser_use_boringssl(doctest_line_tls PRIVATE)
 tau_parser_use_boringssl(doctest_line_server_limits PRIVATE)
 tau_parser_use_boringssl(doctest_line_transport PRIVATE)
 target_compile_definitions(doctest_line_transport PRIVATE
+	LINE_TLS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+tau_parser_use_boringssl(doctest_line_websocket_read PRIVATE)
+target_compile_definitions(doctest_line_websocket_read PRIVATE
 	LINE_TLS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tls")
 if(WIN32)
 	target_link_libraries(doctest_line_tls PRIVATE iphlpapi)

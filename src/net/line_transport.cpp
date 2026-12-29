@@ -69,6 +69,7 @@
 #endif
 
 #include "line_support.h"
+#include "websocket_message.h"
 #include "parser_strings.h"
 
 namespace idni {
@@ -599,12 +600,33 @@ struct stream_line_transport final : line_transport {
 	}
 };
 
+// Beast ends a failed read with a teardown, and an error of the teardown
+// replaces the cause of the failure. A peer that cuts the connection there
+// must not turn too_long into closed, so this layer drops that error.
+template <typename Layer>
+struct quiet_teardown : Layer {
+	using Layer::Layer;
+
+	template <typename Handler>
+	friend void async_teardown(beast::role_type role, quiet_teardown& layer,
+		Handler&& handler)
+	{
+		using beast::websocket::async_teardown;
+		async_teardown(role, static_cast<Layer&>(layer),
+			[h = std::forward<Handler>(handler)](error_code) mutable {
+				std::move(h)(error_code{});
+			});
+	}
+};
+
 // One text message is one line.
 template <typename NextLayer>
 struct websocket_line_transport final : line_transport {
+	using ws_stream = beast::websocket::stream<quiet_teardown<NextLayer>>;
+
 	ba::io_context io;
 	std::unique_ptr<ssl::context> ssl_ctx;
-	beast::websocket::stream<NextLayer> ws;
+	ws_stream ws;
 	line_limits limits;
 	std::optional<message_buffer> buf;
 	// the result of the message read that is done or still running
@@ -614,8 +636,7 @@ struct websocket_line_transport final : line_transport {
 	explicit websocket_line_transport(const line_limits& l,
 			std::unique_ptr<ssl::context> ctx = nullptr)
 		: ssl_ctx(std::move(ctx)),
-		  ws(make_stream<beast::websocket::stream<NextLayer>, NextLayer>(
-			io, ssl_ctx.get())),
+		  ws(make_stream<ws_stream, NextLayer>(io, ssl_ctx.get())),
 		  limits(l) {
 		buf.emplace();
 		ws.read_message_max(l.max_line);
@@ -673,7 +694,7 @@ struct websocket_line_transport final : line_transport {
 
 	void start_read() {
 		reading = true;
-		ws.async_read(*buf, [this](error_code ec, size_t) {
+		async_read_message(ws, *buf, [this](error_code ec) {
 			reading = false;
 			read_result = ec;
 		});

@@ -15,7 +15,8 @@
 # -DSDK_MEASURE=ON builds the native SDK with the measures. The default has no
 # measures.
 
-# line_server_asio.h includes Boost, so the SDK does not install it.
+# line_server_asio.h and websocket_message.h include Boost, so the SDK does
+# not install them.
 
 # wasm: -DEMSCRIPTEN_DIR=<dir> names the Emscripten folder. The SDK exports
 # tauparser_net with no Boost and no Threads, and its consumer links
@@ -159,6 +160,9 @@ if(EXISTS "${_include}/line_server_asio.h")
 endif()
 if(EXISTS "${_include}/line_server_seam.h")
 	message(FATAL_ERROR "sdk-consumer: net/line_server_seam.h is installed")
+endif()
+if(EXISTS "${_include}/websocket_message.h")
+	message(FATAL_ERROR "sdk-consumer: net/websocket_message.h is installed")
 endif()
 
 if(MODE STREQUAL "native")
