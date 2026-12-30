@@ -1117,12 +1117,13 @@ inline result<path> temp_filename(const std::string& prefix) {
 	auto dir = r.merge_take(temp_dir());
 	if (!dir) return r;
 
-	wchar_t name[MAX_PATH];
-	if (!::GetTempFileNameW(dir->c_str(), wprefix.c_str(), 0, name))
+	// the call fills in the name in place, so nothing allocates after it
+	path name(MAX_PATH, L'\0');
+	if (!::GetTempFileNameW(dir->c_str(), wprefix.c_str(), 0, name.data()))
 		return r.with_error(diagnostics::code::io_error,
 			"failed to reserve a temporary file name");
-
-	return r.with_value(path(name));
+	name.resize(std::wcslen(name.c_str()));
+	return r.with_value(std::move(name));
 }
 #else
 inline result<path> temp_filename(const std::string& prefix) {
@@ -1138,17 +1139,17 @@ inline result<path> temp_filename(const std::string& prefix) {
 	auto dir = r.merge_take(temp_dir());
 	if (!dir) return r;
 
-	std::string tmpl = *dir + "/" + prefix + "_XXXXXX";
-	std::vector<char> buf(tmpl.begin(), tmpl.end());
-	buf.push_back('\0');
-	int fd = ::mkstemp(buf.data());
+	const path tmpl = *dir + "/" + prefix + "_XXXXXX";
+	// mkstemp fills in the name in place, so nothing allocates after it
+	path name = tmpl;
+	const int fd = ::mkstemp(name.data());
 	if (fd < 0) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to create a temporary file",
 			{{label::path, tmpl}});
 	}
 	::close(fd);
-	return r.with_value(std::string(buf.data()));
+	return r.with_value(std::move(name));
 }
 #endif
 
@@ -1185,7 +1186,8 @@ inline result<path> temp_folder(const std::string& prefix) {
 	for (size_t i = 0; i < tries; ++i) {
 		p = base + L"_" + std::to_wstring(
 			seed + counter.fetch_add(1, std::memory_order_relaxed));
-		if (::CreateDirectoryW(p.c_str(), nullptr)) return r.with_value(p);
+		if (::CreateDirectoryW(p.c_str(), nullptr))
+			return r.with_value(std::move(p));
 		const DWORD e = ::GetLastError();
 		if (e != ERROR_ALREADY_EXISTS)
 			return r.with_error(diagnostics::code::io_error,
@@ -1210,15 +1212,15 @@ inline result<path> temp_folder(const std::string& prefix) {
 	auto dir = r.merge_take(temp_dir());
 	if (!dir) return r;
 
-	std::string tmpl = *dir + "/" + prefix + "_XXXXXX";
-	std::vector<char> buf(tmpl.begin(), tmpl.end());
-	buf.push_back('\0');
-	if (::mkdtemp(buf.data()) == nullptr)
+	const path tmpl = *dir + "/" + prefix + "_XXXXXX";
+	// mkdtemp fills in the name in place, so nothing allocates after it
+	path name = tmpl;
+	if (::mkdtemp(name.data()) == nullptr)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to create a temporary folder",
 			{{label::path, tmpl},
 				{label::error_number, static_cast<int_t>(errno)}});
-	return r.with_value(std::string(buf.data()));
+	return r.with_value(std::move(name));
 }
 #endif
 

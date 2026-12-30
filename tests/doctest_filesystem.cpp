@@ -6,6 +6,7 @@
 #include "failing_new.h"
 #include "utility/environment.h"
 #include "utility/filesystem.h"
+#include "process_state.h"
 
 #include <atomic>
 #include <cerrno>
@@ -29,8 +30,6 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
-#include <signal.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -96,33 +95,6 @@ mode_t mode_of(const fs::path& p) {
 	struct stat st{};
 	REQUIRE(::stat(p.c_str(), &st) == 0);
 	return st.st_mode & 0777;
-}
-#endif
-
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-// The file size limit of the process, so a longer write fails with EFBIG.
-struct file_size_limit {
-	struct rlimit old{};
-	struct sigaction old_action{};
-	explicit file_size_limit(rlim_t limit) {
-		REQUIRE(::getrlimit(RLIMIT_FSIZE, &old) == 0);
-		struct sigaction ignore{};
-		ignore.sa_handler = SIG_IGN;
-		REQUIRE(::sigaction(SIGXFSZ, &ignore, &old_action) == 0);
-		struct rlimit next = old;
-		next.rlim_cur = limit;
-		REQUIRE(::setrlimit(RLIMIT_FSIZE, &next) == 0);
-	}
-	~file_size_limit() {
-		(void)::setrlimit(RLIMIT_FSIZE, &old);
-		(void)::sigaction(SIGXFSZ, &old_action, nullptr);
-	}
-};
-
-std::size_t open_descriptors() {
-	std::size_t n = 0;
-	for (int fd = 0; fd != 1024; ++fd) n += ::fcntl(fd, F_GETFD) != -1;
-	return n;
 }
 #endif
 
@@ -1101,6 +1073,44 @@ TEST_CASE("a prefix with a path separator is an invalid_argument") {
 			== diagnostics::code::invalid_argument);
 	}
 }
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("no failed allocation leaves a new temporary file or folder") {
+	temp_folder t("doctest_filesystem_temp_new.tmp");
+	const temp_dir_variable variable(t.dir);
+	for (const bool folder : { false, true }) {
+		CAPTURE(folder);
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("temp name sweep", nth, last_calls));
+			std::size_t calls = 0;
+			fs::path made;
+			try {
+				allocation_scope allocations(nth);
+				auto r = folder ? fs::temp_folder("sweep")
+					: fs::temp_filename("sweep");
+				calls = new_calls;
+				if (r.has_value()) made = std::move(r).value();
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+			last_calls = calls;
+			if (calls < nth) {
+				sweep_line("temp name sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(sfs::path(made).parent_path() == t.dir);
+				CHECK(sfs::is_directory(made) == folder);
+				CHECK(sfs::remove(made));
+				CHECK(sfs::is_empty(t.dir));
+				break;
+			}
+			REQUIRE(sfs::is_empty(t.dir));
+		}
+	}
+}
+#endif
 }
 
 TEST_SUITE("fs::canonical") {
