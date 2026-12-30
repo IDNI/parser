@@ -1050,50 +1050,6 @@ TEST_CASE("each failed allocation of a JSON read with gc on gives out_of_memory"
 	}
 	std::printf("JSON read with gc on: %zu failures\n", nth - 2);
 }
-
-// The prototype is warm, so each step fails in the grammar of the thread,
-// in the copy of its analysis or in its parser. The sweep covers only this
-// build of the reader and stops before the first parse.
-TEST_CASE("each failed allocation of a first JSON read on a new thread gives out_of_memory") {
-	case_line("each failed allocation of a first JSON read on a new thread gives out_of_memory");
-	using format::json::tree;
-	const char* doc = "[1]";
-	REQUIRE(tree::get(doc).has_value());
-	std::size_t build = 0;
-	std::thread counter([&] {
-		allocation_scope count(0);
-		(void)json_parser::thread_instance();
-		build = new_calls;
-	});
-	counter.join();
-	REQUIRE(build > 0);
-	for (std::size_t nth = 1; nth <= build; ++nth) {
-		INFO((std::string("nth=") + std::to_string(nth) + " of "
-			+ std::to_string(build)));
-		bool escaped = false;
-		bool success = false;
-		bool oom = false;
-		bool next = false;
-		std::thread reader([&] {
-			try {
-				allocation_scope allocations(nth);
-				auto r = tree::get(doc);
-				success = r.has_value();
-				oom = r.report().first_error_code() == code::out_of_memory;
-			} catch (const std::bad_alloc&) {
-				escaped = true;
-			}
-			next = tree::get(doc).has_value();
-		});
-		reader.join();
-		REQUIRE_FALSE(escaped);
-		REQUIRE(next);
-		REQUIRE_FALSE(success);
-		REQUIRE(oom);
-	}
-	std::printf("first JSON read on a new thread: %zu failures in the build of the reader\n",
-		build);
-}
 #endif
 
 TEST_CASE("each failed allocation of a JSON read still parses the next document") {

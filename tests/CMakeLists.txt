@@ -224,6 +224,7 @@ set(DOCTESTS
 	iri_idna
 	measure
 	memory_map THREADS
+	first_read THREADS
 	repl_history
 	repl_evaluator_base
 	repl_evaluator_threads THREADS
@@ -315,7 +316,8 @@ foreach(X IN LISTS DOCTESTS)
 	# their own operator new conflicts with the operator new of the TSan runtime
 	if(TAU_PARSER_THREAD_SANITIZER AND (X STREQUAL "guarded"
 			OR X STREQUAL "diagnostics"
-			OR X STREQUAL "memory_map" OR X STREQUAL "filesystem"))
+			OR X STREQUAL "memory_map" OR X STREQUAL "first_read"
+			OR X STREQUAL "filesystem"))
 		continue()
 	endif()
 	# The JSON API test drives the evaluator, so it needs tgf_cli_core.
@@ -342,6 +344,7 @@ foreach(X IN LISTS DOCTESTS)
 		# emcc catches no exception by default, and a throw ends the program
 		if(X STREQUAL "guarded" OR X STREQUAL "memory_map"
 				OR X STREQUAL "diagnostics"
+				OR X STREQUAL "first_read"
 				OR X STREQUAL "unicode_normalization" OR X STREQUAL "tree"
 				OR X STREQUAL "lr0_states")
 			target_compile_options(${N} PRIVATE -fexceptions)
@@ -493,7 +496,17 @@ foreach(X IN LISTS DOCTESTS)
 		target_link_options(${N} PRIVATE
 			"SHELL:-s PROXY_TO_PTHREAD" "SHELL:-s EXIT_RUNTIME=1")
 	endif()
-	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+	if(${N} STREQUAL "doctest_first_read")
+		# two long sweeps, so each one has its own entry and its own time limit
+		add_test(NAME ${N}
+			COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX} -ts=first_read)
+		add_test(NAME doctest_reader_start
+			COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX} -ts=reader_start)
+		set_tests_properties(doctest_reader_start PROPERTIES
+			TIMEOUT 120 LABELS threads)
+	else()
+		add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+	endif()
 	if(X IN_LIST DOCTESTS_THREADS)
 		tau_parser_thread_test(${N})
 	endif()
@@ -544,7 +557,8 @@ foreach(X IN LISTS DOCTESTS)
 		set_tests_properties(${N} PROPERTIES COST 22)
 	endif()
 	# a hang runs into the limit of the CI job, which ends it with no output
-	if(${N} STREQUAL "doctest_memory_map")
+	if(${N} STREQUAL "doctest_memory_map"
+			OR ${N} STREQUAL "doctest_first_read")
 		set_tests_properties(${N} PROPERTIES TIMEOUT 120)
 	endif()
 	# the watchdog of the JSON sweep prints a stack with names on Windows
