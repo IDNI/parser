@@ -2575,6 +2575,17 @@ private:
 	/// Replaces the indexes that an exception left without buckets.
 	void reset_indexes();
 	bool indexes_corrupt_ = false;
+	/// Marks the indexes as corrupt when an exception ends its scope.
+	struct unwind_mark {
+		parser& p;
+		const int pending = std::uncaught_exceptions();
+		~unwind_mark() {
+			if (std::uncaught_exceptions() <= pending) return;
+			p.indexes_corrupt_ = true;
+			p.direct_ = false;
+			p.po = p.o.parse_opts;
+		}
+	};
 	std::vector<container_t> S;
 	/// the completed items of each closed set, by head and start, when
 	/// pack_chart_ drops the other items of a closed set

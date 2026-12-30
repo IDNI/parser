@@ -829,6 +829,58 @@ TEST_CASE("each failed allocation of a JSON read on a new thread gives out_of_me
 	}
 }
 
+// The tree of a parse that keeps each character of a string, or an empty text.
+// The allocation nth of the parse fails, and 0 fails none.
+static std::string character_tree(const std::string& doc, std::size_t nth = 0) {
+	auto& p = json_parser::thread_instance();
+	auto po = p.default_parse_options();
+	// the shaping of the grammar keeps the children of a string
+	po.build_shaping = &json_parser_data::grammar_options().shaping;
+	auto r = [&] {
+		allocation_scope allocations(nth);
+		return p.parse(doc.data(), doc.size(), po);
+	}();
+	if (!r.found) return {};
+	return json_parser::tree::get(r.get_bintree()).print_to_str();
+}
+
+// The first read has no string and no number, so the read of the many
+// characters makes and grows the tables of the span build.
+TEST_CASE("each failed allocation of a read of many characters still parses the same text") {
+	case_line("each failed allocation of a read of many characters still parses the same text");
+	const std::string doc =
+		R"(["abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"])";
+	const std::string clean = character_tree(doc);
+	REQUIRE(clean.size() > doc.size());
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool built = false;
+		std::size_t calls = 0;
+		std::string swept, next;
+		failed = false;
+		std::thread reader([&] {
+			built = !character_tree("[true]").empty();
+			try {
+				swept = character_tree(doc, nth);
+				calls = new_calls;
+			} catch (const std::bad_alloc&) {
+				failed = true;
+			}
+			next = character_tree(doc);
+		});
+		reader.join();
+		REQUIRE(built);
+		// a success with a failed allocation would hide a fault
+		if (!failed) {
+			REQUIRE(calls < nth);
+			REQUIRE(swept == clean);
+		}
+		REQUIRE(next == clean);
+	}
+	std::printf("read of many characters: %zu failures\n", nth - 2);
+}
+
 // The prototype is warm, so each step fails in the grammar of the thread,
 // in the copy of its analysis or in its parser. The sweep covers only this
 // build of the reader and stops before the first parse.

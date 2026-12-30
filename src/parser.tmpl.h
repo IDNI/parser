@@ -563,7 +563,10 @@ void parser<C, T>::reset_indexes() {
 		reset(gcready), reset(sorted_citem), reset(rsorted_citem),
 		reset(complete_memo), reset(dyn_child_span), reset(S),
 		reset(predictions_by_first), reset(rest_fits_),
-		reset(regular_done_), reset(long_looks_);
+		reset(regular_done_), reset(long_looks_), reset(direct_walks_);
+	// with no verdict, the next direct build derives its tables again
+	direct_ok_.clear();
+	for (direct_class& dc : direct_classes_) reset(dc.child);
 	{
 		const std::decay_t<decltype(packed_)> empty;
 		packed_ = empty;
@@ -1856,6 +1859,9 @@ parser<C, T>::result parser<C, T>::parse_span_tree(std::vector<T> span,
 	span_build_ = popts.regular_span_direct ? span_build::fallback
 		: span_build::parsed;
 	span_emitted_ = false;
+	// the direct build reads its tables before _parse can replace them
+	if (indexes_corrupt_) reset_indexes(), indexes_corrupt_ = false;
+	unwind_mark mark{ *this };
 	if (!span_direct_ok(start))
 		return parse_span(std::move(span), start, before, after, popts);
 	report_.clear();
@@ -2438,15 +2444,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// parse replaces the indexes first.
 	if (indexes_corrupt_) reset_indexes(), indexes_corrupt_ = false;
 	look_failed_ = false;
-	struct unwind_mark {
-		parser& p;
-		const int pending = std::uncaught_exceptions();
-		~unwind_mark() {
-			if (std::uncaught_exceptions() <= pending) return;
-			p.indexes_corrupt_ = true;
-			p.po = p.o.parse_opts;
-		}
-	} mark{ *this };
+	unwind_mark mark{ *this };
 	std::optional<idni::diagnostics::report::scope_guard> parse_scope;
 	// The nodes of an input error stay, so a failing file open survives
 	// into the report of the parse it failed.
