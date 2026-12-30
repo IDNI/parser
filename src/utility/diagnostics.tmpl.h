@@ -549,6 +549,10 @@ void report::append_impl(Other&& other) {
 	if (const size_t need = base + other.nodes_.size();
 		nodes_.capacity() < need)
 		nodes_.reserve(std::max(need, nodes_.capacity() * 2));
+	// a node must never go in before its attributes have their place
+	if (const size_t need = attr_base + other.attrs_.size();
+		attrs_.capacity() < need)
+		attrs_.reserve(std::max(need, attrs_.capacity() * 2));
 	for (auto n : other.nodes_) {
 		if (n.parent < 0)
 			n.parent = attach_parent;

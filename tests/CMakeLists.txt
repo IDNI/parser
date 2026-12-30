@@ -314,6 +314,7 @@ foreach(X IN LISTS DOCTESTS)
 	endif()
 	# their own operator new conflicts with the operator new of the TSan runtime
 	if(TAU_PARSER_THREAD_SANITIZER AND (X STREQUAL "guarded"
+			OR X STREQUAL "diagnostics"
 			OR X STREQUAL "memory_map" OR X STREQUAL "filesystem"))
 		continue()
 	endif()
@@ -340,6 +341,7 @@ foreach(X IN LISTS DOCTESTS)
 		tauparser_emcc_setup(${N})
 		# emcc catches no exception by default, and a throw ends the program
 		if(X STREQUAL "guarded" OR X STREQUAL "memory_map"
+				OR X STREQUAL "diagnostics"
 				OR X STREQUAL "unicode_normalization" OR X STREQUAL "tree"
 				OR X STREQUAL "lr0_states")
 			target_compile_options(${N} PRIVATE -fexceptions)
