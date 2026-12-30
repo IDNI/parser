@@ -2710,11 +2710,6 @@ private:
 	span_cycle cycle_;
 	/// The run makes the chart of the error report of a rejected parse.
 	bool error_replay_ = false;
-		///mapping from to position of end in S for items
-	ankerl::unordered_dense::map<size_t,
-		ankerl::unordered_dense::set<size_t>> fromS;
-	/// true iff fromS writes are needed this parse (enable_gc || any_conj)
-	bool need_fromS = false;
 	/// One item waiting for a nonterminal at a position. The nonterminal
 	/// id sits beside the item so one position vector holds every symbol.
 	struct wait_entry {

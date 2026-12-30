@@ -39,7 +39,7 @@ test -f "${CASES}"
 # (char vs char32_t display may differ between runtime and generated parsers).
 normalize() {
 	sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' \
-		| grep -v -E '(^parse:|µs| ms$|Mb|rss |inner loop|complete calls|predict |scan cc|position count|preprocess|build bintree|reconstruct forest|shaped tree|trim|inline |max per pos|size peak|input length|scan calls|conjunction attempts|fromS writes)' \
+		| grep -v -E '(^parse:|µs| ms$|Mb|rss |inner loop|complete calls|predict |scan cc|position count|preprocess|build bintree|reconstruct forest|shaped tree|trim|inline |max per pos|size peak|input length|scan calls|conjunction attempts)' \
 		| sed -E "s/'[^']*'/'T'/" \
 		| sed '/^$/d'
 }

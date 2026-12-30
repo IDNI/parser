@@ -56,8 +56,6 @@ using id_t = idni::int_t;
 	X(conjunction_attempts,       "conjunction attempts") \
 	X(conjunction_failures,       "conjunction failures") \
 	X(suffix_seeds,               "suffix probe seeds") \
-	X(fromS_writes,               "fromS writes") \
-	X(fromS_reads,                "fromS reads") \
 	X(s_total_remaining,          "S total remaining") \
 	X(gc_collected,               "gc collected") \
 	X(gcready_size_final,         "gcready size final") \

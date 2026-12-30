@@ -881,6 +881,70 @@ TEST_CASE("each failed allocation of a read of many characters still parses the 
 	std::printf("read of many characters: %zu failures\n", nth - 2);
 }
 
+// A read of the item engine with the garbage collection on.
+static diagnostics::result<tref> gc_read(const std::string& doc) {
+	return diagnostics::guarded<tref>([&] {
+		auto& p = json_parser::thread_instance();
+		auto po = p.default_parse_options();
+		po.enable_gc = true, po.lr0_states = false;
+		diagnostics::result<tref> R;
+		auto r = p.parse(doc.data(), doc.size(), po);
+		R.append(std::move(r.report()));
+		if (!r.found) return R;
+		return std::move(R).with_value(r.get_bintree());
+	}, code::internal_error, diagnostics::code_name(code::internal_error));
+}
+
+// The first read is short, so the tables of the collection grow in the sweep.
+TEST_CASE("each failed allocation of a JSON read with gc on gives out_of_memory") {
+	case_line("each failed allocation of a JSON read with gc on gives out_of_memory");
+	const std::string doc =
+		R"({"key":[42,-1.5e3,{"a string":"and one more \n string"}],"next":[true,null]})";
+	auto text = [](const diagnostics::result<tref>& r) {
+		return json_parser::tree::get(r.value()).print_to_str();
+	};
+	auto first = gc_read(doc);
+	REQUIRE(first.has_value());
+	const std::string clean = text(first);
+	REQUIRE(clean.size() > doc.size());
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool built = false;
+		bool escaped = false;
+		bool success = false;
+		bool oom = false;
+		std::size_t calls = 0;
+		std::string swept, next;
+		std::thread reader([&] {
+			built = gc_read("[1]").has_value();
+			try {
+				auto r = [&] {
+					allocation_scope allocations(nth);
+					return gc_read(doc);
+				}();
+				calls = new_calls;
+				success = r.has_value();
+				oom = r.report().first_error_code() == code::out_of_memory;
+				if (success) swept = text(r);
+			} catch (const std::bad_alloc&) {
+				escaped = true;
+			}
+			if (auto r = gc_read(doc); r.has_value()) next = text(r);
+		});
+		reader.join();
+		REQUIRE(built);
+		REQUIRE_FALSE(escaped);
+		REQUIRE(next == clean);
+		failed = calls >= nth;
+		// a success with a failed allocation would hide a fault
+		REQUIRE(success != failed);
+		REQUIRE(oom == failed);
+		if (success) REQUIRE(swept == clean);
+	}
+	std::printf("JSON read with gc on: %zu failures\n", nth - 2);
+}
+
 // The prototype is warm, so each step fails in the grammar of the thread,
 // in the copy of its analysis or in its parser. The sweep covers only this
 // build of the reader and stops before the first parse.
