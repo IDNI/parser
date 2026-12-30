@@ -95,7 +95,7 @@ tgf <tgf file> gen [ <options> ]
                            -a      enables auto-disambiguation (default: true)
         --builders                 write a header with a make_ function for each rule (default: false)
         --char-classes             character classes, an entry is a class, class as name or range as name
-        --char-type        -C      input character type (e.g. char, char32_t) (default: char)
+        --char-type        -C      input character type: char or an alias of char (default: char)
         --conjunct-prefix          rewrite a positive conjunct with a free tail or a free head (default: true)
         --decoder          -d      decoder function
         --depfile                  write the grammar files as a depfile of the parser
@@ -129,7 +129,7 @@ tgf <tgf file> gen [ <options> ]
         --regular-scan             scan the regular nonterminals with their DFA (default: true)
         --source-data              write the grammar texts as C++ data for a specialized binary
         --start            -s      starting literal (default: start)
-        --terminal-type    -T      terminal character type (e.g. char, char32_t) (default: char)
+        --terminal-type    -T      terminal character type: char, char32_t, bool or an alias (default: char)
         --treemr                   add a matcher() member built on idni::treemr::matcher_for (default: false)
         --trim                     nonterminals to trim from the tree
         --trim-children            nonterminals whose children are trimmed
@@ -138,7 +138,7 @@ tgf <tgf file> gen [ <options> ]
         --trim-terminals           trim all terminals (default: false)
         --unproductive-error
                                    make an unproductive nonterminal a grammar load error (default: false)
-        --utf8             -U      shorthand: --char-type char --terminal-type char32_t with utf8 recoders (default: false)
+        --utf8             -U      shorthand: --char-type char --terminal-type char32_t with utf8 recoders, wins over the two options (default: false)
         --variant                  the selected profile of enabled productions
         --variants                 profiles of enabled productions, each entry written as name=guard
 ```
@@ -150,9 +150,24 @@ For more information about decoder and encoder functions see [recoders](recoders
 A rule with the name of a member of the parser struct `<name>`, for example `tree` or `name`, is reached through `<name>_nonterminals`, for example `treemr_parser_nonterminals::name`.
 A rule with the name of a C macro, for example `EOF`, `NULL` or `errno`, or of a GNU keyword such as `typeof` gives a header that does not compile.
 
-With `--utf8`, `gen` loads the grammar with `char32_t` terminals, as the generated parser reads them.
-A range above U+007F, for example `'\u00E0'..'\u00FF'`, needs `--utf8`.
-Without `--utf8`, `gen` loads the grammar with `char` terminals.
+`gen` loads the grammar with the terminal type of the generated parser.
+With `--terminal-type char32_t` or `--utf8`, this type is `char32_t`.
+A parser with `char32_t` terminals reads UTF-8 in both cases, because its options start from `default_parser_options()`.
+`--utf8` also names the UTF-8 decoder and encoder in the header. It wins over `--terminal-type` and `--char-type`.
+A range above U+007F, for example `'\u00E0'..'\u00FF'`, needs `char32_t` terminals.
+With `--terminal-type bool`, the parser reads bits, and `gen` loads the grammar with `char` terminals.
+The grammar writes the bit 0 as `'\x00'` and the bit 1 as `'\x01'`. Give a decoder with `--decoder`.
+
+`--terminal-type` and `--char-type` also take the name of an alias, for example `my::letter` for `char`.
+`gen` writes the name into the header, so declare the alias before the include of the header.
+`gen` does not know the type of an alias, so it loads the grammar with `char` terminals. For a range above U+007F, give `char32_t` itself.
+
+`gen` gives an error for an empty type and for a type when a parse with it does not compile:
+- For `--terminal-type`: each fundamental type other than `char`, `char32_t` and `bool`, for example `wchar_t`, `char8_t`, `unsigned char` or `int`.
+- For `--char-type`: each fundamental type other than `char`, for example `char32_t`.
+- For both options: a `const` or `volatile` fundamental type, `std::byte` and the integer types of `std` with a fixed width, for example `std::uint8_t`.
+
+By default, `gen` loads the grammar with `char` terminals.
 Then a range holds bytes, for example `'\x80'..'\xBF'`, and each end is one byte.
 
 With `--builders`, `gen` also writes `NAME_builders.generated.h`, with a function `make_NAME()` for each rule.

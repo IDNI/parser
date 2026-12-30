@@ -78,7 +78,7 @@ utf8_4    => '\xF0' '\x90'..'\xBF' utf8_tail utf8_tail
 utf8_char => utf8_1 | utf8_2 | utf8_3 | utf8_4.
 ```
 In a grammar with `char32_t` terminals, `'\x80'` is the code point U+0080.
-The `tgf` tool uses `char32_t` terminals in `parse` and `repl`, and in `gen` with `--utf8`. `gen` with no `--utf8` makes a parser with `char` terminals.
+The `tgf` tool uses `char32_t` terminals in `parse` and `repl`, and in `gen` with `--terminal-type char32_t` or `--utf8`. By default, `gen` makes a parser with `char` terminals.
 
 These are errors, and the load gives no grammar. Each error names the range in the label `value`, and its line and its column.
 - The first end is above the second end.
@@ -103,6 +103,7 @@ Shaping inlines these rules, so the parse tree shows only the terminals. The gra
 ### null
 
 Null terminal has a special keyword `null`. It means that a production rule can be satisfied if the match is empty, ie. the parsed item can have 0 length.
+The quoted string `""` is the same as `null`. A repeat, an optional form and a body of this string load as `null`.
 
 With null and recursion we can say that a `program` consists of `statements` and `statements` can be empty (`null`) or any number of statements (`statements` are repeated after a `statement` but again they can be `null`).
 ```
@@ -155,7 +156,7 @@ identifier => chars & ~keyword.
 
 A negation is a conjunct of a production. A negation inside a sequence, as in `a => 'b' ~'c'.`, has no span of its own, so the grammar load gives an error. Put the negation into its own production or group, as in `a => 'b' c. c => d & ~'c'.`.
 
-The positive conjunct of a production gives the span that its negations check. A production with negations only, as in `a => ~b & ~c.`, has no such span. The grammar load gives an error for it.
+The positive conjunct of a production gives the span that its negations check. A production with negations only, as in `a => ~b & ~c.`, has no such span. The grammar load gives an error for it. This is also true for a group, as in `a => 'x' (~b & ~c).`, and for a shorthand rule, as in `a => 'x' ~b:n.`. The error names the rule of the text that holds the negations: `a` for the group and `n` for the shorthand rule. An alternation with negations only gives one error.
 
 A production of the start rule of a parse is the one exception, because its span is the whole input. A start production with negations only, as in `start => ~b & ~c.`, accepts each input that neither `b` nor `c` matches. The grammar load gives a warning for it.
 

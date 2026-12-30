@@ -46,6 +46,19 @@ class _PyteFeeder:
         pass
 
 
+# NO_MUTANT: end_child and ReplTester.close() signal an owned child and
+# remove its folder.
+def end_child(child: pexpect.spawn) -> None:
+    """Kill the child process if it runs, and close its terminal."""
+    try:
+        if child.isalive():
+            child.kill(9)
+    finally:
+        # An open pty sleeps 0.1 s in its finalizer, and a garbage
+        # collection in a later check runs all of them in one batch.
+        child.close(force=True)
+
+
 class ReplTester:
     """Manages a tgf REPL under a pty and captures its visible screen."""
 
@@ -194,13 +207,16 @@ class ReplTester:
         return [line.rstrip() for line in self.screen.display]
 
     def close(self) -> None:
-        """Terminate the child process."""
+        """Terminate the child process and close its terminal."""
         try:
             self._stop_child()
         finally:
-            if self._tmp is not None:
-                self._tmp.cleanup()
-                self._tmp = None
+            try:
+                end_child(self.child)
+            finally:
+                if self._tmp is not None:
+                    self._tmp.cleanup()
+                    self._tmp = None
 
     def _stop_child(self) -> None:
         if not self.child.isalive():

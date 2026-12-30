@@ -1097,6 +1097,62 @@ TEST_CASE("a long lookahead on a stream input") {
 	}
 }
 
+TEST_CASE("a long lookahead below another start symbol") {
+	auto L = load("@use char class any.\n"
+		"start => 'y'.\n"
+		"other => 'x' !>\"ab\" any+.\n");
+	INFO(L.report);
+	REQUIRE(L.g.has_value());
+	set_grammar_option(*L.g, "start", string("other"));
+	CHECK(parses_both(*L.g, "xac"));
+	CHECK_FALSE(parses_both(*L.g, "xab"));
+	CHECK_FALSE(parses_both(*L.g, "y"));
+}
+
+TEST_CASE("a long lookahead in a grammar with no rule start") {
+	auto L = load("@use char class any.\n"
+		"@start other.\n"
+		"other => 'x' !>\"ab\" any+.\n");
+	INFO(L.report);
+	REQUIRE(L.g.has_value());
+	CHECK(parses_both(*L.g, "xac"));
+	CHECK_FALSE(parses_both(*L.g, "xab"));
+}
+
+TEST_CASE("a long lookahead first in a rule and before a rule it matches") {
+	const string head = "@use char class any.\ntag => 'a' 'b'.\n";
+	for (const auto& [rule, inputs] :
+		vector<pair<string, vector<pair<string, bool>>>>{
+		{ "start => >tag tag.\n", { { "ab", true }, { "ac", false } } },
+		{ "start => !>tag any any.\n",
+			{ { "ab", false }, { "ac", true } } },
+		{ "start => 'a' !>tag any any.\n",
+			{ { "aab", false }, { "aac", true }, { "aba", true } } } })
+	{
+		auto L = load(head + rule);
+		INFO(L.report);
+		REQUIRE(L.g.has_value());
+		for (const auto& [in, ok] : inputs) {
+			const string name = rule + in;
+			CHECK_MESSAGE(parses_both(*L.g, in) == ok, name);
+		}
+	}
+}
+
+TEST_CASE("a long lookahead over optional blanks and a comment") {
+	auto L = load("@use char class alnum, any.\n"
+		"start => name !>scope any*.\n"
+		"name  => alnum+.\n"
+		"scope => (' ' | \"/*\" (~'*' & any)* \"*/\")* \"::\".\n");
+	INFO(L.report);
+	REQUIRE(L.g.has_value());
+	for (const auto& [in, ok] : vector<pair<string, bool>>{
+		{ "a", true }, { "a :b", true }, { "a /*c*/ b", true },
+		{ "a::b", false }, { "a ::b", false },
+		{ "a /*c*/ ::b", false } })
+			CHECK_MESSAGE(parses_both(*L.g, in) == ok, in);
+}
+
 TEST_CASE("a long lookbehind is an error") {
 	auto L = load("@use char class any.\n"
 		"start => any <bc any.\n"

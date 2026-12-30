@@ -6,7 +6,9 @@ Usage:
 """
 
 import argparse
+import os
 import sys
+import tempfile
 import time
 
 from test_repl_ftxui import ReplTester
@@ -94,6 +96,42 @@ def check_no_column_zero_echo(screen, tester, submitted_text):
             fail(f"submitted text echoed at column 0: {line!r}", tester)
 
 
+def long_grammar_path_in(root, grammar):
+    """A link to the grammar with a path that is wider than 120 columns."""
+    folder = root
+    while len(folder) < 150:
+        folder = os.path.join(folder, "grammars")
+    os.makedirs(folder)
+    link = os.path.join(folder, os.path.basename(grammar))
+    os.symlink(os.path.abspath(grammar), link)
+    return link
+
+
+def check_long_path(tgf_bin, grammar):
+    """A long path leaves the prompt, the file name and the input on one
+    row above the output."""
+    command = "p x = 0 || y = 1"
+    with tempfile.TemporaryDirectory(prefix="tgf-repl-") as root:
+        path = long_grammar_path_in(root, grammar)
+        # the REPL writes its history file into its working folder
+        tester = ReplTester(os.path.abspath(tgf_bin), path, cwd=root)
+        try:
+            if not tester.wait_ready():
+                fail("long path: the prompt did not appear", tester)
+            tester.send(command)
+            if not wait_done(tester, lambda screen: output_after(screen,
+                    f"tgf> {command}", "parsed terminals")):
+                fail("long path: the evaluation did not finish", tester)
+            screen = tester.render()
+            row = screen[find_line(screen, f"tgf> {command}")]
+            if not (row.startswith('[ "/')
+                    and f'.../{os.path.basename(grammar)}" ' in row):
+                fail(f"long path: the prompt is not on one row: {row!r}",
+                    tester)
+        finally:
+            tester.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("tgf_bin")
@@ -166,6 +204,8 @@ def main():
         check_no_spinner_fragment(screen, tester)
     finally:
         tester.close()
+
+    check_long_path(args.tgf_bin, args.grammar)
 
     print("PASS: drain_output rendering")
 

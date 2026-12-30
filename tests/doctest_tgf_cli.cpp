@@ -772,6 +772,234 @@ TEST_SUITE("tgf cli: grammar options") {
 #endif
 }
 
+static const string high_range_tgf =
+	"start => high+.\nhigh => '\\U000F0000'..'\\U000F0010'.\n";
+
+/// The result of gen on @p src with the options @p opts.
+struct gen_run {
+	tgf_run_capture run;
+	bool written = false;
+	string header;
+};
+
+static gen_run run_gen(const string& stem, const string& src,
+	const vector<string>& opts)
+{
+	namespace fs = std::filesystem;
+	const string dir = fs::temp_directory_path().string() + "/";
+	const string path = dir + stem + ".tgf";
+	const string header = dir + stem + ".generated.h";
+	{
+		ofstream f(path);
+		f << src;
+	}
+	fs::remove(header);
+	vector<string> args{ "tgf", path, "gen", "-O", dir,
+		"-o", stem + ".generated.h", "-n", stem + "_parser" };
+	args.insert(args.end(), opts.begin(), opts.end());
+	gen_run r;
+	r.run = capture_tgf_run(args);
+	r.written = fs::exists(header);
+	if (r.written) {
+		ifstream in(header);
+		ostringstream text;
+		text << in.rdbuf();
+		r.header = text.str();
+	}
+	fs::remove(path);
+	fs::remove(header);
+	return r;
+}
+
+TEST_SUITE("tgf cli: gen terminal type") {
+
+	TEST_CASE("gen --terminal-type char32_t loads a range above U+007F") {
+		gen_run r = run_gen("tgf_cli_tt_c32", high_range_tgf,
+			{ "--terminal-type", "char32_t" });
+		CHECK(r.run.code == 0);
+		REQUIRE(r.written);
+		CHECK(r.header.find("using terminal_type = char32_t;")
+			!= string::npos);
+		CHECK(r.header.find("static_cast<terminal_type>(0xf0000)")
+			!= string::npos);
+		CHECK(r.header.find("o.codec.decode") == string::npos);
+		CHECK(r.header.find("recoders.h") == string::npos);
+	}
+
+	TEST_CASE("gen trims spaces from the two type texts") {
+		// a quoted value keeps its spaces, which the option read trims
+		gen_run r = run_gen("tgf_cli_tt_c32_sp", high_range_tgf,
+			{ "--terminal-type", "\" char32_t \"",
+			  "--char-type", "\" char \"" });
+		CHECK(r.run.code == 0);
+		REQUIRE(r.written);
+		CHECK(r.header.find("using terminal_type = char32_t;")
+			!= string::npos);
+		CHECK(r.header.find("using char_type     = char;")
+			!= string::npos);
+		CHECK(r.header.find("static_cast<terminal_type>(0xf0000)")
+			!= string::npos);
+	}
+
+	TEST_CASE("gen --utf8 keeps the UTF-8 recoders") {
+		gen_run r = run_gen("tgf_cli_tt_utf8", high_range_tgf,
+			{ "--utf8", "true" });
+		CHECK(r.run.code == 0);
+		REQUIRE(r.written);
+		CHECK(r.header.find("using terminal_type = char32_t;")
+			!= string::npos);
+		CHECK(r.header.find(
+			"o.codec.decode = idni::utf8_to_u32_conv;")
+			!= string::npos);
+	}
+
+	TEST_CASE("gen with no type option keeps char terminals") {
+		gen_run r = run_gen("tgf_cli_tt_none",
+			"start => 'a'..'z'.\n", {});
+		CHECK(r.run.code == 0);
+		REQUIRE(r.written);
+		CHECK(r.header.find("using terminal_type = char;")
+			!= string::npos);
+		CHECK(r.header.find("o.codec") == string::npos);
+
+		gen_run high = run_gen("tgf_cli_tt_none_high",
+			high_range_tgf, {});
+		CHECK(high.run.code == 1);
+		CHECK_FALSE(high.written);
+		CHECK(high.run.out.find(
+			parser_strings::messages::char_class_range_byte)
+			!= string::npos);
+	}
+
+	TEST_CASE("gen --terminal-type bool keeps a bit grammar") {
+		gen_run r = run_gen("tgf_cli_tt_bool", "start => '\\x01'+.\n",
+			{ "--terminal-type", "bool", "--decoder", "my::dec" });
+		CHECK(r.run.code == 0);
+		REQUIRE(r.written);
+		CHECK(r.header.find("using terminal_type = bool;")
+			!= string::npos);
+		CHECK(r.header.find("o.codec.decode = my::dec;")
+			!= string::npos);
+		CHECK(r.header.find("'\\0', '\\x1', ") != string::npos);
+	}
+
+	TEST_CASE("gen with an unusable terminal type gives an error") {
+		for (const string type : { "wchar_t", "char8_t", "char16_t",
+			"signed char", "unsigned char", "unsigned", "long long",
+			"const char", "std::uint8_t", "std::byte", "" })
+		{
+			CAPTURE(type);
+			gen_run r = run_gen("tgf_cli_tt_unusable", "start => 'a'.\n",
+				{ "--terminal-type", type });
+			CHECK(r.run.code == 1);
+			CHECK_FALSE(r.written);
+			CHECK(r.run.out.find(
+				parser_strings::messages::gen_terminal_type_unusable)
+				!= string::npos);
+			CHECK(r.run.out.find("(value=" + type) != string::npos);
+		}
+	}
+
+	TEST_CASE("gen writes an alias of char into the header of char") {
+		const string src = "start => 'a' | \"bc\" | 'x'..'z'.\n";
+		gen_run plain = run_gen("tgf_cli_alias", src, {});
+		REQUIRE(plain.written);
+		for (const string option : { "--terminal-type", "--char-type" }) {
+			CAPTURE(option);
+			gen_run r = run_gen("tgf_cli_alias", src,
+				{ option, "my::letter" });
+			CHECK(r.run.code == 0);
+			REQUIRE(r.written);
+			CHECK(r.header.find("= my::letter;") != string::npos);
+			string text = r.header;
+			for (size_t at; (at = text.find("my::letter"))
+				!= string::npos; ) text.replace(at, 10, "char");
+			CHECK(text == plain.header);
+		}
+	}
+
+	TEST_CASE("gen names each unusable type in one run") {
+		gen_run r = run_gen("tgf_cli_both_unusable", "start => 'a'.\n",
+			{ "--char-type", "wchar_t", "--terminal-type", "" });
+		CHECK(r.run.code == 1);
+		CHECK_FALSE(r.written);
+		CHECK(r.run.out.find(
+			parser_strings::messages::gen_char_type_unusable)
+			!= string::npos);
+		CHECK(r.run.out.find(
+			parser_strings::messages::gen_terminal_type_unusable)
+			!= string::npos);
+	}
+
+	TEST_CASE("gen --json gives the error of an unusable type") {
+		gen_run r = run_gen("tgf_cli_tt_json", "start => 'a'.\n",
+			{ "--json", "true", "--terminal-type", "char16_t" });
+		CHECK(r.run.code == 1);
+		CHECK_FALSE(r.written);
+		CHECK(r.run.out.find(
+			parser_strings::messages::gen_terminal_type_unusable)
+			!= string::npos);
+		CHECK(r.run.out.find("\"status\"") != string::npos);
+	}
+
+	TEST_CASE("gen --char-type char keeps the header") {
+		const string src = "start => 'a' | \"bc\" | 'x'..'z'.\n";
+		gen_run plain = run_gen("tgf_cli_ct_char", src, {});
+		gen_run typed = run_gen("tgf_cli_ct_char", src,
+			{ "--char-type", "char" });
+		CHECK(plain.run.code == 0);
+		CHECK(typed.run.code == 0);
+		REQUIRE(plain.written);
+		REQUIRE(typed.written);
+		CHECK(typed.header == plain.header);
+		CHECK(typed.header.find("using char_type     = char;")
+			!= string::npos);
+	}
+
+	TEST_CASE("gen with an unusable char type gives an error") {
+		for (const string type : { "char32_t", "wchar_t", "char8_t",
+			"char16_t", "signed char", "unsigned char", "bool",
+			"const char", "std::uint8_t", "" })
+		{
+			CAPTURE(type);
+			gen_run r = run_gen("tgf_cli_ct_unusable", "start => 'a'.\n",
+				{ "--char-type", type });
+			CHECK(r.run.code == 1);
+			CHECK_FALSE(r.written);
+			CHECK(r.run.out.find(
+				parser_strings::messages::gen_char_type_unusable)
+				!= string::npos);
+			CHECK(r.run.out.find("(value=" + type) != string::npos);
+		}
+	}
+
+	TEST_CASE("gen --utf8 wins over the two type options") {
+		gen_run r = run_gen("tgf_cli_ct_utf8", high_range_tgf,
+			{ "--char-type", "char32_t", "--terminal-type", "char16_t",
+				"--utf8", "true" });
+		CHECK(r.run.code == 0);
+		REQUIRE(r.written);
+		CHECK(r.header.find("using char_type     = char;")
+			!= string::npos);
+		CHECK(r.header.find("using terminal_type = char32_t;")
+			!= string::npos);
+	}
+
+	TEST_CASE("gen of a grammar with ranges only reads no terminal") {
+		gen_run ranges = run_gen("tgf_cli_ranges_only",
+			"start => ('a'..'z' | 'A'..'Z')+.\n", {});
+		CHECK(ranges.run.code == 0);
+		REQUIRE(ranges.written);
+		CHECK(ranges.header.find("const auto& ts") == string::npos);
+		gen_run plain = run_gen("tgf_cli_ranges_and_a",
+			"start => ('a'..'z' | '_')+.\n", {});
+		CHECK(plain.run.code == 0);
+		REQUIRE(plain.written);
+		CHECK(plain.header.find("const auto& ts = terminals();")
+			!= string::npos);
+	}
+}
+
 TEST_SUITE("tgf cli: derived character classes") {
 
 	TEST_CASE("grammar --char-class-report lists unescaped as derived") {

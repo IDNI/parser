@@ -23,6 +23,8 @@ namespace idni;
 
 ## The FTXUI front
 
+The prompt gets shorter when the prompt and the widest input line do not fit into the terminal width together. The folders of a path in quotes go first, then the start of its file name, and `...` stands in their place. Then the start of the prompt goes. The last word of the prompt stays, but it takes at most half of the terminal width. An input that is still too wide scrolls with the cursor. The continuation prompt follows the same limit. Enter leaves each row of the input above the output, with the same short prompt. A key that comes after a resize and before the next frame waits for that frame, so Enter prints the rows at the new size. The output of an evaluation that ends in that time waits for the frame too. A byte of a prompt that is no valid UTF-8 shows as U+FFFD. The questions of `ask_secret()` and `ask_yes_no()` have their own dialog, so their text does not get shorter in this way. The terminal front keeps the full prompt and continues a long line on the next row.
+
 An interactive evaluation runs on a worker thread, so the FTXUI loop can show the progress and the live output. The keys typed during an evaluation go to the input line after it, in their order. A secret dialog drops them, and it also drops each key that came before its end and that is no part of the secret. In pipe mode, the evaluation runs on the thread of the caller.
 
 A signal that ends a dialog, for example SIGTERM, also ends the loop of the REPL. When the loop ends during an evaluation, the command gets a stop request, and each later question gives `answer_cancelled`. The REPL ends when the command ends.

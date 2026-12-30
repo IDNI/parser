@@ -1,0 +1,4 @@
+# A bit grammar: '\x00' is the bit 0 and '\x01' is the bit 1.
+
+start => '\x01' zero '\x01'.
+zero  => '\x00'+.

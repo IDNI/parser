@@ -594,7 +594,7 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 	target_include_directories(repl_ftxui_async_fixture PRIVATE
 		"${PROJECT_SOURCE_DIR}/src")
 	target_link_libraries(repl_ftxui_async_fixture PRIVATE
-		ftxui::component Threads::Threads)
+		ftxui::component Threads::Threads ${CMAKE_DL_LIBS})
 	# assert on, so the thread check of the REPL worker fails in each build
 	target_compile_options(repl_ftxui_async_fixture PRIVATE -UNDEBUG)
 	# A Windows host pipes through PowerShell, which writes the mark itself.
@@ -830,7 +830,7 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			--name cpp_keywords_parser --output-dir "${_gen_dir}"
 		DEPENDS "${_gen_tgf}" tgf
 		VERBATIM)
-	# a Unicode range needs the code point terminals of --utf8
+	# a Unicode range needs the code point terminals of char32_t
 	set(_range_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/range.tgf")
 	set(_range_h "${_gen_dir}/range_parser.generated.h")
 	add_custom_command(
@@ -847,9 +847,50 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 			--name non_ascii_parser --output-dir "${_gen_dir}"
 		DEPENDS "${_non_ascii_tgf}" tgf
 		VERBATIM)
+	set(_ranges_only_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ranges_only.tgf")
+	set(_ranges_only_h "${_gen_dir}/ranges_only_parser.generated.h")
+	add_custom_command(
+		OUTPUT  "${_ranges_only_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_ranges_only_tgf}" gen
+			--name ranges_only_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_ranges_only_tgf}" tgf
+		VERBATIM)
+	set(_range32_h "${_gen_dir}/range32_parser.generated.h")
+	add_custom_command(
+		OUTPUT  "${_range32_h}"
+		COMMAND $<TARGET_FILE:tgf> "${_range_tgf}" gen
+			--terminal-type char32_t
+			--name range32_parser --output-dir "${_gen_dir}"
+		DEPENDS "${_range_tgf}" tgf
+		VERBATIM)
+	# doctest_gen_names.cpp has the aliases and the decoder of these parsers.
+	# Each entry is the name, the grammar, then the type options.
+	set(_typed_hs "")
+	foreach(_entry IN ITEMS
+			"bits_ones|bits_ones|--terminal-type|bool|--decoder|bit_text::decode"
+			"bits_frame|bits_frame|--terminal-type|bool|--decoder|bit_text::decode"
+			"bits_alias|bits_frame|--terminal-type|bit_text::bit|--decoder|bit_text::decode"
+			"terminal_alias|ranges_only|--terminal-type|char_text::letter"
+			"char_alias|ranges_only|--char-type|char_text::letter")
+		string(REPLACE "|" ";" _args "${_entry}")
+		list(POP_FRONT _args _name _fx)
+		set(_typed_tgf "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${_fx}.tgf")
+		set(_typed_h "${_gen_dir}/${_name}_parser.generated.h")
+		add_custom_command(
+			OUTPUT  "${_typed_h}"
+			COMMAND $<TARGET_FILE:tgf> "${_typed_tgf}" gen ${_args}
+				--name ${_name}_parser --output-dir "${_gen_dir}"
+			DEPENDS "${_typed_tgf}" tgf
+			VERBATIM)
+		list(APPEND _typed_hs "${_typed_h}")
+	endforeach()
 	add_executable(${N} "${N}.cpp" "${_gen_h}" "${_range_h}"
-		"${_non_ascii_h}")
+		"${_non_ascii_h}" "${_ranges_only_h}" "${_range32_h}" ${_typed_hs})
 	tauparser_setup(${N} PRIVATE "")
+	# a generated header must compile with no unused variable
+	if(TAU_PARSER_IS_GNU_OR_CLANG)
+		target_compile_options(${N} PRIVATE -Werror=unused-variable)
+	endif()
 	target_link_libraries(${N} PRIVATE tauparser doctest)
 	target_include_directories(${N} PRIVATE
 		"${_gen_dir}" "${PROJECT_SOURCE_DIR}/src")

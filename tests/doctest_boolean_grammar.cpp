@@ -2541,4 +2541,38 @@ TEST_SUITE("boolean grammar: the place of a negation") {
 			CHECK_FALSE(error);
 		}
 	}
+
+	TEST_CASE("a lookahead inside a sequence is an error") {
+		using P = prods<char>;
+		const std::vector<std::function<P(P, P, P)>> bodies{
+			[](P a, P b, P) { return a + ahead(b); },
+			[](P a, P b, P) { return a + not_ahead(b); },
+			[](P a, P b, P) { return a + behind(b); },
+			[](P a, P b, P) { return a + not_behind(b); },
+			[](P a, P b, P) { return ahead(a) + b; },
+			[](P a, P b, P) { return ahead(a) + not_ahead(b); },
+			[](P a, P b, P c) { return (a + ahead(b)) + c; },
+			[](P a, P b, P c) { return a + (b + ahead(c)); },
+			[](P a, P b, P c) { return a + (ahead(b) + c); },
+			[](P a, P b, P c) { return c & (a + ahead(b)); } };
+		for (size_t i = 0; i != bodies.size(); ++i) {
+			CAPTURE(i);
+			bool error = false;
+			const string r = start_report(bodies[i], error);
+			INFO(r);
+			CHECK(error);
+			CHECK(r.find(parser_strings::messages::lookahead_shape)
+				!= string::npos);
+			CHECK(r.find("name=start") != string::npos);
+		}
+	}
+
+	TEST_CASE("a sum with an empty sequence keeps the lookahead") {
+		const lits<char> look = [] {
+			lits<char> l({ lit<char>('a') });
+			return l.la = lookahead::ahead, l;
+		}();
+		CHECK((lits<char>{} + look == look));
+		CHECK((look + lits<char>{} == look));
+	}
 }

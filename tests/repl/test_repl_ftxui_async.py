@@ -12,10 +12,12 @@ import sys
 import tempfile
 import termios
 import time
+import unicodedata
 
 import pexpect
+import pyte
 
-from test_repl_ftxui import ReplTester
+from test_repl_ftxui import ReplTester, end_child
 
 
 # A pid or group of 0 or less signals a whole group or all user processes.
@@ -125,14 +127,146 @@ def input_line(lines):
     return rows[-1] if rows else ""
 
 
-def start_tester(fixture_bin, mode="unused", cwd=None):
-    tester = ReplTester(fixture_bin, mode, prompt=b"test>", cwd=cwd)
-    IoTrace(tester)
-    if not tester.wait_ready():
+# NO_MUTANT: start_tester makes the folder that close() removes, and
+# ends the REPL and its folder when a step of its setup fails.
+def start_tester(fixture_bin, mode="unused", cwd=None, cols=120, rows=40):
+    # a REPL with no folder of the check gets a new one, so no two REPLs
+    # share a history file
+    tmp = None
+    if cwd is None:
+        tmp = tempfile.TemporaryDirectory(prefix="repl-async-")
+        cwd = tmp.name
+    try:
+        tester = ReplTester(os.path.abspath(fixture_bin), mode,
+            prompt=b"test>", cwd=cwd, cols=cols, rows=rows)
+    except BaseException:
+        if tmp is not None:
+            tmp.cleanup()
+        raise
+    tester._tmp = tmp
+    try:
+        # keeps the rows that scroll off the top
+        tester.screen = pyte.HistoryScreen(cols, rows, history=1000)
+        tester.feeder.stream = pyte.Stream(tester.screen)
+        IoTrace(tester)
+        if not tester.wait_ready():
+            fail("initial prompt did not appear", tester)
+        tester._drain()
+    except BaseException:
         tester.close()
-        fail("initial prompt did not appear", tester)
-    tester._drain()
+        raise
     return tester
+
+
+def check_own_folder(fixture_bin):
+    """Each REPL of the checks runs in a new folder, which close()
+    removes."""
+    tester = start_tester(fixture_bin)
+    folder = tester._tmp.name if tester._tmp is not None else None
+    try:
+        if folder is None or os.path.samefile(folder, os.getcwd()):
+            fail("the REPL runs in the folder of the test", tester)
+        cwd = f"/proc/{tester.child.pid}/cwd"
+        if os.path.exists(cwd) and not os.path.samefile(cwd, folder):
+            fail("the REPL runs in another folder", tester)
+    finally:
+        tester.close()
+    if os.path.exists(folder):
+        fail("close() did not remove the folder of the REPL", tester)
+
+
+def check_end_closes_terminal(fixture_bin):
+    """The end of a child closes its terminal, also when the stop of a
+    tester fails."""
+    child = pexpect.spawn(fixture_bin, ["--plain"], timeout=10)
+    end_child(child)
+    if child.isalive() or not child.closed:
+        print("end_child left the child or its terminal open",
+            file=sys.stderr)
+        raise SystemExit(1)
+    tester = start_tester(fixture_bin)
+    folder = tester._tmp.name
+
+    def failed_stop():
+        raise RuntimeError("a failed stop")
+    tester._stop_child = failed_stop
+    try:
+        tester.close()
+    except RuntimeError:
+        pass
+    else:
+        fail("close() hid the failed stop", tester)
+    if tester.child.isalive() or not tester.child.closed \
+            or tester._tmp is not None or os.path.exists(folder):
+        fail("close() left the REPL, its terminal or its folder after a "
+            "failed stop", tester)
+    try:
+        tester.close()
+    except RuntimeError:
+        pass
+    else:
+        fail("a second close() hid the failed stop", tester)
+    if tester.child.isalive() or not tester.child.closed \
+            or tester._tmp is not None or os.path.exists(folder):
+        fail("the REPL, its terminal or its folder is open after a second "
+            "close()", tester)
+    tester = start_tester(fixture_bin)
+    tester.close()
+    tester.close()
+    if tester.child.isalive() or not tester.child.closed:
+        fail("the REPL or its terminal is open after two close() calls",
+            tester)
+
+
+def check_failed_start(fixture_bin):
+    """A failed start of the REPL removes its folder, and a failed setup
+    after the start also ends the REPL."""
+    folders = []
+    started = []
+    make_folder = tempfile.TemporaryDirectory
+    wait_ready = ReplTester.wait_ready
+
+    def recorded_folder(*args, **kwargs):
+        folder = make_folder(*args, **kwargs)
+        folders.append(folder.name)
+        return folder
+
+    def failed_wait(tester, *args, **kwargs):
+        started.append(tester)
+        raise RuntimeError("a failed setup")
+    empty = make_folder(prefix="repl-async-empty-")
+    tempfile.TemporaryDirectory = recorded_folder
+    try:
+        try:
+            start_tester(os.path.join(empty.name, "no-such-program"))
+        except pexpect.ExceptionPexpect:
+            pass
+        else:
+            print("the REPL started with no program", file=sys.stderr)
+            raise SystemExit(1)
+        ReplTester.wait_ready = failed_wait
+        try:
+            tester = start_tester(fixture_bin)
+        except RuntimeError:
+            pass
+        else:
+            tester.close()
+            print("start_tester() hid the failed setup", file=sys.stderr)
+            raise SystemExit(1)
+    finally:
+        tempfile.TemporaryDirectory = make_folder
+        ReplTester.wait_ready = wait_ready
+        empty.cleanup()
+    if len(folders) != 2 or len(started) != 1:
+        print(f"the starts made {len(folders)} folders and "
+            f"{len(started)} REPLs", file=sys.stderr)
+        raise SystemExit(1)
+    left = [folder for folder in folders if os.path.exists(folder)]
+    if left:
+        print(f"a failed start left the folders {left}", file=sys.stderr)
+        raise SystemExit(1)
+    if started[0].child.isalive() or not started[0].child.closed:
+        fail("a failed setup left the REPL or its terminal", started[0])
 
 
 def start_eval(tester, command):
@@ -334,8 +468,7 @@ def check_plain_secret_keys(fixture_bin):
         print(child.before.decode(errors="replace"), file=sys.stderr)
         raise SystemExit(1)
     finally:
-        if child.isalive():
-            child.kill(9)
+        end_child(child)
 
 
 def no_icrnl():
@@ -388,8 +521,7 @@ def check_plain_secret_cr_lf(fixture_bin):
             fail_plain("plain REPL CR LF: " + type(error).__name__ + " "
                 + repr((command, steps)), child)
         finally:
-            if child.isalive():
-                child.kill(9)
+            end_child(child)
         if b"hunter2" in seen or b"cd" in seen or b"evaluated" in seen:
             print("a secret ran as a statement: " + repr((command, steps)),
                 file=sys.stderr)
@@ -499,8 +631,7 @@ def paste_after_secret(fixture_bin, args, keys, pause, rest, answer):
     except (pexpect.TIMEOUT, pexpect.EOF) as error:
         reason, seen = type(error).__name__, child.before or b""
     finally:
-        if child.isalive():
-            child.kill(9)
+        end_child(child)
     return reason, trace, seen
 
 
@@ -635,8 +766,7 @@ def check_endless_keys(fixture_bin):
                 fail_plain("endless keys: " + type(error).__name__ + what,
                     child)
             finally:
-                if child.isalive():
-                    child.kill(9)
+                end_child(child)
 
 
 def sigterm_after_secret(fixture_bin, delay, at_prompt):
@@ -666,8 +796,7 @@ def sigterm_after_secret(fixture_bin, delay, at_prompt):
             seen += read_screen(child, 0.02)
         return seen if child.isalive() else None
     finally:
-        if child.isalive():
-            child.kill(9)
+        end_child(child)
 
 
 def print_state_output(command, first_line=False):
@@ -844,8 +973,7 @@ def sigterm_after_job_stop(fixture_bin, delay, at_prompt):
             print_after_sigchld(child, job, "bash")
         return seen
     finally:
-        if child.isalive():
-            child.kill(9)
+        end_child(child)
 
 
 def check_sigterm_near_dialog_end(fixture_bin):
@@ -964,8 +1092,7 @@ def check_plain_secret_stop(fixture_bin):
             fail_plain("plain REPL secret stop: " + type(error).__name__,
                 child)
         finally:
-            if child.isalive():
-                child.kill(9)
+            end_child(child)
 
 
 def check_plain_secret_signals(fixture_bin):
@@ -991,8 +1118,7 @@ def check_plain_secret_signals(fixture_bin):
         fail_plain("plain REPL secret signals: " + type(error).__name__,
             child)
     finally:
-        if child.isalive():
-            child.kill(9)
+        end_child(child)
 
 
 def read_until(stream, text, timeout=10.0):
@@ -1265,8 +1391,7 @@ def dialog_job_stop_fails(fixture_bin):
         print(child.before.decode(errors="replace"), file=sys.stderr)
         return True
     finally:
-        if child.isalive():
-            child.kill(9)
+        end_child(child)
 
 
 def check_sigterm_ends_repl(fixture_bin):
@@ -1375,8 +1500,7 @@ def sighup_fails(fixture_bin, command, ready):
             return type(error).__name__ + ": " \
                 + child.before.decode(errors="replace")
         finally:
-            if child.isalive():
-                child.kill(9)
+            end_child(child)
 
 
 def check_sighup_gives_terminal_back(fixture_bin):
@@ -1427,8 +1551,7 @@ def ignored_sighup_fails(fixture_bin):
             return type(error).__name__ + ": " \
                 + child.before.decode(errors="replace")
         finally:
-            if child.isalive():
-                child.kill(9)
+            end_child(child)
 
 
 def check_ignored_sighup_kept(fixture_bin):
@@ -1550,8 +1673,7 @@ def normal_end_fails(fixture_bin):
             return type(error).__name__ + ": " \
                 + child.before.decode(errors="replace")
         finally:
-            if child.isalive():
-                child.kill(9)
+            end_child(child)
 
 
 def check_normal_end_modes(fixture_bin):
@@ -1612,8 +1734,7 @@ def second_sighup_fails(fixture_bin, change_mode, shape):
             return type(error).__name__ + ": " \
                 + child.before.decode(errors="replace")
         finally:
-            if child.isalive():
-                child.kill(9)
+            end_child(child)
 
 
 def check_second_sighup_ends_repl(fixture_bin):
@@ -1685,8 +1806,7 @@ def host_hangup_fails(fixture_bin, after_end):
             return type(error).__name__ + ": " \
                 + child.before.decode(errors="replace")
         finally:
-            if child.isalive():
-                child.kill(9)
+            end_child(child)
 
 
 def check_host_hangup_handler(fixture_bin):
@@ -1730,8 +1850,7 @@ def check_background_drop(fixture_bin):
         print("background drop: " + type(error).__name__, file=sys.stderr)
         raise SystemExit(1)
     finally:
-        if child.isalive():
-            child.kill(9)
+        end_child(child)
 
 
 def check_dialog_keys(fixture_bin):
@@ -1778,8 +1897,7 @@ def check_plain_stop(fixture_bin):
         print(child.before.decode(errors="replace"), file=sys.stderr)
         raise SystemExit(1)
     finally:
-        if child.isalive():
-            child.kill(9)
+        end_child(child)
 
 
 def check_plain_error(fixture_bin):
@@ -1802,8 +1920,468 @@ def check_plain_error(fixture_bin):
         print(child.before.decode(errors="replace"), file=sys.stderr)
         raise SystemExit(1)
     finally:
-        if child.isalive():
-            child.kill(9)
+        end_child(child)
+
+
+LONG_PROMPT = '[ "/home/user/grammars/expression.tgf" start ] test> '
+
+
+def resize(tester, cols):
+    tester.screen.resize(tester.rows, cols)
+    tester.child.setwinsize(tester.rows, cols)
+
+
+def wait_last_rows(tester, expected, message):
+    """The last rows of the screen are the expected ones."""
+    def shown(lines):
+        rows = [unicodedata.normalize("NFC", line) for line in lines
+            if line.strip()]
+        return rows[-len(expected):] == expected
+    if not wait_for(tester, shown):
+        fail(message + ": the last rows are not " + repr(expected), tester)
+
+
+def check_prompt_fits(fixture_bin):
+    """The prompt gets shorter when the terminal changes its width, and the
+    input stays on the row."""
+    tester = start_tester(fixture_bin, f"--prompt '{LONG_PROMPT}'", cols=60)
+    try:
+        tester.send_text("first")
+        for cols, row in (
+                (60, LONG_PROMPT + "first"),
+                (56, '[ "/home/user/.../expression.tgf" start ] test> first'),
+                (40, '[ "...pression.tgf" start ] test> first'),
+                (20, "...rt ] test> first"),
+                (12, "test> first"),
+                (8, "st> rst"),
+                (60, LONG_PROMPT + "first")):
+            resize(tester, cols)
+            wait_last_rows(tester, [row], f"{cols} columns")
+        # an input that is too wide scrolls behind the last word
+        digits = "0123456789" * 4
+        resize(tester, 20)
+        tester.send_text(digits)
+        wait_last_rows(tester, ["test> " + digits[-13:]], "a wide input")
+    finally:
+        tester.close()
+
+
+def check_prompt_forms_fit(fixture_bin):
+    """A Windows path, an empty path and a prompt with colors."""
+    name = '[ "expression.tgf" start ]'
+    for prompt, cols, row in (
+            ('[ "C:\\grammars\\expression.tgf" start ] test> ', 45,
+                '[ "...\\expression.tgf" start ] test> first'),
+            ('[ "" start ] test> ', 20, "...rt ] test> first"),
+            (f"\x1b[32m{name}\x1b[0m \x1b[1mtest>\x1b[0m ", 34,
+                '[ "...on.tgf" start ] test> first'),
+            (f"\x1b[32m{name}\x1b[0m \x1b[1mtest>\x1b[0m ", 20,
+                "...rt ] test> first")):
+        tester = start_tester(fixture_bin, f"--prompt '{prompt}'", cols=cols)
+        try:
+            tester.send_text("first")
+            wait_last_rows(tester, [row], repr(prompt))
+            if "\x1b" not in prompt:
+                continue
+            # the colors of the parts that stay do not change
+            y = [i for i, line in enumerate(tester.render())
+                if line.strip()][-1]
+            cells = tester.screen.buffer[y]
+            at = row.index("test>")
+            if cells[at - 2].fg != "green" or cells[at].fg != "default" \
+                    or not cells[at].bold:
+                fail(f"{cols} columns: the prompt lost its colors", tester)
+        finally:
+            tester.close()
+
+
+def check_unicode_prompt_fits(fixture_bin):
+    """The width of a prompt counts columns: two for a wide character and
+    none for a combining one."""
+    prompt = '[ "/日本/e\u0301te\u0301/グラマー.tgf" start ] test> '
+    tester = start_tester(fixture_bin, f"--prompt '{prompt}'", cols=60)
+    try:
+        tester.send_text("first")
+        for cols, path in (
+                (47, "/日本/\u00e9t\u00e9/グラマー.tgf"),
+                (44, "/.../グラマー.tgf"),
+                (40, "...グラマー.tgf"),
+                (39, "...ラマー.tgf")):
+            resize(tester, cols)
+            wait_last_rows(tester, [f'[ "{path}" start ] test> first'],
+                f"{cols} columns")
+        # a wide input takes two columns for each character
+        resize(tester, 47)
+        tester.send_ctrl("u")
+        tester.send_text("日本語")
+        wait_last_rows(tester, ['[ "/.../グラマー.tgf" start ] test> 日本語'],
+            "a wide input")
+    finally:
+        tester.close()
+
+
+def check_continuation_fits(fixture_bin):
+    """Each row of a continued input starts in the same column."""
+    tester = start_tester(fixture_bin, f"--prompt '{LONG_PROMPT}'", cols=56)
+    try:
+        tester.send("incomplete")
+        wait_for(tester, lambda lines: input_line(lines).endswith("...>"))
+        tester.send_text("0123456789abc")
+        wait_last_rows(tester, [
+            '[ "/.../expression.tgf" start ] test> incomplete',
+            " " * 33 + "...> 0123456789abc"], "a long prompt")
+        tester.send_ctrl("c")  # a quit behind the first line does not end it
+    finally:
+        tester.close()
+    tester = start_tester(fixture_bin,
+        "--continuation 'a long continuation prompt> '", cols=30)
+    try:
+        tester.send("incomplete")
+        wait_for(tester, lambda lines: input_line(lines).endswith("prompt>"))
+        tester.send_text("next")
+        wait_last_rows(tester, ["test> " + " " * 13 + "incomplete",
+            "...nuation prompt> next"], "a long continuation prompt")
+        tester.send_ctrl("c")  # a quit behind the first line does not end it
+    finally:
+        tester.close()
+
+
+def check_invalid_utf8_prompt_fits(fixture_bin):
+    """A byte that is no UTF-8 takes one column, so the input and the cursor
+    stand where the prompt ends."""
+    path = b'[ "/home/\xe3\x81a/x.tgf" start ] test> '
+    for prompt, cols, row in (
+            (path, 40, '[ "/home/\ufffd\ufffda/x.tgf" start ] test> first'),
+            (path, 39, '[ "/.../x.tgf" start ] test> first'),
+            (b"\xc3 \xf0\x9f test> ", 60,
+                "\ufffd \ufffd\ufffd test> first"),
+            (b"test> \xe3", 60, "test> \ufffdfirst")):
+        tester = start_tester(fixture_bin,
+            f"--prompt '{os.fsdecode(prompt)}'", cols=cols)
+        try:
+            tester.send_text("first")
+            def shown(lines, row=row, cols=cols):
+                rows = [unicodedata.normalize("NFC", line) for line in lines
+                    if line.strip()]
+                if rows[-1:] != [row]:
+                    return False
+                # behind the last column, pyte counts one column more
+                return min(tester.screen.cursor.x, cols - 1) == len(row)
+            if not wait_for(tester, shown):
+                fail(f"{prompt!r}: the last row or the cursor is not "
+                    + repr(row), tester)
+        finally:
+            tester.close()
+
+
+def transcript(tester):
+    """The rows that scrolled off the top, and then the screen."""
+    return ["".join(line[x].data for x in range(tester.cols)).rstrip()
+        for line in tester.screen.history.top] + tester.render()
+
+
+def wait_transcript(tester, expected, message):
+    """The expected rows stand one after the other, with no row between."""
+    def shown(_):
+        rows = transcript(tester)
+        return any(rows[i:i + len(expected)] == expected
+            for i in range(len(rows)))
+    if not wait_for(tester, shown):
+        fail(message + ": no rows " + repr(expected) + " in "
+            + repr(transcript(tester)), tester)
+
+
+def check_submitted_rows_fit(fixture_bin):
+    """Each submitted row has the prompt of one limit, also when no draw
+    comes between the keys and Enter."""
+    first = '[ "/home/.../expression.tgf" start ] test> incomplete'
+    rows = ['[ "/.../expression.tgf" start ] test> incomplete',
+        " " * 33 + "...> 0123456789abc"]
+    output = ["evaluated: incomplete", "0123456789abc"]
+    for batches in (
+            ("incomplete\r", "0123456789abc\r"),
+            ("incomplete\r", "0123456789abc", "\r"),
+            ("incomplete\r0123456789abc\r",)):
+        tester = start_tester(fixture_bin, f"--prompt '{LONG_PROMPT}'",
+            cols=56)
+        try:
+            for batch in batches:
+                tester.send_text(batch)
+                tester._stabilize(0.3)
+            wait_transcript(tester, [first, *rows, *output,
+                LONG_PROMPT.rstrip()], repr(batches))
+            # Enter on the first row, which was not the row of the cursor
+            tester.send_text("incomplete\r")
+            tester._stabilize(0.3)
+            tester.send_text("\x01x\r")
+            wait_transcript(tester, [first,
+                '[ "/home/.../expression.tgf" start ] test> xincomplete',
+                " " * 38 + "...>", "evaluated: xincomplete", "",
+                LONG_PROMPT.rstrip()], "a cursor on the first row")
+            # The entry of the history has more rows than the last frame. The
+            # second key moves the cursor to the first row of the newer entry.
+            tester.send_text("\x1b[A" * 3 + "\r")
+            wait_transcript(tester, ["evaluated: xincomplete", "", *rows,
+                *output, LONG_PROMPT.rstrip()], "an entry of the history")
+        finally:
+            tester.close()
+
+
+def check_submitted_rows_scroll(fixture_bin):
+    """A row that wraps, and an input that is higher than the terminal."""
+    tester = start_tester(fixture_bin, f"--prompt '{LONG_PROMPT}'", cols=20)
+    try:
+        tester.send_text("incomplete\r")
+        tester._stabilize(0.3)
+        tester.send_text("0123456789abcdefghi\r")
+        wait_transcript(tester, ["...test> incomplete", "test> incomplete",
+            " ...> 0123456789abcd", "efghi", "evaluated: incomplet", "e",
+            "0123456789abcdefghi"], "a row that wraps")
+    finally:
+        tester.close()
+    tester = start_tester(fixture_bin, cols=40, rows=4)
+    try:
+        for _ in range(5):
+            tester.send_text("incomplete\r")
+            tester._stabilize(0.3)
+        tester.send_text("last\r")
+        wait_transcript(tester, ["test> incomplete",
+            *[" ...> incomplete"] * 4, " ...> last", "evaluated: incomplete",
+            *["incomplete"] * 4, "last", "test>"], "an input of six rows")
+    finally:
+        tester.close()
+
+
+def check_submitted_prompt_fits(fixture_bin):
+    """The row above the output is one row, and a question stays whole."""
+    tester = start_tester(fixture_bin, f"--prompt '{LONG_PROMPT}'", cols=56)
+    row = '[ "/home/user/.../expression.tgf" start ] test> first'
+    try:
+        tester.send("first")
+        if not wait_for(tester, lambda lines: "evaluated: first" in lines):
+            fail("the input did not run", tester)
+        lines = tester.render()
+        if lines[lines.index("evaluated: first") - 1] != row:
+            fail("the submitted input is not on one row", tester)
+        tester.send("secret")
+        if not wait_for(tester, lambda lines: any(
+                "Secret:" in line for line in lines)):
+            fail("the question is not whole", tester)
+        tester.send_text("hunter2")
+        if not wait_for(tester, lambda lines: any(
+                "*******" in line for line in lines)):
+            fail("the secret dialog shows no stars", tester)
+        tester.send_text("\r")
+        if not wait_for(tester, lambda lines: any(
+                "secret: 7 bytes, matches" in line for line in lines)):
+            fail("the program did not get the secret", tester)
+        if any("hunter" in line for line in tester.render()):
+            fail("the screen shows the secret", tester)
+    finally:
+        tester.close()
+
+
+def size_at_cr(fixture_bin, value):
+    """Runs the fixture with --size-at-cr, and with no value for None."""
+    args = [] if value is None else [value]
+    return subprocess.run([fixture_bin, "--size-at-cr", *args],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, timeout=60, check=False)
+
+
+def can_change_size_at_cr(fixture_bin):
+    """Whether the fixture gives a new terminal size after a CR."""
+    probe = size_at_cr(fixture_bin, "20x12")
+    if b"size at cr: bad value" in probe.stdout:
+        raise SystemExit("the fixture refused the size 20x12")
+    if b"size at cr: not here" not in probe.stdout:
+        return True
+    print("Enter after a resize: not checked, the fixture cannot change "
+        "the terminal size")
+    return False
+
+
+def check_size_at_cr_bad_value(fixture_bin):
+    """A size that does not parse ends the fixture with an error, so a
+    typo in a check does not look like a platform with no resize."""
+    # a field of the terminal size holds at most 65535
+    for value in ("20", "20x", "20x12x", "0x12", "20x-1", "x12", "+20x12",
+            "65536x12", "20x65536", "99999999999999999999x12", "", None):
+        probe = size_at_cr(fixture_bin, value)
+        # the fixture changes the size on Linux only
+        if b"size at cr: not here" in probe.stdout \
+                and not sys.platform.startswith("linux"):
+            print("a bad size: not checked, the fixture cannot change "
+                "the terminal size")
+            return
+        if probe.returncode != 2 or b"size at cr: bad value " \
+                + (value or "").encode() not in probe.stdout:
+            print(f"the size {value} gave rc={probe.returncode} "
+                + repr(probe.stdout[-200:]), file=sys.stderr)
+            raise SystemExit(1)
+    probe = size_at_cr(fixture_bin, "65535x1")
+    if b"size at cr: bad value" in probe.stdout:
+        print("the fixture refused the size 65535x1", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def grow_from_history(tester, rows):
+    """Makes the screen higher, and moves rows back from its history, as
+    many terminals do. pyte adds the new rows at the bottom."""
+    screen = tester.screen
+    old = screen.lines
+    screen.resize(rows, screen.columns)
+    pulled = min(rows - old, len(screen.history.top))
+    back = [screen.history.top.pop() for _ in range(pulled)][::-1]
+    lines = back + [screen.buffer[y] for y in range(old)]
+    for y, line in enumerate(lines):
+        screen.buffer[y] = line
+    screen.cursor.y += pulled
+    screen.dirty.update(range(rows))
+    tester.rows = rows
+    return pulled
+
+
+def write_history(folder, rows):
+    """A history file whose one entry has the rows."""
+    path = os.path.join(folder, "history")
+    with open(path, "w", encoding="utf-8") as history:
+        history.write("\\n".join(rows) + "\n")
+    return path
+
+
+def check_enter_after_narrower_resize(fixture_bin):
+    """Enter between a resize and the next draw prints the input at the new
+    width, below the frame of the new width."""
+    if not can_change_size_at_cr(fixture_bin):
+        return
+    # The fixture gives the new size from the read of the CR on, so the
+    # loop handles Enter before it draws at the new size.
+    tester = start_tester(fixture_bin, "--size-at-cr 20x12", cols=60,
+        rows=12)
+    text = "0123456789abcdefghijklmnopq"
+    try:
+        tester.send("first")
+        if not wait_for(tester, lambda lines: "evaluated: first" in lines):
+            fail("the input did not run", tester)
+        tester.send_text(text)
+        if not wait_for(tester, lambda lines: input_line(lines).endswith(
+                text)):
+            fail("the input does not show", tester)
+        tester._stabilize(0.3)
+        tester.send_text("\r")
+        tester.screen.resize(12, 20)
+        tester.cols = 20
+        wait_transcript(tester, ["test> 0123456789abcd", "efghijklmnopq",
+            "evaluated: 012345678", "9abcdefghijklmnopq", "test>"],
+            "a narrower terminal")
+    finally:
+        tester.close()
+
+
+def check_enter_after_higher_resize(fixture_bin):
+    """Enter between a resize and the next draw keeps the rows that a higher
+    terminal takes back from its history above an input that was higher
+    than the terminal."""
+    if not can_change_size_at_cr(fixture_bin):
+        return
+    rows = [f"row {i}" for i in range(1, 8)]
+    with tempfile.TemporaryDirectory(prefix="repl-frame-") as folder:
+        history = write_history(folder, rows)
+        tester = start_tester(fixture_bin,
+            f"--history {history} --size-at-cr 40x9", cwd=folder, cols=40,
+            rows=5)
+        try:
+            for i in range(1, 5):
+                tester.send(f"a{i}")
+                if not wait_for(tester, lambda lines, i=i:
+                        f"evaluated: a{i}" in lines):
+                    fail(f"the input a{i} did not run", tester)
+            tester.send_text("\x1b[1;5A")  # the first entry of the history
+            if not wait_for(tester, lambda lines: input_line(lines).endswith(
+                    "row 7")):
+                fail("the entry of the history does not show", tester)
+            tester._stabilize(0.3)
+            tester.send_text("\r")
+            if grow_from_history(tester, 9) != 4:
+                fail("the history has fewer than 4 rows", tester)
+            wait_transcript(tester, ["evaluated: a4", "test> row 1",
+                *[" ...> " + row for row in rows[1:]], "evaluated: row 1",
+                *rows[1:], "test>"], "a higher terminal")
+        finally:
+            tester.close()
+
+
+def check_output_after_resize(fixture_bin):
+    """The output of an evaluation that ends after a resize and before the
+    next draw waits for the frame of the new size, so the prompt comes
+    back below the output."""
+    if not can_change_size_at_cr(fixture_bin):
+        return
+    # FTXUI draws the first frame of a narrower terminal at the top row
+    tester = start_tester(fixture_bin, "--size-at-cr 20x12", cols=60,
+        rows=12)
+    try:
+        tester.send("first")
+        if not wait_for(tester, lambda lines: "evaluated: first" in lines):
+            fail("the input did not run", tester)
+        # the evaluation gives the fixture the size of 20 columns
+        tester.send("narrow")
+        wait_transcript(tester, ["narrow output", "test>"],
+            "an output after a resize")
+    finally:
+        tester.close()
+
+
+class OutputCapture:
+    """Keeps the bytes of the REPL from the moment of its creation."""
+
+    def __init__(self, tester):
+        self.data = bytearray()
+        self.next = tester.child.logfile_read
+        tester.child.logfile_read = self
+
+    def write(self, data):
+        self.data += data
+        self.next.write(data)
+
+    def flush(self):
+        self.next.flush()
+
+
+def check_output_with_no_draw(fixture_bin):
+    """The output of an input of several rows stands right below it, also
+    when the evaluation ends before the next draw."""
+    probe = subprocess.run([fixture_bin, "--hold-threads"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, timeout=60, check=False)
+    if b"hold threads: not here" in probe.stdout:
+        print("output with no draw: not checked, the fixture cannot hold "
+            "the start of a thread")
+        return
+    rows = ["first row", "second row", "third row"]
+    with tempfile.TemporaryDirectory(prefix="repl-frame-") as folder:
+        history = write_history(folder, rows)
+        # Each new thread holds the loop, so the new worker ends the job
+        # before the loop draws the spinner.
+        tester = start_tester(fixture_bin,
+            f"--hold-threads --history {history}", cwd=folder)
+        try:
+            tester.send_text("\x1b[A")
+            if not wait_for(tester, lambda lines: input_line(lines).endswith(
+                    "third row")):
+                fail("the entry of the history does not show", tester)
+            tester._stabilize(0.3)
+            output = OutputCapture(tester)
+            tester.send_text("\r")
+            wait_transcript(tester, ["test> first row", " ...> second row",
+                " ...> third row", "evaluated: first row", *rows[1:],
+                "test>"], "an output with no draw")
+            if b"evaluating" in output.data:
+                fail("the spinner showed, so a draw came before the output",
+                    tester)
+        finally:
+            tester.close()
 
 
 # A failed check of these ends the run at once.
@@ -1848,6 +2426,22 @@ OTHER_CHECKS = (
     ("keys", check_two_lines_typed_during_eval),
     ("keys", check_prompt_after_eval),
     ("keys", check_stop_keeps_keys),
+    ("prompt", check_own_folder),
+    ("prompt", check_end_closes_terminal),
+    ("prompt", check_failed_start),
+    ("prompt", check_prompt_fits),
+    ("prompt", check_prompt_forms_fit),
+    ("prompt", check_unicode_prompt_fits),
+    ("prompt", check_continuation_fits),
+    ("prompt", check_submitted_prompt_fits),
+    ("prompt", check_invalid_utf8_prompt_fits),
+    ("prompt", check_submitted_rows_fit),
+    ("prompt", check_submitted_rows_scroll),
+    ("frame", check_enter_after_narrower_resize),
+    ("frame", check_enter_after_higher_resize),
+    ("frame", check_output_with_no_draw),
+    ("frame", check_output_after_resize),
+    ("frame", check_size_at_cr_bad_value),
 )
 
 GROUPS = sorted({group for group, _ in FIRST_CHECKS + OTHER_CHECKS})

@@ -3,10 +3,12 @@
 
 #include <atomic>
 #include <cassert>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <streambuf>
 #include <string>
 #include <string_view>
@@ -30,8 +32,15 @@
 using namespace std::chrono_literals;
 
 #ifdef __linux__
+#include <sys/ioctl.h>
 // repl_slow_keys.cpp
 extern "C" int fixture_slow_keys;
+extern "C" int fixture_hold_threads;
+extern "C" const int fixture_can_hold_threads;
+extern "C" int fixture_cr_columns, fixture_cr_lines;
+extern "C" void fixture_change_size();
+extern "C" const unsigned long fixture_tiocgwinsz;
+const unsigned long fixture_tiocgwinsz = TIOCGWINSZ;
 #endif
 
 // The stdout of the screen. From arm() until the dialog draws, each write
@@ -78,10 +87,12 @@ struct slow_evaluator {
 	int asks = 0;
 	int thread_evals = 0;
 	key_injector* injector = nullptr;
+	std::string prompt = "test> ";
+	std::string continuation = "...> ";
 
 	void reprompt() {
-		front->set_prompt("test> ");
-		front->set_continuation_prompt("...> ");
+		front->set_prompt(prompt);
+		front->set_continuation_prompt(continuation);
 	}
 
 	const char* stop_text() { return front->stop_requested() ? "yes" : "no"; }
@@ -183,7 +194,14 @@ struct slow_evaluator {
 			std::cout << "failed: " << text << "\n";
 			result.error(idni::diagnostics::code::runtime_error,
 				"the statement fail failed");
-		} else if (text == "incomplete") result = 2;
+		} else if (text == "narrow") {
+			// the size of --size-at-cr, before the loop draws again
+			std::cout << "narrow output\n";
+#ifdef __linux__
+			fixture_change_size();
+#endif
+			result = 0;
+		} else if (text.ends_with("incomplete")) result = 2;
 		else if (text == "quit") {
 			std::cout << "Quit.\n";
 			result = 1;
@@ -244,6 +262,28 @@ void print_host_hangups() {
 }
 #endif
 
+#ifdef __linux__
+// A field of struct winsize is an unsigned short, and 0 means no size.
+bool read_size_field(std::string_view& text, int& value) {
+	unsigned long n = 0;
+	const auto [end, error] = std::from_chars(text.data(),
+		text.data() + text.size(), n);
+	if (error != std::errc() || n == 0
+			|| n > std::numeric_limits<unsigned short>::max())
+		return false;
+	value = static_cast<int>(n);
+	text.remove_prefix(static_cast<size_t>(end - text.data()));
+	return true;
+}
+
+bool read_size_at_cr(std::string_view text) {
+	if (!read_size_field(text, fixture_cr_columns) || !text.starts_with('x'))
+		return false;
+	text.remove_prefix(1);
+	return read_size_field(text, fixture_cr_lines) && text.empty();
+}
+#endif
+
 int main(int argc, char** argv) {
 	if (argc > 1 && std::string(argv[1]) == "--hex")
 		return print_stdin_hex();
@@ -258,6 +298,16 @@ int main(int argc, char** argv) {
 	if (argc > 1 && std::string(argv[1]) == "--slow-keys")
 		fixture_slow_keys = 1;
 #endif
+	// --hold-threads lets a fast evaluation end before the next draw
+	for (int i = 1; i < argc; ++i)
+		if (std::string(argv[i]) == "--hold-threads") {
+#ifdef __linux__
+			fixture_hold_threads = fixture_can_hold_threads;
+			if (fixture_hold_threads != 0) continue;
+#endif
+			std::cout << "hold threads: not here" << std::endl;
+			return 0;
+		}
 #ifndef _WIN32
 	if (argc > 1 && std::string(argv[1]) == "--background-drop")
 		return drop_in_background();
@@ -273,6 +323,29 @@ int main(int argc, char** argv) {
 					std::string_view("{\"hello\": 1}")).has_value())
 			return 1;
 	slow_evaluator evaluator;
+	idni::repl_history_policy history;
+	for (int i = 1; i + 1 < argc; ++i) {
+		if (std::string(argv[i]) == "--prompt")
+			evaluator.prompt = argv[i + 1];
+		if (std::string(argv[i]) == "--continuation")
+			evaluator.continuation = argv[i + 1];
+		if (std::string(argv[i]) == "--history")
+			history.file = argv[i + 1];
+	}
+	// --size-at-cr COLUMNSxLINES: the size after the first CR
+	for (int i = 1; i < argc; ++i)
+		if (std::string(argv[i]) == "--size-at-cr") {
+			// a missing value is a bad value too
+			const char* value = i + 1 < argc ? argv[i + 1] : "";
+#ifdef __linux__
+			if (read_size_at_cr(value)) continue;
+			std::cout << "size at cr: bad value " << value << std::endl;
+			return 2;
+#else
+			std::cout << "size at cr: not here" << std::endl;
+			return 0;
+#endif
+		}
 	if (argc > 1 && std::string(argv[1]) == "--plain") {
 		idni::repl<slow_evaluator> repl(evaluator, "test> ", {});
 		evaluator.reprompt();
@@ -284,7 +357,7 @@ int main(int argc, char** argv) {
 	key_injector injector(std::cout.rdbuf());
 	evaluator.injector = &injector;
 	std::streambuf* out = std::cout.rdbuf(&injector);
-	idni::repl_ftxui repl(evaluator, "test> ", {});
+	idni::repl_ftxui repl(evaluator, "test> ", history);
 #ifndef _WIN32
 	// --host-hangup runs a second screen after a line, as a host program
 	// with its own SIGHUP handler can do

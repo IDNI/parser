@@ -100,6 +100,7 @@ The option has the owner `load` and defaults to `false`. It applies to all strin
 The value maps the id of each nonterminal to its `rule_description` (`src/grammar_description.h`).
 A description holds the alternatives of all statements of the rule, in source order.
 Each alternative holds its elements in the form of the TGF text, its production guard, and a flag for a conjunction.
+A sequence of two or more factors has no element for a factor that loads as `null`. The parse gives such a factor no child.
 
 | TGF | element |
 |---|---|
