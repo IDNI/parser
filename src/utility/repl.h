@@ -171,6 +171,16 @@ inline bool eval_failed(diagnostics::result<int>& ran) {
 	return true;
 }
 
+/// The result of a pipe front at the end of its input. The error holds no
+/// text of the @p open statement, because the text can hold a secret.
+inline diagnostics::result<int> end_of_pipe(diagnostics::result<int>& res,
+	bool open)
+{
+	if (open) return res.with_error(diagnostics::code::parse_error,
+		parser_strings::messages::input_ends_in_statement);
+	return res.with_value(0);
+}
+
 /// Remove one trailing '\r' of @p line, the rest of a CRLF line end.
 inline void drop_cr(std::string& line) {
 	if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -246,7 +256,7 @@ struct repl : repl_front {
 						<< static_cast<int>(ch) << ">";)
 				// control characters
 				if (ch == 3 || ch == 4) // ctrl-c or d
-					return res.with_value(0);
+					return end_input(res);
 				if      (ch == 1) home();
 				else if (ch == 5) end();
 				else if (ch == 8 || ch == 127) backspace();
@@ -292,6 +302,14 @@ struct repl : repl_front {
 				}
 				TDBG(std::cerr << "\n";) TDBG(print_debug();)
 			}
+			// A text that ends with a line feed was in eval() already.
+			if (read == 0 && is_pipe_ && !input_.empty()
+				&& input_.back() != '\n')
+			{
+				if (echo) term::out("\n");
+				pos_++;
+				s = enter();
+			}
 			if (!s.empty()) { // evaluate input
 				//TDBG(std::cerr << " <input_size(): " << input_.size() << " post: " << (pos_-1) << ">";)
 				//if (pos_ - 1 < input_.size()) split_line();
@@ -299,7 +317,7 @@ struct repl : repl_front {
 					auto ret = evaluate(s, res);
 					if (ret < 0) return res;
 					if (ret == 1) break;
-					if (ret == 2) continue;
+					if (ret == 2 && read == 1) continue;
 				//}
 			}
 #ifndef _WIN32
@@ -309,9 +327,15 @@ struct repl : repl_front {
 #endif
 			if (read < 0) return res.with_error(diagnostics::code::io_error,
 				parser_strings::messages::input_read_failed);
-			if (read == 0 && is_pipe_) break;
+			if (read == 0 && is_pipe_) return end_input(res);
 		}
 		return res.with_value(0);
+	}
+	/// Ends run(). Only a pipe gives an error for a text in the input.
+	diagnostics::result<int> end_input(diagnostics::result<int>& res) {
+		const bool open = is_pipe_ && !input_.empty();
+		if (open) term::out("\n");
+		return end_of_pipe(res, open);
 	}
 	void split_line() {
 		if (is_pipe_) return;

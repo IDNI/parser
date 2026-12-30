@@ -642,7 +642,7 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_pipe() {
 		cout << prompt_;
 		cout.flush();
 	}
-	return res.with_value(0);
+	return end_of_pipe(res, !acc.empty());
 }
 
 template <typename evaluator_t>

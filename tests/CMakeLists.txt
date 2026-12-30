@@ -625,6 +625,17 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/repl_pipe_stop_on_error.sh"
 				${CMAKE_CROSSCOMPILING_EMULATOR}
 				$<TARGET_FILE:repl_ftxui_async_fixture>)
+		add_test(NAME repl_pipe_open_statement
+			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/repl_pipe_open_statement.sh"
+				${CMAKE_CROSSCOMPILING_EMULATOR}
+				$<TARGET_FILE:repl_ftxui_async_fixture>)
+		add_test(NAME tgf_repl_pipe_open_statement
+			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/tgf_repl_pipe_open_statement.sh"
+				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ambig.tgf"
+				${CMAKE_CROSSCOMPILING_EMULATOR}
+				$<TARGET_FILE:tgf>)
+		set_tests_properties(repl_pipe_open_statement
+			tgf_repl_pipe_open_statement PROPERTIES TIMEOUT 300)
 	endif()
 	# Runs `tgf repl` vs `tgf repl -x` over identical scripted input and
 	# asserts identical .tgf_history. See ftxui_repl_parity.sh.

@@ -8,7 +8,7 @@
 namespace idni;
 ```
 
-`repl<evaluator_t>` is the terminal front. `repl_ftxui<evaluator_t>` is the FTXUI front. Both fronts have the same API. They must also have the same key bindings, the same history behavior and file format, the same multiline continuation and the same fallback to a pipe. In pipe mode, an LF, a CR or a CR LF ends a statement line. `ask_secret()` of both fronts reads one line with the line rules of `read_secret()`. [secrets.md](secrets.md) gives these rules.
+`repl<evaluator_t>` is the terminal front. `repl_ftxui<evaluator_t>` is the FTXUI front. Both fronts have the same API. They must also have the same key bindings, the same history behavior and file format, the same multiline continuation and the same fallback to a pipe. In pipe mode, an LF, a CR or a CR LF ends a statement line. The end of the input also ends the last line, so a last line with no line end runs. When the input ends inside an incomplete statement, `run()` gives the error `input_ends_in_statement` and no value. The error holds no text of the statement. In a pipe, the terminal front also ends the input at Ctrl-C (byte 3) and Ctrl-D (byte 4). It then runs no text that stands before the byte with no line end, and gives the same error for it. `ask_secret()` of both fronts reads one line with the line rules of `read_secret()`. [secrets.md](secrets.md) gives these rules.
 
 
 ## The evaluator

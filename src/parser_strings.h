@@ -618,6 +618,8 @@ struct messages {
 		"Cannot watch the signals of the terminal";
 	// a REPL text that goes on in the next line
 	static constexpr sv incomplete_input       = "incomplete input";
+	static constexpr sv input_ends_in_statement =
+		"The input ends inside an incomplete statement";
 	static constexpr sv no_grammar_loaded      =
 		"no grammar loaded, use load";
 	// the status part of the REPL prompt without a grammar
