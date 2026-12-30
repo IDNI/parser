@@ -86,7 +86,7 @@ Above program prints:
 ## Features
 
 - Boolean grammars.
-- C++ API (docs/programatic_grammar.md).
+- [C++ API](docs/programatic_grammar.md).
 - [TGF](docs/tgf.md) - Tau Grammar Format for describing grammars in an EBNF-like format.
 - Earley based parser with garbage collection. It produces a parse forest that holds all the parsed trees in a compressed form.
 
@@ -144,7 +144,7 @@ Read comments since they are always related to a new or a changed code.
 
 ### JSON parser
 
-[An example](examples/csv_parser9/main.cpp) of a complete JSON parser. It reads a JSON element from a file and traverses the resulting tree. Then it writes a string of the original JSON data.
+[An example](examples/json_parser/main.cpp) of a complete JSON parser. It reads a JSON element from a file and traverses the resulting tree. Then it writes a string of the original JSON data.
 
 ## API
 
