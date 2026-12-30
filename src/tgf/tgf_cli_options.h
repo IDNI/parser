@@ -32,9 +32,12 @@ inline constexpr uint16_t tgf_default_port = 4000;
 enum class tgf_command { grammar, parse, highlight, gen, repl, serve, connect,
 	test, regular };
 
-/// The commands of the tool and the options that only the tool declares.
-inline const option_set& tgf_option_set() {
-	static const option_set v = {
+// cl leaves the guard of a static in progress when its aggregate init throws
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#endif
+inline option_set make_tgf_option_set() {
+	return {
 		.options = {
 			{ "help", "global", false,
 				"detailed information about options",
@@ -215,6 +218,11 @@ inline const option_set& tgf_option_set() {
 				true },
 		},
 	};
+}
+
+/// The commands of the tool and the options that only the tool declares.
+inline const option_set& tgf_option_set() {
+	static const option_set v = make_tgf_option_set();
 	return v;
 }
 
@@ -223,9 +231,12 @@ inline const command_spec& tgf_command_spec(tgf_command c) {
 	return tgf_option_set().commands[static_cast<size_t>(c)];
 }
 
-/// The options of tgf_repl_options.
-inline const option_set& tgf_repl_option_set() {
-	static const option_set v = { .options = {
+// cl leaves the guard of a static in progress when its aggregate init throws
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#endif
+inline option_set make_tgf_repl_option_set() {
+	return { .options = {
 		{ "print-terminals", "repl", tgf_repl_options{}.print_terminals,
 			"print the parsed terminals", {} },
 		{ "status", "repl", tgf_repl_options{}.status,
@@ -245,6 +256,11 @@ inline const option_set& tgf_repl_option_set() {
 		{ "stop-on-error", "cli", tgf_repl_options{}.stop_on_error,
 			"stop a text at its first failed statement", {} },
 	} };
+}
+
+/// The options of tgf_repl_options.
+inline const option_set& tgf_repl_option_set() {
+	static const option_set v = make_tgf_repl_option_set();
 	return v;
 }
 
@@ -354,9 +370,12 @@ inline const std::vector<std::pair<std::string_view, option_surface>>&
 }
 
 
-/// The program data of the command line of the tool.
-inline const args_config& tgf_args_config() {
-	static const args_config v = {
+// cl leaves the guard of a static in progress when its aggregate init throws
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#endif
+inline args_config make_tgf_args_config() {
+	return {
 		.name = "tgf",
 		.help_header = "tgf <TGF file>",
 		.description = "Tau Grammar Format (TGF) tool",
@@ -365,6 +384,11 @@ inline const args_config& tgf_args_config() {
 			tgf_command_spec(tgf_command::repl).name,
 		.global_surface = "",
 	};
+}
+
+/// The program data of the command line of the tool.
+inline const args_config& tgf_args_config() {
+	static const args_config v = make_tgf_args_config();
 	return v;
 }
 

@@ -23,11 +23,12 @@ template <typename C, typename T> struct nonterminals;
 template <typename C, typename T> struct lit;
 template <typename T> struct char_class_fns;
 
-/// The options of a grammar. The directive names are the option names.
-/// No directive sets an option of the owner load, so a grammar load keeps
-/// the value of the user.
-inline const option_set& grammar_option_set() {
-	static const option_set v = { .options = {
+// cl leaves the guard of a static in progress when its aggregate init throws
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#endif
+inline option_set make_grammar_option_set() {
+	return { .options = {
 		{ "unproductive-error", "load", false,
 			"make an unproductive nonterminal a grammar load error" },
 		{ "describe-rules", "load", false,
@@ -86,6 +87,13 @@ inline const option_set& grammar_option_set() {
 			"the public API of the rules, each entry written as name, "
 			"or as name: shape key=value ..." },
 	} };
+}
+
+/// The options of a grammar. The directive names are the option names.
+/// No directive sets an option of the owner load, so a grammar load keeps
+/// the value of the user.
+inline const option_set& grammar_option_set() {
+	static const option_set v = make_grammar_option_set();
 	return v;
 }
 
