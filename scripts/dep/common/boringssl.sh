@@ -96,11 +96,11 @@ _dep_boringssl_producer() {
 		&& cp "${src}/third_party/fiat/LICENSE" "${src}/third_party/fiat/AUTHORS" \
 			"$staging_prefix/share/licenses/boringssl/fiat/" \
 		|| { echo "dep-boringssl: install failed" >&2; rm -rf "$work"; return 1; }
-	if dep_compiler_takes_msvc_options "$DEP_BORINGSSL_CC"; then
-		dep_scrub_baked_paths "$staging_prefix/lib" -- "$src" "$build" "$work" \
-			"$staging" "$staging_prefix" \
-			|| { echo "dep-boringssl: cannot rewrite the baked paths" >&2; rm -rf "$work"; return 1; }
-	fi
+	# AddressSanitizer keeps the source path that the compiler gets, and
+	# -ffile-prefix-map does not change it. MSVC has no such map.
+	dep_scrub_baked_paths "$staging_prefix/lib" -- "$src" "$build" "$work" \
+		"$staging" "$staging_prefix" \
+		|| { echo "dep-boringssl: cannot rewrite the baked paths" >&2; rm -rf "$work"; return 1; }
 	rm -rf "$work"
 	return 0
 }

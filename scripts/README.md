@@ -640,8 +640,9 @@ consumer.
 - Windows and wasm32-emscripten build with `-DOPENSSL_NO_ASM=1`, so no NASM is
   necessary. The build needs no Perl and no Go.
 - The libraries hold no build path. GCC, Clang and emcc build with
-  `-ffile-prefix-map` and `-g0`. For cl and clang-cl, `dep_scrub_baked_paths`
-  masks the paths in the libraries.
+  `-ffile-prefix-map` and `-g0`. Then `dep_scrub_baked_paths` masks the paths
+  that stay in the libraries. These are the paths of cl and clang-cl, and the
+  source paths that AddressSanitizer keeps.
 - The store package `boringssl` gives the native net library, `tgf serve` and
   `tgf connect` the targets `OpenSSL::SSL` and `OpenSSL::Crypto`. A prefix that
   you give with `-DTAU_PARSER_BORINGSSL_PREFIX=<prefix>` stays. A native build of
@@ -693,8 +694,9 @@ consumer.
 - The package holds `<prefix>/lib/libargon2.a`, or `argon2.lib` with MSVC,
   `<prefix>/include/argon2.h` and `<prefix>/share/licenses/argon2/LICENSE`.
 - The library holds no build path. GCC, Clang and emcc build with
-  `-ffile-prefix-map` and `-g0`. For cl and clang-cl, `dep_scrub_baked_paths`
-  masks the paths in the library.
+  `-ffile-prefix-map` and `-g0`. Then `dep_scrub_baked_paths` masks the paths
+  that stay in the library. These are the paths of cl and clang-cl, and the
+  source paths that AddressSanitizer keeps.
 - The parser SDK holds the library, `argon2.h` in `include/` and the license
   file in `share/licenses/argon2/`. `tauparserConfig.cmake` defines the
   target `Argon2::Argon2`, in the form of `OpenSSL::Crypto`. An outer target

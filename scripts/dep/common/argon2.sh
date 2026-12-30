@@ -179,11 +179,11 @@ _dep_argon2_producer() {
 	cp "${src}/include/argon2.h" "$staging_prefix/include/" \
 		&& cp "${src}/LICENSE" "$staging_prefix/share/licenses/argon2/" \
 		|| { echo "dep-argon2: install failed" >&2; rm -rf "$work"; return 1; }
-	if dep_compiler_takes_msvc_options "$DEP_ARGON2_CC"; then
-		dep_scrub_baked_paths "$staging_prefix/lib" -- "$src" "$build" "$work" \
-			"$staging" "$staging_prefix" \
-			|| { echo "dep-argon2: cannot rewrite the baked paths" >&2; rm -rf "$work"; return 1; }
-	fi
+	# AddressSanitizer keeps the source path that the compiler gets, and
+	# -ffile-prefix-map does not change it. MSVC has no such map.
+	dep_scrub_baked_paths "$staging_prefix/lib" -- "$src" "$build" "$work" \
+		"$staging" "$staging_prefix" \
+		|| { echo "dep-argon2: cannot rewrite the baked paths" >&2; rm -rf "$work"; return 1; }
 	rm -rf "$work"
 	return 0
 }
