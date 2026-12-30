@@ -73,6 +73,7 @@
 #include <openssl/x509.h>
 
 #include "line_server_asio.h"
+#include "websocket_message.h"
 #ifdef _WIN32
 #include "line_server_seam.h"
 #endif
@@ -509,8 +510,8 @@ void server_connection::read_some() {
 	auto self = shared_from_this();
 	std::visit([this, self](auto& s) {
 		if constexpr (is_ws_v<decltype(s)>)
-			s.async_read(ws_buf,
-				[self](error_code ec, size_t) { self->on_ws_read(ec); });
+			async_read_message(s, ws_buf,
+				[self](error_code ec) { self->on_ws_read(ec); });
 		else s.async_read_some(ba::buffer(read_buf),
 			[self](error_code ec, size_t n) { self->on_read(ec, n); });
 	}, socket);

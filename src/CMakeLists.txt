@@ -273,7 +273,7 @@ if(TAU_PARSER_INSTALL)
 	endif()
 
 	message(STATUS "installing library targets to ${CMAKE_INSTALL_BINDIR}, ${CMAKE_INSTALL_LIBDIR}, ${CMAKE_INSTALL_INCLUDEDIR}")
-	# The SDK carries no Boost, so the header that includes it stays in the
+	# The SDK carries no Boost, so the headers that include it stay in the
 	# build. The other net headers need no Boost and go into every SDK.
 	install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/
 		DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
@@ -282,6 +282,7 @@ if(TAU_PARSER_INSTALL)
 			PATTERN "*.h"
 			PATTERN "line_server_asio.h" EXCLUDE
 			PATTERN "line_server_seam.h" EXCLUDE
+			PATTERN "websocket_message.h" EXCLUDE
 			PATTERN "tls_trust.h" EXCLUDE
 			PATTERN "tgf" EXCLUDE
 			PATTERN "doctest*.h" EXCLUDE

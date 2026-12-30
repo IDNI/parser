@@ -39,9 +39,8 @@ function(tauparser_net_setup target)
 		$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}>
 	)
 	if(NOT EMSCRIPTEN)
-		# Only the private line_server_asio.h includes Boost, and a program
-		# outside this repository uses line_server_post, so only this build
-		# reads Boost.
+		# Only the private headers include Boost, and a program outside this
+		# repository uses line_server_post, so only this build reads Boost.
 		target_include_directories(${target} SYSTEM PUBLIC
 			$<BUILD_INTERFACE:${TAU_BOOST_INCLUDE_DIR_RESOLVED}>)
 		# boost_src.cpp compiles Asio, Asio SSL and Beast one time. Each Asio
