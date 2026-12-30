@@ -204,7 +204,8 @@ inline const tree& tree::traverser::value_tree() const {
 inline const tree& tree::traverser::operator[](size_t n) const {
 	return value_tree()[n];
 }
-inline const trefs& tree::traverser::values() const { return values_; }
+inline const trefs& tree::traverser::values() const & { return values_; }
+inline trefs tree::traverser::values() && { return std::move(values_); }
 
 inline std::vector<tree::traverser> tree::traverser::traversers() const {
 	std::vector<traverser> tv;

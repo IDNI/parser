@@ -18,7 +18,9 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #ifndef TAU_XML_RDF_MINI_FILE
@@ -28,6 +30,17 @@
 using namespace idni;
 using namespace idni::format::xml;
 using label = parser_strings::label;
+
+using parse_traverser = idni::parser<char, char32_t>::tree::traverser;
+
+template <typename T>
+concept gives_values = requires { std::declval<T>().values(); };
+
+// A range-for over a temporary traverser must not read a dead vector.
+static_assert(!std::is_reference_v<
+	decltype(std::declval<parse_traverser>().values())>);
+static_assert(gives_values<const parse_traverser&>);
+static_assert(!gives_values<const parse_traverser>);
 
 static diagnostics::result<document> parsed(std::string_view text,
 	read_options o = {})
