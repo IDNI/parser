@@ -231,7 +231,10 @@ const typename parser<C, T>::tree& parser<C, T>::tree::traverser::operator[](
 	size_t n) const { return value_tree()[n]; }
 
 template <typename C, typename T>
-const trefs& parser<C, T>::tree::traverser::values() const { return values_; }
+const trefs& parser<C, T>::tree::traverser::values() const & { return values_; }
+
+template <typename C, typename T>
+trefs parser<C, T>::tree::traverser::values() && { return std::move(values_); }
 
 template <typename C, typename T>
 std::vector<typename parser<C, T>::tree::traverser>

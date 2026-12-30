@@ -1751,7 +1751,12 @@ public:
 			tref value() const;
 			const tree& value_tree() const;
 			const tree& operator[](size_t n) const;
-			const trefs& values() const;
+			// Before C++23 P2718R0, a temporary of a range-for ends before the
+			// loop starts, so an rvalue gives its vector by value. A const
+			// rvalue cannot move it out.
+			const trefs& values() const &;
+			trefs values() &&;
+			const trefs& values() const && = delete;
 			std::vector<traverser> traversers() const;
 			std::vector<traverser> operator()() const;
 

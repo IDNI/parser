@@ -18,12 +18,23 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 using namespace idni;
 using namespace idni::format::json;
 
 using jt = idni::format::json::tree;
+
+template <typename T>
+concept gives_values = requires { std::declval<T>().values(); };
+
+// A range-for over a temporary traverser must not read a dead vector.
+static_assert(!std::is_reference_v<
+	decltype(std::declval<jt::traverser>().values())>);
+static_assert(gives_values<const jt::traverser&>);
+static_assert(!gives_values<const jt::traverser>);
 
 // The tree of a JSON text that must parse.
 static tref parsed(std::string_view text) {
