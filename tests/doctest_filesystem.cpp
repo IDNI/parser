@@ -927,6 +927,73 @@ TEST_CASE("an existing folder keeps its mode") {
 	CHECK(mode_of(outer) == 0755);
 	CHECK(mode_of(inner) == 0700);
 }
+
+TEST_CASE("a path with a dot part and a last separator makes each folder") {
+	temp_folder t("doctest_filesystem_dot_dirs.tmp");
+	REQUIRE(fs::create_private_dirs(t.file("a/./b/")).has_value());
+	CHECK(mode_of(t.file("a")) == 0700);
+	CHECK(mode_of(t.file("a/b")) == 0700);
+}
+
+TEST_CASE("an empty path and the path of a file are errors") {
+	temp_folder t("doctest_filesystem_no_dirs.tmp");
+	const fs::path plain = t.file("plain");
+	REQUIRE(fs::write(plain, "x").has_value());
+	for (const fs::path& p : { fs::path{}, plain }) {
+		CAPTURE(p);
+		auto r = fs::create_private_dirs(p);
+		CHECK_FALSE(r.has_value());
+		CHECK(has_io_error(r.report()));
+	}
+	CHECK(read_text(plain) == "x");
+}
+#endif
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_CASE("no failed allocation leaves a new folder with another mode") {
+	temp_folder t("doctest_filesystem_dirs_new_fails.tmp");
+	const fs::path outer = t.file("a");
+	// the system finds the name too long only after the outer folder exists
+	const fs::path good = t.file("a/b");
+	const fs::path bad = t.file("a/" + std::string(300, 'b'));
+	for (const mode_t mask : { mode_t{ 0022 }, mode_t{ 0777 } })
+	for (const bool failing : { false, true }) {
+		CAPTURE(mask);
+		CAPTURE(failing);
+		const std::size_t open_before = open_descriptors();
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("folder sweep", nth, last_calls));
+			std::size_t calls = 0;
+			bool success = false;
+			const mode_t old_mask = ::umask(mask);
+			try {
+				allocation_scope allocations(nth);
+				auto r = fs::create_private_dirs(failing ? bad : good);
+				calls = new_calls;
+				success = r.has_value();
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+			::umask(old_mask);
+			last_calls = calls;
+			CHECK(open_descriptors() == open_before);
+			if (fs::exists(outer)) REQUIRE(mode_of(outer) == 0700);
+			if (fs::exists(good)) REQUIRE(mode_of(good) == 0700);
+			if (calls < nth) {
+				sweep_line("folder sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				CHECK(fs::exists(outer));
+				CHECK(fs::exists(good) == !failing);
+			}
+			sfs::remove_all(outer);
+			if (calls < nth) break;
+		}
+	}
+}
 #endif
 
 TEST_CASE("a file in the way is an error that names the path") {

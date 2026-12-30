@@ -1383,30 +1383,35 @@ inline result<bool> create_private_dirs(const path& p) {
 	result<bool> r;
 	std::error_code ec;
 	const std::filesystem::path root(p);
-	std::vector<std::filesystem::path> made;
+#ifdef _WIN32
+	// Windows keeps the ACL that a new folder inherits, no mode is set.
+	std::filesystem::create_directories(root, ec);
+	int error = ec.value();
+#else
+	std::vector<std::filesystem::path> missing;
 	for (auto d = root; !d.empty() && !std::filesystem::exists(d, ec)
 			&& !ec; d = d.parent_path())
-		made.push_back(d);
-	std::filesystem::create_directories(root, ec);
-	if (ec) {
-		detail::private_path_error(r.report(),
-			"failed to create the folder", p, ec.value());
-		return r;
-	}
-#ifndef _WIN32
-	for (const auto& d : made) {
-		std::filesystem::permissions(d, std::filesystem::perms::owner_all,
-			std::filesystem::perm_options::replace, ec);
-		if (ec) {
+		missing.push_back(d);
+	int error = ec.value();
+	for (auto d = missing.rbegin(); !error && d != missing.rend(); ++d) {
+		if (::mkdir(d->c_str(), 0700) != 0) {
+			error = errno;
+			// another caller can make it first, and "a/." exists with "a"
+			if (is_directory(d->native())) error = 0;
+		} else if (::chmod(d->c_str(), 0700) != 0) {
+			// a umask can take rights of the owner away
 			detail::private_path_error(r.report(),
-				"failed to set the folder mode", d.native(), ec.value());
+				"failed to set the folder mode", d->native(), errno);
 			return r;
 		}
 	}
-#else
-	// Windows keeps the ACL that a new folder inherits, no mode is set.
-	(void)made;
+	if (!error && !is_directory(p)) error = ENOTDIR;
 #endif
+	if (error) {
+		detail::private_path_error(r.report(),
+			"failed to create the folder", p, error);
+		return r;
+	}
 	return r.with_value(true);
 }
 
