@@ -601,7 +601,8 @@ preset_entry() {
 
 resolve_script() {
 	local root="."
-	if [ -d "$1" ]; then
+	# A build folder can have the name of a script, so a root needs scripts/.
+	if [ -n "$1" ] && [ -d "$1/scripts" ]; then
 		root="$1"; shift
 	fi
 	local script_name="$1"; shift

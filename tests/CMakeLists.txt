@@ -2008,6 +2008,10 @@ if(TAU_TEST_BASH)
 	add_test(NAME dev_preset_dir
 		COMMAND "${TAU_TEST_BASH}"
 			"${CMAKE_CURRENT_SOURCE_DIR}/dev-preset-dir-self-check.sh")
+	# ./dev finds its script beside a folder with the name of the script.
+	add_test(NAME dev_resolve_script
+		COMMAND "${TAU_TEST_BASH}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/dev-resolve-script-self-check.sh")
 	# The release workflow must pin a new tag to the built commit.
 	add_test(NAME release_workflow_publish_target
 		COMMAND "${TAU_TEST_BASH}"
@@ -2059,7 +2063,7 @@ if(TAU_TEST_BASH)
 		tau_store_identity tau_store_remote tau_store_transport
 		dep_scrub_baked_paths store_prefix_identity audit_store_paths
 		preset_python specialize_wrapper_library_kind specialize_help
-		dev_keep_going dev_preset_dir)
+		dev_keep_going dev_preset_dir dev_resolve_script)
 	# Two jobs share the tests, so each test must run in exactly one of them.
 	add_test(NAME test_workflow_script_job
 		COMMAND "${TAU_TEST_BASH}"
