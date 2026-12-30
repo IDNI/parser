@@ -12,6 +12,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <filesystem>
 #ifndef _WIN32
 #include <unistd.h>
@@ -87,13 +88,14 @@ inline result<bool> memory_map::open() {
 	return r.with_value(true);
 }
 inline result<bool> memory_map::cleanup_failed_open(result<bool> r) {
+	state_ = CLOSED;
 	if (fh_ != invalid_file_handle) {
-		auto cr = fs::close(fh_);
+		// the report can throw, and the destructor must not close it again
+		auto cr = fs::close(std::exchange(fh_, invalid_file_handle));
 		if (!cr.has_value()) {
 			report_.append(cr.report());
 			r.report().append(cr.report());
 		}
-		fh_ = invalid_file_handle;
 	}
 	if (temporary_) {
 		auto ur = fs::unlink(filename_);
@@ -103,7 +105,6 @@ inline result<bool> memory_map::cleanup_failed_open(result<bool> r) {
 		}
 		temporary_ = false;
 	}
-	state_ = CLOSED;
 	return r;
 }
 inline result<bool> memory_map::map() {
@@ -187,15 +188,12 @@ inline result<bool> memory_map::close() {
 		auto r = unmap();
 		if (!r.has_value()) return r;
 	}
-	if (fh_ == invalid_file_handle) {
-		state_ = CLOSED;
-	} else {
-		// POSIX close() releases the descriptor number even when it
-		// reports a failure, so fh_ and state_ move on regardless: a
-		// second close must never run on the same descriptor.
-		auto r = fs::close(fh_);
-		fh_ = invalid_file_handle;
-		state_ = CLOSED;
+	state_ = CLOSED;
+	if (fh_ != invalid_file_handle) {
+		// POSIX close() frees the number also when it fails, and the report
+		// can throw. So fh_ gives the number up first, and no second close
+		// can hit another file.
+		auto r = fs::close(std::exchange(fh_, invalid_file_handle));
 		if (!r.has_value()) {
 			report_.append(r.report());
 			return r;

@@ -8,6 +8,7 @@
 #include "grammar_inspector.h"
 #include "utility/filesystem.h"
 #include "utility/memory_map.h"
+#include "process_state.h"
 #include "fixtures/range_test_parser.generated.h"
 
 #include <atomic>
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <iostream>
 #include <new>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -321,6 +323,53 @@ TEST_CASE("the destructor allocates nothing when the temporary file is already d
 	count_new = false;
 	CHECK(new_calls.load() == 0);
 }
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// about four times the longest known sweep, so a loop fails with its counts
+constexpr std::size_t map_sweep_bound = 100;
+
+TEST_CASE("a failed allocation of close never closes the file of another owner") {
+	case_line("a failed allocation of close never closes the file of another owner");
+	temp_folder t("doctest_memory_map_close_twice.tmp");
+	const fs::path p = t.file("data.bin");
+	REQUIRE(fs::write(p, "xy").has_value());
+	std::size_t last_calls = 0;
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		if (nth > map_sweep_bound)
+			FAIL(sweep_stop("close sweep", nth, last_calls));
+		// the system gives the lowest free number to each open
+		const int number = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+		REQUIRE(number >= 0);
+		REQUIRE(::close(number) == 0);
+		std::optional<fs::memory_map> mm;
+		mm.emplace(p, 0, fs::MMAP_READ, true, false);
+		// the close of the map fails on a number that is closed
+		REQUIRE(::close(number) == 0);
+		std::size_t calls = 0;
+		bool success = false;
+		try {
+			allocation_scope allocations(nth);
+			success = mm->close().has_value();
+			calls = new_calls;
+		} catch (const std::bad_alloc&) {
+			calls = nth;
+		}
+		last_calls = calls;
+		CHECK_FALSE(success);
+		const int other = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+		REQUIRE(other == number);
+		mm.reset();
+		REQUIRE(::fcntl(other, F_GETFD) != -1);
+		REQUIRE(::close(other) == 0);
+		if (calls < nth) {
+			sweep_line("close sweep end", nth, calls);
+			CHECK(nth > 1);
+			break;
+		}
+	}
+}
+#endif
 
 static void json_read_sweep() {
 	using format::json::tree;
