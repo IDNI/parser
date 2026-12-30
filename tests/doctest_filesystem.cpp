@@ -6,6 +6,7 @@
 #include "failing_new.h"
 #include "utility/environment.h"
 #include "utility/filesystem.h"
+#include "utility/temp_file.h"
 #include "process_state.h"
 
 #include <atomic>
@@ -1218,6 +1219,86 @@ TEST_CASE("no failed allocation leaves a new temporary file or folder") {
 }
 #endif
 }
+
+#ifndef __EMSCRIPTEN__
+TEST_SUITE("fs::temp_file") {
+TEST_CASE("no failed allocation of temp_file::create leaves a file or a descriptor") {
+	temp_folder t("doctest_filesystem_temp_file_new.tmp");
+	const temp_dir_variable variable(t.dir);
+	const std::string content = "text";
+	auto sweep = [&](bool failing) {
+		CAPTURE(failing);
+#ifndef _WIN32
+		const std::size_t open_before = open_descriptors();
+#endif
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("temp file sweep", nth, last_calls));
+			std::size_t calls = 0;
+			bool success = false;
+			{
+#ifndef _WIN32
+				// a content over the limit makes the write fail
+				std::optional<file_size_limit> limit;
+				if (failing) limit.emplace(rlim_t{ 3 });
+#endif
+				try {
+					allocation_scope allocations(nth);
+					auto r = fs::temp_file::create("sweep", content);
+					calls = new_calls;
+					success = r.has_value();
+				} catch (const std::bad_alloc&) {
+					calls = nth;
+				}
+			}
+			last_calls = calls;
+			REQUIRE(sfs::is_empty(t.dir));
+			{
+				auto again = fs::temp_file::create("sweep", content);
+				REQUIRE(again.has_value());
+				CHECK(read_text(fs::to_path(again.value().path())) == content);
+			}
+			REQUIRE(sfs::is_empty(t.dir));
+#ifndef _WIN32
+			REQUIRE(open_descriptors() == open_before);
+#endif
+			if (calls < nth) {
+				sweep_line("temp file sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				break;
+			}
+		}
+	};
+	sweep(false);
+#ifndef _WIN32
+	sweep(true);
+#endif
+}
+
+TEST_CASE("a moved temp_file deletes its file one time") {
+	temp_folder t("doctest_filesystem_temp_file_move.tmp");
+	const temp_dir_variable variable(t.dir);
+	auto first = fs::temp_file::create("first", "1");
+	auto second = fs::temp_file::create("second", "2");
+	REQUIRE(first.has_value());
+	REQUIRE(second.has_value());
+	const fs::path one = fs::to_path(first.value().path());
+	const fs::path two = fs::to_path(second.value().path());
+	{
+		fs::temp_file owner(std::move(first).value());
+		CHECK(fs::to_path(owner.path()) == one);
+		owner = std::move(second).value();
+		CHECK(fs::to_path(owner.path()) == two);
+		CHECK_FALSE(fs::exists(one));
+		CHECK(fs::exists(two));
+	}
+	CHECK(sfs::is_empty(t.dir));
+}
+}
+#endif
 
 TEST_SUITE("fs::canonical") {
 TEST_CASE("each name of one file gives one canonical path") {

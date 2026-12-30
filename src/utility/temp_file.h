@@ -7,6 +7,7 @@
 #include <string>
 
 #include "diagnostics.h"
+#include "filesystem.h"
 
 namespace idni::fs {
 
@@ -80,8 +81,10 @@ public:
 		const std::string& content);
 
 private:
-	void remove_owned();
+	void remove_owned() noexcept;
 
+	/// The native name, which a delete needs with no conversion.
+	fs::path file_;
 	std::string path_;
 	bool owns_ = false;
 };

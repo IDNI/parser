@@ -179,7 +179,7 @@ A `file_handle` is a raw handle, not an owning type. The caller that opens or cr
 
 `fs::temp_file` is an RAII temporary file.
 
-`temp_file::create` reserves the file with `temp_filename`, then writes the given content into it. The object takes ownership of the file as soon as the file exists, before the write runs. A failing write therefore still leaves the destructor free to delete the file.
+`temp_file::create` reserves the file with `temp_filename`, then writes the given content into it. The object takes ownership of the file as soon as the file exists, before the write runs. A failing write therefore still leaves the destructor free to delete the file. An exception from `create`, for example `std::bad_alloc`, leaves no file behind. The destructor makes no allocation.
 
 `path()` returns the path of the file in UTF-8, not in the native path encoding.
 
