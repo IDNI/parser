@@ -411,7 +411,8 @@ parser<C, T>::parser(std::shared_ptr<grammar<C, T>> g_, options o)
 }
 
 // The source unbinds before its fields move, so the repository keeps their
-// values for the bind of this parser.
+// values for the bind of this parser. The dense tables of one parse start
+// empty: a parse clears them first, and their move allocates in noexcept.
 template <typename C, typename T>
 parser<C, T>::parser(parser&& other)
 	: parser(std::move(other), other.release_options())
@@ -429,32 +430,18 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  snapshot_(std::move(other.snapshot_)),
 	  revisit_(std::move(other.revisit_)),
 	  reprocess_epoch_(other.reprocess_epoch_),
-	  groups_(std::move(other.groups_)),
-	  done_nts_(std::move(other.done_nts_)),
-	  suffix_max_(std::move(other.suffix_max_)),
-	  negation_hits_(std::move(other.negation_hits_)),
 	  possible_nt_(std::move(other.possible_nt_)),
 	  possible_list_(std::move(other.possible_list_)),
-	  possible_conj_(std::move(other.possible_conj_)),
-	  parked_next_(std::move(other.parked_next_)), pos_(other.pos_),
-	  pos_ch_(other.pos_ch_), pos_at_end_(other.pos_at_end_),
+	  pos_(other.pos_), pos_ch_(other.pos_ch_), pos_at_end_(other.pos_at_end_),
 	  pos_prev_(other.pos_prev_),
 	  empty_memo_(std::move(other.empty_memo_)),
 	  empty_memo_pos_(other.empty_memo_pos_),
 	  cycle_(std::move(other.cycle_)),
 	  cache(std::move(other.cache)), open_nt_(std::move(other.open_nt_)),
 	  open_nts_(std::move(other.open_nts_)),
-	  waiting_(std::move(other.waiting_)),
-	  live_count(std::move(other.live_count)),
-	  live_items(std::move(other.live_items)),
 	  dead_rules(std::move(other.dead_rules)),
-	  gcready(std::move(other.gcready)),
-	  sorted_citem(std::move(other.sorted_citem)),
-	  rsorted_citem(std::move(other.rsorted_citem)),
 	  use_citem_index(other.use_citem_index),
 	  any_conj(other.any_conj), any_neg(other.any_neg),
-	  complete_memo(std::move(other.complete_memo)),
-	  dyn_child_span(std::move(other.dyn_child_span)),
 	  dyn_child_ids(std::move(other.dyn_child_ids)),
 	  internal_dynamic_ctx(std::move(other.internal_dynamic_ctx)),
 	  bin_tnt(std::move(other.bin_tnt)), tid(other.tid),

@@ -20,6 +20,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 
 // A WebAssembly build with no pthreads cannot start a std::thread.
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
@@ -736,6 +737,111 @@ TEST_CASE("a failed copy of a report gives no target key a source text") {
 		CHECK(target.str(key) != "a second string of the source");
 	}
 	CHECK(copied);
+}
+
+// The tree of a parse of the JSON parser p, or an empty text.
+static std::string parsed_tree(json_parser& p, const std::string& doc) {
+	auto r = p.parse(doc.data(), doc.size());
+	if (!r.found) return {};
+	return json_parser::tree::get(r.get_bintree()).print_to_str();
+}
+
+static const std::string move_doc = R"({"key":[42,true,"value"],"next":[null]})";
+
+TEST_CASE("each failed allocation of a parser move gives a bad_alloc") {
+	case_line("each failed allocation of a parser move gives a bad_alloc");
+	const auto g = json_parser_data::make_grammar();
+	json_parser fresh(g);
+	const std::string clean = parsed_tree(fresh, move_doc);
+	REQUIRE(clean.size() > 0);
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		json_parser source(g);
+		REQUIRE(parsed_tree(source, "[1]").size() > 0);
+		std::optional<json_parser> target;
+		std::size_t calls = 0;
+		failed = false;
+		try {
+			allocation_scope allocations(nth);
+			target.emplace(std::move(source));
+			calls = new_calls;
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		REQUIRE(target.has_value() != failed);
+		if (failed) continue;
+		// a success with a failed allocation would hide a fault
+		REQUIRE(calls < nth);
+		REQUIRE(parsed_tree(*target, move_doc) == clean);
+	}
+	std::printf("parser move: %zu failures\n", nth - 2);
+	CHECK(nth > 2);
+}
+
+TEST_CASE("a parser moves after a failed parse and parses the same text") {
+	case_line("a parser moves after a failed parse and parses the same text");
+	const auto g = json_parser_data::make_grammar();
+	json_parser fresh(g);
+	const std::string clean = parsed_tree(fresh, move_doc);
+	REQUIRE(clean.size() > 0);
+	std::size_t total = 0;
+	{
+		json_parser counted(g);
+		allocation_scope count(0);
+		(void)counted.parse(move_doc.data(), move_doc.size());
+		total = new_calls;
+	}
+	constexpr std::size_t points = 40;
+	REQUIRE(total > points);
+	for (std::size_t k = 1; k <= points; ++k) {
+		const std::size_t nth = total * k / (points + 1);
+		INFO((std::string("nth=") + std::to_string(nth)));
+		json_parser source(g);
+		bool failed = false;
+		try {
+			allocation_scope allocations(nth);
+			(void)source.parse(move_doc.data(), move_doc.size());
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		REQUIRE(failed);
+		json_parser target(std::move(source));
+		REQUIRE(parsed_tree(target, move_doc) == clean);
+	}
+}
+
+TEST_CASE("a failed move of a parser with bound options leaves no option bound") {
+	case_line("a failed move of a parser with bound options leaves no option bound");
+	const auto g = json_parser_data::make_grammar();
+	json_parser fresh(g);
+	const std::string clean = parsed_tree(fresh, move_doc);
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		// the repository ends first, while the storage of the target lives
+		std::optional<json_parser> target;
+		options_repository repo;
+		options_scope scope(repo);
+		json_parser source(g);
+		REQUIRE(source.bind_options().has_value());
+		failed = false;
+		try {
+			allocation_scope allocations(nth);
+			target.emplace(std::move(source));
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		REQUIRE(target.has_value() != failed);
+		// only the hook of a bound parser writes measure-scopes
+		REQUIRE(repo.set_text("measure", "true").has_value());
+		auto scopes = repo.get_text("measure-scopes");
+		REQUIRE(scopes.has_value());
+		REQUIRE((scopes.value() == "true") == !failed);
+		if (!failed) REQUIRE(parsed_tree(*target, move_doc) == clean);
+	}
+	std::printf("move of a parser with bound options: %zu failures\n", nth - 2);
+	CHECK(nth > 2);
 }
 
 static const char* const sweep_doc = R"({"key":[42,true,"value"]})";

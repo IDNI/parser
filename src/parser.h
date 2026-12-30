@@ -2477,7 +2477,8 @@ public:
 		if (!children.empty()) g.exclude_from_char_classes(children);
 		return true;
 	}
-	// the move constructor lists every data member: a new member goes there
+	// the move constructor lists each data member but the dense tables of one
+	// parse: a new member goes there
 	bool debug = false;
 	template <typename, typename> friend struct lr0_recognizer;
 	std::pair<size_t, size_t> debug_at = { DEBUG_POS_FROM, DEBUG_POS_TO };
