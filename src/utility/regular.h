@@ -189,13 +189,16 @@ private:
 		}
 	};
 
+	using id_table = ankerl::unordered_dense::set<slot, slot_hash, slot_equal>;
+	using set_id_table = ankerl::unordered_dense::map<char_set, std::uint32_t,
+		char_set_hash>;
+
+	// a pointer to each table, so a new table can take the place of a full one
 	std::vector<node> nodes_;
-	ankerl::unordered_dense::set<slot, slot_hash, slot_equal> ids_;
+	std::unique_ptr<id_table> ids_ = std::make_unique<id_table>();
 	std::vector<char_set> sets_;
-	ankerl::unordered_dense::map<char_set, std::uint32_t, char_set_hash>
-		set_ids_;
+	std::unique_ptr<set_id_table> set_ids_ = std::make_unique<set_id_table>();
 	expr empty_, eps_, all_, any_;
-	// a pointer, so a new map can take the place of a full one
 	std::unique_ptr<ankerl::unordered_dense::map<expr,
 		std::unique_ptr<dfa<C>>>> dfas_ = std::make_unique<
 		ankerl::unordered_dense::map<expr, std::unique_ptr<dfa<C>>>>();
@@ -289,7 +292,10 @@ private:
 	std::vector<state> states_;
 	std::vector<state_id> next_;   // nclass_ entries for each state
 	std::vector<std::uint8_t> acc_; // nclass_ + 1 entries for each state
-	ankerl::unordered_dense::map<std::uint64_t, state_id> index_;
+	// a pointer, so a new table can take the place of a full one
+	std::unique_ptr<ankerl::unordered_dense::map<std::uint64_t, state_id>>
+		index_ = std::make_unique<
+		ankerl::unordered_dense::map<std::uint64_t, state_id>>();
 	std::vector<state_id> starts_;
 	state_id dead_ = -1;
 	std::size_t derivs_ = 0;

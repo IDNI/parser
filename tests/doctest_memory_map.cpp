@@ -665,6 +665,49 @@ TEST_CASE("each failed allocation of a JSON syntax error gives out_of_memory") {
 	}
 }
 
+TEST_CASE("each failed allocation in a regular store keeps its tables valid") {
+	case_line("each failed allocation in a regular store keeps its tables valid");
+	using store = regular::store<char32_t>;
+	std::u32string word;
+	for (char32_t c = 1; c <= 200; ++c) word += c;
+	// 200 new sets, and a DFA with a new state for each character
+	auto longest = [&word](store& rs) {
+		return rs.automaton(rs.word(word)).longest(word, 0);
+	};
+	auto states = [&word](store& rs) {
+		return rs.automaton(rs.word(word)).states();
+	};
+	store clean;
+	REQUIRE(longest(clean) == word.size());
+	const std::size_t nodes = clean.size(), clean_states = states(clean);
+	REQUIRE(clean_states > word.size());
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		store rs;
+		std::size_t calls = 0;
+		failed = false;
+		try {
+			allocation_scope allocations(nth);
+			(void)longest(rs);
+			store copy(rs);
+			calls = new_calls;
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		// a success with a failed allocation would hide a fault
+		if (!failed) REQUIRE(calls < nth);
+		// a node or a state that no table names makes the counts larger
+		REQUIRE(longest(rs) == word.size());
+		REQUIRE(rs.size() == nodes);
+		REQUIRE(states(rs) == clean_states);
+		store copy(rs);
+		REQUIRE(longest(copy) == word.size());
+		REQUIRE(copy.size() == nodes);
+	}
+	CHECK(nth > word.size());
+}
+
 TEST_CASE("the destructor of a closed map survives operator new failure") {
 	case_line("the destructor of a closed map survives operator new failure");
 	fail_on_new = true;

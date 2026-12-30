@@ -133,7 +133,8 @@ store<C>::store() {
 
 template <typename C>
 store<C>::store(const store& o)
-	: nodes_(o.nodes_), ids_(o.ids_), sets_(o.sets_), set_ids_(o.set_ids_),
+	: nodes_(o.nodes_), ids_(std::make_unique<id_table>(*o.ids_)),
+	  sets_(o.sets_), set_ids_(std::make_unique<set_id_table>(*o.set_ids_)),
 	  empty_(o.empty_), eps_(o.eps_), all_(o.all_), any_(o.any_) {}
 
 template <typename C>
@@ -160,22 +161,24 @@ expr store<C>::make(kind k, std::uint32_t set, std::span<const expr> args) {
 	std::uint64_t h = args.size();
 	for (expr a : args) hash_combine(h, a);
 	hash_combine(h, k, set);
-	if (auto it = ids_.find(probe{ h, k, set, args, nodes_ });
-			it != ids_.end())
+	if (auto it = ids_->find(probe{ h, k, set, args, nodes_ });
+			it != ids_->end())
 		return it->id;
+	reserve_one_more(ids_);
 	const expr id = static_cast<expr>(nodes_.size());
 	nodes_.push_back({ k, set, std::vector<expr>(args.begin(), args.end()),
 		look, back, null });
-	index_last(nodes_, [&] { ids_.insert(slot{ h, id }); });
+	index_last(nodes_, [&] { ids_->insert(slot{ h, id }); });
 	return id;
 }
 
 template <typename C>
 std::uint32_t store<C>::intern_set(char_set s) {
-	if (auto it = set_ids_.find(s); it != set_ids_.end()) return it->second;
+	if (auto it = set_ids_->find(s); it != set_ids_->end()) return it->second;
+	reserve_one_more(set_ids_);
 	const auto id = static_cast<std::uint32_t>(sets_.size());
 	sets_.push_back(s);
-	index_last(sets_, [&] { set_ids_.emplace(std::move(s), id); });
+	index_last(sets_, [&] { set_ids_->emplace(std::move(s), id); });
 	return id;
 }
 
@@ -633,13 +636,14 @@ template <typename C>
 typename dfa<C>::state_id dfa<C>::get(expr r, std::uint32_t pclass) {
 	const std::uint32_t prev = rs_[r].back ? prev_sig_[pclass] : 0;
 	const std::uint64_t key = std::uint64_t(r) << 32 | prev;
-	if (auto it = index_.find(key); it != index_.end()) return it->second;
+	if (auto it = index_->find(key); it != index_->end()) return it->second;
+	reserve_one_more(index_);
 	// A table that is longer than the states is harmless.
 	const auto id = static_cast<state_id>(states_.size());
 	next_.resize((states_.size() + 1) * stride(), -1);
 	acc_.resize((states_.size() + 1) * (stride() + 1), 2);
 	states_.push_back({ r, prev, rep_symbol(pclass) });
-	index_last(states_, [&] { index_.emplace(key, id); });
+	index_last(states_, [&] { index_->emplace(key, id); });
 	return id;
 }
 
