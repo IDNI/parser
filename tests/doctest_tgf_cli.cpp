@@ -1642,6 +1642,51 @@ TEST_SUITE("tgf cli: trim keeps the root") {
 	}
 }
 
+TEST_SUITE("tgf cli: regular") {
+
+	// w has a proven longest end, its helper has none, p embeds itself, and
+	// the start does not reach unused
+	static tgf_run_capture run_regular(const vector<string>& names) {
+		namespace fs = std::filesystem;
+		const string path = (fs::temp_directory_path()
+			/ "tgf_cli_regular.tgf").string();
+		ofstream(path) << "start => w | start ',' w | p.\n"
+			"w => 'a'+ !>'b'.\np => '(' p ')' | 'c'.\nunused => 'd'.\n";
+		vector<string> args{ "tgf", path, "regular" };
+		args.insert(args.end(), names.begin(), names.end());
+		auto r = capture_tgf_run(args);
+		fs::remove(path);
+		return r;
+	}
+
+	TEST_CASE("regular prints the counts and the four lists") {
+		auto r = run_regular({});
+		CHECK(r.code == 0);
+		CHECK(r.out == "reachable 4, regular 2, not regular 2, predicted 1\n"
+			"predicted (size, DFA states, references, name):\n"
+			"\t5\t3\t1\tw\n"
+			"not regular (name: reason):\n"
+			"\tp: self-embedding: p in the middle of a rule of p\n"
+			"\tstart: references p, which is not regular\n"
+			"longest end (name):\n"
+			"\tw\n"
+			"all ends (name: reason):\n"
+			"\t__E_w_0: a character that continues it can follow it: U+61\n");
+	}
+
+	TEST_CASE("regular with names prints one entry for each name") {
+		auto r = run_regular({ "w", "p", "unused", "nosuch" });
+		CHECK(r.code == 0);
+		CHECK(r.out == "reachable 4, regular 2, not regular 2, predicted 1\n"
+			"w (size 5, DFA states 3) =\n"
+			"\t([a] ([a]* >[\\x00-ac-\\u{ffffffff}]|eof))\n"
+			"\tlongest end\n"
+			"p: not regular: self-embedding: p in the middle of a rule of p\n"
+			"unused: not reachable\n"
+			"nosuch: not reachable\n");
+	}
+}
+
 // On Windows tgf_main reads the command line of the test process instead.
 #ifndef _WIN32
 TEST_SUITE("tgf cli: tgf_main") {
