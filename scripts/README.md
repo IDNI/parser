@@ -193,7 +193,7 @@ tests. It exports this interpreter as `TAU_PYTHON` and gives it to CMake as
 | `release-all-ci-tests` | `release-all` without the shared library and `bench_enhancements`. The macOS CI test jobs use it | `build/release` |
 | `release-static`, `release-shared` | static/shared + install | `build/release` |
 | `release-measure`, `debug-measure` | + instrumentation | same |
-| `debug-asan` | + address sanitizer | `build/debug` |
+| `debug-asan`, `release-asan` (+ `devel-asan`) | + address sanitizer | `build/debug-asan`, … |
 | `release-tsan` | `release-tests` + thread sanitizer | `build/release-tsan` |
 | `relwithdebinfo` (+ `-tests`, `-tgf`, …) | RelWithDebInfo variants | `build/relwithdebinfo` |
 | `release-w64`, `debug-w64` (+ `devel-w64`) | Windows cross-compile | `build/release-w64`, … |

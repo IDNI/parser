@@ -384,6 +384,14 @@ preset_binary_dir() {
 		all|grammar-tests)
 			echo "build/release"
 			;;
+		# The tau root sources this file too, and its sanitizer presets share
+		# the folder of the build type. So the presets file decides.
+		*-asan*|*-tsan*)
+			local dir="build/${type}-asan"
+			[[ $1 == *-tsan* ]] && dir="build/${type}-tsan"
+			grep -qsF "/${dir}\"" CMakePresets.json || dir="build/${type}"
+			echo "$dir"
+			;;
 		release*|debug*|devel*)
 			echo "build/${type}"
 			;;
