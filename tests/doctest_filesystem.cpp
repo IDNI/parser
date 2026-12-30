@@ -1474,6 +1474,46 @@ TEST_CASE("read of a missing file is an io_error") {
 	CHECK(has_io_error(r.report()));
 }
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_CASE("no failed allocation of read leaves a descriptor") {
+	temp_folder t("fs_read_new_fails");
+	const std::string content(200000, 'a');
+	// a folder opens as a stream, but each read from it fails
+	for (const bool failing : { false, true }) {
+		CAPTURE(failing);
+		const fs::path p = t.file(failing ? "folder" : "data.bin");
+		if (failing) REQUIRE(sfs::create_directory(p));
+		else REQUIRE(fs::write(p, content).has_value());
+		const std::size_t open_before = open_descriptors();
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("read sweep", nth, last_calls));
+			std::size_t calls = 0;
+			bool success = false;
+			try {
+				allocation_scope allocations(nth);
+				auto r = fs::read(p);
+				calls = new_calls;
+				success = r.has_value();
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+			last_calls = calls;
+			REQUIRE(open_descriptors() == open_before);
+			if (calls < nth) {
+				sweep_line("read sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				break;
+			}
+		}
+		if (!failing) CHECK(read_text(p) == content);
+	}
+}
+#endif
+
 TEST_CASE("open_stream opens a file in the given mode") {
 	temp_folder t("fs_open_stream");
 	const fs::path p = t.file("text.txt");

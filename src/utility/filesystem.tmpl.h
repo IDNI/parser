@@ -14,6 +14,7 @@
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <memory>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -208,7 +209,7 @@ inline FILE* open_stream(const path& p, const char* mode) {
 inline result<std::string> read(const path& p) {
 	using label = idni::parser_strings::label;
 	result<std::string> r;
-	FILE* f = open_stream(p, "rb");
+	std::unique_ptr<FILE, int (*)(FILE*)> f(open_stream(p, "rb"), &std::fclose);
 	if (!f) {
 		const int open_errno = errno;
 		return r.with_error(diagnostics::code::io_error,
@@ -221,11 +222,11 @@ inline result<std::string> read(const path& p) {
 	std::vector<char> buf(1 << 16);
 	// fread need not set errno, so a zero means no number
 	errno = 0;
-	for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), f)) != 0; )
+	for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), f.get())) != 0; )
 		text.append(buf.data(), n);
-	const bool failed = std::ferror(f) != 0;
+	const bool failed = std::ferror(f.get()) != 0;
 	const int read_errno = errno;
-	std::fclose(f);
+	f.reset();
 	if (failed && read_errno != 0) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to read the file",

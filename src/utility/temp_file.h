@@ -18,7 +18,7 @@ namespace idni::fs {
  * file exists on disk from that point on. Destruction deletes the
  * file once. A moved-from temp_file owns nothing, so its destructor
  * deletes nothing. A failing call reports through a
- * diagnostics::result, never through an exception.
+ * diagnostics::result, but a failed allocation can throw std::bad_alloc.
  */
 class temp_file {
 public:
