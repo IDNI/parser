@@ -1027,6 +1027,45 @@ TEST_CASE("a child program does not inherit the stream") {
 #endif
 }
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_CASE("no failed allocation of open_private_append leaves a descriptor") {
+	temp_folder t("doctest_filesystem_append_new_fails.tmp");
+	// a folder at the path makes the open fail
+	for (const bool failing : { false, true }) {
+		CAPTURE(failing);
+		const fs::path p = t.file(failing ? "folder" : "log.txt");
+		if (failing) REQUIRE(sfs::create_directory(p));
+		const std::size_t open_before = open_descriptors();
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("append sweep", nth, last_calls));
+			std::size_t calls = 0;
+			bool success = false;
+			try {
+				allocation_scope allocations(nth);
+				auto r = fs::open_private_append(p);
+				calls = new_calls;
+				success = r.has_value();
+				if (success) r.value() << "line\n";
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+			last_calls = calls;
+			REQUIRE(open_descriptors() == open_before);
+			if (calls < nth) {
+				sweep_line("append sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				break;
+			}
+		}
+		if (!failing) CHECK(read_text(p) == "line\n");
+	}
+}
+#endif
+
 TEST_CASE("a write error shows in the stream state") {
 	temp_folder t("doctest_filesystem_append_error.tmp");
 	const fs::path p = t.file("read_only.txt");

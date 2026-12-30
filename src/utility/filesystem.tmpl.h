@@ -1560,36 +1560,36 @@ inline result<file_ostream> open_private_append(const path& p) {
 #ifdef _WIN32
 	// Windows keeps the ACL that a new file inherits, no mode is set. No
 	// security attributes, so a child program does not inherit the handle.
-	const file_handle h = ::CreateFileW(p.c_str(), FILE_APPEND_DATA,
+	detail::unique_handle file(::CreateFileW(p.c_str(), FILE_APPEND_DATA,
 		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (h == invalid_file_handle) {
+		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+	if (file.get() == invalid_file_handle) {
 		detail::private_path_error(r.report(),
 			"failed to open the file for append", p,
 			static_cast<int>(::GetLastError()));
 		return r;
 	}
-	return r.with_value(file_ostream(h));
 #else
 	// O_NOFOLLOW refuses a symlink, so the mode and the lines go to the
 	// file at the path itself.
-	const int fd = ::open(p.c_str(),
+	detail::unique_handle file(::open(p.c_str(),
 		O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
-		S_IRUSR | S_IWUSR);
-	if (fd < 0) {
+		S_IRUSR | S_IWUSR));
+	if (file.get() < 0) {
 		detail::private_path_error(r.report(),
 			"failed to open the file for append", p, errno);
 		return r;
 	}
-	if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
-		const int err = errno;
-		::close(fd);
+	if (::fchmod(file.get(), S_IRUSR | S_IWUSR) != 0) {
 		detail::private_path_error(r.report(),
-			"failed to set the file mode", p, err);
+			"failed to set the file mode", p, errno);
 		return r;
 	}
-	return r.with_value(file_ostream(fd));
 #endif
+	// only the buffer of the stream allocates, before the stream owns the file
+	file_ostream os(file.get());
+	(void)file.release();
+	return r.with_value(std::move(os));
 }
 
 inline file_lock::file_lock(file_handle f, path p)
