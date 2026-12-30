@@ -160,6 +160,9 @@ private:
 	result<bool> fill();
 	result<bool> create();
 #endif
+	/// The part of open() after the checks. A throw can leave the handle
+	/// and the temp file, so open() releases them.
+	result<bool> open_closed();
 	result<bool> create_temp();
 	result<size_t> file_size();
 	/// Closes a handle open() opened, and deletes a temp file it

@@ -369,6 +369,74 @@ TEST_CASE("a failed allocation of close never closes the file of another owner")
 		}
 	}
 }
+
+enum class map_fault { none, resize, map };
+
+// Fails each allocation of @p make in turn. @p make gives true on success.
+// No step leaves a descriptor or a file in @p dir.
+template <typename F>
+void map_open_sweep(const char* name, const sfs::path& dir, map_fault fault,
+	F make)
+{
+	const std::size_t open_before = open_descriptors();
+	std::size_t last_calls = 0;
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		if (nth > map_sweep_bound) FAIL(sweep_stop(name, nth, last_calls));
+		std::size_t calls = 0;
+		bool success = false;
+		{
+			// a file over the limit makes the resize fail after the open
+			std::optional<file_size_limit> limit;
+			if (fault == map_fault::resize) limit.emplace(rlim_t{ 3 });
+			try {
+				allocation_scope allocations(nth);
+				success = make();
+				calls = new_calls;
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+		}
+		last_calls = calls;
+		CHECK(open_descriptors() == open_before);
+		REQUIRE(sfs::is_empty(dir));
+		if (calls < nth) {
+			sweep_line(name, nth, calls);
+			CHECK(nth > 1);
+			CHECK(success == (fault == map_fault::none));
+			break;
+		}
+	}
+}
+
+TEST_CASE("no failed allocation of a new map leaves a file or a descriptor") {
+	case_line("no failed allocation of a new map leaves a file or a descriptor");
+	temp_folder t("doctest_memory_map_new_fails.tmp");
+	const temp_dir_variable variable(t.dir);
+	auto temporary = [] {
+		fs::memory_map mm({}, 64, fs::MMAP_WRITE);
+		return mm.data() != nullptr;
+	};
+	map_open_sweep("temporary map sweep", t.dir, map_fault::none, temporary);
+	map_open_sweep("failing resize sweep", t.dir, map_fault::resize, temporary);
+	// a folder opens for a read, and the system refuses to map it
+	map_open_sweep("failing map sweep", t.dir, map_fault::map, [&t] {
+		fs::memory_map mm(t.dir.native(), 1, fs::MMAP_READ);
+		return mm.data() != nullptr;
+	});
+}
+
+TEST_CASE("no failed allocation of open leaves a file or a descriptor in a closed map") {
+	case_line("no failed allocation of open leaves a file or a descriptor in a closed map");
+	temp_folder t("doctest_memory_map_open_fails.tmp");
+	const temp_dir_variable variable(t.dir);
+	std::optional<fs::memory_map> mm;
+	map_open_sweep("failing open sweep", t.dir, map_fault::resize, [&mm] {
+		// the map of the last step lives until here
+		mm.emplace(fs::path{}, 64, fs::MMAP_WRITE, false, false);
+		return mm->open().has_value();
+	});
+}
 #endif
 
 static void json_read_sweep() {
