@@ -215,8 +215,11 @@ dep_sha256() {
 	local line digest
 	if command -v sha256sum > /dev/null 2>&1; then
 		line="$(sha256sum "$1")" || return 1
-	else
+	elif command -v shasum > /dev/null 2>&1; then
 		line="$(shasum -a 256 "$1")" || return 1
+	else
+		echo "dep_sha256: neither sha256sum nor shasum is available" >&2
+		return 1
 	fi
 	digest="${line%%[[:space:]]*}"
 	digest="${digest#\\}"
@@ -656,15 +659,15 @@ _dep_cmake_package_setup() {
 	_DEP_CMAKE_TOOLCHAIN="$(dep_var TAU_DEP_TOOLCHAIN "")"
 	_DEP_CMAKE_TOOLCHAIN_ARGS=()
 	if dep_target_needs_toolchain "$DEP_CMAKE_TARGET"; then
-		# A toolchain file limits find_package to its own root path.
-		if [ -n "${DEP_CMAKE_DEPS[*]+set}" ]; then
-			echo "${tag}: DEP_CMAKE_DEPS is not supported on the toolchain target ${DEP_CMAKE_TARGET}" >&2
-			return 2
-		fi
 		if [ -z "$_DEP_CMAKE_TOOLCHAIN" ]; then
 			echo "${tag}: ${DEP_CMAKE_TARGET} needs -DTAU_DEP_TOOLCHAIN" >&2
 			return 2
 		fi
+		# CMake and include() resolve a relative path against other folders.
+		case "$_DEP_CMAKE_TOOLCHAIN" in
+			[A-Za-z]:[/\\]*|/*) ;;
+			*) _DEP_CMAKE_TOOLCHAIN="${PWD}/${_DEP_CMAKE_TOOLCHAIN}" ;;
+		esac
 		_DEP_CMAKE_TOOLCHAIN_ARGS=(-DCMAKE_TOOLCHAIN_FILE="$_DEP_CMAKE_TOOLCHAIN")
 	fi
 	_DEP_CMAKE_MSVC=0
@@ -784,7 +787,7 @@ _dep_cmake_package_build() {
 	if [ -n "${DEP_CMAKE_PATCH_HOOK:-}" ]; then
 		"$DEP_CMAKE_PATCH_HOOK" "$src" || { echo "${tag}: patch hook failed" >&2; return 1; }
 	fi
-	_dep_cmake_package_configure "$staging_prefix" "$src" "$build" \
+	_dep_cmake_package_configure "$staging_prefix" "$src" "$build" "$work" \
 		|| { echo "${tag}: configure failed" >&2; return 1; }
 	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS -u ASFLAGS \
 		"$DEP_CMAKE_CMAKE" --build "$build" -- -j "$_DEP_CMAKE_JOBS" \
@@ -809,10 +812,21 @@ _dep_cmake_package_build() {
 	return 0
 }
 
+# A toolchain file can limit find_package to CMAKE_FIND_ROOT_PATH and hide a -D
+# value of it, so the dependency prefixes join the list after the include.
+_dep_cmake_package_toolchain_file() {
+	local prefix
+	printf 'include([==[%s]==])\n' "$_DEP_CMAKE_TOOLCHAIN" || return 1
+	for prefix in "${_DEP_CMAKE_DEP_PREFIXES[@]}"; do
+		printf 'list(APPEND CMAKE_FIND_ROOT_PATH [==[%s]==])\n' "$prefix" || return 1
+	done
+}
+
 _dep_cmake_package_configure() {
-	local staging_prefix="$1" src="$2" build="$3" prefix_map="" prefix_path=""
-	local lang_args=() prefix
-	# The work tree is random per build, so the map stays out of the identity.
+	local staging_prefix="$1" src="$2" build="$3" work="$4" prefix_map="" prefix_path=""
+	local lang_args=() toolchain_args=() prefix
+	# The id fixes the work path of a claimed store build. A build with no claim
+	# has a random work path, so the map stays out of the identity.
 	if [ "$_DEP_CMAKE_MSVC" -eq 0 ]; then
 		prefix_map="-ffile-prefix-map=${src}=${DEP_CMAKE_DEP}-src -ffile-prefix-map=${build}=${DEP_CMAKE_DEP}-build"
 	fi
@@ -831,11 +845,16 @@ _dep_cmake_package_configure() {
 	if [ -n "$prefix_path" ]; then
 		lang_args+=(-DCMAKE_PREFIX_PATH="$prefix_path")
 	fi
+	toolchain_args=(${_DEP_CMAKE_TOOLCHAIN_ARGS[@]+"${_DEP_CMAKE_TOOLCHAIN_ARGS[@]}"})
+	if [ -n "$prefix_path" ] && [ "${#toolchain_args[@]}" -gt 0 ]; then
+		_dep_cmake_package_toolchain_file > "$work/toolchain.cmake" || return 1
+		toolchain_args=(-DCMAKE_TOOLCHAIN_FILE="$work/toolchain.cmake")
+	fi
 	env -u CPPFLAGS -u CXXFLAGS -u CFLAGS -u LDFLAGS -u ASFLAGS \
 		"$DEP_CMAKE_CMAKE" -S "$src" -B "$build" \
 		"$(dep_cmake_no_unused_cli "$DEP_CMAKE_CMAKE")" \
 		"${_DEP_CMAKE_CONFIGURE_ARGS[@]}" \
-		${_DEP_CMAKE_TOOLCHAIN_ARGS[@]+"${_DEP_CMAKE_TOOLCHAIN_ARGS[@]}"} \
+		${toolchain_args[@]+"${toolchain_args[@]}"} \
 		"${lang_args[@]}" \
 		-DCMAKE_INSTALL_PREFIX="$staging_prefix"
 }

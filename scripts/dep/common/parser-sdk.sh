@@ -67,19 +67,6 @@ _dep_parser_compiler_id() {
 	dep_compiler_id "$DEP_PARSER_CXX"
 }
 
-# Resolve a dependency package through its own script and print its prefix. The
-# dependency mode follows ours, so a consumer run never builds a dependency.
-_dep_parser_resolve_dep() {
-	local script="$1" mode="$2" out
-	if ! out="$(bash "$script" -DTAU_DEP_MODE="$mode" -DTAU_BUILD_JOBS="$DEP_PARSER_JOBS" \
-			-DTAU_DEP_CC="$DEP_PARSER_CC" -DTAU_DEP_CXX="$DEP_PARSER_CXX" \
-			-DTAU_DEP_CFLAGS="$DEP_PARSER_CFLAGS" -DTAU_DEP_CXXFLAGS="$DEP_PARSER_CXXFLAGS" \
-			-DTAU_DEP_TARGET="$DEP_PARSER_TARGET" -DTAU_DEP_TOOLCHAIN="$DEP_PARSER_TOOLCHAIN")"; then
-		return 1
-	fi
-	printf '%s\n' "$out" | sed -n 's/.*package prefix: //p' | tail -n 1
-}
-
 _dep_parser_field_block() {
 	local dep="$1" ftxui_id="$2" unordered_dense_id="$3" boost_headers_id="$4"
 	local boringssl_id="$5" argon2_id="$6" recipe_licenses_hash
@@ -372,14 +359,17 @@ if [ -n "$DEP_PARSER_HOST_CXX" ]; then
 fi
 
 # Resolve the consumed dependency packages. The ids are part of this identity.
+# The mode follows ours, so a consumer run never builds a dependency.
+DEP_PARSER_RESOLVE_ARGS=("$mode" "$DEP_PARSER_JOBS" "$DEP_PARSER_CC" "$DEP_PARSER_CXX"
+	"$DEP_PARSER_CFLAGS" "$DEP_PARSER_CXXFLAGS" "$DEP_PARSER_TARGET" "$DEP_PARSER_TOOLCHAIN")
 FTXUI_DEP_SCRIPT="$(dep_producer_script "$DEV_ROOT" ftxui "$DEP_PARSER_TARGET")" || exit 1
 UNORDERED_DENSE_DEP_SCRIPT="$(dep_producer_script "$DEV_ROOT" unordered-dense "$DEP_PARSER_TARGET")" \
 	|| exit 1
-if ! FTXUI_PREFIX="$(_dep_parser_resolve_dep "$FTXUI_DEP_SCRIPT" "$mode")"; then
+if ! FTXUI_PREFIX="$(dep_resolve_package "$FTXUI_DEP_SCRIPT" "${DEP_PARSER_RESOLVE_ARGS[@]}")"; then
 	echo "dep-parser-sdk: cannot resolve the ftxui package" >&2
 	exit 1
 fi
-if ! UNORDERED_DENSE_PREFIX="$(_dep_parser_resolve_dep "$UNORDERED_DENSE_DEP_SCRIPT" "$mode")"; then
+if ! UNORDERED_DENSE_PREFIX="$(dep_resolve_package "$UNORDERED_DENSE_DEP_SCRIPT" "${DEP_PARSER_RESOLVE_ARGS[@]}")"; then
 	echo "dep-parser-sdk: cannot resolve the unordered_dense package" >&2
 	exit 1
 fi
@@ -400,7 +390,7 @@ fi
 if [ "$PARSER_BUILD_NET" = "ON" ] && [ "$DEP_PARSER_TARGET" != "wasm32-emscripten" ]; then
 	BOOST_HEADERS_DEP_SCRIPT="$(dep_producer_script "$DEV_ROOT" boost-headers "$DEP_PARSER_TARGET")" \
 		|| exit 1
-	if ! BOOST_HEADERS_PREFIX="$(_dep_parser_resolve_dep "$BOOST_HEADERS_DEP_SCRIPT" "$mode")" \
+	if ! BOOST_HEADERS_PREFIX="$(dep_resolve_package "$BOOST_HEADERS_DEP_SCRIPT" "${DEP_PARSER_RESOLVE_ARGS[@]}")" \
 			|| [ -z "$BOOST_HEADERS_PREFIX" ]; then
 		echo "dep-parser-sdk: cannot resolve the boost_headers package" >&2
 		exit 1
@@ -413,7 +403,7 @@ BORINGSSL_PACKAGE_ID=""
 if [ "$PARSER_PACKAGE" = "sdk" ]; then
 	BORINGSSL_DEP_SCRIPT="$(dep_producer_script "$DEV_ROOT" boringssl "$DEP_PARSER_TARGET")" \
 		|| exit 1
-	if ! BORINGSSL_PREFIX="$(_dep_parser_resolve_dep "$BORINGSSL_DEP_SCRIPT" "$mode")" \
+	if ! BORINGSSL_PREFIX="$(dep_resolve_package "$BORINGSSL_DEP_SCRIPT" "${DEP_PARSER_RESOLVE_ARGS[@]}")" \
 			|| [ -z "$BORINGSSL_PREFIX" ]; then
 		echo "dep-parser-sdk: cannot resolve the boringssl package" >&2
 		exit 1
@@ -427,7 +417,7 @@ ARGON2_PACKAGE_ID=""
 if [ "$PARSER_PACKAGE" = "sdk" ]; then
 	ARGON2_DEP_SCRIPT="$(dep_producer_script "$DEV_ROOT" argon2 "$DEP_PARSER_TARGET")" \
 		|| exit 1
-	if ! ARGON2_PREFIX="$(_dep_parser_resolve_dep "$ARGON2_DEP_SCRIPT" "$mode")" \
+	if ! ARGON2_PREFIX="$(dep_resolve_package "$ARGON2_DEP_SCRIPT" "${DEP_PARSER_RESOLVE_ARGS[@]}")" \
 			|| [ -z "$ARGON2_PREFIX" ]; then
 		echo "dep-parser-sdk: cannot resolve the argon2 package" >&2
 		exit 1

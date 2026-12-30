@@ -34,6 +34,9 @@ source "$PARSER_ROOT/scripts/devrc"
 HOST_TARGET="$(dep_host_target)"
 [ -n "$HOST_TARGET" ] || skip "no store target for this host"
 
+# The emsdk stays in the shared prefix of the host, not in the scratch store.
+EMSCRIPTEN_DIR="$(dep_shared_prefix)/emsdk/upstream/emscripten"
+
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/dep-cmake-package.XXXXXX")" || exit 1
 cleanup() { rm -rf "$SCRATCH"; }
 trap cleanup EXIT
@@ -109,7 +112,7 @@ DEP_CMAKE_COMMIT="$DEPENDENT_DEFAULT_COMMIT"
 DEP_CMAKE_LANGS=c
 DEP_CMAKE_LICENSES=(LICENSE)
 DEP_CMAKE_CHECK=(lib/libdependent.a include/dependent.h)
-DEP_CMAKE_DEPS=("$(cd "$(dirname "${BASH_SOURCE[0]}")/../${DEP_FILE_TARGET}" && pwd)/fixture.sh")
+DEP_CMAKE_DEPS=("${DEPENDENT_DEP_SCRIPT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../${DEP_FILE_TARGET}" && pwd)/fixture.sh}")
 
 dep_cmake_package "$@"
 EOF
@@ -124,7 +127,7 @@ DEP_RECIPE="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)/\$(basename "\${BAS
 source "\$(dirname "\${BASH_SOURCE[0]}")/../common/$dep.sh"
 EOF
 }
-for target in "$HOST_TARGET" windows-x86_64-mingw; do
+for target in "$HOST_TARGET" windows-x86_64-mingw wasm32-emscripten; do
 	write_target "$target" fixture
 	write_target "$target" dependent
 done
@@ -247,32 +250,79 @@ for field in '"deps" : "fixture"' "\"fixture_package_id\" : \"$FIXTURE_ID\""; do
 		|| fail "14: the manifest has no ${field}"
 done
 
-# 15: a dependency on a toolchain target is refused before any build.
-if [ "$(dep_host_os)" = linux ]; then
-	export TAU_SHARED_PREFIX="$SCRATCH/shared-cross"
-	run_recipe "$RECIPES/windows-x86_64-mingw/dependent.sh" \
-		-DTAU_DEP_TARGET=windows-x86_64-mingw \
-		-DTAU_DEP_TOOLCHAIN="$PARSER_ROOT/cmake/mingw-w64-x86_64.cmake"
-	rc=$?
-	[ "$rc" -eq 2 ] || fail "15: the toolchain target exits with ${rc}, not 2"
-	grep -F 'dep-dependent: DEP_CMAKE_DEPS is not supported on the toolchain target windows-x86_64-mingw' \
-		"$SCRATCH/run.err" > /dev/null || fail "15: no refusal message"
-	[ "$(folder_count dependent)" -eq 0 ] && [ "$(folder_count fixture)" -eq 0 ] \
-		|| fail "15: the store has a folder after the refusal"
+# 15: a package with one dependency on a toolchain target.
+# cross_case <label> <target> <compiler> <toolchain file>
+cross_case() {
+	local label="$1" target="$2" cc="$3" toolchain="$4" prefix field f fixture_id
+	run_recipe "$RECIPES/$target/dependent.sh" -DTAU_DEP_CC="$cc" \
+		-DTAU_DEP_TARGET="$target" -DTAU_DEP_TOOLCHAIN="$toolchain" \
+		|| { show_err; fail "15: ${label}: the build with a dependency failed"; }
+	prefix="$(run_prefix)"
+	CROSS_ID="$(basename "$(dirname "$prefix")")"
+	for f in lib/libdependent.a include/dependent.h share/licenses/dependent/LICENSE; do
+		[ -f "$prefix/$f" ] || fail "15: ${label}: the package has no ${f}"
+	done
+	run_recipe "$RECIPES/$target/fixture.sh" -DTAU_DEP_CC="$cc" -DTAU_DEP_MODE=id \
+		-DTAU_DEP_TARGET="$target" -DTAU_DEP_TOOLCHAIN="$toolchain" \
+		|| { show_err; fail "15: ${label}: the identity probe of the dependency failed"; }
+	fixture_id="$(basename "$(dirname "$(run_prefix)")")"
+	for field in "\"target\" : \"$target\"" '"deps" : "fixture"' \
+			"\"fixture_package_id\" : \"$fixture_id\""; do
+		grep -F "$field" "$prefix/../manifest.json" > /dev/null \
+			|| fail "15: ${label}: the manifest has no ${field}"
+	done
+}
+MINGW_CC="$(command -v x86_64-w64-mingw32-gcc 2> /dev/null)"
+if [ "$(dep_host_os)" = linux ] && [ -n "$MINGW_CC" ]; then
+	export TAU_SHARED_PREFIX="$SCRATCH/shared-mingw"
+	cross_case mingw windows-x86_64-mingw "$MINGW_CC" "$PARSER_ROOT/cmake/mingw-w64-x86_64.cmake"
+	mingw_id="$CROSS_ID"
+
+	# The dependency prefix has a space.
+	spaced="$SCRATCH/with space/store"
+	mkdir -p "$spaced"
+	cp -R "$TAU_SHARED_PREFIX/store/fixture" "$spaced/" || fail "15: cannot copy the dependency"
+	spaced_prefix="$(find "$spaced/fixture" -mindepth 2 -maxdepth 2 -type d -name prefix)"
+	[ -d "$spaced_prefix" ] || fail "15: no single dependency prefix with a space"
+	printf '#!/bin/bash\necho "dep-fixture: package prefix: %s"\n' "$spaced_prefix" \
+		> "$SCRATCH/spaced-fixture.sh"
+	export TAU_SHARED_PREFIX="$SCRATCH/shared-mingw-space"
+	DEPENDENT_DEP_SCRIPT="$SCRATCH/spaced-fixture.sh" cross_case "mingw, a prefix with a space" \
+		windows-x86_64-mingw "$MINGW_CC" "$PARSER_ROOT/cmake/mingw-w64-x86_64.cmake"
+
+	# A relative toolchain path starts at the working folder of the caller.
+	export TAU_SHARED_PREFIX="$SCRATCH/shared-mingw-relative"
+	cd "$PARSER_ROOT/cmake" || fail "15: no cmake folder"
+	cross_case "mingw, a relative toolchain path" \
+		windows-x86_64-mingw "$MINGW_CC" mingw-w64-x86_64.cmake
+	cd "$OLDPWD" || fail "15: cannot leave the cmake folder"
+	[ "$CROSS_ID" = "$mingw_id" ] || fail "15: a relative toolchain path changed the id"
+else
+	echo "dep-cmake-package self-check: case 15 skipped for MinGW: no x86_64-w64-mingw32-gcc on a Linux host"
+fi
+if [ "$(dep_host_os)" = linux ] && [ -x "$EMSCRIPTEN_DIR/emcc" ]; then
+	export TAU_SHARED_PREFIX="$SCRATCH/shared-wasm"
+	cross_case wasm32 wasm32-emscripten "$EMSCRIPTEN_DIR/emcc" \
+		"$EMSCRIPTEN_DIR/cmake/Modules/Platform/Emscripten.cmake"
+else
+	echo "dep-cmake-package self-check: case 15 skipped for wasm32: no emsdk on a Linux host"
 fi
 
-# 16: dep_resolve_package gives the result of the parser-sdk function.
+# 16: dep_resolve_package gives the prefix of a direct recipe run, and
+# parser-sdk.sh has no copy of it.
 export TAU_SHARED_PREFIX="$SCRATCH/shared-deps"
-eval "$(sed -n '/^_dep_parser_resolve_dep() {/,/^}/p' "$PARSER_ROOT/scripts/dep/common/parser-sdk.sh")"
-declare -F _dep_parser_resolve_dep > /dev/null || fail "16: no _dep_parser_resolve_dep in parser-sdk.sh"
-DEP_PARSER_JOBS=1 DEP_PARSER_CC="$CC_PATH" DEP_PARSER_CXX="" DEP_PARSER_CFLAGS="" \
-	DEP_PARSER_CXXFLAGS="" DEP_PARSER_TARGET="$HOST_TARGET" DEP_PARSER_TOOLCHAIN=""
-old="$(_dep_parser_resolve_dep "$FIXTURE_SCRIPT" producer 2> /dev/null)" \
-	|| fail "16: _dep_parser_resolve_dep failed"
-new="$(dep_resolve_package "$FIXTURE_SCRIPT" producer 1 "$CC_PATH" "" "" "" \
+run_recipe "$FIXTURE_SCRIPT" -DTAU_DEP_TARGET="$HOST_TARGET" \
+	|| { show_err; fail "16: the direct recipe run failed"; }
+direct="$(run_prefix)"
+resolved="$(dep_resolve_package "$FIXTURE_SCRIPT" producer 1 "$CC_PATH" "" "" "" \
 	"$HOST_TARGET" "" 2> /dev/null)" || fail "16: dep_resolve_package failed"
-[ -n "$new" ] && [ "$old" = "$new" ] \
-	|| fail "16: dep_resolve_package gives '${new}', _dep_parser_resolve_dep gives '${old}'"
+[ -n "$resolved" ] && [ "$resolved" = "$direct" ] \
+	|| fail "16: dep_resolve_package gives '${resolved}', the recipe gives '${direct}'"
+sdk_recipe="$PARSER_ROOT/scripts/dep/common/parser-sdk.sh"
+! grep -E '_dep_parser_resolve_dep|package prefix: //p' "$sdk_recipe" > /dev/null \
+	|| fail "16: parser-sdk.sh has its own resolve function"
+[ "$(grep -c 'dep_resolve_package "\$' "$sdk_recipe")" -eq 5 ] \
+	|| fail "16: parser-sdk.sh does not resolve its 5 packages with dep_resolve_package"
 
 # 17: a change of the C compiler alone changes the id of a c cxx recipe.
 CXX_PATH="$(command -v c++.exe 2> /dev/null || command -v c++ 2> /dev/null)"
