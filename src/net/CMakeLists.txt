@@ -10,6 +10,7 @@ else()
 	# holds no fault point.
 	add_library(tauparser_net_common OBJECT
 		"${CMAKE_CURRENT_SOURCE_DIR}/fd_passing.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/hmac.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_server.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_transport.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/line_client.cpp"

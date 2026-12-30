@@ -329,7 +329,7 @@ example an HMAC with its key. [line net](line_net.md) gives the protocol.
 - The nonce is the text of the 64 hex characters of the challenge line.
   The proof covers that text, not the 32 random bytes.
 - The key of the proof stays in `secret_bytes` in the program. The library
-  holds no key and no proof code.
+  holds no key. `hmac_sha256` of `net/hmac.h` makes the proof.
 - Compare a proof in constant time, for example with
   `constant_time_equal` or `CRYPTO_memcmp`. A compare with `==` can show
   the length of the right prefix in its time.

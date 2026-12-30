@@ -44,6 +44,7 @@ endif()
 set(NET_DOCTESTS
 	line_address
 	fd_passing
+	hmac
 	line_transport
 	line_websocket_read
 	line_tls
