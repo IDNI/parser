@@ -77,7 +77,7 @@ An absolute name stays as it is. These two functions read no file.
 result<bool> replace(const path& p, std::string_view content);
 ```
 
-`replace` writes a unique temp file in the target folder, syncs it, and replaces the target with one rename. A reader sees either the old content or the new content. On POSIX, the new file has mode 0600. The call syncs the folder after the rename.
+`replace` writes a unique temp file in the target folder, syncs it, and replaces the target with one rename. A reader sees either the old content or the new content. On POSIX, the new file has mode 0600. The call syncs the folder after the rename. A failure before the rename deletes the temp file, also when an allocation fails.
 
 The call follows links in parent folders. It replaces a symbolic link at the final name and leaves that link's target unchanged. Use `replace_below` to refuse links below a trusted folder.
 

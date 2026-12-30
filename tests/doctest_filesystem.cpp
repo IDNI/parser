@@ -99,6 +99,33 @@ mode_t mode_of(const fs::path& p) {
 }
 #endif
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// The file size limit of the process, so a longer write fails with EFBIG.
+struct file_size_limit {
+	struct rlimit old{};
+	struct sigaction old_action{};
+	explicit file_size_limit(rlim_t limit) {
+		REQUIRE(::getrlimit(RLIMIT_FSIZE, &old) == 0);
+		struct sigaction ignore{};
+		ignore.sa_handler = SIG_IGN;
+		REQUIRE(::sigaction(SIGXFSZ, &ignore, &old_action) == 0);
+		struct rlimit next = old;
+		next.rlim_cur = limit;
+		REQUIRE(::setrlimit(RLIMIT_FSIZE, &next) == 0);
+	}
+	~file_size_limit() {
+		(void)::setrlimit(RLIMIT_FSIZE, &old);
+		(void)::sigaction(SIGXFSZ, &old_action, nullptr);
+	}
+};
+
+std::size_t open_descriptors() {
+	std::size_t n = 0;
+	for (int fd = 0; fd != 1024; ++fd) n += ::fcntl(fd, F_GETFD) != -1;
+	return n;
+}
+#endif
+
 #ifdef _WIN32
 DWORD make_junction(const fs::path& link, const fs::path& target) {
 	if (!::CreateDirectoryW(link.c_str(), nullptr)) return ::GetLastError();
@@ -468,25 +495,6 @@ TEST_CASE("a final folder or FIFO is refused") {
 	REQUIRE(::lstat(t.file("fifo").c_str(), &st) == 0);
 	CHECK(S_ISFIFO(st.st_mode));
 }
-
-// The file size limit of the process, so a longer write fails with EFBIG.
-struct file_size_limit {
-	struct rlimit old{};
-	struct sigaction old_action{};
-	explicit file_size_limit(rlim_t limit) {
-		REQUIRE(::getrlimit(RLIMIT_FSIZE, &old) == 0);
-		struct sigaction ignore{};
-		ignore.sa_handler = SIG_IGN;
-		REQUIRE(::sigaction(SIGXFSZ, &ignore, &old_action) == 0);
-		struct rlimit next = old;
-		next.rlim_cur = limit;
-		REQUIRE(::setrlimit(RLIMIT_FSIZE, &next) == 0);
-	}
-	~file_size_limit() {
-		(void)::setrlimit(RLIMIT_FSIZE, &old);
-		(void)::sigaction(SIGXFSZ, &old_action, nullptr);
-	}
-};
 
 TEST_CASE("a failed write gives its error number and leaves no temp file") {
 	temp_folder t("doctest_filesystem_below_write.tmp");
@@ -862,6 +870,58 @@ TEST_CASE("a folder as the target is an io_error and the folder stays") {
 	CHECK(sfs::is_directory(dir, ec));
 	CHECK_FALSE(temp_left(p));
 }
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_CASE("no failed allocation of replace leaves a temp file or a descriptor") {
+	temp_folder t("doctest_filesystem_replace_new.tmp");
+	enum class fault { none, write, rename };
+	for (const fault f : { fault::none, fault::write, fault::rename }) {
+		CAPTURE(static_cast<int>(f));
+		const fs::path p = t.file(f == fault::rename ? "folder" : "data");
+		if (f == fault::rename) REQUIRE(sfs::create_directory(p));
+		const std::size_t open_before = open_descriptors();
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("replace sweep", nth, last_calls));
+			if (f != fault::rename)
+				REQUIRE(fs::write(p, "old").has_value());
+			std::size_t calls = 0;
+			bool success = false;
+			{
+				std::optional<file_size_limit> limit;
+				if (f == fault::write) limit.emplace(rlim_t{ 3 });
+				try {
+					allocation_scope allocations(nth);
+					auto r = fs::replace(p, "new content");
+					calls = new_calls;
+					success = r.has_value();
+				} catch (const std::bad_alloc&) {
+					calls = nth;
+				}
+			}
+			last_calls = calls;
+			CHECK(open_descriptors() == open_before);
+			REQUIRE_FALSE(temp_left(p));
+			if (f == fault::rename) CHECK(sfs::is_directory(p));
+			else {
+				const std::string text = read_text(p);
+				// an allocation can fail after the rename
+				if (success) CHECK(text == "new content");
+				else CHECK((text == "old" || (f == fault::none
+					&& text == "new content")));
+			}
+			if (calls < nth) {
+				sweep_line("replace sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == (f == fault::none));
+				break;
+			}
+		}
+	}
+}
+#endif
 
 TEST_CASE("the error of a missing folder is an io_error") {
 	temp_folder t("doctest_filesystem_no_folder_code.tmp");

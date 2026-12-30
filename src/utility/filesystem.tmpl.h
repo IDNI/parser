@@ -330,7 +330,6 @@ private:
 	file_handle f_;
 };
 
-#ifndef __EMSCRIPTEN__
 // Deletes a temp file below an open folder, with no allocation, until keep().
 // Windows deletes it by its own handle, so the handle outlives the guard.
 class temp_guard {
@@ -365,7 +364,6 @@ private:
 #endif
 	bool armed_ = true;
 };
-#endif
 
 inline path unique_suffix() {
 	static std::atomic<unsigned> counter{0};
@@ -461,19 +459,17 @@ inline bool sync_fd(int fd) {
 inline bool write_private_temp(const path& p, std::string_view text,
 	path& temp)
 {
-	std::vector<char> name(p.begin(), p.end());
-	name.insert(name.end(), temp_infix.begin(), temp_infix.end());
-	for (char c : std::string_view("XXXXXX")) name.push_back(c);
-	name.push_back('\0');
-	const int fd = ::mkstemp(name.data());
-	if (fd < 0) return false;
-	temp.assign(name.data());
-	::fcntl(fd, F_SETFD, FD_CLOEXEC);
-	const bool ok = write_all(fd, text) && sync_fd(fd);
+	// mkstemp fills in the name in place, so nothing allocates after the open
+	temp = p;
+	temp.append(temp_infix).append("XXXXXX");
+	unique_handle file(::mkstemp(temp.data()));
+	if (file.get() < 0) { temp.clear(); return false; }
+	::fcntl(file.get(), F_SETFD, FD_CLOEXEC);
+	const bool ok = write_all(file.get(), text) && sync_fd(file.get());
 	const int saved = errno;
-	const bool closed = ::close(fd) == 0;
-	if (!ok) errno = saved;
-	return closed && ok;
+	const int close_failure = file.reset();
+	errno = ok ? close_failure : saved;
+	return ok && close_failure == 0;
 }
 
 // A rename is durable only after the folder entry reaches the disk.
@@ -1020,24 +1016,26 @@ inline result<bool> replace(const path& p, std::string_view content) {
 				{label::error_number, static_cast<int_t>(err)}});
 	}
 #else
-	if (!detail::write_private_temp(p, content, temp)) {
-		const int err = errno;
-		if (!temp.empty() && exists(temp)) r.merge(unlink(temp));
-		return r.with_error(diagnostics::code::io_error,
-			"failed to write the temp file to the disk",
-			{{label::path, to_utf8(temp.empty() ? p : temp)},
-				{label::error_number, static_cast<int_t>(err)}});
-	}
+	const bool written = detail::write_private_temp(p, content, temp);
+	const int write_error = errno;
+	detail::temp_guard guard(AT_FDCWD, temp);
+	auto fail = [&](std::string_view message, const path& at, int error) {
+		// the file goes away before the report allocates
+		const int remove_error = guard.remove();
+		if (remove_error && remove_error != ENOENT)
+			detail::private_path_error(r.report(),
+				"failed to delete file", temp, remove_error);
+		detail::private_path_error(r.report(), message, at, error);
+		return std::move(r);
+	};
+	if (!written)
+		return fail("failed to write the temp file to the disk",
+			temp.empty() ? p : temp, write_error);
 	std::error_code ec;
 	std::filesystem::rename(std::filesystem::path(temp),
 		std::filesystem::path(p), ec);
-	if (ec) {
-		if (exists(temp)) r.merge(unlink(temp));
-		return r.with_error(diagnostics::code::io_error,
-			"failed to replace the file",
-			{{label::path, to_utf8(p)},
-				{label::error_number, static_cast<int_t>(ec.value())}});
-	}
+	if (ec) return fail("failed to replace the file", p, ec.value());
+	guard.keep();
 	// The new content is in place. Only the durability of the rename failed.
 	std::string dir = std::filesystem::path(p).parent_path().string();
 	if (dir.empty()) dir = ".";
