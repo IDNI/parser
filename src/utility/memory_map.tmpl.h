@@ -119,6 +119,8 @@ inline result<bool> memory_map::cleanup_failed_open(result<bool> r) {
 			r.report().append(ur.report());
 		}
 		temporary_ = false;
+		// with the old name, the next open() makes a file that nobody deletes
+		filename_.clear();
 	}
 	return r;
 }
@@ -183,6 +185,7 @@ inline void memory_map::release() noexcept {
 	if (temporary_) {
 		temporary_ = false;
 		(void)detail::unlink_error(filename_);
+		filename_.clear();
 	}
 }
 inline result<bool> memory_map::close() {

@@ -244,7 +244,7 @@ Limits:
 
 The constructor takes a size. Zero, its default, means autodetect the size from the file once it is open. An empty filename means a temporary file, which `close` deletes.
 
-Each operation returns a `result<bool>`. The object also keeps a `report` of its own, reached through `has_error()` and `report()`, so a caller can inspect a past failure later. A redundant `unmap` records a warning and answers `false`, not an error. A redundant `close` answers `false` and adds nothing to the report. The destructor makes no allocation and no report. A failing `open` leaves no open handle and no temporary file behind. An exception from `open` or from the constructor, for example `std::bad_alloc`, leaves none too.
+Each operation returns a `result<bool>`. The object also keeps a `report` of its own, reached through `has_error()` and `report()`, so a caller can inspect a past failure later. A redundant `unmap` records a warning and answers `false`, not an error. A redundant `close` answers `false` and adds nothing to the report. The destructor makes no allocation and no report. A failing `open` leaves no open handle and no temporary file behind. An exception from `open` or from the constructor, for example `std::bad_alloc`, leaves none too. After such an `open` of a temporary file, `file_name` is empty again, and the next `open` makes a new temporary file.
 
 
 ## an ordinary path

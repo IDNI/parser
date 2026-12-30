@@ -373,10 +373,11 @@ TEST_CASE("a failed allocation of close never closes the file of another owner")
 enum class map_fault { none, resize, map };
 
 // Fails each allocation of @p make in turn. @p make gives true on success.
-// No step leaves a descriptor or a file in @p dir.
-template <typename F>
+// No step leaves a descriptor or a file in @p dir, also after @p again, which
+// runs with no failure.
+template <typename F, typename G = void (*)()>
 void map_open_sweep(const char* name, const sfs::path& dir, map_fault fault,
-	F make)
+	F make, G again = [] {})
 {
 	const std::size_t open_before = open_descriptors();
 	std::size_t last_calls = 0;
@@ -398,6 +399,9 @@ void map_open_sweep(const char* name, const sfs::path& dir, map_fault fault,
 			}
 		}
 		last_calls = calls;
+		CHECK(open_descriptors() == open_before);
+		REQUIRE(sfs::is_empty(dir));
+		again();
 		CHECK(open_descriptors() == open_before);
 		REQUIRE(sfs::is_empty(dir));
 		if (calls < nth) {
@@ -435,6 +439,23 @@ TEST_CASE("no failed allocation of open leaves a file or a descriptor in a close
 		// the map of the last step lives until here
 		mm.emplace(fs::path{}, 64, fs::MMAP_WRITE, false, false);
 		return mm->open().has_value();
+	});
+}
+
+TEST_CASE("a second open after a failed allocation of open leaves no file or descriptor") {
+	case_line("a second open after a failed allocation of open leaves no file or descriptor");
+	temp_folder t("doctest_memory_map_open_again.tmp");
+	const temp_dir_variable variable(t.dir);
+	std::optional<fs::memory_map> mm;
+	map_open_sweep("second open sweep", t.dir, map_fault::resize, [&mm] {
+		mm.emplace(fs::path{}, 64, fs::MMAP_WRITE, false, false);
+		return mm->open().has_value();
+	}, [&mm, &t] {
+		CHECK(mm->file_name().empty());
+		REQUIRE(mm->open().has_value());
+		CHECK(sfs::path(mm->file_name()).parent_path() == t.dir);
+		CHECK_FALSE(sfs::is_empty(t.dir));
+		CHECK(mm->close().has_value());
 	});
 }
 #endif
