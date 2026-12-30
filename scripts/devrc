@@ -34,6 +34,8 @@ normalize_args() {
 	PRESET=""
 	RUN=""
 	KEEP_CACHE=""
+	KEEP_GOING=""
+	[[ ${TAU_BUILD_KEEP_GOING:-} == 1 ]] && KEEP_GOING="1"
 	CONFIGURE_ONLY=""
 	local past_dd=false
 	local args=("$@")
@@ -74,6 +76,10 @@ normalize_args() {
 				;;
 			--keep-cache)
 				KEEP_CACHE="1"
+				((i++)) || true
+				;;
+			--keep-going)
+				KEEP_GOING="1"
 				((i++)) || true
 				;;
 			--configure-only)
@@ -232,6 +238,24 @@ git_submodules_init() {
 	done 3<<<"$status_output"
 }
 
+# Set KEEP_GOING_ARGS to the keep-going argument of the native build tool in
+# build folder $1. Make takes no number: it reads the 0 of "-k 0" as a target.
+set_keep_going_args() {
+	local cache="$1/CMakeCache.txt" generator=""
+	KEEP_GOING_ARGS=()
+	[[ ${KEEP_GOING:-} == 1 ]] || return 0
+	if [[ -f $cache ]]; then
+		generator="$(sed -n 's/^CMAKE_GENERATOR:INTERNAL=//p' "$cache" | tr -d '\r')"
+	fi
+	case "$generator" in
+		Ninja)            KEEP_GOING_ARGS=(-k 0) ;;
+		"Unix Makefiles") KEEP_GOING_ARGS=(-k) ;;
+		"") echo "--keep-going has no effect: ${cache} names no generator" ;;
+		*)  echo "--keep-going has no effect with the generator ${generator}" ;;
+	esac
+	return 0
+}
+
 build_run() {
 	BUILD_DIR="build-${BUILD_TYPE}"
 	echo "Building in ${BUILD_DIR} directory"
@@ -270,8 +294,9 @@ build_run() {
 	if [[ ${#TARGETS[@]} -gt 0 ]]; then
 		build_target=(--target "${TARGETS[@]}")
 	fi
+	set_keep_going_args .
 	cmake --build . ${build_target[@]+"${build_target[@]}"} -- -j "${TAU_BUILD_JOBS}" \
-		${verbose_flag}
+		${KEEP_GOING_ARGS[@]+"${KEEP_GOING_ARGS[@]}"} ${verbose_flag}
 	local status=$?
 
 	cd ..
@@ -358,6 +383,14 @@ preset_binary_dir() {
 			;;
 		all|grammar-tests)
 			echo "build/release"
+			;;
+		# The tau root sources this file too, and its sanitizer presets share
+		# the folder of the build type. So the presets file decides.
+		*-asan*|*-tsan*)
+			local dir="build/${type}-asan"
+			[[ $1 == *-tsan* ]] && dir="build/${type}-tsan"
+			grep -qsF "/${dir}\"" CMakePresets.json || dir="build/${type}"
+			echo "$dir"
 			;;
 		release*|debug*|devel*)
 			echo "build/${type}"
@@ -502,8 +535,9 @@ preset_entry() {
 		echo "Target: ${TARGETS[*]}"
 		build_target=(--target "${TARGETS[@]}")
 	fi
+	set_keep_going_args "$(preset_binary_dir "${PRESET}")"
 	cmake --build --preset "${PRESET}" ${build_target[@]+"${build_target[@]}"} \
-		-- -j "${TAU_BUILD_JOBS}"
+		-- -j "${TAU_BUILD_JOBS}" ${KEEP_GOING_ARGS[@]+"${KEEP_GOING_ARGS[@]}"}
 	status=$?
 	if [[ $status -ne 0 ]]; then
 		echo "Build failed"
@@ -538,8 +572,10 @@ preset_entry() {
 					&& grep -q '^CMAKE_PROJECT_NAME:STATIC=tauparser$' \
 						"${wasm_dir}/CMakeCache.txt"; then
 				echo "Building tgf.js in ${wasm_dir}"
+				set_keep_going_args "${wasm_dir}"
 				cmake --build "${wasm_dir}" --target tgf_node \
-					-- -j "${TAU_BUILD_JOBS}"
+					-- -j "${TAU_BUILD_JOBS}" \
+					${KEEP_GOING_ARGS[@]+"${KEEP_GOING_ARGS[@]}"}
 				status=$?
 				if [[ $status -ne 0 ]]; then
 					echo "Build failed"
@@ -565,7 +601,8 @@ preset_entry() {
 
 resolve_script() {
 	local root="."
-	if [ -d "$1" ]; then
+	# A build folder can have the name of a script, so a root needs scripts/.
+	if [ -n "$1" ] && [ -d "$1/scripts" ]; then
 		root="$1"; shift
 	fi
 	local script_name="$1"; shift
