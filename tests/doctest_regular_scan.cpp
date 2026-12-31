@@ -638,6 +638,8 @@ TEST_SUITE("regular scan: the longest end") {
 		CHECK_FALSE(r.proven.contains("op"));
 		REQUIRE(r.reasons.contains("op"));
 		CHECK(r.reasons.at("op").find("continues") != string::npos);
+		CHECK(r.reason("op")
+			== "a character that continues it can follow it: U+2F");
 		same_trees(g, words("/= ", 4));
 	}
 

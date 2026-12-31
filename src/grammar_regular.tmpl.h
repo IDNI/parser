@@ -6,7 +6,6 @@
 //   D. N. Arden, "Delayed-logic and finite-state machines", 1961.
 
 #include <optional>
-#include <sstream>
 
 #include "parser.h"
 
@@ -908,7 +907,7 @@ bool grammar<C, T>::regular_longest(const lit<C, T>& from, size_t nt) const {
 			lowest))
 		both = cont->intersect(follow);
 	if (both.none()) return ri.longest.insert(nt), true;
-	std::ostringstream os;
+	string_out os;
 	os << "U+" << std::hex << std::uppercase << both.ranges[0].first;
 	ri.all_ends[nt] = "a character that continues it can follow it: "
 		+ os.str();
