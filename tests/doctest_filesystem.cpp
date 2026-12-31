@@ -6,6 +6,8 @@
 #include "failing_new.h"
 #include "utility/environment.h"
 #include "utility/filesystem.h"
+#include "utility/temp_file.h"
+#include "process_state.h"
 
 #include <atomic>
 #include <cerrno>
@@ -29,8 +31,6 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
-#include <signal.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -469,25 +469,6 @@ TEST_CASE("a final folder or FIFO is refused") {
 	CHECK(S_ISFIFO(st.st_mode));
 }
 
-// The file size limit of the process, so a longer write fails with EFBIG.
-struct file_size_limit {
-	struct rlimit old{};
-	struct sigaction old_action{};
-	explicit file_size_limit(rlim_t limit) {
-		REQUIRE(::getrlimit(RLIMIT_FSIZE, &old) == 0);
-		struct sigaction ignore{};
-		ignore.sa_handler = SIG_IGN;
-		REQUIRE(::sigaction(SIGXFSZ, &ignore, &old_action) == 0);
-		struct rlimit next = old;
-		next.rlim_cur = limit;
-		REQUIRE(::setrlimit(RLIMIT_FSIZE, &next) == 0);
-	}
-	~file_size_limit() {
-		(void)::setrlimit(RLIMIT_FSIZE, &old);
-		(void)::sigaction(SIGXFSZ, &old_action, nullptr);
-	}
-};
-
 TEST_CASE("a failed write gives its error number and leaves no temp file") {
 	temp_folder t("doctest_filesystem_below_write.tmp");
 	REQUIRE(fs::write(t.file("data"), "old").has_value());
@@ -863,6 +844,58 @@ TEST_CASE("a folder as the target is an io_error and the folder stays") {
 	CHECK_FALSE(temp_left(p));
 }
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_CASE("no failed allocation of replace leaves a temp file or a descriptor") {
+	temp_folder t("doctest_filesystem_replace_new.tmp");
+	enum class fault { none, write, rename };
+	for (const fault f : { fault::none, fault::write, fault::rename }) {
+		CAPTURE(static_cast<int>(f));
+		const fs::path p = t.file(f == fault::rename ? "folder" : "data");
+		if (f == fault::rename) REQUIRE(sfs::create_directory(p));
+		const std::size_t open_before = open_descriptors();
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("replace sweep", nth, last_calls));
+			if (f != fault::rename)
+				REQUIRE(fs::write(p, "old").has_value());
+			std::size_t calls = 0;
+			bool success = false;
+			{
+				std::optional<file_size_limit> limit;
+				if (f == fault::write) limit.emplace(rlim_t{ 3 });
+				try {
+					allocation_scope allocations(nth);
+					auto r = fs::replace(p, "new content");
+					calls = new_calls;
+					success = r.has_value();
+				} catch (const std::bad_alloc&) {
+					calls = nth;
+				}
+			}
+			last_calls = calls;
+			CHECK(open_descriptors() == open_before);
+			REQUIRE_FALSE(temp_left(p));
+			if (f == fault::rename) CHECK(sfs::is_directory(p));
+			else {
+				const std::string text = read_text(p);
+				// an allocation can fail after the rename
+				if (success) CHECK(text == "new content");
+				else CHECK((text == "old" || (f == fault::none
+					&& text == "new content")));
+			}
+			if (calls < nth) {
+				sweep_line("replace sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == (f == fault::none));
+				break;
+			}
+		}
+	}
+}
+#endif
+
 TEST_CASE("the error of a missing folder is an io_error") {
 	temp_folder t("doctest_filesystem_no_folder_code.tmp");
 	const fs::path p = t.file("absent/data.txt");
@@ -894,6 +927,73 @@ TEST_CASE("an existing folder keeps its mode") {
 	REQUIRE(fs::create_private_dirs(inner).has_value());
 	CHECK(mode_of(outer) == 0755);
 	CHECK(mode_of(inner) == 0700);
+}
+
+TEST_CASE("a path with a dot part and a last separator makes each folder") {
+	temp_folder t("doctest_filesystem_dot_dirs.tmp");
+	REQUIRE(fs::create_private_dirs(t.file("a/./b/")).has_value());
+	CHECK(mode_of(t.file("a")) == 0700);
+	CHECK(mode_of(t.file("a/b")) == 0700);
+}
+
+TEST_CASE("an empty path and the path of a file are errors") {
+	temp_folder t("doctest_filesystem_no_dirs.tmp");
+	const fs::path plain = t.file("plain");
+	REQUIRE(fs::write(plain, "x").has_value());
+	for (const fs::path& p : { fs::path{}, plain }) {
+		CAPTURE(p);
+		auto r = fs::create_private_dirs(p);
+		CHECK_FALSE(r.has_value());
+		CHECK(has_io_error(r.report()));
+	}
+	CHECK(read_text(plain) == "x");
+}
+#endif
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_CASE("no failed allocation leaves a new folder with another mode") {
+	temp_folder t("doctest_filesystem_dirs_new_fails.tmp");
+	const fs::path outer = t.file("a");
+	// the system finds the name too long only after the outer folder exists
+	const fs::path good = t.file("a/b");
+	const fs::path bad = t.file("a/" + std::string(300, 'b'));
+	for (const mode_t mask : { mode_t{ 0022 }, mode_t{ 0777 } })
+	for (const bool failing : { false, true }) {
+		CAPTURE(mask);
+		CAPTURE(failing);
+		const std::size_t open_before = open_descriptors();
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("folder sweep", nth, last_calls));
+			std::size_t calls = 0;
+			bool success = false;
+			const mode_t old_mask = ::umask(mask);
+			try {
+				allocation_scope allocations(nth);
+				auto r = fs::create_private_dirs(failing ? bad : good);
+				calls = new_calls;
+				success = r.has_value();
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+			::umask(old_mask);
+			last_calls = calls;
+			CHECK(open_descriptors() == open_before);
+			if (fs::exists(outer)) REQUIRE(mode_of(outer) == 0700);
+			if (fs::exists(good)) REQUIRE(mode_of(good) == 0700);
+			if (calls < nth) {
+				sweep_line("folder sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				CHECK(fs::exists(outer));
+				CHECK(fs::exists(good) == !failing);
+			}
+			sfs::remove_all(outer);
+			if (calls < nth) break;
+		}
+	}
 }
 #endif
 
@@ -995,6 +1095,45 @@ TEST_CASE("a child program does not inherit the stream") {
 #endif
 }
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_CASE("no failed allocation of open_private_append leaves a descriptor") {
+	temp_folder t("doctest_filesystem_append_new_fails.tmp");
+	// a folder at the path makes the open fail
+	for (const bool failing : { false, true }) {
+		CAPTURE(failing);
+		const fs::path p = t.file(failing ? "folder" : "log.txt");
+		if (failing) REQUIRE(sfs::create_directory(p));
+		const std::size_t open_before = open_descriptors();
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("append sweep", nth, last_calls));
+			std::size_t calls = 0;
+			bool success = false;
+			try {
+				allocation_scope allocations(nth);
+				auto r = fs::open_private_append(p);
+				calls = new_calls;
+				success = r.has_value();
+				if (success) r.value() << "line\n";
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+			last_calls = calls;
+			REQUIRE(open_descriptors() == open_before);
+			if (calls < nth) {
+				sweep_line("append sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				break;
+			}
+		}
+		if (!failing) CHECK(read_text(p) == "line\n");
+	}
+}
+#endif
+
 TEST_CASE("a write error shows in the stream state") {
 	temp_folder t("doctest_filesystem_append_error.tmp");
 	const fs::path p = t.file("read_only.txt");
@@ -1041,7 +1180,125 @@ TEST_CASE("a prefix with a path separator is an invalid_argument") {
 			== diagnostics::code::invalid_argument);
 	}
 }
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("no failed allocation leaves a new temporary file or folder") {
+	temp_folder t("doctest_filesystem_temp_new.tmp");
+	const temp_dir_variable variable(t.dir);
+	for (const bool folder : { false, true }) {
+		CAPTURE(folder);
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("temp name sweep", nth, last_calls));
+			std::size_t calls = 0;
+			fs::path made;
+			try {
+				allocation_scope allocations(nth);
+				auto r = folder ? fs::temp_folder("sweep")
+					: fs::temp_filename("sweep");
+				calls = new_calls;
+				if (r.has_value()) made = std::move(r).value();
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+			last_calls = calls;
+			if (calls < nth) {
+				sweep_line("temp name sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(sfs::path(made).parent_path() == t.dir);
+				CHECK(sfs::is_directory(made) == folder);
+				CHECK(sfs::remove(made));
+				CHECK(sfs::is_empty(t.dir));
+				break;
+			}
+			REQUIRE(sfs::is_empty(t.dir));
+		}
+	}
 }
+#endif
+}
+
+#ifndef __EMSCRIPTEN__
+TEST_SUITE("fs::temp_file") {
+TEST_CASE("no failed allocation of temp_file::create leaves a file or a descriptor") {
+	temp_folder t("doctest_filesystem_temp_file_new.tmp");
+	const temp_dir_variable variable(t.dir);
+	const std::string content = "text";
+	auto sweep = [&](bool failing) {
+		CAPTURE(failing);
+#ifndef _WIN32
+		const std::size_t open_before = open_descriptors();
+#endif
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("temp file sweep", nth, last_calls));
+			std::size_t calls = 0;
+			bool success = false;
+			{
+#ifndef _WIN32
+				// a content over the limit makes the write fail
+				std::optional<file_size_limit> limit;
+				if (failing) limit.emplace(rlim_t{ 3 });
+#endif
+				try {
+					allocation_scope allocations(nth);
+					auto r = fs::temp_file::create("sweep", content);
+					calls = new_calls;
+					success = r.has_value();
+				} catch (const std::bad_alloc&) {
+					calls = nth;
+				}
+			}
+			last_calls = calls;
+			REQUIRE(sfs::is_empty(t.dir));
+			{
+				auto again = fs::temp_file::create("sweep", content);
+				REQUIRE(again.has_value());
+				CHECK(read_text(fs::to_path(again.value().path())) == content);
+			}
+			REQUIRE(sfs::is_empty(t.dir));
+#ifndef _WIN32
+			REQUIRE(open_descriptors() == open_before);
+#endif
+			if (calls < nth) {
+				sweep_line("temp file sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				break;
+			}
+		}
+	};
+	sweep(false);
+#ifndef _WIN32
+	sweep(true);
+#endif
+}
+
+TEST_CASE("a moved temp_file deletes its file one time") {
+	temp_folder t("doctest_filesystem_temp_file_move.tmp");
+	const temp_dir_variable variable(t.dir);
+	auto first = fs::temp_file::create("first", "1");
+	auto second = fs::temp_file::create("second", "2");
+	REQUIRE(first.has_value());
+	REQUIRE(second.has_value());
+	const fs::path one = fs::to_path(first.value().path());
+	const fs::path two = fs::to_path(second.value().path());
+	{
+		fs::temp_file owner(std::move(first).value());
+		CHECK(fs::to_path(owner.path()) == one);
+		owner = std::move(second).value();
+		CHECK(fs::to_path(owner.path()) == two);
+		CHECK_FALSE(fs::exists(one));
+		CHECK(fs::exists(two));
+	}
+	CHECK(sfs::is_empty(t.dir));
+}
+}
+#endif
 
 TEST_SUITE("fs::canonical") {
 TEST_CASE("each name of one file gives one canonical path") {
@@ -1216,6 +1473,46 @@ TEST_CASE("read of a missing file is an io_error") {
 	CHECK_FALSE(r.has_value());
 	CHECK(has_io_error(r.report()));
 }
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_CASE("no failed allocation of read leaves a descriptor") {
+	temp_folder t("fs_read_new_fails");
+	const std::string content(200000, 'a');
+	// a folder opens as a stream, but each read from it fails
+	for (const bool failing : { false, true }) {
+		CAPTURE(failing);
+		const fs::path p = t.file(failing ? "folder" : "data.bin");
+		if (failing) REQUIRE(sfs::create_directory(p));
+		else REQUIRE(fs::write(p, content).has_value());
+		const std::size_t open_before = open_descriptors();
+		std::size_t last_calls = 0;
+		for (std::size_t nth = 1; ; ++nth) {
+			CAPTURE(nth);
+			if (nth > sweep_bound)
+				FAIL(sweep_stop("read sweep", nth, last_calls));
+			std::size_t calls = 0;
+			bool success = false;
+			try {
+				allocation_scope allocations(nth);
+				auto r = fs::read(p);
+				calls = new_calls;
+				success = r.has_value();
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+			last_calls = calls;
+			REQUIRE(open_descriptors() == open_before);
+			if (calls < nth) {
+				sweep_line("read sweep end", nth, calls);
+				CHECK(nth > 1);
+				CHECK(success == !failing);
+				break;
+			}
+		}
+		if (!failing) CHECK(read_text(p) == content);
+	}
+}
+#endif
 
 TEST_CASE("open_stream opens a file in the given mode") {
 	temp_folder t("fs_open_stream");

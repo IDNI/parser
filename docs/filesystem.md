@@ -77,7 +77,7 @@ An absolute name stays as it is. These two functions read no file.
 result<bool> replace(const path& p, std::string_view content);
 ```
 
-`replace` writes a unique temp file in the target folder, syncs it, and replaces the target with one rename. A reader sees either the old content or the new content. On POSIX, the new file has mode 0600. The call syncs the folder after the rename.
+`replace` writes a unique temp file in the target folder, syncs it, and replaces the target with one rename. A reader sees either the old content or the new content. On POSIX, the new file has mode 0600. The call syncs the folder after the rename. A failure before the rename deletes the temp file, also when an allocation fails.
 
 The call follows links in parent folders. It replaces a symbolic link at the final name and leaves that link's target unchanged. Use `replace_below` to refuse links below a trusted folder.
 
@@ -179,7 +179,7 @@ A `file_handle` is a raw handle, not an owning type. The caller that opens or cr
 
 `fs::temp_file` is an RAII temporary file.
 
-`temp_file::create` reserves the file with `temp_filename`, then writes the given content into it. The object takes ownership of the file as soon as the file exists, before the write runs. A failing write therefore still leaves the destructor free to delete the file.
+`temp_file::create` reserves the file with `temp_filename`, then writes the given content into it. The object takes ownership of the file as soon as the file exists, before the write runs. A failing write therefore still leaves the destructor free to delete the file. An exception from `create`, for example `std::bad_alloc`, leaves no file behind. The destructor makes no allocation.
 
 `path()` returns the path of the file in UTF-8, not in the native path encoding.
 
@@ -244,7 +244,7 @@ Limits:
 
 The constructor takes a size. Zero, its default, means autodetect the size from the file once it is open. An empty filename means a temporary file, which `close` deletes.
 
-Each operation returns a `result<bool>`. The object also keeps a `report` of its own, reached through `has_error()` and `report()`, so a caller can inspect a past failure later. A redundant `unmap` records a warning and answers `false`, not an error. A redundant `close` answers `false` and adds nothing to the report. The destructor makes no allocation and no report. A failing `open` leaves no open handle and no temporary file behind.
+Each operation returns a `result<bool>`. The object also keeps a `report` of its own, reached through `has_error()` and `report()`, so a caller can inspect a past failure later. A redundant `unmap` records a warning and answers `false`, not an error. A redundant `close` answers `false` and adds nothing to the report. The destructor makes no allocation and no report. A failing `open` leaves no open handle and no temporary file behind. An exception from `open` or from the constructor, for example `std::bad_alloc`, leaves none too. After such an `open` of a temporary file, `file_name` is empty again, and the next `open` makes a new temporary file.
 
 
 ## an ordinary path

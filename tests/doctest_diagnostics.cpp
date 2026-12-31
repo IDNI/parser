@@ -11,6 +11,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "quiet_doctest.h"
 #include "debug_skip.h"
+#include "failing_new.h"
 #include "utility/diagnostics.h"
 #include "utility/program_codes.h"
 
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <new>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -2079,5 +2081,60 @@ TEST_SUITE("diagnostics: the index of the dynamic strings") {
 		CHECK(e.intern_dynamic("first") == first);
 		e.clear();
 		CHECK(e.intern_dynamic("after") == -1);
+	}
+}
+
+TEST_SUITE("diagnostics: a failed allocation of append") {
+
+	std::string text_of(const report& r) {
+		std::ostringstream os;
+		r.reprint(os);
+		return os.str();
+	}
+
+	TEST_CASE("each failed allocation leaves a report that prints") {
+		for (const bool moved : { false, true }) {
+			CAPTURE(moved);
+			bool done = false;
+			for (std::size_t nth = 1; !done; ++nth) {
+				CAPTURE(nth);
+				REQUIRE(nth <= 100);
+				report target;
+				target.error(code::io_error, "The first error",
+					{ { target.intern("path of the target"),
+						std::string_view("a file of the target") } });
+				report source;
+				for (int i = 0; i != 8; ++i)
+					source.error(code::io_error, "A later error",
+						{ { source.intern("path of the source"),
+							std::string_view("a file of the source") },
+						  { source.intern("number of the source"), i } });
+				const std::string before = text_of(target);
+				bool failed = false;
+				std::size_t calls = 0;
+				try {
+					allocation_scope allocations(nth);
+					if (moved) target.append(std::move(source));
+					else target.append(source);
+					calls = new_calls;
+				} catch (const std::bad_alloc&) {
+					failed = true;
+				}
+				// a print of a node past the attributes reads outside the heap
+				for (const auto& n : target.nodes())
+					REQUIRE(std::size_t{ n.attr_off } + n.attr_cnt
+						<= target.attrs().size());
+				const std::string after = text_of(target);
+				if (failed) CHECK(after == before);
+				else {
+					CHECK(calls < nth);
+					CHECK(nth > 1);
+					CHECK(target.nodes().size() == 9);
+					CHECK(after.find("a file of the source")
+						!= std::string::npos);
+					done = true;
+				}
+			}
+		}
 	}
 }

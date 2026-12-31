@@ -14,6 +14,7 @@
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <memory>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -208,7 +209,7 @@ inline FILE* open_stream(const path& p, const char* mode) {
 inline result<std::string> read(const path& p) {
 	using label = idni::parser_strings::label;
 	result<std::string> r;
-	FILE* f = open_stream(p, "rb");
+	std::unique_ptr<FILE, int (*)(FILE*)> f(open_stream(p, "rb"), &std::fclose);
 	if (!f) {
 		const int open_errno = errno;
 		return r.with_error(diagnostics::code::io_error,
@@ -221,11 +222,11 @@ inline result<std::string> read(const path& p) {
 	std::vector<char> buf(1 << 16);
 	// fread need not set errno, so a zero means no number
 	errno = 0;
-	for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), f)) != 0; )
+	for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), f.get())) != 0; )
 		text.append(buf.data(), n);
-	const bool failed = std::ferror(f) != 0;
+	const bool failed = std::ferror(f.get()) != 0;
 	const int read_errno = errno;
-	std::fclose(f);
+	f.reset();
 	if (failed && read_errno != 0) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to read the file",
@@ -330,7 +331,6 @@ private:
 	file_handle f_;
 };
 
-#ifndef __EMSCRIPTEN__
 // Deletes a temp file below an open folder, with no allocation, until keep().
 // Windows deletes it by its own handle, so the handle outlives the guard.
 class temp_guard {
@@ -365,7 +365,6 @@ private:
 #endif
 	bool armed_ = true;
 };
-#endif
 
 inline path unique_suffix() {
 	static std::atomic<unsigned> counter{0};
@@ -461,19 +460,17 @@ inline bool sync_fd(int fd) {
 inline bool write_private_temp(const path& p, std::string_view text,
 	path& temp)
 {
-	std::vector<char> name(p.begin(), p.end());
-	name.insert(name.end(), temp_infix.begin(), temp_infix.end());
-	for (char c : std::string_view("XXXXXX")) name.push_back(c);
-	name.push_back('\0');
-	const int fd = ::mkstemp(name.data());
-	if (fd < 0) return false;
-	temp.assign(name.data());
-	::fcntl(fd, F_SETFD, FD_CLOEXEC);
-	const bool ok = write_all(fd, text) && sync_fd(fd);
+	// mkstemp fills in the name in place, so nothing allocates after the open
+	temp = p;
+	temp.append(temp_infix).append("XXXXXX");
+	unique_handle file(::mkstemp(temp.data()));
+	if (file.get() < 0) { temp.clear(); return false; }
+	::fcntl(file.get(), F_SETFD, FD_CLOEXEC);
+	const bool ok = write_all(file.get(), text) && sync_fd(file.get());
 	const int saved = errno;
-	const bool closed = ::close(fd) == 0;
-	if (!ok) errno = saved;
-	return closed && ok;
+	const int close_failure = file.reset();
+	errno = ok ? close_failure : saved;
+	return ok && close_failure == 0;
 }
 
 // A rename is durable only after the folder entry reaches the disk.
@@ -1020,24 +1017,26 @@ inline result<bool> replace(const path& p, std::string_view content) {
 				{label::error_number, static_cast<int_t>(err)}});
 	}
 #else
-	if (!detail::write_private_temp(p, content, temp)) {
-		const int err = errno;
-		if (!temp.empty() && exists(temp)) r.merge(unlink(temp));
-		return r.with_error(diagnostics::code::io_error,
-			"failed to write the temp file to the disk",
-			{{label::path, to_utf8(temp.empty() ? p : temp)},
-				{label::error_number, static_cast<int_t>(err)}});
-	}
+	const bool written = detail::write_private_temp(p, content, temp);
+	const int write_error = errno;
+	detail::temp_guard guard(AT_FDCWD, temp);
+	auto fail = [&](std::string_view message, const path& at, int error) {
+		// the file goes away before the report allocates
+		const int remove_error = guard.remove();
+		if (remove_error && remove_error != ENOENT)
+			detail::private_path_error(r.report(),
+				"failed to delete file", temp, remove_error);
+		detail::private_path_error(r.report(), message, at, error);
+		return std::move(r);
+	};
+	if (!written)
+		return fail("failed to write the temp file to the disk",
+			temp.empty() ? p : temp, write_error);
 	std::error_code ec;
 	std::filesystem::rename(std::filesystem::path(temp),
 		std::filesystem::path(p), ec);
-	if (ec) {
-		if (exists(temp)) r.merge(unlink(temp));
-		return r.with_error(diagnostics::code::io_error,
-			"failed to replace the file",
-			{{label::path, to_utf8(p)},
-				{label::error_number, static_cast<int_t>(ec.value())}});
-	}
+	if (ec) return fail("failed to replace the file", p, ec.value());
+	guard.keep();
 	// The new content is in place. Only the durability of the rename failed.
 	std::string dir = std::filesystem::path(p).parent_path().string();
 	if (dir.empty()) dir = ".";
@@ -1119,12 +1118,13 @@ inline result<path> temp_filename(const std::string& prefix) {
 	auto dir = r.merge_take(temp_dir());
 	if (!dir) return r;
 
-	wchar_t name[MAX_PATH];
-	if (!::GetTempFileNameW(dir->c_str(), wprefix.c_str(), 0, name))
+	// the call fills in the name in place, so nothing allocates after it
+	path name(MAX_PATH, L'\0');
+	if (!::GetTempFileNameW(dir->c_str(), wprefix.c_str(), 0, name.data()))
 		return r.with_error(diagnostics::code::io_error,
 			"failed to reserve a temporary file name");
-
-	return r.with_value(path(name));
+	name.resize(std::wcslen(name.c_str()));
+	return r.with_value(std::move(name));
 }
 #else
 inline result<path> temp_filename(const std::string& prefix) {
@@ -1140,17 +1140,17 @@ inline result<path> temp_filename(const std::string& prefix) {
 	auto dir = r.merge_take(temp_dir());
 	if (!dir) return r;
 
-	std::string tmpl = *dir + "/" + prefix + "_XXXXXX";
-	std::vector<char> buf(tmpl.begin(), tmpl.end());
-	buf.push_back('\0');
-	int fd = ::mkstemp(buf.data());
+	const path tmpl = *dir + "/" + prefix + "_XXXXXX";
+	// mkstemp fills in the name in place, so nothing allocates after it
+	path name = tmpl;
+	const int fd = ::mkstemp(name.data());
 	if (fd < 0) {
 		return r.with_error(diagnostics::code::io_error,
 			"failed to create a temporary file",
 			{{label::path, tmpl}});
 	}
 	::close(fd);
-	return r.with_value(std::string(buf.data()));
+	return r.with_value(std::move(name));
 }
 #endif
 
@@ -1187,7 +1187,8 @@ inline result<path> temp_folder(const std::string& prefix) {
 	for (size_t i = 0; i < tries; ++i) {
 		p = base + L"_" + std::to_wstring(
 			seed + counter.fetch_add(1, std::memory_order_relaxed));
-		if (::CreateDirectoryW(p.c_str(), nullptr)) return r.with_value(p);
+		if (::CreateDirectoryW(p.c_str(), nullptr))
+			return r.with_value(std::move(p));
 		const DWORD e = ::GetLastError();
 		if (e != ERROR_ALREADY_EXISTS)
 			return r.with_error(diagnostics::code::io_error,
@@ -1212,15 +1213,15 @@ inline result<path> temp_folder(const std::string& prefix) {
 	auto dir = r.merge_take(temp_dir());
 	if (!dir) return r;
 
-	std::string tmpl = *dir + "/" + prefix + "_XXXXXX";
-	std::vector<char> buf(tmpl.begin(), tmpl.end());
-	buf.push_back('\0');
-	if (::mkdtemp(buf.data()) == nullptr)
+	const path tmpl = *dir + "/" + prefix + "_XXXXXX";
+	// mkdtemp fills in the name in place, so nothing allocates after it
+	path name = tmpl;
+	if (::mkdtemp(name.data()) == nullptr)
 		return r.with_error(diagnostics::code::io_error,
 			"failed to create a temporary folder",
 			{{label::path, tmpl},
 				{label::error_number, static_cast<int_t>(errno)}});
-	return r.with_value(std::string(buf.data()));
+	return r.with_value(std::move(name));
 }
 #endif
 
@@ -1383,30 +1384,35 @@ inline result<bool> create_private_dirs(const path& p) {
 	result<bool> r;
 	std::error_code ec;
 	const std::filesystem::path root(p);
-	std::vector<std::filesystem::path> made;
+#ifdef _WIN32
+	// Windows keeps the ACL that a new folder inherits, no mode is set.
+	std::filesystem::create_directories(root, ec);
+	int error = ec.value();
+#else
+	std::vector<std::filesystem::path> missing;
 	for (auto d = root; !d.empty() && !std::filesystem::exists(d, ec)
 			&& !ec; d = d.parent_path())
-		made.push_back(d);
-	std::filesystem::create_directories(root, ec);
-	if (ec) {
-		detail::private_path_error(r.report(),
-			"failed to create the folder", p, ec.value());
-		return r;
-	}
-#ifndef _WIN32
-	for (const auto& d : made) {
-		std::filesystem::permissions(d, std::filesystem::perms::owner_all,
-			std::filesystem::perm_options::replace, ec);
-		if (ec) {
+		missing.push_back(d);
+	int error = ec.value();
+	for (auto d = missing.rbegin(); !error && d != missing.rend(); ++d) {
+		if (::mkdir(d->c_str(), 0700) != 0) {
+			error = errno;
+			// another caller can make it first, and "a/." exists with "a"
+			if (is_directory(d->native())) error = 0;
+		} else if (::chmod(d->c_str(), 0700) != 0) {
+			// a umask can take rights of the owner away
 			detail::private_path_error(r.report(),
-				"failed to set the folder mode", d.native(), ec.value());
+				"failed to set the folder mode", d->native(), errno);
 			return r;
 		}
 	}
-#else
-	// Windows keeps the ACL that a new folder inherits, no mode is set.
-	(void)made;
+	if (!error && !is_directory(p)) error = ENOTDIR;
 #endif
+	if (error) {
+		detail::private_path_error(r.report(),
+			"failed to create the folder", p, error);
+		return r;
+	}
 	return r.with_value(true);
 }
 
@@ -1560,36 +1566,36 @@ inline result<file_ostream> open_private_append(const path& p) {
 #ifdef _WIN32
 	// Windows keeps the ACL that a new file inherits, no mode is set. No
 	// security attributes, so a child program does not inherit the handle.
-	const file_handle h = ::CreateFileW(p.c_str(), FILE_APPEND_DATA,
+	detail::unique_handle file(::CreateFileW(p.c_str(), FILE_APPEND_DATA,
 		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (h == invalid_file_handle) {
+		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+	if (file.get() == invalid_file_handle) {
 		detail::private_path_error(r.report(),
 			"failed to open the file for append", p,
 			static_cast<int>(::GetLastError()));
 		return r;
 	}
-	return r.with_value(file_ostream(h));
 #else
 	// O_NOFOLLOW refuses a symlink, so the mode and the lines go to the
 	// file at the path itself.
-	const int fd = ::open(p.c_str(),
+	detail::unique_handle file(::open(p.c_str(),
 		O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
-		S_IRUSR | S_IWUSR);
-	if (fd < 0) {
+		S_IRUSR | S_IWUSR));
+	if (file.get() < 0) {
 		detail::private_path_error(r.report(),
 			"failed to open the file for append", p, errno);
 		return r;
 	}
-	if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
-		const int err = errno;
-		::close(fd);
+	if (::fchmod(file.get(), S_IRUSR | S_IWUSR) != 0) {
 		detail::private_path_error(r.report(),
-			"failed to set the file mode", p, err);
+			"failed to set the file mode", p, errno);
 		return r;
 	}
-	return r.with_value(file_ostream(fd));
 #endif
+	// only the buffer of the stream allocates, before the stream owns the file
+	file_ostream os(file.get());
+	(void)file.release();
+	return r.with_value(std::move(os));
 }
 
 inline file_lock::file_lock(file_handle f, path p)

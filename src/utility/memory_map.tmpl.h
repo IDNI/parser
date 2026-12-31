@@ -12,6 +12,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <filesystem>
 #ifndef _WIN32
 #include <unistd.h>
@@ -29,8 +30,15 @@ inline memory_map::memory_map(path filename, size_t s, mmap_mode m,
 	  size_(s)
 {
 	if (mode_ == MMAP_NONE) return;
-	if (do_open || do_map) if (!open().has_value()) return;
-	if (do_map) map();
+	// no destructor runs after a throw of the constructor
+#ifdef __cpp_exceptions
+	try {
+#endif
+		if (do_open || do_map) if (!open().has_value()) return;
+		if (do_map) map();
+#ifdef __cpp_exceptions
+	} catch (...) { release(); throw; }
+#endif
 }
 inline memory_map::~memory_map() { release(); }
 inline size_t memory_map::size() const { return size_; }
@@ -46,6 +54,14 @@ inline result<bool> memory_map::open() {
 		return err(diagnostics::code::invalid_state, "none mmap - cannot");
 	if (state_ != CLOSED)
 		return err(diagnostics::code::invalid_state, "file is already opened");
+#ifdef __cpp_exceptions
+	try { return open_closed(); }
+	catch (...) { release(); throw; }
+#else
+	return open_closed();
+#endif
+}
+inline result<bool> memory_map::open_closed() {
 #ifdef _WIN32
 	if (filename_.empty()) {
 		auto r = create_temp();
@@ -87,13 +103,14 @@ inline result<bool> memory_map::open() {
 	return r.with_value(true);
 }
 inline result<bool> memory_map::cleanup_failed_open(result<bool> r) {
+	state_ = CLOSED;
 	if (fh_ != invalid_file_handle) {
-		auto cr = fs::close(fh_);
+		// the report can throw, and the destructor must not close it again
+		auto cr = fs::close(std::exchange(fh_, invalid_file_handle));
 		if (!cr.has_value()) {
 			report_.append(cr.report());
 			r.report().append(cr.report());
 		}
-		fh_ = invalid_file_handle;
 	}
 	if (temporary_) {
 		auto ur = fs::unlink(filename_);
@@ -102,8 +119,9 @@ inline result<bool> memory_map::cleanup_failed_open(result<bool> r) {
 			r.report().append(ur.report());
 		}
 		temporary_ = false;
+		// with the old name, the next open() makes a file that nobody deletes
+		filename_.clear();
 	}
-	state_ = CLOSED;
 	return r;
 }
 inline result<bool> memory_map::map() {
@@ -156,26 +174,18 @@ inline result<bool> memory_map::unlink() {
 	return r.with_value(*ok);
 }
 inline void memory_map::release() noexcept {
-	if (state_ == CLOSED) {
-		if (temporary_) {
-			temporary_ = false;
-			(void)detail::unlink_error(filename_);
-		}
-		return;
-	}
 	if (state_ == MAPPED) {
 		(void)detail::sync_error(fh_, map_);
 		(void)detail::unmap_error(map_);
-		state_ = UNMAPPED;
 	}
-	if (fh_ != invalid_file_handle) {
-		(void)detail::close_error(fh_);
-		fh_ = invalid_file_handle;
-	}
+	// a throw of open() can leave a handle in the state CLOSED
 	state_ = CLOSED;
+	if (fh_ != invalid_file_handle)
+		(void)detail::close_error(std::exchange(fh_, invalid_file_handle));
 	if (temporary_) {
 		temporary_ = false;
 		(void)detail::unlink_error(filename_);
+		filename_.clear();
 	}
 }
 inline result<bool> memory_map::close() {
@@ -187,15 +197,12 @@ inline result<bool> memory_map::close() {
 		auto r = unmap();
 		if (!r.has_value()) return r;
 	}
-	if (fh_ == invalid_file_handle) {
-		state_ = CLOSED;
-	} else {
-		// POSIX close() releases the descriptor number even when it
-		// reports a failure, so fh_ and state_ move on regardless: a
-		// second close must never run on the same descriptor.
-		auto r = fs::close(fh_);
-		fh_ = invalid_file_handle;
-		state_ = CLOSED;
+	state_ = CLOSED;
+	if (fh_ != invalid_file_handle) {
+		// POSIX close() frees the number also when it fails, and the report
+		// can throw. So fh_ gives the number up first, and no second close
+		// can hit another file.
+		auto r = fs::close(std::exchange(fh_, invalid_file_handle));
 		if (!r.has_value()) {
 			report_.append(r.report());
 			return r;

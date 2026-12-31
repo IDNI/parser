@@ -8,6 +8,7 @@
 #include "grammar_inspector.h"
 #include "utility/filesystem.h"
 #include "utility/memory_map.h"
+#include "process_state.h"
 #include "fixtures/range_test_parser.generated.h"
 
 #include <atomic>
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <iostream>
 #include <new>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -321,6 +323,142 @@ TEST_CASE("the destructor allocates nothing when the temporary file is already d
 	count_new = false;
 	CHECK(new_calls.load() == 0);
 }
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// about four times the longest known sweep, so a loop fails with its counts
+constexpr std::size_t map_sweep_bound = 100;
+
+TEST_CASE("a failed allocation of close never closes the file of another owner") {
+	case_line("a failed allocation of close never closes the file of another owner");
+	temp_folder t("doctest_memory_map_close_twice.tmp");
+	const fs::path p = t.file("data.bin");
+	REQUIRE(fs::write(p, "xy").has_value());
+	std::size_t last_calls = 0;
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		if (nth > map_sweep_bound)
+			FAIL(sweep_stop("close sweep", nth, last_calls));
+		// the system gives the lowest free number to each open
+		const int number = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+		REQUIRE(number >= 0);
+		REQUIRE(::close(number) == 0);
+		std::optional<fs::memory_map> mm;
+		mm.emplace(p, 0, fs::MMAP_READ, true, false);
+		// the close of the map fails on a number that is closed
+		REQUIRE(::close(number) == 0);
+		std::size_t calls = 0;
+		bool success = false;
+		try {
+			allocation_scope allocations(nth);
+			success = mm->close().has_value();
+			calls = new_calls;
+		} catch (const std::bad_alloc&) {
+			calls = nth;
+		}
+		last_calls = calls;
+		CHECK_FALSE(success);
+		const int other = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+		REQUIRE(other == number);
+		mm.reset();
+		REQUIRE(::fcntl(other, F_GETFD) != -1);
+		REQUIRE(::close(other) == 0);
+		if (calls < nth) {
+			sweep_line("close sweep end", nth, calls);
+			CHECK(nth > 1);
+			break;
+		}
+	}
+}
+
+enum class map_fault { none, resize, map };
+
+// Fails each allocation of @p make in turn. @p make gives true on success.
+// No step leaves a descriptor or a file in @p dir, also after @p again, which
+// runs with no failure.
+template <typename F, typename G = void (*)()>
+void map_open_sweep(const char* name, const sfs::path& dir, map_fault fault,
+	F make, G again = [] {})
+{
+	const std::size_t open_before = open_descriptors();
+	std::size_t last_calls = 0;
+	for (std::size_t nth = 1; ; ++nth) {
+		CAPTURE(nth);
+		if (nth > map_sweep_bound) FAIL(sweep_stop(name, nth, last_calls));
+		std::size_t calls = 0;
+		bool success = false;
+		{
+			// a file over the limit makes the resize fail after the open
+			std::optional<file_size_limit> limit;
+			if (fault == map_fault::resize) limit.emplace(rlim_t{ 3 });
+			try {
+				allocation_scope allocations(nth);
+				success = make();
+				calls = new_calls;
+			} catch (const std::bad_alloc&) {
+				calls = nth;
+			}
+		}
+		last_calls = calls;
+		CHECK(open_descriptors() == open_before);
+		REQUIRE(sfs::is_empty(dir));
+		again();
+		CHECK(open_descriptors() == open_before);
+		REQUIRE(sfs::is_empty(dir));
+		if (calls < nth) {
+			sweep_line(name, nth, calls);
+			CHECK(nth > 1);
+			CHECK(success == (fault == map_fault::none));
+			break;
+		}
+	}
+}
+
+TEST_CASE("no failed allocation of a new map leaves a file or a descriptor") {
+	case_line("no failed allocation of a new map leaves a file or a descriptor");
+	temp_folder t("doctest_memory_map_new_fails.tmp");
+	const temp_dir_variable variable(t.dir);
+	auto temporary = [] {
+		fs::memory_map mm({}, 64, fs::MMAP_WRITE);
+		return mm.data() != nullptr;
+	};
+	map_open_sweep("temporary map sweep", t.dir, map_fault::none, temporary);
+	map_open_sweep("failing resize sweep", t.dir, map_fault::resize, temporary);
+	// a folder opens for a read, and the system refuses to map it
+	map_open_sweep("failing map sweep", t.dir, map_fault::map, [&t] {
+		fs::memory_map mm(t.dir.native(), 1, fs::MMAP_READ);
+		return mm.data() != nullptr;
+	});
+}
+
+TEST_CASE("no failed allocation of open leaves a file or a descriptor in a closed map") {
+	case_line("no failed allocation of open leaves a file or a descriptor in a closed map");
+	temp_folder t("doctest_memory_map_open_fails.tmp");
+	const temp_dir_variable variable(t.dir);
+	std::optional<fs::memory_map> mm;
+	map_open_sweep("failing open sweep", t.dir, map_fault::resize, [&mm] {
+		// the map of the last step lives until here
+		mm.emplace(fs::path{}, 64, fs::MMAP_WRITE, false, false);
+		return mm->open().has_value();
+	});
+}
+
+TEST_CASE("a second open after a failed allocation of open leaves no file or descriptor") {
+	case_line("a second open after a failed allocation of open leaves no file or descriptor");
+	temp_folder t("doctest_memory_map_open_again.tmp");
+	const temp_dir_variable variable(t.dir);
+	std::optional<fs::memory_map> mm;
+	map_open_sweep("second open sweep", t.dir, map_fault::resize, [&mm] {
+		mm.emplace(fs::path{}, 64, fs::MMAP_WRITE, false, false);
+		return mm->open().has_value();
+	}, [&mm, &t] {
+		CHECK(mm->file_name().empty());
+		REQUIRE(mm->open().has_value());
+		CHECK(sfs::path(mm->file_name()).parent_path() == t.dir);
+		CHECK_FALSE(sfs::is_empty(t.dir));
+		CHECK(mm->close().has_value());
+	});
+}
+#endif
 
 static void json_read_sweep() {
 	using format::json::tree;

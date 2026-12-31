@@ -86,7 +86,9 @@ public:
 	 * @post On success, moves to the UNMAPPED state. size() then
 	 * holds the file size, autodetected when the caller passed zero.
 	 * On failure, state_ stays CLOSED, no handle stays open, and no
-	 * temporary file this call created stays on disk.
+	 * temporary file this call created stays on disk. file_name() is
+	 * then empty again for a temporary file, so the next call makes a
+	 * new one. The same holds after an exception.
 	 */
 	result<bool> open();
 
@@ -160,6 +162,9 @@ private:
 	result<bool> fill();
 	result<bool> create();
 #endif
+	/// The part of open() after the checks. A throw can leave the handle
+	/// and the temp file, so open() releases them.
+	result<bool> open_closed();
 	result<bool> create_temp();
 	result<size_t> file_size();
 	/// Closes a handle open() opened, and deletes a temp file it
