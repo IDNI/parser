@@ -776,6 +776,8 @@ struct messages {
 		"The key file holds no usable private key";
 	static constexpr sv net_tls_key_mismatch =
 		"The private key does not match the certificate";
+	static constexpr sv net_hmac_failed =
+		"Could not compute the HMAC";
 	static constexpr sv core_dumps_stay_on     =
 		"Could not turn off core dumps";
 	static constexpr sv memory_reads_stay_open =

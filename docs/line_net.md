@@ -20,8 +20,9 @@ user, so a server of another user must not get them. The server accepts only a c
 turns off the check of the client side.
 
 No request carries a secret. The JSON parser reads each line of a server without `raw_lines`, also the first line
-that `authenticate` gets. So a login sends a proof, for example an HMAC over a nonce, and never the token itself. The
-library has no code for the proof. The program makes it in the client and checks it in the server.
+that `authenticate` gets. So a login sends a proof, for example an HMAC over a nonce, and never the token itself.
+`hmac_sha256` of `net/hmac.h` makes the proof in the client and in the server, and `constant_time_equal` of
+`utility/secret_bytes.h` compares the two. The section [The login proof](#the-login-proof) has an example.
 
 A server with `authenticate_challenge` makes the nonce. It sends `{"challenge":"<64 hex digits>"}` as its first line.
 The nonce is the text of these 64 hex characters. A client with `connect_options::answer_challenge` reads this line
@@ -42,6 +43,43 @@ first. The function gets the nonce and gives the proof fields, and the client se
 A server with `authenticate` sends no nonce: before the first line it sends only the error line of a refused
 connection. So the client makes the nonce. The program must then refuse a nonce that it got before, because a session
 log can hold the proof. The page [secrets](secrets.md) has the rule.
+
+## The login proof
+
+```
+#include "net/hmac.h"
+
+diagnostics::result<secret_bytes> hmac_sha256(
+	std::span<const std::byte> key, std::span<const std::byte> message);
+```
+
+The result holds the 32 bytes of the HMAC-SHA256. A failure gives an error and no bytes: `secret_out_of_memory` with
+the code `out_of_memory`, or `net_hmac_failed` with the code `internal_error`.
+
+The message is the nonce text, so the 64 hex characters of the challenge line. The program selects the field name
+and the text form of the proof. In this example both sides hold the same key in the `secret_bytes` value `key`:
+
+```
+// The client, in answer_challenge. The field "proof" gets the hex text.
+auto proof = hmac_sha256(key.bytes(), std::as_bytes(std::span(nonce)));
+if (!proof.has_value()) ... // give the error, and send no proof
+std::string hex;
+append_hex(hex, proof->bytes());
+
+// The server, in authenticate_challenge. sent_hex is the field "proof".
+auto expected = hmac_sha256(key.bytes(), std::as_bytes(std::span(nonce)));
+if (!expected.has_value()) ... // refuse the login
+secret_bytes expected_hex;
+secret_bytes_sink out{ expected_hex };
+append_hex(out, expected->bytes());
+const bool accepted = !out.failed && constant_time_equal(
+	expected_hex.bytes(), std::as_bytes(std::span(sent_hex)));
+```
+
+`append_hex` is in `utility/hex.h`. It writes lowercase digits, so both sides use lowercase hex.
+
+The browser build of `tauparser_net` links no BoringSSL, so it has no `hmac_sha256`. A program for the browser needs
+its own code for the proof.
 
 ## The expected user
 

@@ -26,7 +26,7 @@ With `line_server_options::authenticate_challenge`, the server sends the line `{
 - A connection with no accepted proof counts in `max_pending` and has the first line timeout. It makes no handler.
 - A refused proof counts in the login limits, as a refusal of `authenticate` does. In a login wait, a new connection gets no challenge.
 - The start refuses `authenticate_challenge` with `authenticate` or with `raw_lines`.
-- The program compares a proof in constant time, for example with `CRYPTO_memcmp`, so the time of a refusal tells nothing about the right proof.
+- The program compares a proof in constant time, for example with `constant_time_equal` or `CRYPTO_memcmp`, so the time of a refusal tells nothing about the right proof. The section [The login proof](line_net.md#the-login-proof) has an example.
 
 ## Refusals
 

@@ -137,6 +137,7 @@ set(TAU_PARSER_HEADERS
 	utility/wait.h
 	utility/wait.tmpl.h
 	net/fd_passing.h
+	net/hmac.h
 	net/line_address.h
 	net/line_address.tmpl.h
 	net/line_transport.h
