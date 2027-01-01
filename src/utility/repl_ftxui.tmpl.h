@@ -29,6 +29,7 @@
 #endif
 #define isatty _isatty
 #else
+#include <poll.h>
 #include <unistd.h>
 #endif
 
@@ -168,8 +169,9 @@ struct hangup_watch {
 	}
 	// A SIGHUP came, and the terminal that sent it does not answer any more.
 	static bool terminal_gone() {
-		termios mode;
-		return hangup_seen && ::tcgetattr(STDIN_FILENO, &mode) != 0;
+		pollfd in{ STDIN_FILENO, POLLIN, 0 };
+		return hangup_seen && ::poll(&in, 1, 0) > 0
+			&& (in.revents & (POLLHUP | POLLERR | POLLNVAL));
 	}
 	// An exception must not lose a SIGHUP that came.
 	~hangup_watch() { pass_on(); }

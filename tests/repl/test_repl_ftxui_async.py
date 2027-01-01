@@ -1805,6 +1805,31 @@ def check_closed_terminal_ends_repl(fixture_bin):
         raise SystemExit(1)
 
 
+def check_open_terminal_keeps_repl(fixture_bin):
+    """One SIGHUP does not end the wait for a command when the terminal is
+    open, also when typed text waits there. Guard: the event mask of
+    hangup_watch::terminal_gone."""
+    with tempfile.TemporaryDirectory(prefix="repl-sighup-") as folder:
+        child, _ = spawn_with_mode(fixture_bin, folder)
+        try:
+            child.send(b"spin\r")
+            child.expect_exact(b"evaluating")
+            send_signal(child.pid, signal.SIGHUP)
+            if not wait_screen_end(child):
+                print("the screen did not end after the SIGHUP",
+                    file=sys.stderr)
+                raise SystemExit(1)
+            child.send(b"typed\n")
+            # longer than the 2 s between two checks of the terminal
+            time.sleep(3)
+            if not child.isalive():
+                print("the REPL did not wait for the command at an open "
+                    "terminal", file=sys.stderr)
+                raise SystemExit(1)
+        finally:
+            end_child(child)
+
+
 def host_hangup_fails(fixture_bin, after_end):
     """Gives the failure when a host SIGHUP handler does not run once after
     the screen ends, or when the second screen does not run. With
@@ -2464,6 +2489,7 @@ OTHER_CHECKS = (
     ("sighup", check_ignored_sighup_kept),
     ("sighup", check_second_sighup_ends_repl),
     ("sighup", check_closed_terminal_ends_repl),
+    ("sighup", check_open_terminal_keeps_repl),
     ("sighup", check_normal_end_modes),
     ("sighup", check_host_hangup_handler),
     ("dialog", check_secret_dialog_ctrl_d),
