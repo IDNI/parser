@@ -1946,7 +1946,8 @@ struct slot_reuse_store : bintree<slot_reuse_node> {
 
 TEST_SUITE("node index") {
 
-	TEST_CASE("a failed allocation in a node insert keeps the index usable") {
+	TEST_CASE("a failed allocation in a node insert keeps the index usable"
+		* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 		using N = index_growth_node;
 		using tree = lcrs_tree<N>;
 		const tref first = tree::get(N{ 0 });
@@ -1978,7 +1979,8 @@ TEST_SUITE("node index") {
 		CHECK( failures > 0 );
 	}
 
-	TEST_CASE("a failed allocation at the exact capacity of the index") {
+	TEST_CASE("a failed allocation at the exact capacity of the index"
+		* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 		using N = index_border_node;
 		using tree = lcrs_tree<N>;
 		const auto capacity = [] {
@@ -2015,7 +2017,8 @@ TEST_SUITE("node index") {
 		REQUIRE( bintree<N>::node_count() == size_t{ v } + 1 );
 	}
 
-	TEST_CASE("a marked index gives its nodes to a read and to the next write") {
+	TEST_CASE("a marked index gives its nodes to a read and to the next write"
+		* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 		using N = index_marked_node;
 		using tree = lcrs_tree<N>;
 		auto& s = index_marked_store::S();
@@ -2063,7 +2066,8 @@ TEST_SUITE("node index") {
 		CHECK( bintree<N>::node_count() == size_t{ v } + 1 );
 	}
 
-	TEST_CASE("a reuse of a collected slot allocates nothing") {
+	TEST_CASE("a reuse of a collected slot allocates nothing"
+		* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 		using N = slot_reuse_node;
 		using tree = lcrs_tree<N>;
 		auto& s = slot_reuse_store::S();

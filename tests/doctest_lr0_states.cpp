@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "utility/diagnostics.h"
+#include "tsan_skip.h"
 
 using namespace std;
 using namespace idni;
@@ -58,6 +59,7 @@ struct allocation_scope {
 	}
 };
 
+#ifndef IDNI_PARSER_TEST_THREAD_SANITIZER
 std::ptrdiff_t usable_size([[maybe_unused]] void* p) noexcept {
 #ifdef __GLIBC__
 	return static_cast<std::ptrdiff_t>(malloc_usable_size(p));
@@ -82,11 +84,13 @@ void release(void* p) noexcept {
 	if (count_new && p) live_bytes -= usable_size(p);
 	std::free(p);
 }
+#endif // IDNI_PARSER_TEST_THREAD_SANITIZER
 
 } // namespace lr0_alloc
 
 } // namespace
 
+#ifndef IDNI_PARSER_TEST_THREAD_SANITIZER
 void* operator new(std::size_t n) {
 	if (void* p = lr0_alloc::allocate(n)) return p;
 	throw std::bad_alloc();
@@ -120,6 +124,7 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept {
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+#endif // IDNI_PARSER_TEST_THREAD_SANITIZER
 
 namespace {
 
@@ -1136,11 +1141,13 @@ void sweep_reject(parser<char>& p, const string& in,
 
 TEST_SUITE("lr0 states: allocation failure") {
 
-TEST_CASE("each failed allocation gives out_of_memory and the next parse accepts") {
+TEST_CASE("each failed allocation gives out_of_memory and the next parse accepts"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	sweep_twice({ .lr0_states = true });
 }
 
-TEST_CASE("each failed allocation in a compaction gives out_of_memory") {
+TEST_CASE("each failed allocation in a compaction gives out_of_memory"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	const parser<char>::parse_options po{ .regular_scan = false,
 		.lr0_states = true, .lr0_compact_min = 16 };
 	{
@@ -1158,7 +1165,8 @@ TEST_CASE("each failed allocation in a compaction gives out_of_memory") {
 
 // Each pair of positions holds an e, so the replay from the window reads the
 // waiters of each origin before it from the recognizer.
-TEST_CASE("each failed allocation of a replay from the window gives out_of_memory") {
+TEST_CASE("each failed allocation of a replay from the window gives out_of_memory"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	nonterminals<char> nts;
 	grammar<char> g = load(nts,
 		"start => e.\ne => e '|' e | e '&' e | 'a'.\n");
@@ -1185,7 +1193,8 @@ TEST_CASE("each failed allocation of a replay from the window gives out_of_memor
 }
 
 // A conjunction keeps each end of a scan only in the window of a replay.
-TEST_CASE("a failed allocation in a replay leaves no window for the next parse") {
+TEST_CASE("a failed allocation in a replay leaves no window for the next parse"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	nonterminals<char> nts;
 	grammar<char> g = load(nts, "@use char classes alpha.\n"
 		"start => stmt ('.' stmt)*.\nstmt => word & ~bad.\n"
@@ -1216,7 +1225,8 @@ TEST_CASE("a failed allocation in a replay leaves no window for the next parse")
 #ifdef __GLIBC__
 // Without the first sets and the scan, the item engine parses from 0 after
 // a reject, so the recognizer must not stay beside its chart.
-TEST_CASE("a reject with no replay frees the recognizer before the item engine") {
+TEST_CASE("a reject with no replay frees the recognizer before the item engine"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	nonterminals<char> nts;
 	grammar<char> g = load(nts, "start => e.\ne => e '|' e | 'a'.\n");
 	string in = "a";
@@ -1255,7 +1265,8 @@ std::ptrdiff_t bytes_after_reject(grammar<char>& g, const string& in,
 
 // Only a replay reads the recognizer of a reject. recognize_only never runs
 // one, so it gives the bytes of a parse that keeps no recognizer.
-TEST_CASE("a reject with no replay keeps no recognizer") {
+TEST_CASE("a reject with no replay keeps no recognizer"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	const string rules = "e => e '|' e | 'a'.\n";
 	string in = "a";
 	for (size_t k = 0; k != 200; ++k) in += "|a";
@@ -1289,7 +1300,8 @@ TEST_CASE("a reject with no replay keeps no recognizer") {
 
 // The sweep of a parse reaches the print only at some failures, and a stream
 // insert of the STL turns a failed allocation into a stream state.
-TEST_CASE("each failed allocation of the tree print escapes") {
+TEST_CASE("each failed allocation of the tree print escapes"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	nonterminals<char> nts;
 	grammar<char> g = load(nts, words_src);
 	parser<char> p(g);
@@ -1502,7 +1514,8 @@ TEST_SUITE("lr0 states: the grammar test files") {
 		check(t);
 	}
 
-	TEST_CASE("a long scanned span keeps no set for each of its positions") {
+	TEST_CASE("a long scanned span keeps no set for each of its positions"
+		* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 		nonterminals<char> nts;
 		grammar<char> g = load(nts, read_file("src/format/json/json.tgf"));
 		parser<char> p(g);
@@ -1530,7 +1543,8 @@ TEST_SUITE("lr0 states: the grammar test files") {
 
 	// The build parses the span of a scanned string again for its children.
 	TEST_CASE("the span parse of a long scanned string keeps no chart row "
-		"for each of its positions")
+		"for each of its positions"
+		* doctest::skip(idni::testing::skip_under_thread_sanitizer))
 	{
 		nonterminals<char> nts;
 		grammar<char> g = load(nts, read_file("src/format/json/json.tgf"));

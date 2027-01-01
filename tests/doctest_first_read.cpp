@@ -53,6 +53,12 @@ static std::string read_text(const std::string& doc) {
 	auto r = tree::get(doc.c_str());
 	return r.has_value() ? tree::get(r.value()).to_str() : std::string();
 }
+
+// A thread case still runs under the thread sanitizer, with no failure.
+static void thread_sanitizer_line() {
+	if (idni::testing::skip_under_thread_sanitizer)
+		MESSAGE(std::string("no allocation fails under the thread sanitizer"));
+}
 #endif
 
 // Each suite is an own ctest entry, because both sweeps are long.
@@ -60,7 +66,8 @@ TEST_SUITE("reader_start") {
 
 // This case comes first, because each static of the reader must be cold. A
 // static that is ready allocates no more, so each one gets its own sweep.
-TEST_CASE("each failed allocation in the data of the JSON reader gives a bad_alloc") {
+TEST_CASE("each failed allocation in the data of the JSON reader gives a bad_alloc"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	namespace data = json_parser_data;
 	std::size_t steps = 0;
 	steps += bad_alloc_sweep([] { (void)data::symbol_names(); });
@@ -78,6 +85,7 @@ TEST_CASE("each failed allocation in the data of the JSON reader gives a bad_all
 // The prototype stays cold until a step has no failure, so the next step is
 // the next start on a new thread. A read between two steps would warm it.
 TEST_CASE("each failed allocation in the first start of the JSON reader gives a bad_alloc") {
+	thread_sanitizer_line();
 	std::size_t total = 0;
 	{
 		(void)json_parser_data::make_grammar();
@@ -86,7 +94,7 @@ TEST_CASE("each failed allocation in the first start of the JSON reader gives a 
 		(void)g->regular();
 		total = new_calls;
 	}
-	REQUIRE(total > 0);
+	REQUIRE((total > 0) != idni::testing::skip_under_thread_sanitizer);
 	for (std::size_t nth = 1; nth <= total; ++nth) {
 		INFO((std::string("nth=") + std::to_string(nth) + " of "
 			+ std::to_string(total)));
@@ -118,6 +126,7 @@ TEST_SUITE("first_read") {
 // the copy of its analysis, in its parser or in its first parse. The thread of
 // the next step reads the text too.
 TEST_CASE("each failed allocation of a first JSON read on a new thread gives out_of_memory") {
+	thread_sanitizer_line();
 	using format::json::tree;
 	std::string last = "[1]";
 	REQUIRE(read_text(last) == last);
@@ -156,7 +165,7 @@ TEST_CASE("each failed allocation of a first JSON read on a new thread gives out
 		last = doc;
 	}
 	std::printf("first JSON read on a new thread: %zu failures\n", nth - 2);
-	CHECK(nth > 2);
+	CHECK((nth > 2) != idni::testing::skip_under_thread_sanitizer);
 }
 
 }

@@ -313,13 +313,6 @@ foreach(X IN LISTS DOCTESTS)
 			OR X STREQUAL "char_classes"))
 		continue()
 	endif()
-	# their own operator new conflicts with the operator new of the TSan runtime
-	if(TAU_PARSER_THREAD_SANITIZER AND (X STREQUAL "guarded"
-			OR X STREQUAL "diagnostics"
-			OR X STREQUAL "memory_map" OR X STREQUAL "first_read"
-			OR X STREQUAL "filesystem"))
-		continue()
-	endif()
 	# The JSON API test drives the evaluator, so it needs tgf_cli_core.
 	if(X STREQUAL "tgf_json_api")
 		if(EMSCRIPTEN OR NOT TARGET tgf_cli_core)

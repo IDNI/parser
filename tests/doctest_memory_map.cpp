@@ -64,6 +64,14 @@ void case_line(const char* name) {
 	std::fflush(stderr);
 }
 
+#ifdef MEMORY_MAP_THREADS_TEST
+// A thread case still runs under the thread sanitizer, with no failure.
+void thread_sanitizer_line() {
+	if (idni::testing::skip_under_thread_sanitizer)
+		MESSAGE(std::string("no allocation fails under the thread sanitizer"));
+}
+#endif
+
 #ifdef _WIN32
 // A hang on Windows ends with no crash line, so a watchdog prints the stack.
 struct sweep_watchdog {
@@ -287,7 +295,8 @@ TEST_CASE("a read map syncs and closes, and a write map flushes its data") {
 	CHECK(text.value() == "xb");
 }
 
-TEST_CASE("the destructor of a closed map allocates nothing") {
+TEST_CASE("the destructor of a closed map allocates nothing"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("the destructor of a closed map allocates nothing");
 	count_new = true;
 	new_calls = 0;
@@ -296,7 +305,8 @@ TEST_CASE("the destructor of a closed map allocates nothing") {
 	CHECK(new_calls.load() == 0);
 }
 
-TEST_CASE("the destructor of an open map allocates nothing") {
+TEST_CASE("the destructor of an open map allocates nothing"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("the destructor of an open map allocates nothing");
 	temp_folder t("doctest_memory_map_release.tmp");
 	const fs::path p = t.file("data.bin");
@@ -311,7 +321,8 @@ TEST_CASE("the destructor of an open map allocates nothing") {
 	CHECK(new_calls.load() == 0);
 }
 
-TEST_CASE("the destructor allocates nothing when the temporary file is already deleted") {
+TEST_CASE("the destructor allocates nothing when the temporary file is already deleted"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("the destructor allocates nothing when the temporary file is already deleted");
 	new_calls = 0;
 	{
@@ -329,7 +340,8 @@ TEST_CASE("the destructor allocates nothing when the temporary file is already d
 // about four times the longest known sweep, so a loop fails with its counts
 constexpr std::size_t map_sweep_bound = 100;
 
-TEST_CASE("a failed allocation of close never closes the file of another owner") {
+TEST_CASE("a failed allocation of close never closes the file of another owner"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("a failed allocation of close never closes the file of another owner");
 	temp_folder t("doctest_memory_map_close_twice.tmp");
 	const fs::path p = t.file("data.bin");
@@ -414,7 +426,8 @@ void map_open_sweep(const char* name, const sfs::path& dir, map_fault fault,
 	}
 }
 
-TEST_CASE("no failed allocation of a new map leaves a file or a descriptor") {
+TEST_CASE("no failed allocation of a new map leaves a file or a descriptor"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("no failed allocation of a new map leaves a file or a descriptor");
 	temp_folder t("doctest_memory_map_new_fails.tmp");
 	const temp_dir_variable variable(t.dir);
@@ -431,7 +444,8 @@ TEST_CASE("no failed allocation of a new map leaves a file or a descriptor") {
 	});
 }
 
-TEST_CASE("no failed allocation of open leaves a file or a descriptor in a closed map") {
+TEST_CASE("no failed allocation of open leaves a file or a descriptor in a closed map"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("no failed allocation of open leaves a file or a descriptor in a closed map");
 	temp_folder t("doctest_memory_map_open_fails.tmp");
 	const temp_dir_variable variable(t.dir);
@@ -443,7 +457,8 @@ TEST_CASE("no failed allocation of open leaves a file or a descriptor in a close
 	});
 }
 
-TEST_CASE("a second open after a failed allocation of open leaves no file or descriptor") {
+TEST_CASE("a second open after a failed allocation of open leaves no file or descriptor"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("a second open after a failed allocation of open leaves no file or descriptor");
 	temp_folder t("doctest_memory_map_open_again.tmp");
 	const temp_dir_variable variable(t.dir);
@@ -513,7 +528,8 @@ static void json_read_sweep() {
 	}
 }
 
-TEST_CASE("each failed allocation of a JSON read gives out_of_memory") {
+TEST_CASE("each failed allocation of a JSON read gives out_of_memory"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("each failed allocation of a JSON read gives out_of_memory");
 	json_read_sweep();
 }
@@ -547,7 +563,8 @@ std::string analysis_text(const regular_info<char32_t>& ri) {
 	return os.str();
 }
 
-TEST_CASE("a failed allocation in a regular analysis keeps no partial analysis") {
+TEST_CASE("a failed allocation in a regular analysis keeps no partial analysis"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("a failed allocation in a regular analysis keeps no partial analysis");
 	const std::string clean = analysis_text(
 		json_parser_data::make_grammar()->regular());
@@ -605,7 +622,8 @@ diagnostics::result<bool> range_read() {
 }
 
 // No other case may use the range reader, so its prototype is cold here.
-TEST_CASE("each failed allocation in the first start of a reader gives out_of_memory") {
+TEST_CASE("each failed allocation in the first start of a reader gives out_of_memory"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("each failed allocation in the first start of a reader gives out_of_memory");
 	// the reader data is warm, so the count is that of the prototype
 	(void)range_test_parser_data::make_grammar()->regular();
@@ -642,7 +660,8 @@ TEST_CASE("each failed allocation in the first start of a reader gives out_of_me
 		*range_test_parser_data::make_thread_grammar()).has_regular());
 }
 
-TEST_CASE("each failed allocation of a JSON syntax error gives out_of_memory") {
+TEST_CASE("each failed allocation of a JSON syntax error gives out_of_memory"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	using format::json::tree;
 	for (std::size_t nth = 1; ; ++nth) {
 		INFO((std::string("nth=") + std::to_string(nth)));
@@ -666,7 +685,8 @@ TEST_CASE("each failed allocation of a JSON syntax error gives out_of_memory") {
 	}
 }
 
-TEST_CASE("each failed allocation in a regular store keeps its tables valid") {
+TEST_CASE("each failed allocation in a regular store keeps its tables valid"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("each failed allocation in a regular store keeps its tables valid");
 	using store = regular::store<char32_t>;
 	std::u32string word;
@@ -709,14 +729,16 @@ TEST_CASE("each failed allocation in a regular store keeps its tables valid") {
 	CHECK(nth > word.size());
 }
 
-TEST_CASE("the destructor of a closed map survives operator new failure") {
+TEST_CASE("the destructor of a closed map survives operator new failure"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("the destructor of a closed map survives operator new failure");
 	fail_on_new = true;
 	{ fs::memory_map mm; }
 	fail_on_new = false;
 }
 
-TEST_CASE("a failed copy of a report gives no target key a source text") {
+TEST_CASE("a failed copy of a report gives no target key a source text"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("a failed copy of a report gives no target key a source text");
 	diagnostics::report source;
 	source.intern_dynamic("a first string of the source");
@@ -748,7 +770,8 @@ static std::string parsed_tree(json_parser& p, const std::string& doc) {
 
 static const std::string move_doc = R"({"key":[42,true,"value"],"next":[null]})";
 
-TEST_CASE("each failed allocation of a parser move gives a bad_alloc") {
+TEST_CASE("each failed allocation of a parser move gives a bad_alloc"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("each failed allocation of a parser move gives a bad_alloc");
 	const auto g = json_parser_data::make_grammar();
 	json_parser fresh(g);
@@ -779,7 +802,8 @@ TEST_CASE("each failed allocation of a parser move gives a bad_alloc") {
 	CHECK(nth > 2);
 }
 
-TEST_CASE("a parser moves after a failed parse and parses the same text") {
+TEST_CASE("a parser moves after a failed parse and parses the same text"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("a parser moves after a failed parse and parses the same text");
 	const auto g = json_parser_data::make_grammar();
 	json_parser fresh(g);
@@ -811,7 +835,8 @@ TEST_CASE("a parser moves after a failed parse and parses the same text") {
 	}
 }
 
-TEST_CASE("a failed move of a parser with bound options leaves no option bound") {
+TEST_CASE("a failed move of a parser with bound options leaves no option bound"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("a failed move of a parser with bound options leaves no option bound");
 	const auto g = json_parser_data::make_grammar();
 	json_parser fresh(g);
@@ -901,6 +926,7 @@ static void next_document_sweep() {
 // with no spare room, and a moved row of a chart allocates.
 TEST_CASE("each failed allocation of a JSON read on a new thread gives out_of_memory") {
 	case_line("each failed allocation of a JSON read on a new thread gives out_of_memory");
+	thread_sanitizer_line();
 	using format::json::tree;
 	const char* doc = R"(["a string of the reader",1])";
 	for (std::size_t nth = 1; ; ++nth) {
@@ -954,6 +980,7 @@ static std::string character_tree(const std::string& doc, std::size_t nth = 0) {
 // characters makes and grows the tables of the span build.
 TEST_CASE("each failed allocation of a read of many characters still parses the same text") {
 	case_line("each failed allocation of a read of many characters still parses the same text");
+	thread_sanitizer_line();
 	const std::string doc =
 		R"(["abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"])";
 	const std::string clean = character_tree(doc);
@@ -1004,6 +1031,7 @@ static diagnostics::result<tref> gc_read(const std::string& doc) {
 // The first read is short, so the tables of the collection grow in the sweep.
 TEST_CASE("each failed allocation of a JSON read with gc on gives out_of_memory") {
 	case_line("each failed allocation of a JSON read with gc on gives out_of_memory");
+	thread_sanitizer_line();
 	const std::string doc =
 		R"({"key":[42,-1.5e3,{"a string":"and one more \n string"}],"next":[true,null]})";
 	auto text = [](const diagnostics::result<tref>& r) {
@@ -1052,7 +1080,8 @@ TEST_CASE("each failed allocation of a JSON read with gc on gives out_of_memory"
 }
 #endif
 
-TEST_CASE("each failed allocation of a JSON read still parses the next document") {
+TEST_CASE("each failed allocation of a JSON read still parses the next document"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("each failed allocation of a JSON read still parses the next document");
 	next_document_sweep();
 }
@@ -1073,6 +1102,7 @@ static std::pair<std::size_t, std::size_t> regular_counts() {
 // in each run of the binary.
 TEST_CASE("each failed allocation of a JSON read on a new thread still parses the next document") {
 	case_line("each failed allocation of a JSON read on a new thread still parses the next document");
+	thread_sanitizer_line();
 	using format::json::tree;
 	std::string fault;
 	std::pair<std::size_t, std::size_t> swept, clean;
@@ -1098,7 +1128,8 @@ TEST_CASE("each failed allocation of a JSON read on a new thread still parses th
 
 // The JSON reader keeps one parser for all reads, so a later sweep sees the
 // parser state that the earlier sweeps leave.
-TEST_CASE("the JSON sweeps pass in turn on one parser") {
+TEST_CASE("the JSON sweeps pass in turn on one parser"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	case_line("the JSON sweeps pass in turn on one parser");
 	json_read_sweep();
 	next_document_sweep();
