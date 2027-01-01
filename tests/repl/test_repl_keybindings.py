@@ -103,6 +103,32 @@ def run_tests(tgf_bin, grammar_file, ftxui, cwd=None):
             return False, f"expected abcX, got {line!r}"
         return True, "abcX"
 
+    # --- keys on a character of two bytes ---
+    def two_bytes():
+        kt.t.send_text("aéb")
+        kt.left(1)
+        kt.t.send_text("\x7fX")
+        line = kt.buffer()
+        if not line.endswith("tgf> aXb"):
+            return False, f"Backspace: expected aXb, got {line!r}"
+        kt.clear()
+        kt.t.send_text("aéb")
+        kt.left(2)
+        kt.t.send_text("X")
+        line = kt.buffer()
+        if not line.endswith("tgf> aXéb"):
+            return False, f"left: expected aXéb, got {line!r}"
+        kt.t.send_text("\x1b[3~")     # Delete
+        line = kt.buffer()
+        if not line.endswith("tgf> aXb"):
+            return False, f"Delete: expected aXb, got {line!r}"
+        kt.t.send_ctrl("a")
+        kt.t.send_text("é\x1b[CY")    # right, over the a
+        line = kt.buffer()
+        if not line.endswith("tgf> éaYXb"):
+            return False, f"right: expected éaYXb, got {line!r}"
+        return True, "éaYXb"
+
     # --- Ctrl+K (kill to end) - FTXUI only ---
     def ctrl_kill():
         if not ftxui:
@@ -154,6 +180,7 @@ def run_tests(tgf_bin, grammar_file, ftxui, cwd=None):
     print(f"Key binding tests [{mode}]:")
     test("Ctrl+A (home)", ctrl_home)
     test("Ctrl+E (end)", ctrl_end)
+    test("a character of two bytes", two_bytes)
     test("Ctrl+K (kill to end)", ctrl_kill)
     test("Ctrl+U (kill to start)", ctrl_kill_start)
     test("Ctrl+W (delete word)", ctrl_word)
@@ -213,6 +240,11 @@ def run_wrap_tests(tgf_bin, grammar_file, cols=WRAP_COLS):
     end = len(WRAP_PROMPT) + len("XabcdefY")
     check("Ctrl+E on a wrapped line", state(),
           (WRAP_PROMPT + "XabcdefY", end // cols, end % cols))
+    # one column for the two bytes
+    kt.t.send_text("é")
+    end += 1
+    check("a character of two bytes on a wrapped line", state(),
+          (WRAP_PROMPT + "XabcdefYé", end // cols, end % cols))
 
     kt.close()
     return passed, failed

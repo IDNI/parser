@@ -186,12 +186,15 @@ inline void drop_cr(std::string& line) {
 	if (!line.empty() && line.back() == '\r') line.pop_back();
 }
 
+/// A byte of a UTF-8 character after its lead byte.
+inline bool utf8_continuation(char c) {
+	return (static_cast<unsigned char>(c) & 0xC0) == 0x80;
+}
+
 /// The backspace of a secret in both fronts: drops the last UTF-8
 /// character, its continuation bytes and then its lead byte.
 inline void pop_utf8_char(secret_bytes& s) {
-	while (!s.empty() && (static_cast<unsigned char>(
-			s.view().back()) & 0xC0) == 0x80)
-		s.pop_back();
+	while (!s.empty() && utf8_continuation(s.view().back())) s.pop_back();
 	if (!s.empty()) s.pop_back();
 }
 
@@ -404,6 +407,7 @@ struct repl : repl_front {
 		print_input();
 		go(r, c);
 		TDBG(print_debug();)
+		if (utf8_continuation(ch)) return; // its lead byte took the column
 		if (c_ >= lws_[r_]) next_line();
 		else c_++, term::cursor_right();
 		TDBG(print_debug();)
@@ -762,6 +766,14 @@ private:
 		r_ = r, c_ = c;
 		TDBG(std::cerr << " >";)
 	}
+	/// Moves the position, and not the cursor, over one UTF-8 character.
+	void prev_char() {
+		do pos_--; while (pos_ && utf8_continuation(input_[pos_]));
+	}
+	void next_char() {
+		do pos_++;
+		while (pos_ < input_.size() && utf8_continuation(input_[pos_]));
+	}
 	/// Delete character before the cursor
 	void backspace() {
 		if (pos_ == 0) return;
@@ -769,7 +781,9 @@ private:
 		if (c) c--;
 		else if (r) c = lws_[--r];
 		clear_input();
-		input_.erase(it_at(--pos_));
+		const size_t to = pos_;
+		prev_char();
+		input_.erase(it_at(pos_), it_at(to));
 		print_input();
 		go(r, c);
 	}
@@ -778,14 +792,17 @@ private:
 		if (pos_ >= input_.size()) return;
 		size_t r = r_, c = c_;
 		clear_input();
-		input_.erase(it_at(pos_));
+		const size_t from = pos_;
+		next_char();
+		input_.erase(it_at(from), it_at(pos_));
+		pos_ = from;
 		print_input();
 		go(r, c);
 	}
 	/// Move cursor left
 	void left() {
 		if (pos_) {
-			pos_--;
+			prev_char();
 			if (c_) c_--, term::cursor_left();
 			else if (r_) prev_line();
 		}
@@ -793,7 +810,7 @@ private:
 	/// Move cursor right
 	void right() {
 		if (pos_ < input_.size()) {
-			pos_++;
+			next_char();
 			if (c_ >= lws_[r_]) next_line();
 			else c_++, term::cursor_right();
 		}
@@ -849,7 +866,7 @@ private:
 		for (auto c : s) if (in_escape) {
 				if (c == 'm') in_escape = false;
 			} else if (c == '\033') in_escape = true;
-			else size++;
+			else if (!utf8_continuation(c)) size++;
 		return size;
 	}
 	void reset_input() {
@@ -874,8 +891,9 @@ private:
 			TDBG(std::cerr << " <POS: " << pos_
 				<< ", x: " << x << ">";)
 			if (x == input_.size()) break;
-			if (input_[x++] == '\n') new_line();
-			else {
+			const char ch = input_[x++];
+			if (ch == '\n') new_line();
+			else if (!utf8_continuation(ch)) {
 				if (c_ + 1 >= term_w_) new_line();
 				else lws_[r_] = ++c_;
 			}
@@ -898,7 +916,7 @@ private:
 		auto [h, w] = term::get_termsize();
 		term_h_ = h, term_w_ = w;
 		size_t ps = printed_size(prompt_);
-		size_t l = input_.size() + ps;
+		size_t l = printed_size(get()) + ps;
 		TDBG(std::cerr << "POS: " << pos_ << ", DIM[" << w << "," << h
 			<< "]" << ", SIZE: " << l << "(" << ps << ")" << "\n`"
 			<< get() << "`\n";)
