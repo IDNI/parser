@@ -30,31 +30,63 @@ set(TESTS
 )
 
 # A word in capitals after a test name marks the test. THREADS marks a test
-# that starts a thread. This moves threaded test names into <list>_THREADS.
+# that starts a thread. ASAN marks a further test of the ASan job, which a
+# wasm build with pthreads leaves out. The names go to <list>_<mark>.
 function(tau_parser_test_marks list_var)
 	set(names "")
-	set(threads "")
+	set(marked_THREADS "")
+	set(marked_ASAN "")
 	foreach(X IN LISTS ${list_var})
-		if(X STREQUAL "THREADS")
+		if(X STREQUAL "THREADS" OR X STREQUAL "ASAN")
 			list(GET names -1 last)
-			list(APPEND threads ${last})
+			list(APPEND marked_${X} ${last})
 		else()
 			list(APPEND names ${X})
 		endif()
 	endforeach()
 	set(${list_var} ${names} PARENT_SCOPE)
-	set(${list_var}_THREADS ${threads} PARENT_SCOPE)
+	set(${list_var}_THREADS ${marked_THREADS} PARENT_SCOPE)
+	set(${list_var}_ASAN ${marked_ASAN} PARENT_SCOPE)
+endfunction()
+
+# The ASan job of the CI builds the target asan_tests and runs the label
+# "asan". The programs that a test runs follow its name.
+add_custom_target(asan_tests)
+function(tau_parser_asan_test test)
+	set_property(TEST ${test} APPEND PROPERTY LABELS asan)
+	add_dependencies(asan_tests ${ARGN})
 endfunction()
 
 # A wasm build with pthreads builds only the marked tests and the net tests.
 # The pthreads test presets select the label "threads": the marked tests
-# and the tests that call this function.
+# and the tests that call this function. The ctest entries of the program
+# follow its name, and the default is one entry with the same name.
 function(tau_parser_thread_test target)
+	set(tests ${ARGN})
+	if(NOT tests)
+		set(tests ${target})
+	endif()
 	if(NOT EMSCRIPTEN OR TAU_PARSER_WASM_PTHREADS)
 		find_package(Threads REQUIRED)
 		target_link_libraries(${target} PRIVATE Threads::Threads)
 	endif()
-	set_property(TEST ${target} APPEND PROPERTY LABELS threads)
+	set_property(TEST ${tests} APPEND PROPERTY LABELS threads)
+	foreach(test IN LISTS tests)
+		tau_parser_asan_test(${test} ${target})
+	endforeach()
+endfunction()
+
+# Adds the entries <name>_0 to <name>_<parts - 1> for one suite of a program.
+# Each entry takes its own part of the steps of each sweep.
+function(tau_parser_sweep_tests out name target suite parts)
+	math(EXPR last "${parts} - 1")
+	foreach(part RANGE ${last})
+		add_test(NAME ${name}_${part}
+			COMMAND ${TEST_RUNNER} ${target}${TEST_SUFFIX} -ts=${suite}
+				--sweep-part=${part}/${parts})
+		list(APPEND ${out} ${name}_${part})
+	endforeach()
+	set(${out} ${${out}} PARENT_SCOPE)
 endfunction()
 
 tau_parser_test_marks(TESTS)
@@ -218,14 +250,14 @@ set(DOCTESTS
 	input
 	json
 	xml
-	iri
+	iri ASAN
 	punycode
 	idna
 	iri_idna
 	measure
 	memory_map THREADS
 	first_read THREADS
-	repl_history
+	repl_history ASAN
 	repl_evaluator_base
 	repl_evaluator_threads THREADS
 	repl_json
@@ -269,7 +301,7 @@ set(DOCTESTS
 # The serve and connect tests need Boost.Asio. They run on every platform;
 # a cross build runs them through CMAKE_CROSSCOMPILING_EMULATOR.
 if(TAU_PARSER_BUILD_SERVE AND NOT EMSCRIPTEN AND TARGET tgf)
-	list(APPEND DOCTESTS tgf_serve tgf_connect)
+	list(APPEND DOCTESTS tgf_serve tgf_connect ASAN)
 endif()
 
 if(TARGET tgf_connect_core AND NOT EMSCRIPTEN)
@@ -295,7 +327,7 @@ list(APPEND DOCTESTS
 	process_hardening
 	filesystem THREADS
 	hex
-	secret_prompt
+	secret_prompt ASAN
 	os_random
 	line_break
 )
@@ -489,19 +521,31 @@ foreach(X IN LISTS DOCTESTS)
 		target_link_options(${N} PRIVATE
 			"SHELL:-s PROXY_TO_PTHREAD" "SHELL:-s EXIT_RUNTIME=1")
 	endif()
+	# The sweeps of these two programs are slow with a sanitizer, so more
+	# entries share them. A new suite needs an entry here.
+	set(_entries ${N})
 	if(${N} STREQUAL "doctest_first_read")
-		# two long sweeps, so each one has its own entry and its own time limit
+		set(_entries doctest_sweep_part)
+		add_test(NAME doctest_sweep_part
+			COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX} -ts=sweep_part)
+		tau_parser_sweep_tests(_entries ${N} ${N} first_read 5)
+		tau_parser_sweep_tests(_entries doctest_reader_start ${N} reader_start 3)
+	elseif(${N} STREQUAL "doctest_memory_map")
+		set(_entries ${N} ${N}_characters ${N}_gc)
 		add_test(NAME ${N}
-			COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX} -ts=first_read)
-		add_test(NAME doctest_reader_start
-			COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX} -ts=reader_start)
-		set_tests_properties(doctest_reader_start PROPERTIES
-			TIMEOUT 120 LABELS threads)
+			COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX} -ts=fs::memory_map)
+		add_test(NAME ${N}_characters COMMAND ${TEST_RUNNER}
+			${N}${TEST_SUFFIX} "-ts=read of many characters")
+		add_test(NAME ${N}_gc COMMAND ${TEST_RUNNER}
+			${N}${TEST_SUFFIX} "-ts=read with gc on")
 	else()
 		add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
 	endif()
 	if(X IN_LIST DOCTESTS_THREADS)
-		tau_parser_thread_test(${N})
+		tau_parser_thread_test(${N} ${_entries})
+	endif()
+	if(X IN_LIST DOCTESTS_ASAN)
+		tau_parser_asan_test(${N} ${N})
 	endif()
 	if(${N} STREQUAL "doctest_tgf_serve"
 			OR ${N} STREQUAL "doctest_tgf_connect")
@@ -552,7 +596,14 @@ foreach(X IN LISTS DOCTESTS)
 	# a hang runs into the limit of the CI job, which ends it with no output
 	if(${N} STREQUAL "doctest_memory_map"
 			OR ${N} STREQUAL "doctest_first_read")
-		set_tests_properties(${N} PROPERTIES TIMEOUT 120)
+		add_test(NAME ${N}_entries
+			COMMAND "${CMAKE_COMMAND}" -DPROGRAM=${N}
+				"-DTESTFILE=${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake"
+				-DCTEST_CONFIGURATION_TYPE=$<CONFIG>
+				-P "${CMAKE_CURRENT_SOURCE_DIR}/doctest_entries_check.cmake")
+		set_property(TEST ${N}_entries APPEND PROPERTY LABELS threads)
+		tau_parser_asan_test(${N}_entries ${N})
+		set_tests_properties(${_entries} ${N}_entries PROPERTIES TIMEOUT 120)
 	endif()
 	# the watchdog of the JSON sweep prints a stack with names on Windows
 	if(${N} STREQUAL "doctest_memory_map" AND WIN32)
@@ -621,6 +672,7 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 				$<TARGET_FILE:repl_ftxui_async_fixture>)
 	endif()
 	set_tests_properties(ftxui_repl_pipe_bom PROPERTIES COST 42)
+	tau_parser_asan_test(ftxui_repl_pipe_bom repl_ftxui_async_fixture)
 	if(NOT CMAKE_HOST_WIN32)
 		add_test(NAME ftxui_repl_pipe_continuation
 			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/ftxui_repl_pipe_continuation.sh"
@@ -645,6 +697,11 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 				$<TARGET_FILE:tgf>)
 		set_tests_properties(repl_pipe_open_statement
 			tgf_repl_pipe_open_statement PROPERTIES TIMEOUT 300)
+		foreach(_test ftxui_repl_pipe_continuation plain_repl_pipe_order
+				repl_pipe_stop_on_error repl_pipe_open_statement)
+			tau_parser_asan_test(${_test} repl_ftxui_async_fixture)
+		endforeach()
+		tau_parser_asan_test(tgf_repl_pipe_open_statement tgf)
 	endif()
 	# Runs `tgf repl` vs `tgf repl -x` over identical scripted input and
 	# asserts identical .tgf_history. See ftxui_repl_parity.sh.
@@ -653,6 +710,7 @@ if(TARGET tgf AND TAU_PARSER_HAS_FTXUI_DEP)
 			COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/parity/ftxui_repl_parity.sh"
 				$<TARGET_FILE:tgf>
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ambig.tgf")
+		tau_parser_asan_test(ftxui_repl_parity tgf)
 	endif()
 endif()
 
@@ -1148,6 +1206,7 @@ if(TARGET tgf AND NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
 	target_compile_definitions(${N} PRIVATE
 		PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 	add_test(NAME ${N} COMMAND ${TEST_RUNNER} ${N}${TEST_SUFFIX})
+	tau_parser_asan_test(${N} ${N})
 endif()
 
 # A generated parser of a grammar with lookarounds gives the results of the
@@ -1527,11 +1586,14 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 			"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_keybindings.py"
 			$<TARGET_FILE:tgf>
 			"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
+	tau_parser_asan_test(repl_keybindings_test tgf)
 	# The job control of a shell with no shell, for the job checks on macOS.
+	set(job_helper "")
 	set(job_helper_arg "")
 	if(NOT EMSCRIPTEN)
 		add_executable(job_control_helper job_control_helper.cpp)
 		target_compile_features(job_control_helper PRIVATE cxx_std_23)
+		set(job_helper job_control_helper)
 		set(job_helper_arg --job-helper $<TARGET_FILE:job_control_helper>)
 	endif()
 	if(TAU_PARSER_HAS_FTXUI_DEP)
@@ -1540,6 +1602,7 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui.py"
 				$<TARGET_FILE:tgf>
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
+		tau_parser_asan_test(repl_ftxui_test tgf)
 		# the script gives its groups, so a group cannot miss its test
 		set(_async_script
 			"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_async.py")
@@ -1565,16 +1628,20 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 			# the async fixture loads no tau.tgf, so it needs no lock
 			set_tests_properties(repl_ftxui_async_${_group}
 				PROPERTIES TIMEOUT 300)
+			tau_parser_asan_test(repl_ftxui_async_${_group}
+				repl_ftxui_async_fixture ${job_helper})
 		endforeach()
 		add_test(NAME repl_ftxui_thread_test
 			COMMAND "${TAU_PARSER_TEST_PYTHON}"
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_thread.py"
 				$<TARGET_FILE:repl_ftxui_async_fixture>)
+		tau_parser_asan_test(repl_ftxui_thread_test repl_ftxui_async_fixture)
 		add_test(NAME repl_ftxui_drain_test
 			COMMAND "${TAU_PARSER_TEST_PYTHON}"
 				"${CMAKE_CURRENT_SOURCE_DIR}/repl/test_repl_ftxui_drain.py"
 				$<TARGET_FILE:tgf>
 				"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tau.tgf")
+		tau_parser_asan_test(repl_ftxui_drain_test tgf)
 	endif()
 	# tau.tgf is large; serialize REPL tests and allow generous load time.
 	set_tests_properties(repl_keybindings_test
@@ -1597,6 +1664,8 @@ if(TARGET tgf AND NOT WIN32 AND TAU_PARSER_TEST_PYTHON)
 				$<TARGET_FILE:job_control_helper>)
 		# 20 runs of at most 10 s, each with up to 30 s of ps output
 		set_tests_properties(stop_report_test PROPERTIES TIMEOUT 900)
+		tau_parser_asan_test(stop_report_test
+			stop_report_probe job_control_helper)
 	endif()
 endif()
 

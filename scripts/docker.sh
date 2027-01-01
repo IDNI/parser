@@ -41,6 +41,7 @@ case "${CMD}" in
 		echo "  linux-resolve      - resolve the Linux store packages"
 		echo "  linux-publish      - publish the Linux store packages"
 		echo "  linux              - build and run the suite on Linux"
+		echo "  linux-asan         - run the tests with the label asan on Linux, with AddressSanitizer"
 		echo "  w64-deps           - build the w64-deps image (wine)"
 		echo "  linux-mingw64-wine-resolve - resolve the MinGW store packages"
 		echo "  linux-mingw64-wine-publish - publish the MinGW store packages"
@@ -77,6 +78,9 @@ case "${CMD}" in
 		;;
 	"linux")
 		build --target linux -t parser:linux "${@:2}"
+		;;
+	"linux-asan")
+		build --target linux-asan -t parser:linux-asan "${@:2}"
 		;;
 	"w64-deps")
 		build --target w64-deps -t parser:w64-deps "${@:2}"

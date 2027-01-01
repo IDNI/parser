@@ -253,6 +253,38 @@ fi
 
 
 # ------------------------------------------------------------
+# The tests with the label asan, in a build with AddressSanitizer
+
+FROM linux-resolve AS linux-asan
+
+# The ccache settings of the stage linux. The cache also holds the objects of
+# the store packages with ASan, which no other stage builds.
+ENV CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+	CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=1G CCACHE_BASEDIR=/parser/build
+
+# Argument BUILD_JOBS=N raises the parallelism. One job is the safe default.
+ARG BUILD_JOBS=1
+
+# ./dev docker passes CI of the runner. It changes only the layers below.
+ARG CI
+# `run` starts no ctest for a preset with no "test" in its name. A test can
+# ignore the exit code of its program, so each process writes its ASan report
+# to a file, and one file fails the step.
+RUN --mount=type=cache,target=/root/.ccache,sharing=locked \
+	--mount=type=secret,id=gh_token \
+	scripts/with-gh-token ./dev preset release-asan --target asan_tests \
+		-DTAU_BUILD_JOBS=${BUILD_JOBS} \
+		-DTAU_PARSER_DEPS_FROM_STORE=ON -DTAU_PARSER_BUILD_SERVE=ON \
+		-DTAU_PARSER_TESTS_O1=ON -DTAU_PARSER_TEST_PYTHON_REQUIRED=ON && \
+	mkdir -p build/release-asan/asan && rc=0 && \
+	export ASAN_OPTIONS="log_path=$PWD/build/release-asan/asan/report" && \
+	{ ctest --test-dir build/release-asan -L asan -j ${BUILD_JOBS} --no-tests=error --output-on-failure || rc=$?; } && \
+	for report in build/release-asan/asan/report*; do \
+		if [ -f "$report" ]; then echo "ASan report $report:"; cat "$report"; [ $rc -ne 0 ] || rc=1; fi; \
+	done && exit $rc
+
+
+# ------------------------------------------------------------
 # Windows cross build dependencies: wine and its prefix
 
 FROM deps AS w64-deps

@@ -193,7 +193,8 @@ tests. It exports this interpreter as `TAU_PYTHON` and gives it to CMake as
 | `release-all-ci-tests` | `release-all` without the shared library and `bench_enhancements`. The macOS CI test jobs use it | `build/release` |
 | `release-static`, `release-shared` | static/shared + install | `build/release` |
 | `release-measure`, `debug-measure` | + instrumentation | same |
-| `debug-asan`, `release-asan` (+ `devel-asan`) | + address sanitizer | `build/debug-asan`, … |
+| `release-asan` | `release-tests` + address sanitizer. The CI job `Linux x86_64 · tests (ASan)` builds its target `asan_tests` and runs the tests with the label `asan` | `build/release-asan` |
+| `debug-asan` (+ `devel-asan`) | `debug-tests` (`devel-tests`) + address sanitizer | `build/debug-asan`, `build/devel-asan` |
 | `release-tsan` | `release-tests` + thread sanitizer | `build/release-tsan` |
 | `relwithdebinfo` (+ `-tests`, `-tgf`, …) | RelWithDebInfo variants | `build/relwithdebinfo` |
 | `release-w64`, `debug-w64` (+ `devel-w64`) | Windows cross-compile | `build/release-w64`, … |
@@ -311,6 +312,7 @@ composed by the public presets above; see [`CMakePresets.json`](../CMakePresets.
 ## Docker
 
 - `docker linux` — build the library and run the suite in the image
+- `docker linux-asan` — build the target `asan_tests` with the preset `release-asan` and run the tests with the label `asan`. A report of any process fails the build
 - `docker linux-mingw64-wine` — cross-build for Windows and run the suite under wine
 - `docker packages` — build the release packages
 - `docker nightly` — build the nightly packages
