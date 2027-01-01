@@ -18,8 +18,12 @@ inline constexpr size_t default_max_entity_expansion = 16777216;
 // depth, so their total length has a limit. A caller can set 0 for no limit.
 inline constexpr size_t default_max_base_bytes = 16777216;
 
-inline const option_set& xml_option_set() {
-	static const option_set v = { .options = {
+// cl leaves the guard of a static in progress when its aggregate init throws
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#endif
+inline option_set make_xml_option_set() {
+	return { .options = {
 		{ "xml-keep-comments", "xml", false,
 			"keep comments and processing instructions in the tree" },
 		{ "xml-max-depth", "xml", size_t(0),
@@ -31,6 +35,10 @@ inline const option_set& xml_option_set() {
 		{ "xml-max-input", "xml", size_t(0),
 			"maximum input size in bytes (0 = unlimited)" },
 	} };
+}
+
+inline const option_set& xml_option_set() {
+	static const option_set v = make_xml_option_set();
 	return v;
 }
 

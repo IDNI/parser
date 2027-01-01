@@ -411,7 +411,8 @@ parser<C, T>::parser(std::shared_ptr<grammar<C, T>> g_, options o)
 }
 
 // The source unbinds before its fields move, so the repository keeps their
-// values for the bind of this parser.
+// values for the bind of this parser. The dense tables of one parse start
+// empty: a parse clears them first, and their move allocates in noexcept.
 template <typename C, typename T>
 parser<C, T>::parser(parser&& other)
 	: parser(std::move(other), other.release_options())
@@ -429,33 +430,18 @@ parser<C, T>::parser(parser&& other, options_repository* repo)
 	  snapshot_(std::move(other.snapshot_)),
 	  revisit_(std::move(other.revisit_)),
 	  reprocess_epoch_(other.reprocess_epoch_),
-	  groups_(std::move(other.groups_)),
-	  done_nts_(std::move(other.done_nts_)),
-	  suffix_max_(std::move(other.suffix_max_)),
-	  negation_hits_(std::move(other.negation_hits_)),
 	  possible_nt_(std::move(other.possible_nt_)),
 	  possible_list_(std::move(other.possible_list_)),
-	  possible_conj_(std::move(other.possible_conj_)),
-	  parked_next_(std::move(other.parked_next_)), pos_(other.pos_),
-	  pos_ch_(other.pos_ch_), pos_at_end_(other.pos_at_end_),
+	  pos_(other.pos_), pos_ch_(other.pos_ch_), pos_at_end_(other.pos_at_end_),
 	  pos_prev_(other.pos_prev_),
 	  empty_memo_(std::move(other.empty_memo_)),
 	  empty_memo_pos_(other.empty_memo_pos_),
 	  cycle_(std::move(other.cycle_)),
-	  fromS(std::move(other.fromS)), need_fromS(other.need_fromS),
 	  cache(std::move(other.cache)), open_nt_(std::move(other.open_nt_)),
 	  open_nts_(std::move(other.open_nts_)),
-	  waiting_(std::move(other.waiting_)),
-	  live_count(std::move(other.live_count)),
-	  live_items(std::move(other.live_items)),
 	  dead_rules(std::move(other.dead_rules)),
-	  gcready(std::move(other.gcready)),
-	  sorted_citem(std::move(other.sorted_citem)),
-	  rsorted_citem(std::move(other.rsorted_citem)),
 	  use_citem_index(other.use_citem_index),
 	  any_conj(other.any_conj), any_neg(other.any_neg),
-	  complete_memo(std::move(other.complete_memo)),
-	  dyn_child_span(std::move(other.dyn_child_span)),
 	  dyn_child_ids(std::move(other.dyn_child_ids)),
 	  internal_dynamic_ctx(std::move(other.internal_dynamic_ctx)),
 	  bin_tnt(std::move(other.bin_tnt)), tid(other.tid),
@@ -558,12 +544,15 @@ void parser<C, T>::reset_indexes() {
 	};
 	reset(groups_), reset(done_nts_), reset(suffix_max_), reset(possible_conj_),
 		reset(negation_hits_),
-		reset(parked_next_), reset(fromS),
+		reset(parked_next_),
 		reset(waiting_), reset(live_count), reset(live_items),
 		reset(gcready), reset(sorted_citem), reset(rsorted_citem),
 		reset(complete_memo), reset(dyn_child_span), reset(S),
 		reset(predictions_by_first), reset(rest_fits_),
-		reset(regular_done_), reset(long_looks_);
+		reset(regular_done_), reset(long_looks_), reset(direct_walks_);
+	// with no verdict, the next direct build derives its tables again
+	direct_ok_.clear();
+	for (direct_class& dc : direct_classes_) reset(dc.child);
 	{
 		const std::decay_t<decltype(packed_)> empty;
 		packed_ = empty;
@@ -1578,7 +1567,6 @@ bool parser<C, T>::regular_predict(const item& i, container_t& t) {
 		// Each future end keeps the rule alive until its completion set closes.
 		if (S[n + k].insert(j).second) gc_count(j);
 		chart_reach_ = std::max(chart_reach_, n + k);
-		if (need_fromS) fromS[n].insert(n + k);
 	}
 	if (po.enable_gc && ends.empty()) dead_rules.push_back({ nt, n });
 	return true;
@@ -1856,6 +1844,9 @@ parser<C, T>::result parser<C, T>::parse_span_tree(std::vector<T> span,
 	span_build_ = popts.regular_span_direct ? span_build::fallback
 		: span_build::parsed;
 	span_emitted_ = false;
+	// the direct build reads its tables before _parse can replace them
+	if (indexes_corrupt_) reset_indexes(), indexes_corrupt_ = false;
+	unwind_mark mark{ *this };
 	if (!span_direct_ok(start))
 		return parse_span(std::move(span), start, before, after, popts);
 	report_.clear();
@@ -2193,10 +2184,6 @@ void parser<C, T>::scan(const item& i, size_t n, T ch, bool at_end) {
 		chart_reach_ = std::max(chart_reach_, size_t{ j.set });
 	}
 	gc_uncount(i);
-	if (need_fromS) {
-		MC(count(cnt.fromS_writes);)
-		fromS[j.from].insert(j.set);
-	}
 	DBGP(print(std::cout << "Add Edge: ", i) << " --> ";)
 	DBGP(print(std::cout, j) << std::endl;)
 }
@@ -2238,10 +2225,6 @@ void parser<C, T>::scan_cc_function(const item& i, size_t n, T ch,
 	ensure_chart_rows(k.set + 1);
 	S[k.set].insert(k);
 	chart_reach_ = std::max(chart_reach_, size_t{ k.set });
-	if (need_fromS) {
-		MC(count(cnt.fromS_writes);)
-		fromS[k.from].insert(k.set);
-	}
 	DBGP(print(std::cout << "Add Edge: ", i) << " --> ";)
 	DBGP(print(std::cout, k) << "\n";)
 	// i is collectible only after k completes it, in complete()
@@ -2438,15 +2421,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 	// parse replaces the indexes first.
 	if (indexes_corrupt_) reset_indexes(), indexes_corrupt_ = false;
 	look_failed_ = false;
-	struct unwind_mark {
-		parser& p;
-		const int pending = std::uncaught_exceptions();
-		~unwind_mark() {
-			if (std::uncaught_exceptions() <= pending) return;
-			p.indexes_corrupt_ = true;
-			p.po = p.o.parse_opts;
-		}
-	} mark{ *this };
+	unwind_mark mark{ *this };
 	std::optional<idni::diagnostics::report::scope_guard> parse_scope;
 	// The nodes of an input error stay, so a failing file open survives
 	// into the report of the parse it failed.
@@ -2559,13 +2534,11 @@ parser<C, T>::result parser<C, T>::_parse() {
 	auto run_earley = [&]() {
 	size_t n = 0, replay_pos = 0;
 	chart_reach_ = 0;
-	// fromS is only read by GC drain, so GC off skips every write.
-	need_fromS = po.enable_gc;
 	// The error report and binarization read the incomplete items. A failed
 	// run with first sets reports its error from a replay without them.
 	pack_chart_ = po.first_sets && !o.binarize
 		&& (!o.on_dynamic_grow || o.dynamic_grow_nts.empty());
-	S.clear(), packed_.clear(), snapshot_.clear(), fromS.clear(),
+	S.clear(), packed_.clear(), snapshot_.clear(),
 		bin_tnt.clear(), live_count.clear(), live_items.clear(),
 		dead_rules.clear(),
 		cache.clear(), waiting_.clear(),
@@ -2628,8 +2601,8 @@ parser<C, T>::result parser<C, T>::_parse() {
 			regular_scan_.clear(), pack_chart_ = false;
 			// The report reads each item of the window, so the GC stops
 			// here and its data of the prefix go.
-			po.enable_gc = need_fromS = false;
-			fromS.clear(), live_items.clear(), live_count.clear(),
+			po.enable_gc = false;
+			live_items.clear(), live_count.clear(),
 				gcready.clear(), dead_rules.clear();
 		}
 		// a replay past the read position reads the input as a first run
@@ -2687,10 +2660,6 @@ parser<C, T>::result parser<C, T>::_parse() {
 						size_t{ x.set });
 					if (x.dot == 0 && !g.suffix_tests().empty())
 						open_suffix(x);
-				}
-				if (need_fromS) {
-					MC(count(cnt.fromS_writes);)
-					fromS[x.from].insert(x.set);
 				}
 			}
 			// A sparse round must not zero the largest bucket array.
@@ -2813,14 +2782,6 @@ parser<C, T>::result parser<C, T>::_parse() {
 						if (!completed(rm) && get_lit(rm).nt())
 							cache_erase(get_lit(rm).n(),
 								rm.set, rm);
-
-						// also clean from fromS
-						if (auto fit = fromS.find(rm.from);
-							fit != fromS.end() ) {
-								fit->second.erase(rm.set);
-								if (fit->second.empty())
-									fromS.erase(fit);
-						}
 
 						MC(count(cnt.gc_collected);)
 					}
@@ -3153,7 +3114,7 @@ parser<C, T>::result parser<C, T>::_parse() {
 template <typename C, typename T>
 void parser<C, T>::release_recognition() {
 	auto drop = [](auto& c) { detail::drop_container(c); };
-	drop(snapshot_), drop(revisit_), drop(fromS),
+	drop(snapshot_), drop(revisit_),
 	drop(cache), drop(open_nt_), drop(open_nts_), drop(waiting_),
 	drop(live_count),
 	drop(live_items), drop(dead_rules),
@@ -3259,30 +3220,6 @@ bool parser<C, T>::found(size_t start) {
 }
 
 /*
-template <typename C, typename T>
-std::vector<typename parser<C, T>::item> parser<C, T>::sorted_citem(
-	std::pair<size_t, size_t> ntpos)
-{
-	std::vector<item> items;
-	if (memo.find(ntpos) != memo.end()) return memo[ntpos];
-	for (size_t set : fromS[ntpos.second]) for (auto& i : S[set])
-		if (completed(i)) {
-			if (i.from == ntpos.second &&
-				g(i.prod).n()==ntpos.first) items.push_back(i);
-		}
-		else if (o.binarize && i.dot >= 2 && i.from == ntpos.second) {
-			std::vector<lit<C, T>> v(g[i.prod][i.con].begin(),
-				g[i.prod][i.con].begin() + i.dot);
-			lit<C, T> l;
-			if (bin_tnt.find(v) == bin_tnt.end()) {
-				l = g.runtime_nt(get_fresh_tnt());
-				bin_tnt.insert({ v, l });
-			}
-			else l = bin_tnt[v];
-			if (l.n() == ntpos.first) items.push_back(i);
-		}
-	return memo.insert({ ntpos, items }), items;
-}
 template <typename C, typename T>
 std::vector<typename parser<C, T>::item> parser<C, T>::rsorted_citem(
 	std::pair<size_t, size_t> ntpos)
@@ -4017,7 +3954,9 @@ void parser<C, T>::locate(error& err) {
 			append_char_bytes(bytes, err.loc);
 			width = detail::error_char_size(bytes);
 		}
-	err.ctxt = err.loc != SIZE_MAX ? near_ctxt(line_start, err.loc + width)
+	// the end of the input has no refused character to show
+	err.ctxt = err.loc != SIZE_MAX
+		? near_ctxt(line_start, err.loc + (err.end ? 0 : width))
 		: near_ctxt(0, 0);
 	if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
 		err.unexp_display.clear();

@@ -29,6 +29,7 @@
 #endif
 #define isatty _isatty
 #else
+#include <poll.h>
 #include <unistd.h>
 #endif
 
@@ -165,6 +166,12 @@ struct hangup_watch {
 		::sigaction(SIGHUP, &old_, nullptr);
 		hangup_exit = nullptr;
 		if (hangup_seen.exchange(false)) std::raise(SIGHUP);
+	}
+	// A SIGHUP came, and the terminal that sent it does not answer any more.
+	static bool terminal_gone() {
+		pollfd in{ STDIN_FILENO, POLLIN, 0 };
+		return hangup_seen && ::poll(&in, 1, 0) > 0
+			&& (in.revents & (POLLHUP | POLLERR | POLLNVAL));
 	}
 	// An exception must not lose a SIGHUP that came.
 	~hangup_watch() { pass_on(); }
@@ -884,6 +891,12 @@ diagnostics::result<int> repl_ftxui<evaluator_t>::run_interactive() {
 #endif
 	}
 	loop_running_ = false;
+#ifndef _WIN32
+	// Nobody at a closed terminal can send the second SIGHUP that ends the
+	// wait for a command, so the first one then ends it.
+	while (!eval_widget_.ends_within(std::chrono::seconds(2)))
+		if (hangup.terminal_gone()) { hangup.pass_on(); break; }
+#endif
 	eval_widget_.shutdown();
 	drop_typed_keys();
 	screen_ = nullptr;
@@ -1163,7 +1176,7 @@ void repl_eval_widget<evaluator_t>::request_clear() {
 }
 
 template <typename evaluator_t>
-void repl_eval_widget<evaluator_t>::shutdown() {
+bool repl_eval_widget<evaluator_t>::ends_within(std::chrono::seconds time) {
 	{
 		std::lock_guard<std::mutex> lock(screen_io_mutex_);
 		loop_ended_ = true;
@@ -1171,12 +1184,14 @@ void repl_eval_widget<evaluator_t>::shutdown() {
 	}
 	// the command that runs now ends with the loop
 	stop_requested_.store(true, std::memory_order_relaxed);
-	bool busy;
-	{
-		std::lock_guard<std::mutex> lock(eval_mutex_);
-		busy = eval_busy_;
-	}
-	if (!busy && !ticker_.joinable()) return stop_worker();
+	std::unique_lock<std::mutex> lock(eval_mutex_);
+	return eval_cv_.wait_for(lock, time, [this] { return !eval_busy_; });
+}
+
+template <typename evaluator_t>
+void repl_eval_widget<evaluator_t>::shutdown() {
+	const bool ended = ends_within(std::chrono::seconds(0));
+	if (ended && !ticker_.joinable()) return stop_worker();
 	ticker_running_.store(false, std::memory_order_relaxed);
 	if (ticker_.joinable()) ticker_.join();
 	stop_worker();

@@ -20,6 +20,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 
 // A WebAssembly build with no pthreads cannot start a std::thread.
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
@@ -665,6 +666,49 @@ TEST_CASE("each failed allocation of a JSON syntax error gives out_of_memory") {
 	}
 }
 
+TEST_CASE("each failed allocation in a regular store keeps its tables valid") {
+	case_line("each failed allocation in a regular store keeps its tables valid");
+	using store = regular::store<char32_t>;
+	std::u32string word;
+	for (char32_t c = 1; c <= 200; ++c) word += c;
+	// 200 new sets, and a DFA with a new state for each character
+	auto longest = [&word](store& rs) {
+		return rs.automaton(rs.word(word)).longest(word, 0);
+	};
+	auto states = [&word](store& rs) {
+		return rs.automaton(rs.word(word)).states();
+	};
+	store clean;
+	REQUIRE(longest(clean) == word.size());
+	const std::size_t nodes = clean.size(), clean_states = states(clean);
+	REQUIRE(clean_states > word.size());
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		store rs;
+		std::size_t calls = 0;
+		failed = false;
+		try {
+			allocation_scope allocations(nth);
+			(void)longest(rs);
+			store copy(rs);
+			calls = new_calls;
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		// a success with a failed allocation would hide a fault
+		if (!failed) REQUIRE(calls < nth);
+		// a node or a state that no table names makes the counts larger
+		REQUIRE(longest(rs) == word.size());
+		REQUIRE(rs.size() == nodes);
+		REQUIRE(states(rs) == clean_states);
+		store copy(rs);
+		REQUIRE(longest(copy) == word.size());
+		REQUIRE(copy.size() == nodes);
+	}
+	CHECK(nth > word.size());
+}
+
 TEST_CASE("the destructor of a closed map survives operator new failure") {
 	case_line("the destructor of a closed map survives operator new failure");
 	fail_on_new = true;
@@ -693,6 +737,111 @@ TEST_CASE("a failed copy of a report gives no target key a source text") {
 		CHECK(target.str(key) != "a second string of the source");
 	}
 	CHECK(copied);
+}
+
+// The tree of a parse of the JSON parser p, or an empty text.
+static std::string parsed_tree(json_parser& p, const std::string& doc) {
+	auto r = p.parse(doc.data(), doc.size());
+	if (!r.found) return {};
+	return json_parser::tree::get(r.get_bintree()).print_to_str();
+}
+
+static const std::string move_doc = R"({"key":[42,true,"value"],"next":[null]})";
+
+TEST_CASE("each failed allocation of a parser move gives a bad_alloc") {
+	case_line("each failed allocation of a parser move gives a bad_alloc");
+	const auto g = json_parser_data::make_grammar();
+	json_parser fresh(g);
+	const std::string clean = parsed_tree(fresh, move_doc);
+	REQUIRE(clean.size() > 0);
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		json_parser source(g);
+		REQUIRE(parsed_tree(source, "[1]").size() > 0);
+		std::optional<json_parser> target;
+		std::size_t calls = 0;
+		failed = false;
+		try {
+			allocation_scope allocations(nth);
+			target.emplace(std::move(source));
+			calls = new_calls;
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		REQUIRE(target.has_value() != failed);
+		if (failed) continue;
+		// a success with a failed allocation would hide a fault
+		REQUIRE(calls < nth);
+		REQUIRE(parsed_tree(*target, move_doc) == clean);
+	}
+	std::printf("parser move: %zu failures\n", nth - 2);
+	CHECK(nth > 2);
+}
+
+TEST_CASE("a parser moves after a failed parse and parses the same text") {
+	case_line("a parser moves after a failed parse and parses the same text");
+	const auto g = json_parser_data::make_grammar();
+	json_parser fresh(g);
+	const std::string clean = parsed_tree(fresh, move_doc);
+	REQUIRE(clean.size() > 0);
+	std::size_t total = 0;
+	{
+		json_parser counted(g);
+		allocation_scope count(0);
+		(void)counted.parse(move_doc.data(), move_doc.size());
+		total = new_calls;
+	}
+	constexpr std::size_t points = 40;
+	REQUIRE(total > points);
+	for (std::size_t k = 1; k <= points; ++k) {
+		const std::size_t nth = total * k / (points + 1);
+		INFO((std::string("nth=") + std::to_string(nth)));
+		json_parser source(g);
+		bool failed = false;
+		try {
+			allocation_scope allocations(nth);
+			(void)source.parse(move_doc.data(), move_doc.size());
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		REQUIRE(failed);
+		json_parser target(std::move(source));
+		REQUIRE(parsed_tree(target, move_doc) == clean);
+	}
+}
+
+TEST_CASE("a failed move of a parser with bound options leaves no option bound") {
+	case_line("a failed move of a parser with bound options leaves no option bound");
+	const auto g = json_parser_data::make_grammar();
+	json_parser fresh(g);
+	const std::string clean = parsed_tree(fresh, move_doc);
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		// the repository ends first, while the storage of the target lives
+		std::optional<json_parser> target;
+		options_repository repo;
+		options_scope scope(repo);
+		json_parser source(g);
+		REQUIRE(source.bind_options().has_value());
+		failed = false;
+		try {
+			allocation_scope allocations(nth);
+			target.emplace(std::move(source));
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		REQUIRE(target.has_value() != failed);
+		// only the hook of a bound parser writes measure-scopes
+		REQUIRE(repo.set_text("measure", "true").has_value());
+		auto scopes = repo.get_text("measure-scopes");
+		REQUIRE(scopes.has_value());
+		REQUIRE((scopes.value() == "true") == !failed);
+		if (!failed) REQUIRE(parsed_tree(*target, move_doc) == clean);
+	}
+	std::printf("move of a parser with bound options: %zu failures\n", nth - 2);
+	CHECK(nth > 2);
 }
 
 static const char* const sweep_doc = R"({"key":[42,true,"value"]})";
@@ -786,48 +935,120 @@ TEST_CASE("each failed allocation of a JSON read on a new thread gives out_of_me
 	}
 }
 
-// The prototype is warm, so each step fails in the grammar of the thread,
-// in the copy of its analysis or in its parser. The sweep covers only this
-// build of the reader and stops before the first parse.
-TEST_CASE("each failed allocation of a first JSON read on a new thread gives out_of_memory") {
-	case_line("each failed allocation of a first JSON read on a new thread gives out_of_memory");
-	using format::json::tree;
-	const char* doc = "[1]";
-	REQUIRE(tree::get(doc).has_value());
-	std::size_t build = 0;
-	std::thread counter([&] {
-		allocation_scope count(0);
-		(void)json_parser::thread_instance();
-		build = new_calls;
-	});
-	counter.join();
-	REQUIRE(build > 0);
-	for (std::size_t nth = 1; nth <= build; ++nth) {
-		INFO((std::string("nth=") + std::to_string(nth) + " of "
-			+ std::to_string(build)));
+// The tree of a parse that keeps each character of a string, or an empty text.
+// The allocation nth of the parse fails, and 0 fails none.
+static std::string character_tree(const std::string& doc, std::size_t nth = 0) {
+	auto& p = json_parser::thread_instance();
+	auto po = p.default_parse_options();
+	// the shaping of the grammar keeps the children of a string
+	po.build_shaping = &json_parser_data::grammar_options().shaping;
+	auto r = [&] {
+		allocation_scope allocations(nth);
+		return p.parse(doc.data(), doc.size(), po);
+	}();
+	if (!r.found) return {};
+	return json_parser::tree::get(r.get_bintree()).print_to_str();
+}
+
+// The first read has no string and no number, so the read of the many
+// characters makes and grows the tables of the span build.
+TEST_CASE("each failed allocation of a read of many characters still parses the same text") {
+	case_line("each failed allocation of a read of many characters still parses the same text");
+	const std::string doc =
+		R"(["abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"])";
+	const std::string clean = character_tree(doc);
+	REQUIRE(clean.size() > doc.size());
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool built = false;
+		std::size_t calls = 0;
+		std::string swept, next;
+		failed = false;
+		std::thread reader([&] {
+			built = !character_tree("[true]").empty();
+			try {
+				swept = character_tree(doc, nth);
+				calls = new_calls;
+			} catch (const std::bad_alloc&) {
+				failed = true;
+			}
+			next = character_tree(doc);
+		});
+		reader.join();
+		REQUIRE(built);
+		// a success with a failed allocation would hide a fault
+		if (!failed) {
+			REQUIRE(calls < nth);
+			REQUIRE(swept == clean);
+		}
+		REQUIRE(next == clean);
+	}
+	std::printf("read of many characters: %zu failures\n", nth - 2);
+}
+
+// A read of the item engine with the garbage collection on.
+static diagnostics::result<tref> gc_read(const std::string& doc) {
+	return diagnostics::guarded<tref>([&] {
+		auto& p = json_parser::thread_instance();
+		auto po = p.default_parse_options();
+		po.enable_gc = true, po.lr0_states = false;
+		diagnostics::result<tref> R;
+		auto r = p.parse(doc.data(), doc.size(), po);
+		R.append(std::move(r.report()));
+		if (!r.found) return R;
+		return std::move(R).with_value(r.get_bintree());
+	}, code::internal_error, diagnostics::code_name(code::internal_error));
+}
+
+// The first read is short, so the tables of the collection grow in the sweep.
+TEST_CASE("each failed allocation of a JSON read with gc on gives out_of_memory") {
+	case_line("each failed allocation of a JSON read with gc on gives out_of_memory");
+	const std::string doc =
+		R"({"key":[42,-1.5e3,{"a string":"and one more \n string"}],"next":[true,null]})";
+	auto text = [](const diagnostics::result<tref>& r) {
+		return json_parser::tree::get(r.value()).print_to_str();
+	};
+	auto first = gc_read(doc);
+	REQUIRE(first.has_value());
+	const std::string clean = text(first);
+	REQUIRE(clean.size() > doc.size());
+	std::size_t nth = 1;
+	for (bool failed = true; failed; ++nth) {
+		INFO((std::string("nth=") + std::to_string(nth)));
+		bool built = false;
 		bool escaped = false;
 		bool success = false;
 		bool oom = false;
-		bool next = false;
+		std::size_t calls = 0;
+		std::string swept, next;
 		std::thread reader([&] {
+			built = gc_read("[1]").has_value();
 			try {
-				allocation_scope allocations(nth);
-				auto r = tree::get(doc);
+				auto r = [&] {
+					allocation_scope allocations(nth);
+					return gc_read(doc);
+				}();
+				calls = new_calls;
 				success = r.has_value();
 				oom = r.report().first_error_code() == code::out_of_memory;
+				if (success) swept = text(r);
 			} catch (const std::bad_alloc&) {
 				escaped = true;
 			}
-			next = tree::get(doc).has_value();
+			if (auto r = gc_read(doc); r.has_value()) next = text(r);
 		});
 		reader.join();
+		REQUIRE(built);
 		REQUIRE_FALSE(escaped);
-		REQUIRE(next);
-		REQUIRE_FALSE(success);
-		REQUIRE(oom);
+		REQUIRE(next == clean);
+		failed = calls >= nth;
+		// a success with a failed allocation would hide a fault
+		REQUIRE(success != failed);
+		REQUIRE(oom == failed);
+		if (success) REQUIRE(swept == clean);
 	}
-	std::printf("first JSON read on a new thread: %zu failures in the build of the reader\n",
-		build);
+	std::printf("JSON read with gc on: %zu failures\n", nth - 2);
 }
 #endif
 

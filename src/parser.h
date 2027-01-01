@@ -2477,7 +2477,8 @@ public:
 		if (!children.empty()) g.exclude_from_char_classes(children);
 		return true;
 	}
-	// the move constructor lists every data member: a new member goes there
+	// the move constructor lists each data member but the dense tables of one
+	// parse: a new member goes there
 	bool debug = false;
 	template <typename, typename> friend struct lr0_recognizer;
 	std::pair<size_t, size_t> debug_at = { DEBUG_POS_FROM, DEBUG_POS_TO };
@@ -2575,6 +2576,17 @@ private:
 	/// Replaces the indexes that an exception left without buckets.
 	void reset_indexes();
 	bool indexes_corrupt_ = false;
+	/// Marks the indexes as corrupt when an exception ends its scope.
+	struct unwind_mark {
+		parser& p;
+		const int pending = std::uncaught_exceptions();
+		~unwind_mark() {
+			if (std::uncaught_exceptions() <= pending) return;
+			p.indexes_corrupt_ = true;
+			p.direct_ = false;
+			p.po = p.o.parse_opts;
+		}
+	};
 	std::vector<container_t> S;
 	/// the completed items of each closed set, by head and start, when
 	/// pack_chart_ drops the other items of a closed set
@@ -2699,11 +2711,6 @@ private:
 	span_cycle cycle_;
 	/// The run makes the chart of the error report of a rejected parse.
 	bool error_replay_ = false;
-		///mapping from to position of end in S for items
-	ankerl::unordered_dense::map<size_t,
-		ankerl::unordered_dense::set<size_t>> fromS;
-	/// true iff fromS writes are needed this parse (enable_gc || any_conj)
-	bool need_fromS = false;
 	/// One item waiting for a nonterminal at a position. The nonterminal
 	/// id sits beside the item so one position vector holds every symbol.
 	struct wait_entry {

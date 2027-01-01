@@ -13,13 +13,21 @@
 
 namespace idni {
 
-/// The options of the tree store.
-inline const option_set& tree_option_set() {
-	static const option_set v = { .options = {
+// cl leaves the guard of a static in progress when its aggregate init throws
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#endif
+inline option_set make_tree_option_set() {
+	return { .options = {
 		{ "tree-lock", "tree", false,
 			"lock the tree store for trees of more than one thread; "
 			"turn it on at the start, before a second thread starts" },
 	} };
+}
+
+/// The options of the tree store.
+inline const option_set& tree_option_set() {
+	static const option_set v = make_tree_option_set();
 	return v;
 }
 

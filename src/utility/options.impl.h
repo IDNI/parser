@@ -561,7 +561,10 @@ TAU_PARSER_LIB_INLINE diagnostics::result<parsed_args>
 			for (std::size_t k = 0; k != opt.size(); ++k) {
 				cur = find_short(surface, opt[k]);
 				if (!cur) {
-					unknown = "-" + std::string(1, opt[k]);
+					// what follows this letter can be a value, but
+					// not in a long name given with one dash
+					unknown = "-" + (find_long(surface, opt) ? opt
+						: opt.substr(0, k + 1));
 					if (!has_cmd) return 3;
 					fail_with_help(
 						ps::messages::option_not_found,

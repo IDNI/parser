@@ -14,10 +14,12 @@ namespace idni {
 
 template <typename C, typename T> class parser;
 
-/// The options of a parse. The defaults are those of parse_options.
-// parser.h includes this file after it defines the two DEFAULT_ macros.
-inline const option_set& parser_option_set() {
-	static const option_set v = { .options = {
+// cl leaves the guard of a static in progress when its aggregate init throws
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#endif
+inline option_set make_parser_option_set() {
+	return { .options = {
 		{ "first-sets", "parse", true,
 			"skip predictions with a first-character set that cannot match" },
 		{ "regular-end-filter", "parse", true,
@@ -65,6 +67,12 @@ inline const option_set& parser_option_set() {
 		{ "tree-path", "parse", std::string("bintree"),
 			"parse tree path: bintree or forest" },
 	} };
+}
+
+/// The options of a parse. The defaults are those of parse_options.
+// parser.h includes this file after it defines the two DEFAULT_ macros.
+inline const option_set& parser_option_set() {
+	static const option_set v = make_parser_option_set();
 	return v;
 }
 

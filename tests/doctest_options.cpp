@@ -1219,11 +1219,15 @@ TEST_CASE("an unknown option before the command with no default") {
 	CHECK(r.has_error());
 }
 
-TEST_CASE("an unknown option before the command is named without its value") {
+TEST_CASE("an unknown option is named without its value") {
 	struct form { argv_of a; string name; };
 	form forms[] = {
 		{ { "tool", "--name=hidden-value", "run" }, "name=--name" },
 		{ { "tool", "-shidden-value", "run" }, "name=-s" },
+		{ { "tool", "run", "-fxhidden-value" }, "name=-fx" },
+		// a long name of the surface with one dash holds no value
+		{ { "tool", "-verbose", "run" }, "name=-verbose" },
+		{ { "tool", "run", "-force" }, "name=-force" },
 	};
 	for (auto& fm : forms) {
 		fixture f;
