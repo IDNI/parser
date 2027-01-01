@@ -3954,7 +3954,9 @@ void parser<C, T>::locate(error& err) {
 			append_char_bytes(bytes, err.loc);
 			width = detail::error_char_size(bytes);
 		}
-	err.ctxt = err.loc != SIZE_MAX ? near_ctxt(line_start, err.loc + width)
+	// the end of the input has no refused character to show
+	err.ctxt = err.loc != SIZE_MAX
+		? near_ctxt(line_start, err.loc + (err.end ? 0 : width))
 		: near_ctxt(0, 0);
 	if constexpr (sizeof(T) == 1 && !std::is_same_v<T, bool>) {
 		err.unexp_display.clear();

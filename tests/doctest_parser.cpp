@@ -4236,6 +4236,20 @@ TEST_SUITE("parser: every input byte") {
 		}
 	}
 
+	TEST_CASE("the context of an early end of the input ends with the input") {
+		nonterminals<char> nts;
+		auto start = nts("start");
+		prods<char> ps, a('a'), b('b');
+		ps(start, a + b);
+		grammar<char> g(nts, ps, start, {}, make_grammar_options());
+		parser<char> p(g, make_parser_options());
+		for (source s : sources) {
+			auto r = parse_bytes(p, "a", s);
+			REQUIRE_FALSE(r.found);
+			CHECK(r.msg == "Syntax Error: Unexpected end of file at 1:2 (2): a");
+		}
+	}
+
 	TEST_CASE("the context ends after the whole refused character") {
 		nonterminals<char> nts;
 		auto start = nts("start");
