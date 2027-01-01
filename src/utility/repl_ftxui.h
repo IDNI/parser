@@ -47,6 +47,9 @@ struct repl_eval_widget {
 		completion_fn completion);
 	void handle_custom_event();
 	void request_clear();
+	/// Ends the loop for the worker and asks its command to stop. True when
+	/// the command ends within @p time.
+	bool ends_within(std::chrono::seconds time);
 	void shutdown();
 	/// Run @p fn on the loop thread after the output so far is printed,
 	/// and wait for it. @p fn may run a nested FTXUI loop, which suspends

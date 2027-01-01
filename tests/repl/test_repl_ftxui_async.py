@@ -1755,6 +1755,56 @@ def check_second_sighup_ends_repl(fixture_bin):
         raise SystemExit(1)
 
 
+def closed_terminal_fails(fixture_bin, after_end):
+    """Gives the failure when a terminal that closes during a command that
+    does not stop does not end the REPL by SIGHUP. With @p after_end, a
+    SIGTERM ends the screen before, so the end waits for the command."""
+    with tempfile.TemporaryDirectory(prefix="repl-sighup-") as folder:
+        child, _ = spawn_with_mode(fixture_bin, folder)
+        try:
+            child.send(b"spin\r")
+            child.expect_exact(b"evaluating")
+            if after_end:
+                send_signal(child.pid, signal.SIGTERM)
+                if not wait_screen_end(child):
+                    return "the screen did not end after the SIGTERM"
+            # child.close() would send signals of its own
+            null = os.open(os.devnull, os.O_RDWR)
+            os.dup2(null, child.child_fd)
+            os.close(null)
+            # far below the 30 s bound of spin
+            end = time.monotonic() + 10
+            while child.isalive():
+                if time.monotonic() > end:
+                    return "the REPL did not end in 10 s"
+                time.sleep(0.05)
+            if child.signalstatus != signal.SIGHUP:
+                return (f"the REPL did not end by SIGHUP: status "
+                    f"{child.exitstatus}, signal {child.signalstatus}")
+            return None
+        except (pexpect.TIMEOUT, pexpect.EOF) as error:
+            return type(error).__name__ + ": " \
+                + child.before.decode(errors="replace")
+        finally:
+            end_child(child)
+
+
+def check_closed_terminal_ends_repl(fixture_bin):
+    """A closed terminal sends one SIGHUP and no second one. It ends the REPL
+    also when a command does not read the stop request. Guard:
+    hangup_watch::terminal_gone in the wait of run_interactive."""
+    failed = False
+    for after_end in (False, True):
+        error = closed_terminal_fails(fixture_bin, after_end)
+        if error:
+            print(f"closed terminal"
+                f"{' after the screen end' if after_end else ''}: {error}",
+                file=sys.stderr)
+            failed = True
+    if failed:
+        raise SystemExit(1)
+
+
 def host_hangup_fails(fixture_bin, after_end):
     """Gives the failure when a host SIGHUP handler does not run once after
     the screen ends, or when the second screen does not run. With
@@ -2413,6 +2463,7 @@ OTHER_CHECKS = (
     ("sighup", check_sighup_gives_terminal_back),
     ("sighup", check_ignored_sighup_kept),
     ("sighup", check_second_sighup_ends_repl),
+    ("sighup", check_closed_terminal_ends_repl),
     ("sighup", check_normal_end_modes),
     ("sighup", check_host_hangup_handler),
     ("dialog", check_secret_dialog_ctrl_d),
