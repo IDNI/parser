@@ -20,6 +20,16 @@
 #	endif
 #endif
 
+// Only AddressSanitizer has the leak check. ThreadSanitizer and qemu have a
+// thread of their own, so a count of the threads is never 1 there.
+#if defined(__SANITIZE_ADDRESS__)
+#	define TEST_LEAK_CHECK
+#elif defined(__has_feature)
+#	if __has_feature(address_sanitizer)
+#		define TEST_LEAK_CHECK
+#	endif
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -31,6 +41,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -1402,7 +1413,25 @@ TEST_SUITE("line transport: lookup cap") {
 		CHECK(lookup_double::asked_for("two.test") == 1);
 		CHECK(lookup_double::asked_for("none.test") == 1);
 	}
+#if defined(__linux__) && defined(TEST_LEAK_CHECK)
+	// A thread of an earlier case can still end. A child of fork gets its
+	// memory but not the thread, and the leak check then reports the memory.
+	static void wait_for_one_thread() {
+		const auto threads = [] {
+			using entries = std::filesystem::directory_iterator;
+			return std::distance(entries("/proc/self/task"), entries());
+		};
+		const auto end = clock::now() + 5s;
+		while (threads() != 1 && clock::now() < end)
+			std::this_thread::sleep_for(10ms);
+		CHECK(threads() == 1);
+	}
+#endif
+
 	TEST_CASE("the process ends while a lookup runs") {
+#if defined(__linux__) && defined(TEST_LEAK_CHECK)
+		wait_for_one_thread();
+#endif
 		std::cout.flush();
 		std::fflush(nullptr);
 		const auto t0 = clock::now();

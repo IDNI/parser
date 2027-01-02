@@ -45,15 +45,16 @@ set(NET_DOCTESTS
 	line_address
 	fd_passing
 	hmac
-	line_transport
-	line_websocket_read
-	line_tls
-	line_server
-	line_server_limits
-	line_client
+	line_transport ASAN
+	line_websocket_read ASAN
+	line_tls ASAN
+	line_server ASAN
+	line_server_limits ASAN
+	line_client ASAN
 	line_support
 	tls_trust
 )
+tau_parser_test_marks(NET_DOCTESTS)
 
 # The shipped net library must not hold the fault points of the pipe
 # listener. This test copy shares its objects and links the fault unit in
@@ -87,6 +88,9 @@ foreach(X IN LISTS NET_DOCTESTS)
 	)
 	target_include_directories(${N} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
 	add_test(NAME ${N} COMMAND ${N})
+	if(X IN_LIST NET_DOCTESTS_ASAN)
+		tau_parser_asan_test(${N} ${N})
+	endif()
 endforeach()
 
 target_compile_definitions(doctest_tls_trust PRIVATE

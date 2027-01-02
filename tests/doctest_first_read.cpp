@@ -1,15 +1,20 @@
 // To view the license please visit
 // https://github.com/IDNI/parser/blob/main/LICENSE.md
 
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#define DOCTEST_CONFIG_IMPLEMENT
 #include "quiet_doctest.h"
 #include "failing_new.h"
 #include "format/json/json.h"
+#include "parse_defaults.h"
 
+#include <charconv>
 #include <cstddef>
 #include <cstdio>
+#include <iostream>
 #include <new>
+#include <optional>
 #include <string>
+#include <string_view>
 
 // A WebAssembly build with no pthreads cannot start a std::thread.
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
@@ -22,11 +27,36 @@ using code = diagnostics::code;
 
 namespace {
 
-// The count of the steps of a sweep: each allocation of f fails in turn, until
-// a call has no failed allocation.
+// The steps that this process takes of each sweep. The argument
+// --sweep-part=p/n gives one part, so ctest runs a long sweep in n entries.
+struct sweep_part {
+	std::size_t part = 0;
+	std::size_t parts = 1;
+
+	bool has(std::size_t nth) const { return nth % parts == part; }
+
+	static std::optional<sweep_part> parse(std::string_view text) {
+		sweep_part r;
+		const char* const end = text.data() + text.size();
+		const auto p = std::from_chars(text.data(), end, r.part);
+		if (p.ec != std::errc{} || p.ptr == end || *p.ptr != '/')
+			return std::nullopt;
+		const auto n = std::from_chars(p.ptr + 1, end, r.parts);
+		if (n.ec != std::errc{} || n.ptr != end || r.part >= r.parts)
+			return std::nullopt;
+		return r;
+	}
+};
+
+sweep_part sweep;
+
+// The count of the failures of a sweep: each allocation of f fails in turn,
+// until a call has no failed allocation.
 template <typename F>
 std::size_t bad_alloc_sweep(F f) {
+	std::size_t failures = 0;
 	for (std::size_t nth = 1; ; ++nth) {
+		if (!sweep.has(nth)) continue;
 		INFO((std::string("nth=") + std::to_string(nth)));
 		bool failed = false;
 		std::size_t calls = 0;
@@ -37,10 +67,13 @@ std::size_t bad_alloc_sweep(F f) {
 		} catch (const std::bad_alloc&) {
 			failed = true;
 		}
-		if (failed) continue;
+		if (failed) {
+			++failures;
+			continue;
+		}
 		// a success with a failed allocation would hide a fault
 		REQUIRE(calls < nth);
-		return nth - 1;
+		return failures;
 	}
 }
 
@@ -61,7 +94,36 @@ static void thread_sanitizer_line() {
 }
 #endif
 
-// Each suite is an own ctest entry, because both sweeps are long.
+TEST_SUITE("sweep_part") {
+
+TEST_CASE("the parts of a sweep take each step one time") {
+	for (std::size_t parts = 1; parts <= 12; ++parts)
+		for (std::size_t nth = 1; nth <= 100; ++nth) {
+			std::size_t count = 0;
+			for (std::size_t part = 0; part < parts; ++part)
+				count += sweep_part{ part, parts }.has(nth);
+			INFO((std::string("nth=") + std::to_string(nth) + " parts="
+				+ std::to_string(parts)));
+			CHECK(count == 1);
+		}
+}
+
+TEST_CASE("a sweep part has the form p/n with p below n") {
+	const auto r = sweep_part::parse("2/5");
+	REQUIRE(r.has_value());
+	CHECK(r->part == 2);
+	CHECK(r->parts == 5);
+	for (const char* text : { "", "1", "1/", "/2", "a/2", "1/b", "1/2x", "-1/2",
+		"0/0", "2/2", "3/2", "0/99999999999999999999999" })
+	{
+		INFO(std::string(text));
+		CHECK_FALSE(sweep_part::parse(text).has_value());
+	}
+}
+
+}
+
+// The suites below are long sweeps, so ctest runs each one in parts.
 TEST_SUITE("reader_start") {
 
 // This case comes first, because each static of the reader must be cold. A
@@ -95,7 +157,9 @@ TEST_CASE("each failed allocation in the first start of the JSON reader gives a 
 		total = new_calls;
 	}
 	REQUIRE((total > 0) != idni::testing::skip_under_thread_sanitizer);
+	std::size_t failures = 0;
 	for (std::size_t nth = 1; nth <= total; ++nth) {
+		if (!sweep.has(nth)) continue;
 		INFO((std::string("nth=") + std::to_string(nth) + " of "
 			+ std::to_string(total)));
 		bool failed = false;
@@ -109,11 +173,14 @@ TEST_CASE("each failed allocation in the first start of the JSON reader gives a 
 		});
 		reader.join();
 		REQUIRE(failed);
+		++failures;
 	}
 	std::string text;
 	std::thread([&] { text = read_text("[1]"); }).join();
 	CHECK(text == "[1]");
-	std::printf("first start of the JSON reader: %zu failures\n", total);
+	std::printf("first start of the JSON reader: %zu failures of %zu\n",
+		failures, total);
+	CHECK((failures > 0) != idni::testing::skip_under_thread_sanitizer);
 }
 #endif
 
@@ -130,8 +197,10 @@ TEST_CASE("each failed allocation of a first JSON read on a new thread gives out
 	using format::json::tree;
 	std::string last = "[1]";
 	REQUIRE(read_text(last) == last);
-	std::size_t nth = 1;
-	for (bool failed = true; failed; ++nth) {
+	std::size_t failures = 0;
+	bool failed = true;
+	for (std::size_t nth = 1; failed; ++nth) {
+		if (!sweep.has(nth)) continue;
 		INFO((std::string("nth=") + std::to_string(nth)));
 		// a new text in each step, so the tree store makes new nodes
 		const std::string doc = "{\"key" + std::to_string(100000 + nth)
@@ -156,6 +225,7 @@ TEST_CASE("each failed allocation of a first JSON read on a new thread gives out
 		});
 		reader.join();
 		failed = escaped || calls >= nth;
+		failures += failed;
 		CHECK_FALSE(escaped);
 		// a success with a failed allocation would hide a fault
 		CHECK(success != failed);
@@ -164,9 +234,29 @@ TEST_CASE("each failed allocation of a first JSON read on a new thread gives out
 		CHECK(before == last);
 		last = doc;
 	}
-	std::printf("first JSON read on a new thread: %zu failures\n", nth - 2);
-	CHECK((nth > 2) != idni::testing::skip_under_thread_sanitizer);
+	std::printf("first JSON read on a new thread: %zu failures\n", failures);
+	CHECK((failures > 0) != idni::testing::skip_under_thread_sanitizer);
 }
 
 }
 #endif
+
+int main(int argc, char** argv) {
+	if (auto r = load_parse_defaults("TGF_"); r.has_error()) {
+		r.report().print(std::cerr);
+		return 1;
+	}
+	constexpr std::string_view option = "--sweep-part=";
+	for (int i = 1; i < argc; ++i) {
+		const std::string_view arg = argv[i];
+		if (!arg.starts_with(option)) continue;
+		const auto part = sweep_part::parse(arg.substr(option.size()));
+		if (!part) {
+			std::cerr << "expected --sweep-part=p/n with p < n, got "
+				<< arg << '\n';
+			return 2;
+		}
+		sweep = *part;
+	}
+	return doctest::Context(argc, argv).run();
+}

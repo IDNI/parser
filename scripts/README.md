@@ -193,7 +193,8 @@ tests. It exports this interpreter as `TAU_PYTHON` and gives it to CMake as
 | `release-all-ci-tests` | `release-all` without the shared library and `bench_enhancements`. The macOS CI test jobs use it | `build/release` |
 | `release-static`, `release-shared` | static/shared + install | `build/release` |
 | `release-measure`, `debug-measure` | + instrumentation | same |
-| `debug-asan`, `release-asan` (+ `devel-asan`) | + address sanitizer | `build/debug-asan`, … |
+| `release-asan` | `release-tests` + address sanitizer. The CI job `Linux x86_64 · tests (ASan)` builds its target `asan_tests` and runs the tests with the label `asan` | `build/release-asan` |
+| `debug-asan` (+ `devel-asan`) | `debug-tests` (`devel-tests`) + address sanitizer | `build/debug-asan`, `build/devel-asan` |
 | `release-tsan` | `release-tests` + thread sanitizer | `build/release-tsan` |
 | `relwithdebinfo` (+ `-tests`, `-tgf`, …) | RelWithDebInfo variants | `build/relwithdebinfo` |
 | `release-w64`, `debug-w64` (+ `devel-w64`) | Windows cross-compile | `build/release-w64`, … |
@@ -311,6 +312,7 @@ composed by the public presets above; see [`CMakePresets.json`](../CMakePresets.
 ## Docker
 
 - `docker linux` — build the library and run the suite in the image
+- `docker linux-asan` — build the target `asan_tests` with the preset `release-asan` and run the tests with the label `asan`. A report of any process fails the build
 - `docker linux-mingw64-wine` — cross-build for Windows and run the suite under wine
 - `docker packages` — build the release packages
 - `docker nightly` — build the nightly packages
@@ -640,8 +642,9 @@ consumer.
 - Windows and wasm32-emscripten build with `-DOPENSSL_NO_ASM=1`, so no NASM is
   necessary. The build needs no Perl and no Go.
 - The libraries hold no build path. GCC, Clang and emcc build with
-  `-ffile-prefix-map` and `-g0`. For cl and clang-cl, `dep_scrub_baked_paths`
-  masks the paths in the libraries.
+  `-ffile-prefix-map` and `-g0`. Then `dep_scrub_baked_paths` masks the paths
+  that stay in the libraries. These are the paths of cl and clang-cl, and the
+  source paths that AddressSanitizer keeps.
 - The store package `boringssl` gives the native net library, `tgf serve` and
   `tgf connect` the targets `OpenSSL::SSL` and `OpenSSL::Crypto`. A prefix that
   you give with `-DTAU_PARSER_BORINGSSL_PREFIX=<prefix>` stays. A native build of
@@ -693,8 +696,9 @@ consumer.
 - The package holds `<prefix>/lib/libargon2.a`, or `argon2.lib` with MSVC,
   `<prefix>/include/argon2.h` and `<prefix>/share/licenses/argon2/LICENSE`.
 - The library holds no build path. GCC, Clang and emcc build with
-  `-ffile-prefix-map` and `-g0`. For cl and clang-cl, `dep_scrub_baked_paths`
-  masks the paths in the library.
+  `-ffile-prefix-map` and `-g0`. Then `dep_scrub_baked_paths` masks the paths
+  that stay in the library. These are the paths of cl and clang-cl, and the
+  source paths that AddressSanitizer keeps.
 - The parser SDK holds the library, `argon2.h` in `include/` and the license
   file in `share/licenses/argon2/`. `tauparserConfig.cmake` defines the
   target `Argon2::Argon2`, in the form of `OpenSSL::Crypto`. An outer target

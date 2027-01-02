@@ -127,6 +127,8 @@ class ReplTester:
             # QEMU_LD_PREFIX comes from ctest; aarch64 binfmt reads it to find
             # the cross loader, so the REPL cannot start under qemu without it.
             "QEMU_LD_PREFIX",
+            # The ASan job gives the folder of the reports here.
+            "ASAN_OPTIONS", "LSAN_OPTIONS",
         ):
             if k in os.environ:
                 env[k] = os.environ[k]

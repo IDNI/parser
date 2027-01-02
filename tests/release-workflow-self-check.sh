@@ -39,6 +39,8 @@ repo_paths() {
 	TESTS_CMAKE="${REPO_DIR}/tests/CMakeLists.txt"
 	PRESETS="${REPO_DIR}/CMakePresets.json"
 	MAIN_CMAKE="${REPO_DIR}/CMakeLists.txt"
+	# A fixture changes a file, so no text of another folder stays.
+	JOBS_READ='' JOB_KEYS=() JOB_TEXTS=()
 }
 repo_paths "${SCRIPT_DIR}/.."
 # A test run of a job, also with the preset in a job variable.
@@ -46,48 +48,153 @@ PRESET_RUN='(\./dev preset ([^ $]+|\$\{\{ env\.[A-Z_]+ \}\}) run|ctest --preset 
 
 fail() { echo "release-workflow self-check: $*" >&2; exit 1; }
 
+# A process start takes about 0.06 s on a Windows runner. A reader that takes
+# "-v name" first starts none. It sets the variable, so the caller needs no
+# subshell. With no "-v", it prints its text. The name has no "_" first.
+give() {
+	if [ -n "$1" ]; then printf -v "$1" '%s' "$2"
+	elif [ -n "$2" ]; then printf '%s\n' "$2"
+	fi
+}
+
+# Sets TEXT_LINES to the lines of the text $1, with no empty line. Only a CR at
+# the end of a line goes away, so a check still finds one inside a line.
+split_lines() {
+	local IFS=$'\n' _text="$1"
+	if [[ "$_text" == *$'\r'* ]]; then
+		_text=${_text//$'\r\n'/$IFS}
+		_text="${_text%$'\r'}"
+	fi
+	set -f
+	TEXT_LINES=($_text)
+	set +f
+}
+
+# Succeeds for an empty line, a line of spaces and a line with only a comment.
+no_content() {
+	local _text="${1#"${1%%[![:space:]]*}"}"
+	[[ -z "$_text" || "$_text" == '#'* ]]
+}
+
+# Succeeds when the text $1 has the line $2.
+has_line() { [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]; }
+
+# Prints the lines of the text $2 that match the regular expression $1.
+matching_lines() {
+	local _to='' _out='' _line
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	split_lines "$2"
+	for _line in ${TEXT_LINES[@]+"${TEXT_LINES[@]}"}; do
+		if [[ $_line =~ $1 ]]; then _out+=$'\n'"$_line"; fi
+	done
+	give "$_to" "${_out#$'\n'}"
+}
+
+# Prints the lines of the text $2 that do not match the regular expression $1.
+other_lines() {
+	local _to='' _out='' _line
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	split_lines "$2"
+	for _line in ${TEXT_LINES[@]+"${TEXT_LINES[@]}"}; do
+		if ! [[ $_line =~ $1 ]]; then _out+=$'\n'"$_line"; fi
+	done
+	give "$_to" "${_out#$'\n'}"
+}
+
+JOB_HEADER='^  [A-Za-z0-9_-]+:[[:space:]]*([[:space:]]#.*)?$'
+# Reads each job of the workflow $1 into JOB_TEXTS, one time for each file.
+read_jobs() {
+	local _line _in='' _n="${#JOB_KEYS[@]}"
+	[[ "$JOBS_READ" != *"|$1|"* ]] || return 0
+	JOBS_READ+="|$1|"
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		_line="${_line%$'\r'}"
+		if [[ "$_line" == '  '[!\ ]* && $_line =~ $JOB_HEADER ]]; then
+			_line="${_line#  }" _in=1 _n="${#JOB_KEYS[@]}"
+			JOB_KEYS[_n]="$1|${_line%%:*}" JOB_TEXTS[_n]=''
+		elif [[ "$_line" == [!\ \#]* ]]; then _in=''
+		elif [ -n "$_in" ]; then JOB_TEXTS[_n]+="$_line"$'\n'
+		fi
+	done < "$1"
+}
+
 # Prints the lines of one job of the workflow $2, by default the test workflow.
 workflow_job() {
-	awk -v want="$1" '
-		/^  [A-Za-z0-9_-]+:[[:space:]]*([[:space:]]#.*)?$/ { job = $1; sub(/:$/, "", job); next }
-		/^[^ #]/ { job = "" }
-		job == want
-	' "${2:-$TEST_WORKFLOW}"
+	local _to='' _out='' _file _i
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	_file="${2:-$TEST_WORKFLOW}"
+	read_jobs "$_file"
+	for ((_i = 0; _i < ${#JOB_KEYS[@]}; _i++)); do
+		[ "${JOB_KEYS[_i]}" != "$_file|$1" ] || _out+="${JOB_TEXTS[_i]}"
+	done
+	while [[ "$_out" == *$'\n' ]]; do _out="${_out%$'\n'}"; done
+	give "$_to" "$_out"
 }
 
 # Prints the lines of the step named $2 of the job text $1, with no comment
 # and no empty line.
 job_step() {
-	awk -v want="      - name: $2" '
-		/^      - / { in_step = ($0 == want) }
-		/^    [^ ]/ { in_step = 0 }
-		in_step && !/^[[:space:]]*(#.*)?$/
-	' <<<"$1"
+	local _to='' _out='' _in='' _line
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	split_lines "$1"
+	for _line in ${TEXT_LINES[@]+"${TEXT_LINES[@]}"}; do
+		case "$_line" in
+		"      - name: $2") _in=1 ;;
+		'      - '* | '    '[!\ ]*) _in='' ;;
+		esac
+		[ -z "$_in" ] || no_content "$_line" || _out+=$'\n'"$_line"
+	done
+	give "$_to" "${_out#$'\n'}"
 }
 
 # Prints the lines of the top level key $1 of the test workflow, with no
 # comment and no empty line.
 workflow_key() {
-	awk -v want="$1:" '
-		/^[^ #]/ { found = ($1 == want) }
-		found && !/^[[:space:]]*(#.*)?$/
-	' "$TEST_WORKFLOW"
+	local _to='' _out='' _in='' _line
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		_line="${_line%$'\r'}"
+		if [[ "$_line" == [!\ \#]* ]]; then
+			_in=''
+			[ "${_line%%[[:space:]]*}" != "$1:" ] || _in=1
+		fi
+		[ -z "$_in" ] || no_content "$_line" || _out+=$'\n'"$_line"
+	done < "$TEST_WORKFLOW"
+	give "$_to" "${_out#$'\n'}"
 }
 
 # Prints the shell script of the step named $2 of the job text $1.
 step_script() {
-	job_step "$1" "$2" \
-		| awk 'run { sub(/^          /, ""); print } /^        run: \|$/ { run = 1 }'
+	local _to='' _out='' _run='' _line _step
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	# job_step has an own _line, so the value needs another name.
+	job_step -v _step "$1" "$2"
+	split_lines "$_step"
+	for _line in ${TEXT_LINES[@]+"${TEXT_LINES[@]}"}; do
+		[ -z "$_run" ] || _out+=$'\n'"${_line#          }"
+		[ "$_line" != '        run: |' ] || _run=1
+	done
+	give "$_to" "${_out#$'\n'}"
 }
 
 # Prints the permissions of the job text $1, with no comment.
 job_permissions() {
-	awk '
-		/^    permissions:/ { p = 1; next }
-		/^    [^ ]/ { p = 0 }
-		{ sub(/[[:space:]]+#.*/, "") }
-		p && !/^[[:space:]]*(#.*)?$/
-	' <<<"$1"
+	local _to='' _out='' _in='' _line
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	split_lines "$1"
+	for _line in ${TEXT_LINES[@]+"${TEXT_LINES[@]}"}; do
+		case "$_line" in
+		'    permissions:'*) _in=1; continue ;;
+		'    '[!\ ]*) _in='' ;;
+		esac
+		[ -n "$_in" ] || continue
+		if [[ "$_line" == *[[:space:]]'#'* ]]; then
+			_line="${_line%%[[:space:]]#*}"
+			_line="${_line%"${_line##*[![:space:]]}"}"
+		fi
+		no_content "$_line" || _out+=$'\n'"$_line"
+	done
+	give "$_to" "${_out#$'\n'}"
 }
 
 # Prints each line, with its number, of the file $1 that gives the right to
@@ -101,33 +208,55 @@ status_write_lines() {
 # Prints a line "job" for each job of the test workflow, and a line "job need"
 # for each job that it needs.
 job_needs() {
-	awk '
-		/^[^ #]/ { in_jobs = ($1 == "jobs:"); in_list = 0 }
-		!in_jobs || /^[[:space:]]*(#.*)?$/ { next }
-		{ sub(/[[:space:]]#.*/, "") }
-		/^  [^ ]/ { job = $1; sub(/:.*/, "", job); in_list = 0; print job; next }
-		/^    [^ ]/ { in_list = 0 }
-		/^    needs:/ {
-			in_list = 1; sub(/^    needs:/, ""); gsub(/[][,]/, " ")
-			for (i = 1; i <= NF; i++) print job, $i
-			next
-		}
-		in_list && /^      - / { print job, $2 }
-	' "$TEST_WORKFLOW"
+	local _to='' _out='' _jobs='' _list='' _job='' _line _need IFS=$' \t\n'
+	[ "${1:-}" != -v ] || { _to="$2"; shift 2; }
+	set -f
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		_line="${_line%$'\r'}"
+		if [[ "$_line" == [!\ \#]* ]]; then
+			_jobs='' _list=''
+			[ "${_line%%[[:space:]]*}" != jobs: ] || _jobs=1
+		fi
+		[ -n "$_jobs" ] && ! no_content "$_line" || continue
+		_line="${_line%%[[:space:]]#*}"
+		case "$_line" in
+		'  '[!\ ]*)
+			_line="${_line#  }" _list=''
+			_job="${_line%%[[:space:]:]*}"
+			_out+=$'\n'"$_job" ;;
+		'    needs:'*)
+			_line="${_line#    needs:}" _list=1
+			for _need in ${_line//[],[]/ }; do _out+=$'\n'"$_job $_need"; done ;;
+		'    '[!\ ]*) _list='' ;;
+		'      - '*)
+			[ -n "$_list" ] || continue
+			_line="${_line#      - }"
+			for _need in $_line; do _out+=$'\n'"$_job $_need"; break; done ;;
+		esac
+	done < "$TEST_WORKFLOW"
+	set +f
+	give "$_to" "${_out#$'\n'}"
 }
 
 # Prints each line of a shell script of the job text $1 that has a workflow
 # expression. GitHub puts its value into the script text, so it can run as code.
 run_expressions() {
-	awk '
-		{ match($0, /^ */) }
-		in_run && NF && RLENGTH <= indent { in_run = 0 }
-		/^ *(- )?["\047]?run["\047]?[[:space:]]*:/ {
-			in_run = 1; indent = index($0, "run") - 1
-			if (substr($0, indent, 1) ~ /["\047]/) indent--
-		}
-		in_run && /[$][{][{]/
-	' <<<"$1"
+	local _to='' _out='' _run='' _indent=0 _line _space
+	local _key="^ *(- )?[\"']?run[\"']?[[:space:]]*:"
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	split_lines "$1"
+	for _line in ${TEXT_LINES[@]+"${TEXT_LINES[@]}"}; do
+		[[ "$_line" == *[![:space:]]* ]] || continue
+		_space="${_line%%[! ]*}"
+		[ "${#_space}" -gt "$_indent" ] || _run=''
+		if [[ $_line =~ $_key ]]; then
+			_space="${_line%%run*}" _run=1
+			_indent="${#_space}"
+			[[ "$_space" != *[\"\'] ]] || _indent=$((_indent - 1))
+		fi
+		[[ -z "$_run" || "$_line" != *'${{'* ]] || _out+=$'\n'"$_line"
+	done
+	give "$_to" "${_out#$'\n'}"
 }
 
 # Prints each job of the test workflow that does not need the guard, also not
@@ -398,13 +527,12 @@ check_ccache_base() {
 	[ "$count" -ge 2 ] || fail "found $count CCACHE_NOHASHDIR lines, expected 2 or more"
 	count="$(grep -cE "$PRESET_RUN" "$TEST_WORKFLOW")"
 	[ "$count" -ge 4 ] || fail "found $count tests preset runs, expected 4 or more"
-	# The Linux test jobs build the stage linux of the Dockerfile in /parser.
-	awk '
-		/^FROM / { stage = ($0 ~ / AS linux[[:space:]]*$/) }
-		stage && /CCACHE_BASEDIR=\/parser\/build([[:space:]]|$)/ { found = 1 }
-		END { exit !found }
-	' "$DOCKERFILE" \
-		|| fail "the Dockerfile stage linux sets no CCACHE_BASEDIR=/parser/build"
+	# The Linux test jobs build these stages of the Dockerfile in /parser.
+	local stage
+	for stage in linux linux-asan; do
+		docker_stage "$stage" | grep -qE '^ENV .*CCACHE_BASEDIR=/parser/build( |$)' \
+			|| fail "the Dockerfile stage $stage sets no CCACHE_BASEDIR=/parser/build"
+	done
 	echo "release-workflow self-check: ccache base folders passed" >&2
 	exit 0
 }
@@ -643,15 +771,19 @@ NEUTRAL_TEST_ENV=" TAU_BUILD_JOBS PRESET CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COM
 
 # Prints "NAME=value" for each variable of the env block of the job text $1.
 job_env() {
-	awk '
-		/^    env:[[:space:]]*$/ { in_env = 1; next }
-		/^    [^ ]/ { in_env = 0 }
-		in_env && /^      [A-Za-z_][A-Za-z0-9_]*:/ {
-			name = $1; sub(/:$/, "", name)
-			value = $0; sub(/^      [A-Za-z_][A-Za-z0-9_]*:[[:space:]]*/, "", value)
-			print name "=" value
-		}
-	' <<<"$1"
+	local _to='' _out='' _in='' _line _name
+	local _key='^      ([A-Za-z_][A-Za-z0-9_]*):'
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	split_lines "$1"
+	for _line in ${TEXT_LINES[@]+"${TEXT_LINES[@]}"}; do
+		if [[ $_line =~ ^'    env:'[[:space:]]*$ ]]; then _in=1; continue; fi
+		[[ "$_line" != '    '[!\ ]* ]] || _in=''
+		[[ -n "$_in" && $_line =~ $_key ]] || continue
+		_name="${BASH_REMATCH[1]}"
+		_line="${_line#      "$_name":}"
+		_out+=$'\n'"$_name=${_line#"${_line%%[![:space:]]*}"}"
+	done
+	give "$_to" "${_out#$'\n'}"
 }
 
 # Prints the job and the step of each preset run with continue-on-error. The
@@ -750,19 +882,21 @@ fixture_case() {
 	if [ -z "${fixture_root:-}" ]; then
 		fixture_root="$(mktemp -d)" || fail "cannot make a temporary folder"
 		trap 'rm -rf "$fixture_root"' EXIT
+		fixture_count=0
+		fixture_copy "$fixture_root/files"
 	fi
-	dir="$(mktemp -d "$fixture_root/case.XXXXXX")" || fail "cannot make a fixture folder"
-	fixture_copy "$dir"
+	dir="$fixture_root/case.$((fixture_count += 1))"
+	cp -R "$fixture_root/files" "$dir" || fail "cannot make a fixture folder"
 	if [ -z "$edit" ]; then
-		got="$( (repo_paths "$dir"; "$check") 2>&1 >/dev/null)" \
+		got="$( { repo_paths "$dir"; "$check"; } 2>&1 >/dev/null)" \
 			|| fail "$check refuses the unchanged files:"$'\n'"$got"
 		return
 	fi
-	"$edit" "$dir/$file" >"$dir/$file.new" && mv "$dir/$file.new" "$dir/$file" \
+	"$edit" "$fixture_root/files/$file" >"$dir/$file" \
 		|| fail "cannot change $file with $edit"
-	got="$( (repo_paths "$dir"; "$check") 2>&1 >/dev/null)" \
+	got="$( { repo_paths "$dir"; "$check"; } 2>&1 >/dev/null)" \
 		&& fail "$check passes the fixture $edit"
-	grep -qF -- "$want" <<<"$got" \
+	[[ "$got" == *"$want"* ]] \
 		|| fail "$check refuses the fixture $edit with another fault."$'\n'"Expected:"$'\n'"$want"$'\n'"Got:"$'\n'"$got"
 }
 
@@ -770,17 +904,20 @@ fixture_case() {
 # The preset of the cl job also serves the arm64 job. The script job has no such
 # SDK, but the option decides which job runs its test.
 check_sdk_measure() {
-	local option=TAU_PARSER_TEST_SDK_MEASURE test_run file count uses line
+	local option=TAU_PARSER_TEST_SDK_MEASURE test_job test_run file uses line
 	for file in "$MAIN_CMAKE" "$DOCKERFILE"; do
 		[ -f "$file" ] || fail "missing $file"
 	done
 	grep -qE "^option\($option[[:space:]].*[[:space:]]OFF\)[[:space:]]*\$" "$MAIN_CMAKE" \
 		|| fail "the option $option has not the default OFF"
-	test_run="$(job_step "$(workflow_job "$TEST_JOB")" "Build and test")"
+	workflow_job -v test_job "$TEST_JOB"
+	job_step -v test_run "$test_job" "Build and test"
 	line="-D$option=\${{ matrix.compiler == 'cl' && 'ON' || 'OFF' }} \\"
-	grep -qxF "            $line" <<<"$test_run" \
+	has_line "$test_run" "            $line" \
 		|| fail "the step 'Build and test' of $TEST_JOB must have the line: $line"
-	grep -qF -- " -D$option=ON" <<<"$(job_step "$(workflow_job windows-msvc-scripts)" "Build and test")" \
+	workflow_job -v test_run windows-msvc-scripts
+	job_step -v test_run "$test_run" "Build and test"
+	[[ "$test_run" == *" -D$option=ON"* ]] \
 		|| fail "windows-msvc-scripts does not set $option=ON as $TEST_JOB does"
 	# Each line that names the argument, with the line before and after it.
 	uses="$(awk '
@@ -793,11 +930,13 @@ check_sdk_measure() {
 	line="if($option)"$'\n''set(_tau_test_sdk_measure_arg -DSDK_MEASURE=ON)'$'\n''endif()'
 	[ "$uses" = "$line" ] \
 		|| fail "tests/CMakeLists.txt gives -DSDK_MEASURE in another way."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$uses"
-	count="$(workflow_job "$TEST_JOB" | grep -cE '^          - compiler: cl[[:space:]]*$')"
-	[ "$count" -eq 1 ] || fail "$TEST_JOB has $count legs with cl, expected 1"
+	matching_lines -v uses '^          - compiler: cl[[:space:]]*$' "$test_job"
+	split_lines "$uses"
+	[ "${#TEXT_LINES[@]}" -eq 1 ] || fail "$TEST_JOB has ${#TEXT_LINES[@]} legs with cl, expected 1"
 	uses="$(grep -hF "$option" "$WORKFLOW_DIR"/*.yml \
 		"$PRESETS" "$DOCKERFILE")"
-	[ "$(grep -c . <<<"$uses")" -eq 2 ] \
+	split_lines "$uses"
+	[ "${#TEXT_LINES[@]}" -eq 2 ] \
 		|| fail "a job other than $TEST_JOB and its script job, a preset or an image sets $option:"$'\n'"$uses"
 	uses="$(cmake_sets "$option")"
 	[ -z "$uses" ] || fail "a CMake file sets $option:"$'\n'"$uses"
@@ -806,15 +945,18 @@ check_sdk_measure() {
 # The default SDK of sdk_generate_parser_consumer has no FTXUI. The arm64 cl
 # job keeps this check for cl, so only the x86_64 cl job can turn it off.
 check_sdk_main_settings() {
-	local option=TAU_PARSER_TEST_SDK_MAIN_SETTINGS uses line
+	local option=TAU_PARSER_TEST_SDK_MAIN_SETTINGS test_run uses line
 	grep -qE "^option\($option[[:space:]].*[[:space:]]OFF\)[[:space:]]*\$" "$MAIN_CMAKE" \
 		|| fail "the option $option has not the default OFF"
 	line="-D$option=\${{ matrix.compiler == 'cl' && 'ON' || 'OFF' }} \\"
-	grep -qxF "            $line" <<<"$(job_step "$(workflow_job "$TEST_JOB")" "Build and test")" \
+	workflow_job -v test_run "$TEST_JOB"
+	job_step -v test_run "$test_run" "Build and test"
+	has_line "$test_run" "            $line" \
 		|| fail "the step 'Build and test' of $TEST_JOB must have the line: $line"
 	uses="$(grep -hF "$option" "$WORKFLOW_DIR"/*.yml \
 		"$PRESETS" "$DOCKERFILE")"
-	[ "$(grep -c . <<<"$uses")" -eq 1 ] \
+	split_lines "$uses"
+	[ "${#TEXT_LINES[@]}" -eq 1 ] \
 		|| fail "more than one job, preset or image sets $option:"$'\n'"$uses"
 	uses="$(cmake_sets "$option")"
 	[ -z "$uses" ] || fail "a CMake file sets $option:"$'\n'"$uses"
@@ -979,22 +1121,39 @@ check_host_tgf() {
 # Prints each instruction of the Dockerfile stage $1 on one line, with no
 # comment and one space between two words.
 docker_stage() {
-	awk -v want="$1" '
-		/^FROM / { stage = $NF; next }
-		stage != want || /^[[:space:]]*(#.*)?$/ { next }
-		{
-			more = sub(/\\[[:space:]]*$/, "")
-			line = line " " $0
-			if (more) next
-			gsub(/[[:space:]]+/, " ", line); sub(/^ /, "", line); sub(/ $/, "", line)
-			print line; line = ""
-		}
-	' "$DOCKERFILE"
+	local _to='' _out='' _all='' _in='' _more _line IFS=$' \t\n'
+	local -a _words
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	set -f
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		_line="${_line%$'\r'}"
+		if [[ "$_line" == 'FROM '* ]]; then
+			_words=($_line) _in=''
+			[ "${_words[${#_words[@]} - 1]}" != "$1" ] || _in=1
+			continue
+		fi
+		[ -n "$_in" ] && ! no_content "$_line" || continue
+		_line="${_line%"${_line##*[![:space:]]}"}" _more=''
+		[[ "$_line" != *\\ ]] || { _line="${_line%\\}"; _more=1; }
+		_all+=" $_line"
+		[ -z "$_more" ] || continue
+		_words=($_all)
+		_out+=$'\n'"${_words[*]}" _all=''
+	done < "$DOCKERFILE"
+	set +f
+	give "$_to" "${_out#$'\n'}"
 }
 
 # Prints the number of the first line of the text $1 that holds $2.
 line_of() {
-	grep -nF -- "$2" <<<"$1" | head -n1 | cut -d: -f1
+	local _to='' _out='' _before
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	if [[ "$1" == *"$2"* ]]; then
+		_before="${1%%"$2"*}"
+		_before="${_before//[!$'\n']/}"
+		_out=$((${#_before} + 1))
+	fi
+	give "$_to" "$_out"
 }
 
 # The test gives a skip, not an error, when a wasm file is missing, and a
@@ -1065,18 +1224,38 @@ ctest_names() {
 # Prints the -D arguments of the step 'Build and test' $1 for cl, sorted. It
 # leaves out the option of the target tau_test_sdk, which changes no test list.
 cl_arguments() {
-	sed "s/\${{ matrix\.compiler == 'cl' && '\([^']*\)' || '[^']*' }}/\1/g" <<<"$1" \
-		| grep -oE -- '-D[A-Z_0-9]+=(\$\{\{[^}]*\}\}|[^[:space:]]+)' \
-		| grep -v '^-DTAU_PARSER_TEST_SDK_MAIN_SETTINGS=' | LC_ALL=C sort
+	local _to='' _out='' _line _found _i LC_ALL=C
+	local _cl='\$\{\{ matrix\.compiler == '"'cl' && '([^']*)' \|\| '[^']*' "'\}\}'
+	local _arg='-D[A-Z_0-9]+=(\$\{\{[^}]*\}\}|[^[:space:]]+)'
+	local -a _sorted=()
+	[ "$1" != -v ] || { _to="$2"; shift 2; }
+	split_lines "$1"
+	for _line in ${TEXT_LINES[@]+"${TEXT_LINES[@]}"}; do
+		while [[ $_line =~ $_cl ]]; do
+			_line="${_line%%"${BASH_REMATCH[0]}"*}${BASH_REMATCH[1]}${_line#*"${BASH_REMATCH[0]}"}"
+		done
+		while [[ $_line =~ $_arg ]]; do
+			_found="${BASH_REMATCH[0]}" _line="${_line#*"${BASH_REMATCH[0]}"}"
+			[[ "$_found" != -DTAU_PARSER_TEST_SDK_MAIN_SETTINGS=* ]] || continue
+			for ((_i = ${#_sorted[@]}; _i > 0; _i--)); do
+				[[ "$_found" < "${_sorted[_i - 1]}" ]] || break
+				_sorted[_i]="${_sorted[_i - 1]}"
+			done
+			_sorted[_i]="$_found"
+		done
+	done
+	for _line in ${_sorted[@]+"${_sorted[@]}"}; do _out+=$'\n'"$_line"; done
+	give "$_to" "${_out#$'\n'}"
 }
 
 # GitHub shows a skipped job as passed, so no condition can stand before the
 # tests of the job $1 with the text $2.
 check_job_always_tests() {
 	local lines
-	lines="$(grep -E '^    (if|continue-on-error):' <<<"$2")"
+	matching_lines -v lines '^    (if|continue-on-error):' "$2"
 	[ -z "$lines" ] || fail "the job $1 can pass with no test run:"$'\n'"$lines"
-	lines="$(job_step "$2" "Build and test" | grep -E '^        (if|continue-on-error):')"
+	job_step -v lines "$2" "Build and test"
+	matching_lines -v lines '^        (if|continue-on-error):' "$lines"
 	[ -z "$lines" ] || fail "the step 'Build and test' of $1 can pass with no test run:"$'\n'"$lines"
 }
 
@@ -1086,9 +1265,9 @@ check_job_always_tests() {
 # of the script job.
 check_script_pair() {
 	local script_job="$1" cl_job="$2" caches="$3" cl_lines="$4" options="$5"
-	local script cl script_run cl_run step line prefix other_prefix
-	script="$(workflow_job "$script_job")"
-	cl="$(workflow_job "$cl_job")"
+	local script cl script_run cl_run step line prefix other_prefix other
+	workflow_job -v script "$script_job"
+	workflow_job -v cl "$cl_job"
 	[ -n "$script" ] || fail "no job $script_job in $TEST_WORKFLOW"
 	[ -n "$cl" ] || fail "no job $cl_job in $TEST_WORKFLOW"
 
@@ -1097,54 +1276,66 @@ check_script_pair() {
 
 	# The commands that select the tests. One more line in the script step can
 	# end it before ctest, so the whole step must be equal.
-	script_run="$(job_step "$script" "Build and test")"
+	job_step -v script_run "$script" "Build and test"
 	line="      - name: Build and test"$'\n'"        run: |"$'\n'
 	line+="          ./dev preset \${{ env.PRESET }} --configure-only -DTAU_BUILD_JOBS=\${{ env.TAU_BUILD_JOBS }} \\"$'\n'
 	line+="            $options"$'\n'
 	line+="          ctest --preset \${{ env.PRESET }} -j \${{ env.TAU_BUILD_JOBS }} --output-on-failure -L $SCRIPT_LABEL"
 	[ "$script_run" = "$line" ] \
 		|| fail "the step 'Build and test' of $script_job is not as expected."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$script_run"
-	cl_run="$(job_step "$cl" "Build and test")"
+	job_step -v cl_run "$cl" "Build and test"
 	line="      - name: Build and test"$'\n'"        run: |"$'\n'
 	line+="          ./dev preset \${{ env.PRESET }} run -DTAU_BUILD_JOBS=\${{ env.TAU_BUILD_JOBS }} \\"$'\n'
 	line+="$cl_lines"
 	[ "$cl_run" = "$line" ] \
 		|| fail "the step 'Build and test' of $cl_job is not as expected."$'\n'"Expected:"$'\n'"$line"$'\n'"Got:"$'\n'"$cl_run"
-	grep -qxF "          - compiler: cl" <<<"$cl" || fail "$cl_job has no leg with cl"
+	has_line "$cl" "          - compiler: cl" || fail "$cl_job has no leg with cl"
 	# An option can decide which tests exist and which ones have the label.
-	[ "$(cl_arguments "$script_run")" = "$(cl_arguments "$cl_run")" ] \
-		|| fail "$script_job and $cl_job configure with other options:"$'\n'"$(cl_arguments "$script_run")"$'\n'"and"$'\n'"$(cl_arguments "$cl_run")"
+	cl_arguments -v line "$script_run"
+	cl_arguments -v other "$cl_run"
+	[ "$line" = "$other" ] \
+		|| fail "$script_job and $cl_job configure with other options:"$'\n'"$line"$'\n'"and"$'\n'"$other"
 
 	# The script job runs as the cl leg of the other job does.
-	grep -qxF '      PRESET: release-msvc-cl-all-ci-tests' <<<"$script" \
+	has_line "$script" '      PRESET: release-msvc-cl-all-ci-tests' \
 		|| fail "$script_job has another preset than release-msvc-cl-all-ci-tests"
-	grep -qxF "      PRESET: \${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-ci-tests-clang-cl' || 'release-msvc-cl-all-ci-tests' }}" \
-		<<<"$cl" || fail "$cl_job maps matrix.compiler to other presets"
+	has_line "$cl" "      PRESET: \${{ matrix.compiler == 'clang-cl' && 'release-msvc-all-ci-tests-clang-cl' || 'release-msvc-cl-all-ci-tests' }}" \
+		|| fail "$cl_job maps matrix.compiler to other presets"
 	for line in needs runs-on; do
-		[ "$(grep -E "^    $line:" <<<"$script")" = "$(grep -E "^    $line:" <<<"$cl")" ] \
+		matching_lines -v step "^    $line:" "$script"
+		matching_lines -v other "^    $line:" "$cl"
+		[ "$step" = "$other" ] \
 			|| fail "$script_job and $cl_job have other values of $line"
 	done
-	[ "$(job_permissions "$script")" = "$(job_permissions "$cl")" ] \
+	job_permissions -v line "$script"
+	job_permissions -v other "$cl"
+	[ "$line" = "$other" ] \
 		|| fail "$script_job and $cl_job have other permissions"
-	grep -qE '^    timeout-minutes: [0-9]+[[:space:]]*$' <<<"$script" \
-		|| fail "$script_job has no timeout-minutes"
-	[ "$(job_env "$script" | grep -vE '^(PRESET|CACHE_PREFIX)=')" \
-		= "$(job_env "$cl" | grep -vE '^(PRESET|CACHE_PREFIX)=')" ] \
+	matching_lines -v line '^    timeout-minutes: [0-9]+[[:space:]]*$' "$script"
+	[ -n "$line" ] || fail "$script_job has no timeout-minutes"
+	job_env -v line "$script"
+	job_env -v other "$cl"
+	matching_lines -v prefix '^CACHE_PREFIX=' "$line"
+	other_lines -v line '^(PRESET|CACHE_PREFIX)=' "$line"
+	other_lines -v other '^(PRESET|CACHE_PREFIX)=' "$other"
+	[ "$line" = "$other" ] \
 		|| fail "$script_job and $cl_job set other job variables"
 	for step in "Setup Ninja" "Setup MSVC environment" \
 			"Put the Visual Studio clang-cl first on PATH" \
 			"Restore the dependency store (~/.tau/store)" "Install ccache" \
 			"Keep one ccache entry" "Restore ccache" "Save ccache" \
 			"Install oras for the dependency store" "Log in to the dependency store"; do
-		[ -n "$(job_step "$script" "$step")" ] || fail "$script_job has no step '$step'"
-		[ "$(job_step "$script" "$step")" = "$(job_step "$cl" "$step")" ] \
+		job_step -v line "$script" "$step"
+		job_step -v other "$cl" "$step"
+		[ -n "$line" ] || fail "$script_job has no step '$step'"
+		[ "$line" = "$other" ] \
 			|| fail "the step '$step' differs between $script_job and $cl_job"
 	done
-	! grep -qF 'Save the dependency store' <<<"$script" \
+	[[ "$script" != *'Save the dependency store'* ]] \
 		|| fail "$script_job saves the store, so the other jobs of its runner cannot save their packages"
 
 	# GitHub restores an entry by its prefix, so no prefix starts another one.
-	prefix="$(job_env "$script" | sed -n 's/^CACHE_PREFIX=//p')"
+	prefix="${prefix//CACHE_PREFIX=/}"
 	[ -n "$prefix" ] || fail "$script_job has no CACHE_PREFIX"
 	for other_prefix in "${caches}cl-" "${caches}clang-cl-"; do
 		case "$prefix" in "$other_prefix"*) fail "$script_job uses the compiler cache $other_prefix" ;; esac
@@ -1156,7 +1347,7 @@ check_script_pair() {
 
 # The checks of the script jobs that read only the files of the repository.
 check_script_files() {
-	local file uses count exclude cl_on lines
+	local file uses count exclude cl_on lines line reports selected
 	for file in "$TEST_WORKFLOW" "$DOCKERFILE" "$PRESETS"; do
 		[ -f "$file" ] || fail "missing $file"
 	done
@@ -1178,9 +1369,28 @@ check_script_files() {
 	uses="$(grep -hE -- "$SCRIPT_LABEL|[[:space:]'\"](-LE|-E|-L|-R|-I|--label-exclude|--exclude-regex|--label-regex|--tests-regex|--tests-information)([[:space:]=]|\$)" \
 		"$WORKFLOW_DIR"/*.yml "$DOCKERFILE" "$PRESETS" \
 		| grep -vE '^[[:space:]]*#|grep -E')"
-	count="$(grep -c . <<<"$uses")"
-	[ "$count" -eq 6 ] \
-		|| fail "expected 6 lines that select or exclude tests, found $count:"$'\n'"$uses"
+	# The ASan job repeats a part of the tests, so its label leaves none out.
+	line=$'\t''{ ctest --test-dir build/release-asan -L asan -j ${BUILD_JOBS} --no-tests=error --output-on-failure || rc=$?; } && \'
+	split_lines "$uses"
+	uses='' count=0 selected=0
+	for file in ${TEXT_LINES[@]+"${TEXT_LINES[@]}"}; do
+		if [ "$file" = "$line" ]; then count=$((count + 1))
+		else uses+="${uses:+$'\n'}$file" selected=$((selected + 1))
+		fi
+	done
+	[ "$count" -eq 1 ] \
+		|| fail "expected one line that runs the tests with the label asan:"$'\n'"$line"
+	# A test can ignore the exit code of its program, so a report file fails
+	# the stage.
+	reports='&& mkdir -p build/release-asan/asan && rc=0 && export ASAN_OPTIONS="log_path=$PWD/build/release-asan/asan/report" && '
+	file="${line#$'\t'}"
+	reports+="${file% \\} "
+	reports+='for report in build/release-asan/asan/report*; do if [ -f "$report" ]; then echo "ASan report $report:"; cat "$report"; [ $rc -ne 0 ] || rc=1; fi; done && exit $rc'
+	docker_stage -v lines linux-asan
+	[[ "$lines" == *"$reports" ]] \
+		|| fail "the Dockerfile stage linux-asan does not fail on an ASan report, expected at its end:"$'\n'"$reports"
+	[ "$selected" -eq 6 ] \
+		|| fail "expected 6 lines that select or exclude tests, found $selected:"$'\n'"$uses"
 	! grep -qE '"exclude"[[:space:]]*:' "$PRESETS" || fail "a preset excludes tests"
 	# A file list of the presets is a list, a test filter is an object. A name
 	# inside a filter is no name of a preset.
@@ -1220,6 +1430,12 @@ fixture_preset_include() {
 	awk '{ print } !done && /"name": "devel-wasm-tests",/ {
 		print "\t\t\t\"filter\": { \"include\": { \"name\": \"doctest\" } },"; done = 1 }' "$1"
 }
+# An ASan stage that selects its tests with another label.
+fixture_asan_label() { sed 's/ -L asan / -L threads /' "$1"; }
+# An ASan stage that prints a report file and passes.
+fixture_asan_report() { sed 's/ \[ \$rc -ne 0 \] || rc=1;//' "$1"; }
+# An ASan stage that gives the programs no report folder.
+fixture_asan_log_path() { sed '/export ASAN_OPTIONS=/d' "$1"; }
 check_script_fixtures() {
 	fixture_case check_script_files
 	fixture_case check_script_files .github/workflows/test-release.yml fixture_x64_cl_exit \
@@ -1228,6 +1444,12 @@ check_script_fixtures() {
 		"the step 'Build and test' of windows-arm64-msvc is not as expected"
 	fixture_case check_script_files CMakePresets.json fixture_preset_include \
 		"only _wasm-threads-tests may select its tests in a preset"
+	fixture_case check_script_files Dockerfile fixture_asan_label \
+		"expected one line that runs the tests with the label asan"
+	fixture_case check_script_files Dockerfile fixture_asan_report \
+		"the Dockerfile stage linux-asan does not fail on an ASan report"
+	fixture_case check_script_files Dockerfile fixture_asan_log_path \
+		"the Dockerfile stage linux-asan does not fail on an ASan report"
 }
 
 # Both jobs of a pair use one regex for the label and one set of options, so

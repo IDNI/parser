@@ -256,6 +256,7 @@ struct sweep_watchdog {
 
 } // namespace
 
+// A slow case names its own suite, because each suite is an own ctest entry.
 TEST_SUITE("fs::memory_map") {
 
 TEST_CASE("a second close gives false and no report entry") {
@@ -978,7 +979,8 @@ static std::string character_tree(const std::string& doc, std::size_t nth = 0) {
 
 // The first read has no string and no number, so the read of the many
 // characters makes and grows the tables of the span build.
-TEST_CASE("each failed allocation of a read of many characters still parses the same text") {
+TEST_CASE("each failed allocation of a read of many characters still parses the same text"
+	* doctest::test_suite("read of many characters")) {
 	case_line("each failed allocation of a read of many characters still parses the same text");
 	thread_sanitizer_line();
 	const std::string doc =
@@ -1029,7 +1031,8 @@ static diagnostics::result<tref> gc_read(const std::string& doc) {
 }
 
 // The first read is short, so the tables of the collection grow in the sweep.
-TEST_CASE("each failed allocation of a JSON read with gc on gives out_of_memory") {
+TEST_CASE("each failed allocation of a JSON read with gc on gives out_of_memory"
+	* doctest::test_suite("read with gc on")) {
 	case_line("each failed allocation of a JSON read with gc on gives out_of_memory");
 	thread_sanitizer_line();
 	const std::string doc =
