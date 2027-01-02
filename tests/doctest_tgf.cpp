@@ -2240,6 +2240,41 @@ TEST_SUITE("tgf: case-insensitive literals") {
 		expect_tgf_rejects(second.c_str(), "SELECT B is_iri2");
 	}
 
+	// The report of a load that gives no grammar.
+	template <typename T>
+	static string load_error(const string& g_tgf) {
+		nonterminals<char, T> nts;
+		auto gr = tgf<char, T>::from_string(nts, g_tgf);
+		CAPTURE(g_tgf);
+		REQUIRE_FALSE(gr.has_value());
+		ostringstream out;
+		gr.report().print(out);
+		return out.str();
+	}
+
+	TEST_CASE("a bad escape has one error with and without a suffix") {
+		for (const string l : { "\"\\uD800\"", "\"\\U00110000\"",
+			"'\\uD800'", "\"a\\uD800\"", "\"\\uD800a\"" })
+		for (const auto& [before, after] : vector<pair<string, string>>{
+			{ "start => ", " | 'b'.\n" }, { "start => (", ") 'b'.\n" },
+			{ "start => ", "? 'b'.\n" }, { "start => [", "] 'b'.\n" },
+			{ "start => ", "+ 'b'.\n" }, { "start => ", "* 'b'.\n" },
+			{ "start => 'a' ", " 'b'.\n" }, { "start => 'b' & ", ".\n" },
+			{ "start => ", ":x 'b'.\n" }, { "start => 'b' & ~", ".\n" },
+			{ "start => >", " 'b'.\n" }, { "start => !>", " 'b'.\n" } })
+		{
+			const string plain = before + l + after;
+			const string suffixed = before + l + "/i" + after;
+			CAPTURE(suffixed);
+			const string bytes = load_error<char>(plain);
+			const string points = load_error<char32_t>(plain);
+			for (const string& e : { bytes, points })
+				CHECK(e.find("not a valid Unicode scalar") != string::npos);
+			CHECK(load_error<char>(suffixed) == bytes);
+			CHECK(load_error<char32_t>(suffixed) == points);
+		}
+	}
+
 	TEST_CASE("the presplit loader reads the suffix") {
 		nonterminals<char> nts;
 		auto gr = tgf<char>::from_string_presplit(nts,

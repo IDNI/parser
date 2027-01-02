@@ -2020,6 +2020,8 @@ private:
 		prods_t icase(const prods_t& p) {
 			const auto& d = top<C, T>(p);
 			if (d.size() != 1 || d.begin()->size() != 1) return p;
+			// a bad escape gives a literal with no character
+			if (d.begin()->begin()->empty()) return p;
 			prods_t r{};
 			std::string name = "__E_icase";
 			size_t count = 0;
