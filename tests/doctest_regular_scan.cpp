@@ -1079,6 +1079,22 @@ TEST_SUITE("regular scan: the span parse") {
 		CHECK(root.value.first.n() == w);
 		CHECK(root.value.second[0] == 0);
 		CHECK(root.value.second[1] == 2);
+		// start is not regular, so the build parses the span of w, which
+		// needs the 'b' after it
+		nonterminals<char> build_nts;
+		auto build_gr = tgf<char>::from_string(build_nts,
+			"start => w 'b' | '(' start ')'.\nw => 'a'+ >'b'.\n");
+		REQUIRE(build_gr.has_value());
+		grammar<char> build_g(std::move(build_gr).value());
+		parser<char> build_p(build_g);
+		auto built = build_p.parse("(aab)", 5, { .measure_counters = true });
+		REQUIRE(built.found);
+		const string tree = text(built.get_bintree());
+		CHECK_FALSE(internal_error(built.report()));
+		CHECK(counter(built.report(), "regular span parses") == 1);
+		auto off = build_p.parse("(aab)", 5, { .regular_scan = false });
+		REQUIRE(off.found);
+		CHECK(tree == text(off.get_bintree()));
 	}
 
 	TEST_CASE("a nested scan of a span parse reads the terminal after it") {
