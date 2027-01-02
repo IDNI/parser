@@ -2092,7 +2092,8 @@ TEST_SUITE("diagnostics: a failed allocation of append") {
 		return os.str();
 	}
 
-	TEST_CASE("each failed allocation leaves a report that prints") {
+	TEST_CASE("each failed allocation leaves a report that prints"
+		* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 		for (const bool moved : { false, true }) {
 			CAPTURE(moved);
 			bool done = false;

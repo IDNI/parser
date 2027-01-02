@@ -17,6 +17,7 @@
 
 #include "utility/diagnostics.h"
 #include "parser_strings.h"
+#include "tsan_skip.h"
 
 namespace {
 
@@ -24,6 +25,7 @@ bool fail_allocations = false;
 
 } // namespace
 
+#ifndef IDNI_PARSER_TEST_THREAD_SANITIZER
 void* operator new(std::size_t n) {
 	if (fail_allocations) throw std::bad_alloc();
 	if (void* p = std::malloc(n ? n : 1)) return p;
@@ -39,6 +41,7 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+#endif // IDNI_PARSER_TEST_THREAD_SANITIZER
 
 using namespace idni;
 using diagnostics::code;
@@ -143,7 +146,8 @@ TEST_CASE("a void result") {
 	CHECK(failed.report().error_text_attr(label::reason) == "bad step");
 }
 
-TEST_CASE("the report records out_of_memory when it cannot allocate") {
+TEST_CASE("the report records out_of_memory when it cannot allocate"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	SUBCASE("a runtime_error") {
 		std::runtime_error e("disk full");
 		check_out_of_memory_state(guard_without_memory<int>(e));
@@ -162,7 +166,8 @@ TEST_CASE("the report records out_of_memory when it cannot allocate") {
 
 // The iterator debug of MSVC allocates in each default container.
 #if !defined(_ITERATOR_DEBUG_LEVEL) || _ITERATOR_DEBUG_LEVEL == 0
-TEST_CASE("a default report and a default result allocate nothing") {
+TEST_CASE("a default report and a default result allocate nothing"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	fail_allocations = true;
 	{
 		diagnostics::report rep;

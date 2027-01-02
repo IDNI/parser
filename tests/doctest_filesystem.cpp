@@ -484,7 +484,8 @@ TEST_CASE("a failed write gives its error number and leaves no temp file") {
 	CHECK_FALSE(temp_left(t.file("data")));
 }
 
-TEST_CASE("no failed allocation of replace_below leaves a temp file") {
+TEST_CASE("no failed allocation of replace_below leaves a temp file"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	temp_folder t("doctest_filesystem_below_new.tmp");
 	for (const bool failing : { false, true }) {
 		CAPTURE(failing);
@@ -845,7 +846,8 @@ TEST_CASE("a folder as the target is an io_error and the folder stays") {
 }
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-TEST_CASE("no failed allocation of replace leaves a temp file or a descriptor") {
+TEST_CASE("no failed allocation of replace leaves a temp file or a descriptor"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	temp_folder t("doctest_filesystem_replace_new.tmp");
 	enum class fault { none, write, rename };
 	for (const fault f : { fault::none, fault::write, fault::rename }) {
@@ -951,7 +953,8 @@ TEST_CASE("an empty path and the path of a file are errors") {
 #endif
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-TEST_CASE("no failed allocation leaves a new folder with another mode") {
+TEST_CASE("no failed allocation leaves a new folder with another mode"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	temp_folder t("doctest_filesystem_dirs_new_fails.tmp");
 	const fs::path outer = t.file("a");
 	// the system finds the name too long only after the outer folder exists
@@ -1096,7 +1099,8 @@ TEST_CASE("a child program does not inherit the stream") {
 }
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-TEST_CASE("no failed allocation of open_private_append leaves a descriptor") {
+TEST_CASE("no failed allocation of open_private_append leaves a descriptor"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	temp_folder t("doctest_filesystem_append_new_fails.tmp");
 	// a folder at the path makes the open fail
 	for (const bool failing : { false, true }) {
@@ -1182,7 +1186,8 @@ TEST_CASE("a prefix with a path separator is an invalid_argument") {
 }
 
 #ifndef __EMSCRIPTEN__
-TEST_CASE("no failed allocation leaves a new temporary file or folder") {
+TEST_CASE("no failed allocation leaves a new temporary file or folder"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	temp_folder t("doctest_filesystem_temp_new.tmp");
 	const temp_dir_variable variable(t.dir);
 	for (const bool folder : { false, true }) {
@@ -1222,7 +1227,8 @@ TEST_CASE("no failed allocation leaves a new temporary file or folder") {
 
 #ifndef __EMSCRIPTEN__
 TEST_SUITE("fs::temp_file") {
-TEST_CASE("no failed allocation of temp_file::create leaves a file or a descriptor") {
+TEST_CASE("no failed allocation of temp_file::create leaves a file or a descriptor"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	temp_folder t("doctest_filesystem_temp_file_new.tmp");
 	const temp_dir_variable variable(t.dir);
 	const std::string content = "text";
@@ -1475,7 +1481,8 @@ TEST_CASE("read of a missing file is an io_error") {
 }
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-TEST_CASE("no failed allocation of read leaves a descriptor") {
+TEST_CASE("no failed allocation of read leaves a descriptor"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	temp_folder t("fs_read_new_fails");
 	const std::string content(200000, 'a');
 	// a folder opens as a stream, but each read from it fails
@@ -1737,7 +1744,8 @@ TEST_CASE("a move keeps the lock and the moved-from lock holds nothing") {
 	CHECK(fs::file_lock::try_lock(p).has_value());
 }
 
-TEST_CASE("a failed allocation of try_lock keeps no lock") {
+TEST_CASE("a failed allocation of try_lock keeps no lock"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	temp_folder t("doctest_filesystem_lock_new.tmp");
 	// longer than the small buffer of a string
 	const fs::path p = t.file(std::string(80, 'l') + ".lock");
@@ -1763,7 +1771,8 @@ TEST_CASE("a failed allocation of try_lock keeps no lock") {
 	}
 }
 
-TEST_CASE("the release of a lock allocates nothing") {
+TEST_CASE("the release of a lock allocates nothing"
+	* doctest::skip(idni::testing::skip_under_thread_sanitizer)) {
 	temp_folder t("doctest_filesystem_lock_release.tmp");
 	const fs::path p = t.file("app.lock");
 	const fs::path q = t.file("other.lock");
