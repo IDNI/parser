@@ -118,6 +118,8 @@ command names. The repository checks the value of the option.
 
 ## Response shape
 
+In the examples, `...` marks a part that the example cuts: a value, or more members or items.
+
 At start the server writes one `hello` line:
 
     {"hello":{"protocol":1,"version":"...","grammar":"g.tgf",
@@ -331,8 +333,8 @@ A null node is skipped. The schema is
 - `repl --json --session <id>` sets the session id that the `hello`
   line reports.
 - `repl --json --init-stdin` reads one init line before the `hello`
-  line. The line is `{"init":{"grammar":{"name":..,"source":..,
-  "sources":{..}}|null, "start":..,"options":{..}}}`. `sources` is
+  line. The line is `{"init":{"grammar":{"name":...,"source":...,
+  "sources":{...}}|null, "start":...,"options":{...}}}`. `sources` is
   optional and holds the texts of the used files, as in `load`. The loop applies the options of the
   owner `load` first, then the grammar from `name` and `source`, then
   the start symbol and the other option values. Then it writes its
@@ -345,7 +347,7 @@ A null node is skipped. The schema is
 - `repl --json --evaluate "<src>"` prints one `eval` response and exits.
   No `hello` line.
 - `parse --json`, `grammar --json` and `gen --json` print one response
-  `{"cmd":..,"status":..,"result":..,"state":{...},"report":..}` and
+  `{"cmd":...,"status":...,"result":...,"state":{...},"report":...}` and
   exit. No `hello` line and no `id`.
 - `parse --json --grammar` adds the internal grammar under
   `internal_grammar`, in the shape of the `igrammar` command.
@@ -366,7 +368,7 @@ A null node is skipped. The schema is
   is a string, because a JSON number cannot hold it exactly.
 - `grammar --json` data is
   `{"start":"...","productions":["..."],"production_ids":[{...}],
-  "nullable":[{"symbol":..,"id":..,"index":..,"production":..}]}`.
+  "nullable":[{"symbol":...,"id":...,"index":...,"production":...}]}`.
   Without `--nullable` the `nullable` key is absent.
 - `gen --json` data is `{"files":["..."]}`, the paths it wrote.
 
@@ -375,7 +377,7 @@ The exit code is `1` when the status is `error`, else `0`.
 ## Test, connect and serve
 
 - `test --json <file>...` writes one line per test item,
-  `{"test_case":{"file":..,"matcher":..,"input":..,"passed":true,
+  `{"test_case":{"file":...,"matcher":...,"input":...,"passed":true,
   "message":"OK"}}`, and one summary line at the end,
   `{"test_summary":{"files":1,"passed":12,"failed":0,"ok":true}}`.
   `message` is the text that the runner prints without `--json`: `OK`,
@@ -390,18 +392,18 @@ The exit code is `1` when the status is `error`, else `0`.
   to the session unchanged. The client refuses a line that it cannot send,
   for example a line with a line end or a NUL byte inside, and writes a
   local error line,
-  `{"id":..,"status":"error","state":{..},"report":{..}}`. The `id` is
+  `{"id":...,"status":"error","state":{...},"report":{...}}`. The `id` is
   the id of the request, or `null` when the client cannot read it. The
   loop then reads the next line. `connect` uses the shared client
   evaluator, see [repl_client_evaluator_base](repl_client_evaluator.md).
 - `serve --json` writes `{"listening":{"kind":"tcp","port":<port>}}`
   first, with `"secure":true` under `--tls`, then one line per server
-  event: `{"t":..,"dir":"event","event":..,"session":..}`, with
+  event: `{"t":...,"dir":"event","event":...,"session":...}`, with
   `exit` on `child-exit` and `count` on `dropped-buffer-lines`. The
   events `tls-handshake-failed` and `tls-handshake-timeout` have `kind`
   and no `session`.
 - `serve --json --debug-sessions` also writes each session log line:
-  `{"t":..,"dir":"in"|"out"|"stderr","line":..,"session":..}`.
+  `{"t":...,"dir":"in"|"out"|"stderr","line":...,"session":...}`.
 
 The schema defines these lines as `test_case_line`, `test_summary_line`,
 `listening_line`, `event_line` and `debug_line`.
