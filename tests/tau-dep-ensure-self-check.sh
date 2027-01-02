@@ -1150,6 +1150,14 @@ fetch_url="file:///${fetch_src#/}"
 fetch_zero="0000000000000000000000000000000000000000000000000000000000000000"
 doctest_sha="$(dep_sha256 "$fetch_src/doctest/doctest.h")" || fail "cannot hash the doctest fixture"
 license_sha="$(dep_sha256 "$fetch_src/LICENSE.txt")" || fail "cannot hash the license fixture"
+mkdir -p "$SCRATCH/no-tools"
+if (PATH="$SCRATCH/no-tools"; dep_sha256 "$fetch_src/LICENSE.txt") \
+		> "$SCRATCH/no-hash.out" 2> "$SCRATCH/no-hash.err"; then
+	fail "dep_sha256 passed with no hash tool"
+fi
+grep -qF "dep_sha256: neither sha256sum nor shasum is available" "$SCRATCH/no-hash.err" \
+	|| { cat "$SCRATCH/no-hash.err" >&2; fail "dep_sha256 does not name the missing hash tools"; }
+[ ! -s "$SCRATCH/no-hash.out" ] || fail "dep_sha256 printed a digest with no hash tool"
 real_sha256sum="$(command -v sha256sum 2>/dev/null)"
 {
 	printf '#!/bin/bash\n'

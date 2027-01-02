@@ -431,7 +431,9 @@ recipe into `DEP_CMAKE_FIELDS`.
 compilers, flags, target, toolchain file and jobs. Each prefix goes into
 `CMAKE_PREFIX_PATH`. The identity records `<store name>_package_id` of each
 dependency and their names in `deps`. On a target that needs a toolchain file,
-`DEP_CMAKE_DEPS` stops the recipe with exit code 2 before any fetch or build.
+a build with a dependency writes its own toolchain file into the work folder.
+That file includes the file of `-DTAU_DEP_TOOLCHAIN` and appends each prefix to
+`CMAKE_FIND_ROOT_PATH`, so `find_package` finds the dependencies.
 
 The identity records the default repository in `repo`. The given repository or
 source goes into `provenance.source`, so a mirror does not change the id.
